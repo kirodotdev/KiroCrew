@@ -1262,6 +1262,25 @@ describe('SkillsTab update/delete failure surfacing', () => {
     expect(notice.textContent).not.toMatch(/read-only territory/)
   })
 
+  it('says a removed built-in comes back when its delete could not be saved', async () => {
+    mockApi.skills.mockResolvedValueOnce(SKILL).mockImplementation(() => new Promise(() => {}))
+    mockApi.deleteSkill.mockRejectedValue(new StubApiError(
+      500,
+      "skill 'fragile' was removed, but the deletion could not be saved",
+      JSON.stringify({
+        error: "skill 'fragile' was removed, but the deletion could not be saved",
+        code: 'skill_uninstall_not_recorded',
+      }),
+    ))
+
+    renderWithQuery()
+    fireEvent.click(await screen.findByText('Delete'))
+    await confirmAction('Delete')
+    const notice = await screen.findByTestId('skill-delete-failure')
+    expect(notice.textContent).toMatch(/Fragile/)
+    expect(notice.textContent).toMatch(/Delete it again once the skills folder can be written to/)
+  })
+
   it('offers a dismiss on the delete notice, and dismiss retires it', async () => {    mockApi.skills.mockResolvedValueOnce(SKILL).mockImplementation(() => new Promise(() => {}))
     mockApi.deleteSkill.mockRejectedValue(new Error('permission denied'))
 

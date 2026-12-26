@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.chat_attachments import same_text_modulo_images
+from kiro_crew.dashboard import restored_rows
 from kiro_crew.dashboard.chat_persistence import (
     _restore_dismissed_source_links,
     _validate_turn_timeout_secs,
@@ -30,6 +31,7 @@ from kiro_crew.dashboard.chat_utils_slots import (
 )
 from kiro_crew.dashboard.display_floor import DISPLAY_FLOOR_KEY, clip_to_floor, read_display_floor
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key, gateway_key_holder
+from kiro_crew.dashboard.slot_persistence.message_entries import _attach_variants
 from kiro_crew.dashboard.slot_persistence.metadata_values import (
     _mark_source_links_off_unread,
     _restore_source_links_off,
@@ -1324,21 +1326,22 @@ def _copy_hidden_rows_to_history(
     Returns the chat's key, or ``""`` when no row is a message. The chat is a
     ``cron:<id>:<8 hex>`` transcript linked to itself and tagged ``cron_run="tab"``,
     like a per-run tab's, so History lists it, ``run_residue`` keeps it and a resume
-    opens it as a tab of its own. It takes the user and assistant rows as a fork
-    does, and the job's execution identity through the fork binder, so it runs as
+    opens it as a tab of its own. It takes the rows a fork takes (a run's cron notice
+    too), and the job's execution identity through the fork binder, so it runs as
     the job's agent and is no less private than the job's tab. A failure removes
     what was written and raises, so the caller hides nothing.
     """
-    copied = [_history_copy_row(row) for row in rows if row.get("role") in ("user", "assistant")]
-    if not copied:
+    if not any(row.get("role") in ("user", "assistant") for row in rows):
         return ""
     from kiro_crew.dashboard.chat_fork import (
         _bind_fork_execution,
+        _fork_copies,
         _fork_execution_context,
         _own_stored_pictures,
     )
     from kiro_crew.dashboard.slot_persistence.metadata_line import close_identity
 
+    copied = [_history_copy_row(row) for row in rows if _fork_copies(row)]
     source = (
         key,
         str(meta.get("agent") or ""),
@@ -1410,10 +1413,11 @@ def _drop_history_copy(log: "ConversationLog", copy_key: str) -> None:
 
 def read_cron_tab_rows(log: "ConversationLog", key: str) -> CronTabRows:
     """*key*'s rows for hydrating its tab: without those its display floor hides."""
-    rows = log.read_messages(key)
+    rows = restored_rows.read(log, key, chained=False)
     floor = read_display_floor(log, key)
     shown, start, _ = clip_to_floor(rows, 0, floor) if floor else (rows, 0, False)
-    return shown, (start, durable_row_count(rows[:start]))
+    hidden = (start, durable_row_count(rows[:start]))
+    return restored_rows.RestoredRows(shown, rows.archived, files=rows.files), hidden
 
 
 async def prefetch_cron_history(
@@ -1692,7 +1696,8 @@ def hydrate_slot_from_history(
     """Load the newest ``CRON_TAB_HYDRATE_ROWS`` pre-loaded rows into a new slot.
 
     *hidden* is :data:`CronTabRows`'s count of the on-disk rows before *messages*
-    that a display floor hides: the slot's frozen prefix, so a save keeps them.
+    that a display floor hides. Those and the rows of *messages* the cap leaves out
+    are the slot's frozen prefix: a save keeps them, and the positions count them.
 
     Each row's ``meta`` rides along so a persisted ``meta.mid`` survives the
     round trip (``_ChatSlot.append`` preserves a supplied id and mints one only
@@ -1702,8 +1707,16 @@ def hydrate_slot_from_history(
     reconciliation selects the identity walk, no window id matches, and the
     whole hydrated history is served twice until the next flush rewrites it.
     """
-    if hidden[0]:
-        slot._disk_older_count, slot._disk_older_durable_count = hidden
+    archived = 0
+    if isinstance(messages, restored_rows.RestoredRows):
+        archived = messages.archived
+        restored_rows.note_files(slot, messages.files)
+    capped = max(0, len(messages) - CRON_TAB_HYDRATE_ROWS)
+    if hidden[0] or ((capped or archived) and not slot.messages):
+        slot._disk_older_count = hidden[0] + capped
+        restored_rows.set_position_base(
+            slot, hidden[1] + durable_row_count(messages[:capped]), archived
+        )
     # Only rows a reused slot held BEFORE this replay are skipped. Checking the
     # growing window would drop a replayed row that repeats an earlier one (a
     # second "yes"), and the next save would then write it ahead of the window.
@@ -1717,10 +1730,17 @@ def hydrate_slot_from_history(
         if content in held:
             continue
         ts = msg.get("ts")
+        # The row's stored class wins, as _load_rehydrated_window replays it: a
+        # Stop card's JSON class is its only record of being one, and the save
+        # writes the window's classes back. The fallback stays this replay's own
+        # (not default_row_cls), so a row with no stored class reads as before.
+        cls = msg.get("cls")
+        if not isinstance(cls, str) or not cls:
+            cls = f"msg msg-{'a' if role == 'assistant' else 'u'}"
         slot.append(
             role,
             content,
-            f"msg msg-{'a' if role == 'assistant' else 'u'}",
+            cls,
             # The row's own time, as _load_rehydrated_window replays it: the save
             # writes the window back, so a missing ts would stamp the reopen's time.
             ts=ts if isinstance(ts, str) else "",
@@ -1728,3 +1748,5 @@ def hydrate_slot_from_history(
             meta=(msg["meta"] if isinstance(msg.get("meta"), dict) else None),
             mint_mid=False,
         )
+        # The replies Regenerate kept: the save writes them back from the window.
+        _attach_variants(slot, msg)

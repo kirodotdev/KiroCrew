@@ -157,6 +157,18 @@ class SubagentInfo:
     # cards draw in its tab, since a ``subagent:<id>`` parent names none. Set at
     # admission from the spawning run's record; "" reads as the parent's own key.
     root_session_key: str = field(default="", kw_only=True)
+    # When the run's first Computer Use call that reached a window began (epoch
+    # seconds), or 0. The chat that draws the run's card then draws the window's live
+    # view (``dashboard/computer_use_live_runs.py``). In memory only.
+    computer_use_since: float = field(default=0.0, kw_only=True)
+    # The card's place in that chat, read as the spawn was accepted (``_live_place``): a
+    # row's ``(mid, ts)``, and for a nested run the one above it that the chat started.
+    computer_use_row: tuple[str, ...] = field(default=(), kw_only=True)
+    computer_use_top: str = field(default="", kw_only=True)
+    # The agent noted for the cron turn streaming on the parent key when this run
+    # registered (``cron_turn_agents``); the report turn into that cron session
+    # is judged as it. "" when no cron turn was noted then.
+    parent_agent: str = field(default="", kw_only=True)
     memory_mode: str = field(default="persistent", kw_only=True)
     _memory_mode_ready: bool = field(default=True, init=False, repr=False)
     agent: str = ""
@@ -188,13 +200,25 @@ class SubagentInfo:
     # here are NOT injected into the running turn — they are dispatched as ONE
     # continuation on this run's conversation after the run completes, so a
     # correction can wait for the current turn instead of interrupting it
-    # mid-execution. Drained by the per-run watcher (_deliver_followups).
+    # mid-execution. Drained by the per-run watcher (_deliver_followups). Each is a
+    # ``continuation.QueuedFollowUp``, so the continuation knows whether its askers
+    # follow their chat's mode.
     pending_followups: list = field(default_factory=list)
     # True once a followup watcher task is armed for this run (one per run).
     _followup_watcher: bool = False
     _stall_suspect_at: float = (
         0.0  # first reaper sweep that saw the idle threshold exceeded; 2-sweep confirmation (scale dampening)
     )
+    # Health notices this run has sent its parent (``subagent_manager/health_notice``):
+    # how many, and when the last went (``time.monotonic()``).
+    _health_notices: int = 0
+    _health_last_at: float = 0.0
+    #: A stall flagged but not yet told to the parent (held by the gap or declined): the
+    #: liveness verdict and the wall time of the reading.
+    _stall_notice_owed: tuple[str, float] | None = None
+    # Usage-limit waits for this execution attempt, completed and in progress.
+    _exec_paused_secs: float = 0.0
+    _exec_pause_started_mono: float | None = None
     # True while blocked on a human approval prompt — either the pre-execution
     # spawn gate or a mid-run tool prompt; exempt from idle-stall. Paired with
     # ``_exec_started is None`` it also tells the reaper which of the two a
@@ -469,11 +493,20 @@ class SubagentInfo:
     # The run's reasoning so far, stream-redacted and bounded
     # (``cap_streaming_text``); shown in its live status read, never the result.
     streaming_thinking: str = ""
+    # The run's newest finished tool calls, each the redacted, bounded row its card's
+    # ``subagent_tool_result`` frame carried, with the call's title
+    # (``subagent_manager.card_tool_results``); read back by its live status read.
+    tool_calls: list[dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
+    # Writes to the run folder's record of those calls since it was last rewritten to them.
+    tool_call_appends: int = field(default=0, repr=False, compare=False)
     elapsed: float = 0.0
     # Deadline captured when execution starts (``0`` until then). A config
     # reload changes the manager default for future runs only; it never
     # rewrites this run's deadline.
     timeout_secs: int = 0
+    # Whether that capture happened: a captured ``0`` is "no deadline", which a
+    # later start of the same record (a recovery) and the reaper must keep.
+    _deadline_captured: bool = False
     # Cumulative across every attempted turn, including transient retries that
     # consumed credits before failing. Providers that do not bill in credits
     # report zero through the shared TurnUsage contract.
@@ -502,15 +535,14 @@ class SubagentInfo:
     # completion too. Surfaced on the subagent WS frames and completion meta so a
     # model-pinned review's actual model is auditable.
     resolved_model: str = ""
-    # The EFFECTIVE requested model — the per-spawn pin (``model``) OR, when that
-    # is empty, the ``agent.role_models['subagent']`` config pin
-    # (docs/system-specs/common/model-selection.md names
-    # the config pin as *the* way to pin a subagent model). This is the side the
-    # downgrade comparison must use: a config-pinned run served a different model
-    # is exactly the "unverifiable pin" this feature exists to catch, and keying
-    # off the bare per-spawn ``model`` would miss it.
-    # ``"auto"`` ⇒ unpinned (no per-spawn pin, no role pin — the provider picks
-    # the model). Resolved once at spawn.
+    # The EFFECTIVE requested model: the per-spawn pin (``model``), else the
+    # role pin of the kind of work the spawn names (``subagent_<kind>``), else the
+    # ``agent.role_models['subagent']`` config pin or routed tier. This is the
+    # side the downgrade comparison must use: any owner-pinned run served a
+    # different model is exactly the "unverifiable pin" this feature exists to
+    # catch, and keying off the bare per-spawn ``model`` would miss it.
+    # ``"auto"`` means none of those tiers pinned a model and the provider picks
+    # it. Resolved once at spawn.
     requested_model: str = ""
     # The model ``model.route`` picked for an UNPINNED start and the tier it ran
     # at; both "" when the start was not routed. Kept apart from ``model``, which
@@ -524,6 +556,12 @@ class SubagentInfo:
     # Wins over the ``role_efforts['subagent']`` pin; ``""`` defers to it.
     # Like ``model``, a non-empty value forces the dedicated-process path.
     reasoning_effort: str = ""
+    # The KIND of work the caller named (spawn_run ``task_kind``, one of
+    # ``config.TASK_KINDS``). It selects the role ``subagent_<kind>`` in the
+    # owner's ``agent.role_models`` / ``role_efforts``: the caller never names a
+    # model or level through it, and an unpinned kind changes nothing. A pin it
+    # selects is placed like any other pin.
+    task_kind: str = ""
     # Per-call backend (spawn_run ``backend``): the harness this run starts on
     # instead of the gateway default. ``None`` = the default; ``""`` is Kiro's
     # own id. Like ``model``, a value forces the dedicated-process path -- the
@@ -759,6 +797,14 @@ class SubagentInfo:
     # chain member can start. ``""`` when no runtime hop is in flight.
     _failover_verdict: str = ""
     _failover_detail: str = ""
+    # The running execution deadline (``asyncio.timeout`` around ``_run_inner``),
+    # so a wait for a spent usage limit's reset can move it out by the time it parks
+    # (``subagent_manager/usage_limit_park``). ``None`` while not executing.
+    _exec_timeout: Any = None
+    # True while the run waits for a spent usage limit's reset: the stall flag skips it.
+    _usage_limit_wait: bool = False
+    # True while the run waits for its own background jobs to end: the stall flag skips it.
+    _jobs_wait: bool = False
     _force_dedicated: bool = False
     # Why the last sharing check said no ("" when it said yes), for the run's
     # placement log line (``run_start._should_use_session_sharing_impl``).
@@ -788,11 +834,23 @@ class SubagentInfo:
     # stored ``parent_policy=auto`` rests on (``turn_session.resolve_parent_policy``);
     # a child of this run inherits them. ``None`` while the run holds no "auto".
     _approval_lineage: tuple[tuple[str, int], ...] | None = None
-    # Whether this run's unlocked deny-rule hits follow the mode of the chat its
-    # spawn tree started from, read once from ``deny_override.SPAWN_FOLLOWS_CHAT_MODE``
-    # when the run's permission ladder is first built; a member started from the
-    # queue is admitted with False. Never persisted, so a restored run reads False.
+    # The same pairs for the parent's stored ``"auto"`` alone, kept where a grant of the
+    # spawn's or the operator's own empties the lineage above: that grant is not a Trust,
+    # and the parent's still is one (``answering_mode.of_run``). ``()`` with none.
+    _parent_auto_lineage: tuple[tuple[str, int], ...] = ()
+    # Whether this run follows the mode of the chat its spawn tree started from
+    # (``answering_mode.run_takes_mode``), read once when the run is admitted
+    # (``SubagentManager._take_spawn_follows``) and ended by a steer from anyone else
+    # (``deny_override.stop_following_chat_mode``). Never persisted, so a run a restart
+    # resumes reads False. None on a record no admission made.
     _deny_follows_chat_mode: bool | None = None
+    # Whether a non-owner's channel turn started, continued or steered this run or one
+    # above it (``messaging.owner_grants``): the owner's YOLO, the room's Trust and the
+    # spawn auto-approve hook do not reach it. Carried on its queued row.
+    _owner_grants_withheld: bool = False
+    # Whether the "auto" this run inherited rests on the parent's stored policy or YOLO
+    # (``turn_session.resolve_parent_policy``), which the mark above takes away.
+    _auto_rests_on_owner_grant: bool = False
     # Set only on the synthetic marker `_conversation_busy` returns for a
     # conversation held by an abandoned state writer, so the two
     # retention callers can say "still settling a state write" instead of
@@ -913,10 +971,30 @@ class SubagentInfo:
     # the whole array. Recorded when the session is established; "" when the
     # tools were delivered.
     crew_tools_withheld: str = ""
+    # What a person approved on this run's spawn card when its backend runs without
+    # guards of its agent's own file: ``(agent, backend, guards)``. A continuation
+    # and a retry carry it (``subagent_backend_guards.consent_covers``).
+    guard_consent: tuple | None = field(default=None, kw_only=True)
+    # The line saying this run's backend runs without its agent's guards, when no
+    # dashboard tab of its origin could show it, and the line saying the agent's own
+    # file refuses every shell command; its completion carries both.
+    guard_note: str = ""
+    # The (agent, backend, guards) set of that line until the run's outcome reaches
+    # its parent, which records it as said (``subagent_backend_guards.note_reached``).
+    _guard_said: tuple | None = None
     # Continue-nudges already spent recovering a ``stalled`` / ``recovering``
     # completion in place (``STOP_RECOVERY_MAX_RETRIES`` budget, shared with
     # the main chat's ``slot._tool_stall_retries``).
     _stop_recovery_used: int = 0
+
+    def reap_deadline(self, live_default: float) -> float:
+        """The deadline the reaper holds this run to, in seconds; 0 is none.
+
+        A run that captured its deadline keeps it, a captured 0 included, so a
+        deadline set later is for the next run. Only a run that has not captured
+        one yet (parked before its first start) reads *live_default*.
+        """
+        return self.timeout_secs or (0 if self._deadline_captured else live_default)
 
     @property
     def made_no_tool_calls(self) -> bool:
@@ -1139,6 +1217,7 @@ def seed_run_folder(
         require=info.require,
         depth=info.depth,
         silent=info.silent,
+        label=info.label,
         memory_store=info.memory_store,
         execution_context=info.execution_context,
         memory_mode=info.memory_mode,

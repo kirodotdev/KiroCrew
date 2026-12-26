@@ -11,11 +11,11 @@ name: Fast Gate
 #      (CI's median wall clock) when the gates it actually needs are green
 #      after one or two.
 #
-# Three jobs, not one per gate. The sixteen stdlib-only gates share one
+# Three jobs, not one per gate. The seventeen stdlib-only gates share one
 # `source-gates` job and run as consecutive steps: each costs seconds of real
 # work, and as separate jobs ~70% of their job-seconds went to runner
 # acquisition and checkout while every one of them held a runner slot of its
-# own. Sixteen slots per push on a repository that pushes ~1,400 times a day
+# own. Seventeen slots per push on a repository that pushes ~1,400 times a day
 # is most of this workflow's concurrency footprint, and the two pytest-backed
 # ratchet jobs below (uv install plus pytest) are the long pole of the run, so
 # running the stdlib gates in sequence adds no wall clock to the verdict the
@@ -84,7 +84,7 @@ jobs:
     # a gate. The AWS webhook independently enforces actor admission; this
     # expression controls availability, not the security boundary.
     runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
-    # Sixteen gates of a few seconds each, plus one checkout and one Python
+    # Seventeen gates of a few seconds each, plus one checkout and one Python
     # setup. A green run is well under five minutes; the cap is a hang
     # backstop, not a budget.
     timeout-minutes: 15
@@ -275,6 +275,21 @@ jobs:
           # green and letting a rewrite through.
           python3 scripts/check_decisions_history.py --test
           python3 scripts/check_decisions_history.py
+
+      - name: Check no App Kit seam level file is removed or renamed
+        if: ${{ !cancelled() }}
+        # The level is the highest <N>.txt in src/kiro_crew/apps/sdk_levels/ and its
+        # copy website/src/app-sdk/levels/, so a file the base has must stay, under its
+        # name, in both, or the level goes down. Measured against
+        # the base only: a pull request may still rename a level file it added itself.
+        env:
+          APP_SDK_LEVEL_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          APP_SDK_LEVEL_BASE_REF="$(bash "$GITHUB_WORKSPACE/.github/scripts/resolve-i18n-base.sh" \
+            "$APP_SDK_LEVEL_BASE_REF" 'the App Kit seam level gate')" || exit 1
+          export APP_SDK_LEVEL_BASE_REF
+          python3 scripts/check_app_sdk_level_files.py --test
+          python3 scripts/check_app_sdk_level_files.py
 
       - name: Check for this repository's markers in shipped skill bodies
         if: ${{ !cancelled() }}

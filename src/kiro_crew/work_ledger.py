@@ -24,7 +24,8 @@ than one update function with a field allowlist:
     ``verdict``, ``decision``, ``worker_session_key``, ``round``, ``fails`` and
     ``pending_wake_at``.
   * :func:`apply_worker_report` writes ``status``, ``reason``, ``wake_at``,
-    ``summary``, ``artifacts``, ``pr``, ``discussion`` and ``last_report_at``.
+    ``summary``, ``artifacts``, ``pr``, ``discussion``, ``deliverables`` and
+    ``last_report_at``.
 
 The two field sets are disjoint. Phase 2 mounts one tool on each, so a worker cannot
 reach a conductor field because the function it can call takes no parameter that
@@ -108,12 +109,14 @@ def rebuild_from_projection(slot_key: str) -> dict[str, Any]:
     # import would load the crew log's storage subsystem on a flag-off launch. Pinned by
     # ``test_a_flag_off_launch_does_not_load_the_storage_subsystem``.
     from kiro_crew.crew_log import emit as crew_log_emit
+    from kiro_crew.crew_log import store
+    from kiro_crew.crew_log.errors import CODE_BAD_DATA, CrewLogError
     from kiro_crew.crew_log.projection import (
         WORK_ITEM_LIMIT,
         read_slot_projection,
         work_slots_naming_board,
     )
-    from kiro_crew.crew_log.store import unprovable_session_units
+    from kiro_crew.crew_log.store_units import destination_reads
 
     with ExitStack() as held:
         held.enter_context(conductor_lock(slot_key, create=True))
@@ -121,7 +124,7 @@ def rebuild_from_projection(slot_key: str) -> dict[str, Any]:
         for item_id in present:
             held.enter_context(item_lock(slot_key, item_id, create=True))
         crew_log_emit.flush(timeout=5.0)
-        unprovable = unprovable_session_units()
+        unprovable = store.unprovable_session_units()
         if unprovable:
             # A unit whose header cannot be proved might be this board's worker;
             # a fold without it would read as complete and erase what it held.
@@ -138,12 +141,35 @@ def rebuild_from_projection(slot_key: str) -> dict[str, Any]:
         # rebuild would overwrite those committed reports with blanks. A report made
         # since is in both logs and folds once, because the fold drops an item event
         # it already holds (same event id). This is the operator's rebuild, not a read
-        # path; every read and eager advance folds the board's own units alone.
-        extra_slots = list(_bound_workers(slot_key))
-        for other in work_slots_naming_board(slot_key):
-            if other not in extra_slots:
-                extra_slots.append(other)
-        folded = read_slot_projection(slot_key, WORK_FOLD_NAME, also_slots=extra_slots).value
+        # path; every read and eager advance folds the board's own units alone. The
+        # rebuild rewrites the board from what it reads, so its reads never take the slot
+        # index's unconfirmed map (``destination_reads``).
+        # Hold one strict listing across discovery and the fold so they read the same
+        # complete store even while another reader rebuilds the slot index. A read
+        # under it that fails raises rather than folding that slot as empty, so the
+        # rebuild stops here, before any write. Only a listed unit that changed since
+        # (retention removed it) reads as "rebuild again"; a store that cannot be read
+        # at all reads as unreadable crew-log data: a retry would not clear it.
+        try:
+            with destination_reads(), store.held_listing():
+                extra_slots = list(_bound_workers(slot_key))
+                for other in work_slots_naming_board(slot_key):
+                    if other not in extra_slots:
+                        extra_slots.append(other)
+                folded = read_slot_projection(
+                    slot_key, WORK_FOLD_NAME, also_slots=extra_slots
+                ).value
+        except store.ListedUnitUnreadable as exc:
+            raise WorkLedgerError(
+                f"the crew log changed while the rebuild read it ({exc}), so the fold "
+                "would be partial; the board is unchanged, rebuild again",
+                code=CODE_CREW_LOG_INCOMPLETE,
+            ) from exc
+        except OSError as exc:
+            raise CrewLogError(
+                f"the rebuild could not read the crew log ({exc}); the board is unchanged",
+                code=CODE_BAD_DATA,
+            ) from exc
         header = folded.get("conductor") if isinstance(folded, dict) else None
         if not isinstance(header, dict) or not header.get("entries"):
             # No entry names this board: nothing recorded, so nothing to rebuild
@@ -558,7 +584,7 @@ def _rebuild_locked(
         if not record.round_started_at and existing.round_started_at:
             record = dataclasses.replace(record, round_started_at=existing.round_started_at)
         if existing.worker_guidance and not record.worker_guidance:
-            # The owner's choice rides no entry, so the cache's is kept.
+            # An older build's stored choice rides no entry, so the cache's is kept.
             record = dataclasses.replace(record, worker_guidance=dict(existing.worker_guidance))
         if existing.recorded_at:
             record = dataclasses.replace(record, recorded_at=existing.recorded_at)
@@ -1085,6 +1111,7 @@ from kiro_crew.work_ledger_records import (  # noqa: E402, F401
 )
 from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
     _EVENT_ID_SHAPE,
+    _PENDING_CLOSE_CREWS_MAX,
     _PENDING_CLOSE_MEMO,
     _PENDING_CLOSE_MEMO_LOCK,
     _PENDING_CLOSE_MEMO_MAX,
@@ -1127,7 +1154,9 @@ from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
     write_remote_state,
 )
 from kiro_crew.work_ledger_rules import (  # noqa: E402, F401
+    _DELIVERABLE_URL,
     _WARNED_DEPTH_FALLBACKS,
+    _WINDOWS_ABSOLUTE,
     _decided_after_report,
     _file_pins_concrete,
     _is_placeholder,
@@ -1137,6 +1166,7 @@ from kiro_crew.work_ledger_rules import (  # noqa: E402, F401
     _require_artifacts,
     _require_choice,
     _require_count,
+    _require_deliverables,
     _require_discussion,
     _require_pr,
     _require_text,
@@ -1279,7 +1309,6 @@ from kiro_crew.work_ledger_writes import (  # noqa: E402, F401
     ensure_conductor,
     read_binding,
     read_work_brief,
-    set_worker_guidance,
 )
 
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
@@ -1330,6 +1359,8 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
         WORK_CONDUCTOR_RETIRE_REASONS,
         WORK_ITEM_STATES,
         WORK_MAX_ARTIFACT_VALUE_CHARS,
+        WORK_MAX_DELIVERABLE_CHARS,
+        WORK_MAX_DELIVERABLES,
         WORK_MAX_DEPTH_DEFAULT,
         WORK_MAX_DEPTH_MAX,
         WORK_MAX_DEPTH_MIN,
@@ -1341,9 +1372,12 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
         WORK_VERDICTS,
         WORK_WORKER_STATUSES,
         coerce_ask,
+        coerce_deliverables,
         coerce_discussion,
         coerce_retired_bindings,
         discussion_problem,
+        merge_deliverables,
+        merge_peer_deliverables,
         verdict_after_report,
         work_event_id,
         worker_statuses,

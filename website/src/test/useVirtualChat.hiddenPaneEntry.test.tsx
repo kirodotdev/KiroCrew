@@ -273,6 +273,62 @@ describe('useVirtualChat: entry into a collapsed (display:none pane) scroller', 
     expect(view.result.current.getFollow()).toBe(true)
   })
 
+  it('keeps a reader at the newest message when the hidden pane fires no scroll event either way', () => {
+    // Chromium hides a display:none box (the local pane behind a remote Crew
+    // tab) without a scroll event, and shows it again without one. Before the
+    // fix nothing re-placed a follower then: the chat opened far above the
+    // newest message, with follow released.
+    seedHeights('sess-pane-quiet', 50, 100)
+    const { el, state, view } = mountVisible('sess-pane-quiet', 50)
+    expect(state.scrollTop).toBe(4600)
+    act(() => {
+      state.clientHeight = 0
+      state.scrollHeight = 0
+      state.scrollTop = 0
+      fire?.([{ target: el }])
+    })
+    act(() => {
+      state.clientHeight = 400
+      state.scrollHeight = 5000
+      fire?.([{ target: el }])
+    })
+    expect(state.scrollTop).toBe(4600)
+    expect(view.result.current.getFollow()).toBe(true)
+  })
+
+  it('leaves a reader who scrolls up right after the pane comes back where they scrolled', () => {
+    seedHeights('sess-pane-upnow', 50, 100)
+    const { el, state, view } = mountVisible('sess-pane-upnow', 50)
+    // In the document, as a real pane is: the next-frame pin skips a detached scroller.
+    document.body.appendChild(el)
+    expect(state.scrollTop).toBe(4600)
+    act(() => {
+      state.clientHeight = 0
+      state.scrollHeight = 0
+      state.scrollTop = 0
+      fire?.([{ target: el }])
+    })
+    // Hold frames, so the reader can scroll between the regrow's pin and the
+    // pin it repeats on the next frame.
+    const frames: FrameRequestCallback[] = []
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => { frames.push(cb); return frames.length }) as typeof requestAnimationFrame
+    act(() => {
+      state.clientHeight = 400
+      state.scrollHeight = 5000
+      fire?.([{ target: el }])
+    })
+    expect(state.scrollTop).toBe(4600)
+    act(() => {
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY: -400 }))
+      el.scrollTop = 3000
+      el.dispatchEvent(new Event('scroll'))
+    })
+    act(() => { while (frames.length) frames.shift()!(0) })
+    expect(state.scrollTop).toBe(3000)
+    expect(view.result.current.getFollow()).toBe(false)
+    el.remove()
+  })
+
   it('keeps the skeleton up when the pane is hidden and shown while an entry restore waits for its row', () => {
     // The hold reads performance.now(): fake it with the timers so
     // RESTORE_HYDRATE_WAIT_MS cannot run out between the steps below.

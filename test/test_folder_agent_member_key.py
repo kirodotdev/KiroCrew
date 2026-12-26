@@ -156,6 +156,7 @@ async def test_a_custom_agent_picked_under_a_crewmates_label_keeps_binding_it(
     [(args, kwargs)] = notes
     folders = f"Jira Tickets ({SPEC})"
     assert kwargs["i18n"] == {"id": "folder_agent_label", "params": {"folders": folders}}
+    assert kwargs["waits_on_person"] is True
     copy = json.loads(_EN_CATALOG.read_text(encoding="utf-8"))["components"]["notifications"]
     assert args[1] == copy["systemNote"]["folder_agent_label_title"]
     assert args[2] == copy["systemNote"]["folder_agent_label_body"].replace("{{folders}}", folders)
@@ -261,6 +262,7 @@ async def test_a_folder_the_rewrite_may_have_moved_is_named_once_and_kept(
     [(args, kwargs)] = notes
     folders = f"Jira Tickets ({SPEC})"
     assert kwargs["i18n"] == {"id": "folder_agent_key", "params": {"folders": folders}}
+    assert kwargs["waits_on_person"] is True
     copy = json.loads(_EN_CATALOG.read_text(encoding="utf-8"))["components"]["notifications"]
     assert args[1] == copy["systemNote"]["folder_agent_key_title"]
     assert args[2] == copy["systemNote"]["folder_agent_key_body"].replace("{{folders}}", folders)

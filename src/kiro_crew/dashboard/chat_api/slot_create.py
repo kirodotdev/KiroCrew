@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from kiro_crew import chat_names
+
 if TYPE_CHECKING:
     from types import TracebackType
 
@@ -32,9 +34,11 @@ if TYPE_CHECKING:
         _birth_spawn_backend,
         _bump_slot_tags_revision,
         _ChatSlot,
+        _check_new_slot_assignment,
         _coerce_requested_mode,
         _history_key_for,
         _loading_refusal,
+        _nest_parent_refusal,
         _normalize_slot_key,
         _persisted_tag_write,
         _previous_chat_carry,
@@ -43,6 +47,7 @@ if TYPE_CHECKING:
         _rebase_rehydrated_refresh_mark,
         _record_explicit_agent_selection,
         _rehydrate_slot_title,
+        _requested_nest_parent,
         _slot_switch_session_lock,
         _sync_dashboard_slots,
         _tag_vocabulary,
@@ -150,58 +155,6 @@ def _retract_failed_newborn(state: DashboardState, slot: _ChatSlot) -> bool:
     return True
 
 
-async def _check_new_slot_assignment(
-    cfg: KiroCrewConfig, agent: str, agent_kind: str, project: str, memory_mode: str
-) -> None:
-    """Raise where the owner's member assignment of a new slot would refuse it.
-
-    The same questions the assignment asks after the mint, with no write: the
-    member's private store must still be the member's own (the
-    ``member_store_ownership_holds`` check the pin makes), the agent must
-    resolve, and the member identity check ``_record_explicit_agent_selection``
-    makes must pass. A refusal here means the create mints, builds and files
-    nothing.
-    """
-    from kiro_crew.dashboard.chat_persistence import (
-        _member_private_selection,
-        _missing_member_database_repair,
-        member_store_ownership_holds,
-    )
-    from kiro_crew.execution_context import resolve_member_execution
-    from kiro_crew.memory_stores import UnknownMemoryStore
-
-    if agent_kind != "template":
-        selected, store = _member_private_selection(agent, cfg)
-        # A deleted memory.db the assignment's pin repairs is not a refusal here.
-        if (
-            store
-            and not await asyncio.to_thread(member_store_ownership_holds, cfg, selected, store)
-            and await asyncio.to_thread(_missing_member_database_repair, cfg, selected, store)
-            is None
-        ):
-            raise UnknownMemoryStore(
-                f"Bot {selected!r} does not own its private memory store; " "no session was created"
-            )
-
-    chosen = await asyncio.to_thread(
-        resolve_agent_bindings,
-        cfg,
-        agent,
-        project or None,
-        validate_memory_files=False,
-        selection_kind=agent_kind,
-    )
-    if chosen.selection_kind == "member":
-        await asyncio.to_thread(
-            resolve_member_execution,
-            cfg,
-            agent or chosen.resolved_alias,
-            memory_mode=memory_mode,
-            app="",
-            validate_memory_files=False,
-        )
-
-
 async def _app_hides_own_mode(request: web.Request, body: dict[str, Any], mode: Any) -> bool:
     """Whether *mode* is the creating app's own id and that app may hide its chats.
 
@@ -281,6 +234,24 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     title_error = string_field_error("title", raw_title)
     if title_error is not None:
         return title_error
+    from kiro_crew.dashboard import slot_create_mute
+
+    open_muted = body.get("muted", False)
+    if not isinstance(open_muted, bool):
+        return web.json_response(
+            {"error": "muted must be a boolean", "code": "invalid_muted"}, status=400
+        )
+    nest_parent, nest_refusal = _requested_nest_parent(request, body)  # display-only parent
+    if nest_refusal is not None:
+        return nest_refusal
+    if name := "" if body.get("name") is None else str(body["name"]):  # a key is made of text
+        if "app_launch" in body and await asyncio.to_thread(chat_names.holds_credential, name):
+            from kiro_crew.dashboard.app_chat_launch import launch_name_refusal
+
+            return launch_name_refusal()  # one answer, open or not
+        name = await chat_names.usable(state, name, request.get("app", ""), own=True)
+        if not name:
+            return chat_names.refuse("chat_slot_create", request.get("app", ""))
     # An app's page opening a person's chat it declares (`permissions.chatLaunch`):
     # held to that declaration before anything else is read.
     if "app_launch" in body:
@@ -308,11 +279,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         work_item, work_item_refusal = await work_item_for_create(request, body)
         if work_item_refusal is not None:
             return work_item_refusal
-    name = body.get("name")
-    if name is not None and not isinstance(name, str):
-        # `get_or_create_slot` normalizes the key with string operations, so a
-        # non-string name would surface there as an unhandled 500.
-        name = str(name)
     # A falsy agent (missing, null, "") keeps meaning "the default"; any other
     # non-string would be stored on the new slot and break every read of it.
     agent = body.get("agent") or ""
@@ -493,6 +459,18 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         # Infra failure loading config must not block slot creation outright, so
         # validation below is skipped rather than failing closed.
         logger.warning("Failed to load config for slot create", exc_info=True)
+    # A hub's `session_create(crew=)` asks (`refuse_unserved_model`) that its model be
+    # judged as a local `session_create` judges one, on the harness this unnamed chat
+    # launches on: refused before anything is made, a Kiro CLI alias stored as that
+    # harness's id. Every other create keeps its model as written.
+    if model and not name and body.get("refuse_unserved_model") is True and cfg is not None:
+        from kiro_crew.dashboard.chat_utils import _normalize_model
+        from kiro_crew.dashboard.session_control_parts.session_create_pins import _child_model_pin
+
+        birth_backend = _birth_spawn_backend(cfg) or ""
+        model, model_reason = _child_model_pin(_normalize_model(model), birth_backend)
+        if model_reason is not None:
+            return web.json_response({"error": model_reason, "code": "model_rejected"}, status=400)
     # A project the person's dashboard asks the new chat to start on, judged the way
     # the project route judges a pick and applied before the chat is first published,
     # so a refused directory leaves no session behind (an app's Sessions New row).
@@ -698,6 +676,9 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         )
         if refusal is not None:
             return refusal
+    # The person mutes every other tab from its menu; a cron's new tab rings before they can.
+    if open_muted and not cron_creator:
+        return slot_create_mute.muted_create_refusal(request, str(name or ""))
 
     # Whether this request will MINT a new live slot, decided before
     # get_or_create_slot runs. `name` can address an already-open slot, which
@@ -758,7 +739,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     count_new_chat = False
     born_crew = False
     crew_repeat = False
-    # Why the owner's stored start mode did not apply (`chat_default_mode`), or "".
+    # Why the start mode did not apply (`chat_default_mode`), or "".
     default_mode_refused = ""
     async with contextlib.AsyncExitStack() as creation_stack:
         request_deferred_flush = creation_stack.enter_context(state.suspend_slots_push())
@@ -798,8 +779,15 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 {"error": "this session is being deleted; try again", "code": "delete_in_flight"},
                 status=409,
             )
+        # No await between this and the mint, so the parent cannot close in between.
+        if nest_parent:
+            refused = _nest_parent_refusal(state, nest_parent, _requested_key, cron_creator)
+            if refused is not None:
+                return refused
         # Charge only a new allocation, with no await between the check and mint.
         if is_new_slot:
+            if name and chat_names.makes_no_chat(name):  # its chat closed meanwhile
+                return chat_names.refuse("chat_slot_create", request_app)
             _rate = _service.check_session_create(admission_gate.actor_budget(request))
             if _rate is not None:
                 return _rate.refusal_response()
@@ -885,6 +873,23 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # Same attribution as the send auto-create: a cron-opened slot
             # carries its creator and never reads as a person's own tab.
             slot._created_by = cron_creator_stamp(state, cron_creator)
+            # A reopen takes the mute its saved line holds, so a person's unmute stays.
+            if open_muted and not reopening_persisted_cron:
+                slot.muted = True
+                # The person's unmute saves through the metadata line, which a newborn lacks.
+                state.begin_slot_construction(slot.key)
+                creation_stack.callback(state.end_slot_construction, slot.key)
+                if not await slot_create_mute.write_birth_line_unlisted(
+                    state, slot, _persist_birth_line
+                ):
+                    _retract_failed_newborn(state, slot)
+                    return slot_create_mute.muted_create_unpersisted(
+                        request, slot.key, cron_creator
+                    )
+                state.end_slot_construction(slot.key)
+                slot_create_mute.muted_create_recorded(request, slot.key, cron_creator)
+        if nest_parent and is_new_slot:  # before the coalesced broadcast, so it nests at once
+            slot._nest_parent, slot._nest_minted = nest_parent, True
         if is_new_slot:
             # Shared Crew creator: the actor the auth middleware published,
             # write-once. Function-local: this module runs on the facade globals.
@@ -1165,7 +1170,12 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                         ""
                         if agent_kind == "template"
                         else await pin_private_agent_store(
-                            state, assignment_key, agent, cfg, memory_mode=slot.memory_mode
+                            state,
+                            assignment_key,
+                            agent,
+                            cfg,
+                            memory_mode=slot.memory_mode,
+                            created_at=slot.created_at_for_new_record,
                         )
                     )
                     chosen = await asyncio.to_thread(
@@ -1188,6 +1198,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                         config=cfg,
                         memory_mode=slot.memory_mode,
                         app=slot._app or "",
+                        created_at=slot.created_at_for_new_record,
                     )
                 except Exception as exc:
                     from kiro_crew.dashboard.handlers.memory import _store_unavailable_response
@@ -1216,12 +1227,12 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 if assigned_store:
                     slot.memory_store = assigned_store
                 # The owner's start mode for a plain New chat, before its first
-                # frame. Asked for explicitly (`start_mode_default: true`, sent by
-                # the person's own New chat entry points), so an app page's or any
-                # other caller's create keeps how it starts. A named create can
-                # reopen a saved session, and an app's, a cron's, a worker's or a
-                # helper's chat is never a plain one.
-                if body.get("start_mode_default") is True and not (
+                # frame. Asked for explicitly (`start_mode_default: true` from the
+                # New chat entry points, or the create's own `start_mode` from
+                # `kirocrew chat --headless`), so any other create keeps how it starts.
+                # A named create can reopen a saved session, and an app's, a cron's,
+                # a worker's or a helper's chat is never a plain one.
+                if (body.get("start_mode_default") is True or body.get("start_mode")) and not (
                     _requested_key
                     or request_app
                     or cron_creator
@@ -1235,7 +1246,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                     from kiro_crew.dashboard.chat_default_mode import seed_new_chat
 
                     default_mode_refused = await seed_new_chat(
-                        state, request, slot, cfg, chosen.execution_context
+                        state, request, slot, cfg, chosen.execution_context, body.get("start_mode")
                     )
         if is_new_slot and not getattr(slot, "crew_mode_agent", ""):
             # A chat born on the Crew Mode conductor (the conductor as the default

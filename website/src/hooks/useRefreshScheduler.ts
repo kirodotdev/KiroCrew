@@ -43,6 +43,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { refreshOnce } from '../api/refreshOnce'
 import { signInOrElse } from '../api/desktopSignIn'
 import { withBase } from '@/lib/basePath'
+import { MAX_TIMER_DELAY_MS } from '../utils/timerDelay'
 
 // Refresh `LEAD_MS` before the access cookie's session_exp.
 const LEAD_MS = 60 * 60 * 1000  // 1 hour
@@ -220,7 +221,7 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
 
   const scheduleNext = (delayMs: number): void => {
     clearTimer()
-    const delay = Math.max(MIN_DELAY_MS, Math.floor(delayMs))
+    const delay = Math.min(MAX_TIMER_DELAY_MS, Math.max(MIN_DELAY_MS, Math.floor(delayMs)))
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null
       backoffPendingRef.current = false

@@ -113,13 +113,23 @@ class _Base:
         sent.update(self._auth_headers(auth, token))
         params = {k: _query_value(v) for k, v in query.items() if v is not None}
         payload = body.model_dump(mode="json", exclude_unset=True, by_alias=True) if isinstance(body, BaseModel) else body
+        files = None
+        if body_kind == "multipart":
+            # A file part is bytes, a (filename, bytes[, type]) tuple or an open file;
+            # every other part is a form field.
+            files = {k: v for k, v in payload.items() if isinstance(v, (bytes, bytearray, tuple)) or hasattr(v, "read")}
+            if not files:
+                # httpx would send the fields urlencoded, which the route refuses.
+                raise TypeError("a multipart body needs a file part: bytes, (filename, bytes[, type]) or an open file")
+            payload = {k: v for k, v in payload.items() if k not in files}
         return http.build_request(
             method,
             self.base_url + url,
             params=params,
             headers=sent,
             json=payload if body_kind == "json" else None,
-            data=payload if body_kind == "form" else None,
+            data=payload if body_kind in ("form", "multipart") else None,
+            files=files,
         )
 
     def _result(
@@ -186,7 +196,8 @@ class Transport(_Base):
         return self._token() if callable(self._token) else self._token
 
     def build(self, method: str, path: str, **parts: Any) -> httpx.Request:
-        return self._request(self._http, self.bearer(), method, path, **parts)
+        token = self.bearer() if "bearer" in parts["auth"] else None
+        return self._request(self._http, token, method, path, **parts)
 
     def call(
         self,
@@ -256,7 +267,8 @@ class AsyncTransport(_Base):
         return token
 
     async def build(self, method: str, path: str, **parts: Any) -> httpx.Request:
-        return self._request(self._http, await self.bearer(), method, path, **parts)
+        token = await self.bearer() if "bearer" in parts["auth"] else None
+        return self._request(self._http, token, method, path, **parts)
 
     async def call(
         self,

@@ -18,23 +18,33 @@ The same ``on`` is also what lets an opencode / MiMo Code session load the folde
 own project config (``opencode.json(c)`` / ``.opencode`` and the MiMo equivalents),
 bound to a digest of those files per backend (:func:`harness_project_consented`).
 kiro-cli's trust never counts there.
+The same ``on`` is what lets a Claude session load the folder's own
+``.claude/settings.json`` and ``settings.local.json``
+(:mod:`kiro_crew.agent_sdk.claude_project_settings_gate`), bound to each file's bytes
+(:func:`claude_settings_consented`). kiro-cli's trust never counts there.
 
 The record is ``project_hooks_consent.json`` on the keystone floor
 (``config.loader_locations.project_hooks_consent_path``): neither the agent's file
 tools nor its sandboxed shell can write it. The writers are the owner-gated
 ``/api/project-hooks/consent`` handler (:func:`set_choice`) and the gateway's
-once-per-folder notice mark (:func:`mark_kiro_cli_notice_shown`), plus the
-gateway's one-time fingerprint of a saved ``on`` (:func:`crew_choice`). Every read
+once-per-folder notice mark (:func:`mark_kiro_cli_notice_shown`), the gateway's
+one-time fingerprint of a saved ``on`` (:func:`crew_choice`), and
+``kirocrew project-settings`` from the owner's own terminal, a second process. Each
+load-modify-write holds :func:`_store_lock`, a lock across processes. Every read
 fails soft to "no choice".
 """
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import hashlib
 import json
 import logging
 import os
 import threading
+from collections.abc import Iterator, Mapping
+from pathlib import Path
 from typing import Any, NamedTuple
 
 from kiro_crew.config.loader_locations import project_hooks_consent_path
@@ -51,6 +61,58 @@ SOURCE_KIRO_CLI = "kiro_cli"
 _MAX_FOLDERS = 1000
 
 _LOCK = threading.Lock()
+#: Where on Windows the cross-process lock sits: past any byte the record holds, so
+#: a reader of the record is never refused (``platform_log_append`` does the same).
+_WIN_LOCK_OFFSET = 1 << 30
+
+
+@contextlib.contextmanager
+def _store_lock() -> Iterator[None]:
+    """Serialize a load-modify-write of the record across threads AND processes.
+
+    The gateway and ``kirocrew project-settings`` both write the record, so a thread
+    lock alone would let one write back a stale copy over the other's change (a
+    revocation included). The lock is taken on the record itself, which keeps its
+    inode (:func:`_write`), so no new file sits beside it. A missing record is
+    created empty, which reads as no choice, like a missing one; nothing is written
+    to it outside the lock. Raises ``OSError`` when the lock cannot be taken;
+    callers already treat that as a failed write.
+    """
+    import stat
+
+    from kiro_crew.platform_compat import file_lock, open_create_or_existing
+
+    with _LOCK:
+        path = project_hooks_consent_path()
+        flags = os.O_RDWR | getattr(os, "O_BINARY", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        try:
+            fd = open_create_or_existing(path, flags, 0o600)
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EPERM, errno.ELOOP):
+                # The record is there and cannot be opened (no access, or a link):
+                # the same state as one that does not read, answered the same way.
+                raise StoreUnreadable(f"project-hooks consent store cannot be opened: {exc}")
+            raise
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise StoreUnreadable(
+                    f"refusing to lock {path.name}: not a single-link regular file"
+                )
+            with file_lock(fd, exclusive=True, win_offset=_WIN_LOCK_OFFSET):
+                yield
+        finally:
+            os.close(fd)
+
+
+#: The Claude Code settings files under ``<folder>/.claude`` a Claude session loads
+#: unprompted (setting sources ``project`` and ``local``). An ``on`` covers each one
+#: only with the bytes it held when the ``on`` was given
+#: (:func:`claude_settings_consented`); an ``on`` saved before this record kept
+#: those bytes covers none of them, so the owner is asked once.
+CLAUDE_SETTINGS_FILES = ("settings.json", "settings.local.json")
+_CLAUDE_PRINTS_KEY = "claude_settings_fingerprints"
 
 #: The same owner ``on`` also lets an opencode / MiMo Code session load the folder's
 #: own project config (``opencode.json(c)`` / ``.opencode`` and the MiMo equivalents),
@@ -60,6 +122,17 @@ _HARNESS_PRINTS_KEY = "harness_project_fingerprints"
 #: The backend ids a harness-project digest may be stored under. Any other key makes
 #: the whole record unreadable (hold everything), so a typo cannot pass as consent.
 _HARNESS_BACKENDS = frozenset({"opencode", "mimocode"})
+#: ``{folder: [backend, ...]}``: the folders whose opencode / MiMo project config the
+#: owner turned off, under its own top-level key (an older Crew ignores and keeps it).
+#: A yes from another checkout never carries to them for that backend
+#: (:func:`harness_project_consented`); their own yes takes them out again.
+_HARNESS_OFF_KEY = "harness_project_off"
+#: ``[folder, ...]``: the folders turned off (any tier but harness) and not turned on
+#: again for Claude since. KAS and Claude share ``folders``, so a KAS-only ``on`` flips
+#: it back; this list keeps another checkout's Claude yes from carrying in until the
+#: folder's own Claude ``on``. Its own top-level key, so an older Crew ignores and keeps
+#: it. Holds only keys of ``folders``, which is never evicted, so it is bounded too.
+_CLAUDE_OFF_KEY = "claude_project_off"
 
 
 class StoreUnreadable(OSError):
@@ -114,6 +187,10 @@ class HarnessConfigBlocked(Exception):
     """
 
 
+class ChoiceStale(Exception):
+    """A Turn on was refused: the folder's Claude settings changed since its row showed them."""
+
+
 def folder_key(folder: str | os.PathLike[str] | None) -> str | None:
     """The key a folder is stored under: its resolved path, case kept.
 
@@ -136,7 +213,7 @@ def folder_key(folder: str | os.PathLike[str] | None) -> str | None:
 def _load() -> dict[str, Any]:
     """The whole record, through the ONE reader every caller uses.
 
-    Only a missing file reads as empty (no Crew choice anywhere). Anything else
+    Only a missing or zero-byte file reads as empty (no Crew choice anywhere). Anything else
     that is not exactly the shape this module writes -- an unreadable file, bad
     UTF-8 or JSON, a non-object, a ``folders`` that is not an object of ``on`` /
     ``off``, a ``kiro_cli_notified`` that is not a list of strings -- raises
@@ -151,6 +228,9 @@ def _load() -> dict[str, Any]:
         return {}
     except (OSError, ValueError) as exc:
         raise StoreUnreadable(f"project-hooks consent store cannot be read: {exc}") from exc
+    if not text:
+        # :func:`_store_lock` creates a missing record empty.
+        return {}
     try:
         doc = json.loads(text)
     except ValueError as exc:
@@ -178,6 +258,25 @@ def _load() -> dict[str, Any]:
         for k, v in harness.items()
     ):
         raise StoreUnreadable("project-hooks consent store has an unknown harness config entry")
+    harness_off = doc.get(_HARNESS_OFF_KEY, {})
+    if not isinstance(harness_off, dict) or not all(
+        isinstance(k, str)
+        and isinstance(v, list)
+        and all(isinstance(b, str) and b in _HARNESS_BACKENDS for b in v)
+        for k, v in harness_off.items()
+    ):
+        raise StoreUnreadable("project-hooks consent store has an unknown harness off entry")
+    claude_off = doc.get(_CLAUDE_OFF_KEY, [])
+    if not isinstance(claude_off, list) or not all(isinstance(k, str) for k in claude_off):
+        raise StoreUnreadable("project-hooks consent store has an unknown Claude off entry")
+    claude = doc.get(_CLAUDE_PRINTS_KEY, {})
+    if not isinstance(claude, dict) or not all(
+        isinstance(k, str)
+        and isinstance(v, dict)
+        and all(n in CLAUDE_SETTINGS_FILES and _is_fingerprint(d) for n, d in v.items())
+        for k, v in claude.items()
+    ):
+        raise StoreUnreadable("project-hooks consent store has an unknown Claude settings entry")
     return doc
 
 
@@ -244,6 +343,7 @@ def _scan_hook_files(folder: str) -> list[_Scanned]:
     """
     # circular import: spec_hooks reads this module at call time.
     from kiro_crew.agent_sdk.spec_hooks import _MAX_HOOK_FILE_BYTES, _MAX_HOOK_FILES
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
     from kiro_crew.hooks import safe_read_file_bytes_nolink
 
     hooks_dir = os.path.join(folder, ".kiro", "hooks")
@@ -255,7 +355,7 @@ def _scan_hook_files(folder: str) -> list[_Scanned]:
             continue
         try:
             raw = safe_read_file_bytes_nolink(
-                os.path.join(hooks_dir, name),
+                _share_as_drive(os.path.join(hooks_dir, name)),
                 folder,
                 max_bytes=_MAX_HOOK_FILE_BYTES,
                 within_root_is_canonical=True,
@@ -415,6 +515,22 @@ UNREADABLE = "unreadable"
 STALE = "stale"
 
 
+def _adopt_fingerprint(key: str, current: str) -> None:
+    """Record *current* for a saved ``on`` that has no fingerprint yet. Best effort:
+    re-read under :func:`_store_lock`, so a change another writer saved since the
+    caller's read (an ``off`` included) is kept, and any failure leaves it for the
+    next read."""
+    try:
+        with _store_lock():
+            doc = _load()
+            if doc.get("folders", {}).get(key) != ON or key in doc.get("hook_fingerprints", {}):
+                return
+            doc["hook_fingerprints"] = {**doc.get("hook_fingerprints", {}), key: current}
+            _write(doc)
+    except Exception:  # noqa: BLE001 - adopting is retried on the next read
+        logger.debug("could not record the project-hooks fingerprint", exc_info=True)
+
+
 def _crew_choice(key: str, seen: list[_Scanned] | None) -> str | None:
     """:func:`crew_choice` for a resolved *key*. A saved ``on`` leaves the scan it was
     checked against in *seen*, whether it matched or not, so a caller fires exactly
@@ -427,6 +543,13 @@ def _crew_choice(key: str, seen: list[_Scanned] | None) -> str | None:
             choice = doc.get("folders", {}).get(key)
             if choice != ON:
                 return choice
+            stored = doc.get("hook_fingerprints", {}).get(key)
+            # An ``on`` given to the Claude tier alone keeps the KAS choice it found:
+            # none, or an earlier off. Decided before the scan, so it is never a yes.
+            if stored == _KAS_UNSET:
+                return None
+            if stored == _KAS_OFF:
+                return OFF
             try:
                 scanned = _scan(key)
                 current = _digest(scanned)
@@ -435,20 +558,15 @@ def _crew_choice(key: str, seen: list[_Scanned] | None) -> str | None:
                 if seen is not None:
                     seen[:] = [_INCOMPLETE]  # recorded, so a gating read still sees it
                 return STALE
-            stored = doc.get("hook_fingerprints", {}).get(key)
-            if stored is None and _INCOMPLETE not in scanned:
-                # An ``on`` from before fingerprints was given to the agent files'
-                # hooks only, so it adopts those alone: a folder that also holds
-                # standalone hook files reads as STALE and asks again for them.
-                stored = _digest([s for s in scanned if not _is_hook_file(s)])
-                doc["hook_fingerprints"] = {**doc.get("hook_fingerprints", {}), key: stored}
-                try:
-                    _write(doc)
-                except OSError:
-                    logger.debug("could not record the project-hooks fingerprint", exc_info=True)
     except StoreUnreadable:
         logger.warning("project-hooks consent store is unreadable; project hooks stay off")
         return UNREADABLE
+    if stored is None and _INCOMPLETE not in scanned:
+        # An ``on`` from before fingerprints was given to the agent files' hooks
+        # only, so it adopts those alone: a folder that also holds standalone hook
+        # files reads as STALE and asks again for them.
+        stored = _digest([s for s in scanned if not _is_hook_file(s)])
+        _adopt_fingerprint(key, stored)
     if seen is not None:
         seen[:] = scanned
     if stored is None or stored != current:
@@ -460,7 +578,9 @@ def _crew_choice(key: str, seen: list[_Scanned] | None) -> str | None:
 def crew_choice(folder: str | os.PathLike[str] | None) -> str | None:
     """The owner's own choice for *folder*: ``"on"``, ``"off"``, ``None`` (no choice),
     :data:`UNREADABLE` when the record exists but cannot be read, or :data:`STALE`
-    when the ``on`` was given to other hooks than the folder declares now.
+    when the ``on`` was given to other hooks than the folder declares now. An ``on``
+    given to the Claude tier alone answers ``None`` here, or ``"off"`` when KAS was
+    turned off before it.
 
     An ``on`` saved before fingerprints existed adopts the current one here, once,
     so an existing user is not asked again; if that save fails it stays ``on`` and
@@ -885,10 +1005,12 @@ def harness_project_consented(
     owner's own Crew choice counts, never kiro-cli's trust: that trust was given to
     kiro-cli, not to a cloned repo's opencode / MiMo Code plugins. Fails closed: an
     unreadable record, no recorded digest, or an ``on`` given to other bytes answers
-    False.
+    False. An ``on`` given to the same bytes at the same place in another checkout of
+    the same repository also counts (:func:`_same_repo_harness_keys`), unless the owner
+    turned *folder* off for *backend*.
     """
     key = folder_key(folder)
-    if key is None:
+    if key is None or not digest:
         return False
     try:
         with _LOCK:
@@ -898,7 +1020,200 @@ def harness_project_consented(
             "project-hooks consent store is unreadable; harness project config stays off"
         )
         return False
-    return bool(digest) and doc.get(_HARNESS_PRINTS_KEY, {}).get(key, {}).get(backend) == digest
+    harness = doc.get(_HARNESS_PRINTS_KEY, {})
+    if harness.get(key, {}).get(backend) == digest:
+        return True
+    if backend in doc.get(_HARNESS_OFF_KEY, {}).get(key, []):
+        return False
+    return bool(_same_repo_harness_keys(key, backend, digest, harness))
+
+
+def _same_repo_harness_keys(
+    key: str, backend: str, digest: str, harness: Mapping[str, Mapping[str, str]]
+) -> list[str]:
+    """The other folders whose *backend* ``on`` for *digest* also covers *key*.
+
+    A run worktree (subagent, task, crewmate, code channel) is a new folder each time,
+    so a per-folder ``on`` could never reach it. The digest is over paths relative to
+    the folder, so equal digests mean the bytes the owner approved; an edit asks again.
+    Only a folder at the same place in another checkout of the same repository counts
+    (``agent_sdk.linked_worktree.checkout_of``, which accepts a ``.git`` file only when
+    git links back to it), so the same bytes in another repository, in another folder
+    of this one, or behind a hand-made ``.git`` file still ask. A Turn off pops these
+    too (:func:`_drop_carried_harness_on`).
+    """
+    others = [k for k, by in harness.items() if k != key and by.get(backend) == digest]
+    if not others or not digest:
+        return []
+    from kiro_crew.agent_sdk.linked_worktree import checkout_of
+
+    here = checkout_of(key)
+    return [] if here is None else [k for k in others if checkout_of(k) == here]
+
+
+def _drop_carried_harness_on(key: str, backend: str, harness: dict[str, dict[str, str]]) -> None:
+    """Pop *backend*'s ``on`` of every other checkout whose yes carries to *key*.
+
+    A Turn off of *key* must stop its config, and a carried yes would otherwise keep it
+    on, so Off covers what On covered. The other folders keep their other backends.
+    Blocking: digests *key*'s files and reads ``.git`` entries.
+    """
+    digest = _harness_project_prints(key, only=backend).get(backend, "")
+    for other in _same_repo_harness_keys(key, backend, digest, harness):
+        cur = {b: d for b, d in harness[other].items() if b != backend}
+        if cur:
+            harness[other] = cur
+        else:
+            harness.pop(other, None)
+
+
+def _mark_harness_off(off: dict[str, list[str]], key: str, backend: str) -> None:
+    """Record *key* as turned off for *backend*, so no other checkout's yes carries to it.
+
+    Never evicts a live folder's mark, and never refuses: the caller has already
+    revoked the yes. A full list first frees the marks of deleted folders.
+    """
+    if key not in off and len(off) >= _MAX_FOLDERS:
+        for gone in [k for k in off if not os.path.isdir(k)]:
+            del off[gone]
+    if key not in off and len(off) >= _MAX_FOLDERS:
+        # shortcut: with 1000 live folders already off, this one keeps its revoked yes
+        # gone but is not marked, so a later sibling yes could carry in; a per-folder
+        # off record in the harness digests would remove the cap.
+        logger.warning("project-hooks off list is full; %s is not marked off", key)
+        return
+    off[key] = sorted({*off.get(key, []), backend})
+
+
+def claude_settings_prints(key: str) -> dict[str, str]:
+    """The digest of each :data:`CLAUDE_SETTINGS_FILES` file *key* holds now.
+
+    Read as Claude Code reads them (a link is followed), bounded
+    (``claude_project_settings_gate.settings_file_digest``; a large file is hashed in
+    chunks). An absent file, or one no digest can be taken of (not a regular file, or
+    over ``APPROVABLE_MAX_BYTES``), gets none, so no ``on`` covers it.
+    """
+    from kiro_crew.agent_sdk.claude_project_settings_gate import settings_file_digest
+
+    prints: dict[str, str] = {}
+    for name in CLAUDE_SETTINGS_FILES:
+        try:
+            digest = settings_file_digest(Path(key, ".claude", name))
+        except OSError:
+            # Absent, or a path this user cannot reach (Python 3.12 raises on the
+            # probe): no digest, so no yes covers it, and the rest still saves.
+            continue
+        if digest is not None:
+            prints[name] = digest
+    return prints
+
+
+def claude_settings_consented(
+    folder: str | os.PathLike[str] | None, name: str, digest: str
+) -> bool:
+    """Whether the owner's ``on`` for *folder* covers its ``.claude/<name>`` with *digest*.
+
+    Only the owner's own Crew choice counts, never kiro-cli's trust: that trust was
+    given to kiro-cli, not to Claude Code's settings. Fails closed: an unreadable
+    record, an ``off``, or an ``on`` given to other bytes answers False. An ``on`` given
+    to the same bytes at the same place in another checkout of the same repository also
+    counts (:func:`_same_repo_claude_keys`), unless *folder* itself is ``off`` or was
+    turned off and not turned on again for Claude since (``claude_project_off``).
+    """
+    key = folder_key(folder)
+    if key is None:
+        return False
+    try:
+        with _LOCK:
+            doc = _load()
+    except StoreUnreadable:
+        logger.warning(
+            "project-hooks consent store is unreadable; Claude project settings stay off"
+        )
+        return False
+    folders = doc.get("folders", {})
+    if not digest or folders.get(key) == OFF:
+        return False
+    claude = _claude_digests(doc)
+    if folders.get(key) == ON and claude.get(key, {}).get(name) == digest:
+        return True
+    if key in doc.get(_CLAUDE_OFF_KEY, []):
+        # Turned off here and not turned on again for Claude: a KAS-only on since then
+        # flips the shared folder state, and must not let a sibling's yes carry in.
+        return False
+    return bool(_same_repo_claude_keys(key, name, digest, folders, claude))
+
+
+def _claude_digests(doc: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    """``{folder: {name: digest}}`` over every Claude settings file."""
+    return {k: dict(v) for k, v in doc.get(_CLAUDE_PRINTS_KEY, {}).items()}
+
+
+def _same_repo_claude_keys(
+    key: str,
+    name: str,
+    digest: str,
+    folders: Mapping[str, str],
+    claude: Mapping[str, Mapping[str, str]],
+) -> list[str]:
+    """The other folders whose Claude ``on`` for *name* with *digest* also covers *key*.
+
+    A run worktree (subagent, task, crewmate, code channel) is a new folder each time,
+    so a per-folder ``on`` could never reach it. Only a folder at the same place in
+    another checkout of the same repository counts
+    (``agent_sdk.linked_worktree.checkout_of``, which accepts a ``.git`` file
+    only when git links back to it), so the same bytes in another repository, or a
+    hand-made ``.git`` file naming this one, still ask. The digest covers the file's
+    bytes, so an edit asks again. A Turn off pops these too (:func:`set_choice`).
+    """
+    others = [
+        k
+        for k, by in claude.items()
+        if k != key and folders.get(k) == ON and by.get(name) == digest
+    ]
+    if not others or not digest:
+        return []
+    from kiro_crew.agent_sdk.linked_worktree import checkout_of
+
+    here = checkout_of(key)
+    return [] if here is None else [k for k in others if checkout_of(k) == here]
+
+
+def _drop_carried_claude_on(
+    key: str, folders: Mapping[str, str], claude: dict[str, dict[str, str]]
+) -> None:
+    """Pop each other checkout's Claude ``on`` that carries to *key* with its bytes now.
+
+    A Turn off of *key* must stop its Claude settings, and a carried yes
+    would otherwise keep them on. The other folders stay ``on`` for what they hold
+    that *key* does not share. Blocking: digests *key*'s files and reads ``.git``.
+    """
+    for name, digest in claude_settings_prints(key).items():
+        for other in _same_repo_claude_keys(key, name, digest, folders, claude):
+            claude[other] = {n: d for n, d in claude[other].items() if n != name}
+
+
+def _holds_claude_settings(key: str) -> bool:
+    """Whether a Claude session in *key* holds one of the folder's own settings files."""
+    from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
+
+    return any(folder_key(f.folder) == key for f in folder_hold(key).files)
+
+
+#: ``set_choice``'s *tier*: a KAS folder agent's own hooks, the folder's own Claude
+#: Code settings files, or (below) its opencode / MiMo project config.
+TIER_KAS = "kas"
+TIER_CLAUDE = "claude"
+#: The opencode / MiMo Code project-config tier (:func:`harness_project_consented`).
+TIER_HARNESS = "harness"
+
+#: The KAS fingerprints a Claude-only ``on`` records when KAS had no ``on``. No hook
+#: scan digests to either, so neither is ever a yes to the folder's hooks.
+#: :data:`_KAS_UNSET` keeps "no Crew choice" for KAS (kiro-cli's trust still
+#: decides); :data:`_KAS_OFF` keeps the owner's earlier KAS ``off`` (reads as
+#: :data:`OFF`).
+_KAS_UNSET = "0" * 64
+_KAS_OFF = "f" * 64
 
 
 def set_choice(
@@ -909,80 +1224,116 @@ def set_choice(
     tier: str | None = None,
     backend: str | None = None,
     expect_digest: str | None = None,
+    shown_claude_prints: dict[str, str] | None = None,
 ) -> str:
     """Record the owner's ``on``/``off`` for *folder*; returns its key.
 
-    *shown* is the KAS hooks fingerprint (:attr:`FolderGateState.fingerprint`) the row was
-    drawn from: a KAS ``on`` whose hooks changed since raises :class:`HooksChanged` and
-    saves nothing (``None`` turns on the folder's current hooks). It is the KAS-tier
-    analogue of *expect_digest* below.
+    *tier* scopes the choice to the card the owner clicked:
 
-    An ``on`` records the fingerprints of the tiers *tier* selects (an ``off`` drops
-    them), so the owner approves only the code the card they clicked actually showed:
+    * :data:`TIER_KAS` -- the folder's KAS hooks (:func:`hooks_fingerprint`).
+    * :data:`TIER_CLAUDE` -- the folder's own Claude settings files
+      (:func:`claude_settings_consented`).
+      An ``off`` of the folder (any tier but harness) also pops each other checkout's
+      Claude ``on`` that carries to it, so it is off in all of them.
+    * :data:`TIER_HARNESS` -- the opencode / MiMo project config
+      (:func:`harness_project_consented`); with *backend*, only that backend's digest.
+      An ``off`` also pops each other checkout's ``on`` that carries to it, and marks
+      the folder off so no later yes elsewhere carries back to it.
+    * ``None`` -- every tier (``kirocrew project-settings hold`` and in-process
+      callers). No HTTP caller reaches it: the PUT maps an absent tier to ``kas``.
 
-    * ``tier=None`` -- both tiers. No HTTP caller reaches this: the PUT handler maps an
-      absent tier to ``kas`` (an absent tier approves only the KAS hooks, as it did
-      before the harness tier existed), so this all-tiers shorthand is for in-process
-      callers only.
-    * ``tier="kas"`` -- only the KAS folder-hooks fingerprint
-      (:func:`hooks_fingerprint`).
-    * ``tier="harness"`` -- the opencode / MiMo project-config fingerprints
-      (:func:`harness_project_consented`). With *backend* also set, ONLY that backend's
-      digest is recorded (a sibling backend's earlier ``on`` is kept), so a card that
-      showed one backend's files does not approve the other's; without it, both.
+    The KAS and Claude tiers share the folder's ``on``/``off``: a one-tier ``on`` keeps
+    what the other was already given and covers nothing new there, and an ``off`` of
+    either turns both off. The harness tier is its own record and never touches them.
 
-    With *expect_digest* on a harness+backend call, the ``on`` is recorded only when the
-    config scanned NOW digests to that value; otherwise it raises
-    :class:`HarnessConfigChanged` and records nothing, so an edit between the notice and
-    the owner's click re-asks rather than being approved unseen.
+    *shown* is the :attr:`FolderGateState.fingerprint` a KAS row was drawn from: an
+    ``on`` whose hooks changed since raises :class:`HooksChanged`. *shown_claude_prints*
+    is what a Claude row showed (``{file name: digest}``): the ``on`` covers only those
+    files, and raises :class:`ChoiceStale` when one differs now. *expect_digest* on a
+    harness+backend call raises :class:`HarnessConfigChanged` when the config digests
+    differently now. Each refusal saves nothing.
 
-    The two tiers are recorded independently: a ``tier="harness"`` call touches only the
-    harness fingerprints, never the KAS ``folders`` flag or its hook fingerprint, so a
-    folder kiro-cli trusts keeps its KAS hooks and a KAS turn-off does not drop a harness
-    ``on``. A no-tier call still writes both.
-
-    Additive on purpose (keyword-only), so every in-process caller that shares this
-    writer keeps compiling until it opts into a tier. Every HTTP PUT names a tier (the
-    handler defaults an absent one to ``kas``), so the all-tiers shorthand is never
-    reached from the trust boundary. Each tier still gates on its OWN fingerprint, so
-    setting the shared folder choice ``on`` for one tier does not let the other load: the
-    other's fingerprint is absent and its consent check fails closed.
-
-    Raises ``ValueError`` for a folder that is not a directory, :class:`StoreFull`,
-    and ``OSError`` (:class:`StoreUnreadable` included) when the record cannot be read.
+    Raises ``ValueError`` for a folder that is not a directory or an unknown tier,
+    :class:`StoreFull`, :class:`HarnessConfigBlocked`, and ``OSError``
+    (:class:`StoreUnreadable` included) when the record cannot be read.
     """
+    if tier not in (None, TIER_KAS, TIER_CLAUDE, TIER_HARNESS):
+        raise ValueError("tier must be kas, claude or harness")
     key = folder_key(folder)
     if key is None:
         raise ValueError("folder is not an existing directory")
-    do_kas = tier in (None, "kas")
-    do_harness = tier in (None, "harness")
+    do_folder = tier != TIER_HARNESS
+    do_kas = tier in (None, TIER_KAS)
+    do_claude = tier in (None, TIER_CLAUDE)
+    do_harness = tier in (None, TIER_HARNESS)
     # A harness-tier card speaks for ONE backend and shows only its files, so with a
-    # backend named it records just that backend's digest and leaves a sibling backend's
-    # own ``on`` in place. A no-backend harness call, and every no-tier call, covers all
-    # gated backends (an old client that sends no tier).
-    one_backend = backend if tier == "harness" else None
-    with _LOCK:
+    # backend named it records just that backend's digest and leaves a sibling's own
+    # ``on`` in place.
+    one_backend = backend if tier == TIER_HARNESS else None
+    # Read before the lock: the hold reads this record through ``_LOCK`` itself.
+    empty_row_on_held = (
+        enabled and do_claude and shown_claude_prints == {} and _holds_claude_settings(key)
+    )
+    with _store_lock():
         doc = _load()
         folders = dict(doc.get("folders", {}))
         prints = dict(doc.get("hook_fingerprints", {}))
+        claude = _claude_digests(doc)
         harness = dict(doc.get(_HARNESS_PRINTS_KEY, {}))
-        if do_kas:
-            # The KAS folder choice and its hook fingerprint. A harness-tier call does
-            # NOT touch these, so a folder kiro-cli trusts keeps its KAS hooks and the
-            # KAS card keeps its own state (no shared-flag coupling).
+        harness_off = {k: list(v) for k, v in doc.get(_HARNESS_OFF_KEY, {}).items()}
+        claude_off = list(doc.get(_CLAUDE_OFF_KEY, []))
+        if do_folder and (not enabled or do_claude) and key in claude_off:
+            # An off re-adds it below; only a Claude on clears it, never a KAS-only on.
+            claude_off.remove(key)
+        if do_folder:
             if key not in folders and len(folders) >= _MAX_FOLDERS:
                 # Never evict: a dropped Crew turn-off would hand the folder back to
                 # kiro-cli's trust and start its hooks again.
                 raise StoreFull("the project-hooks record holds the most folders it can")
+            before = folders.get(key)
+            was_on = before == ON
             folders[key] = ON if enabled else OFF
             if enabled:
-                # An incomplete scan is fingerprinted with its marker: the folder then
-                # reads as on but blocked until its files read again (and ask again).
-                prints[key] = hooks_fingerprint(key)
-                if shown is not None and shown != prints[key]:
-                    raise HooksChanged("the folder's hooks changed after the row was drawn")
+                if do_claude:
+                    current = claude_settings_prints(key)
+                    if shown_claude_prints is None:
+                        claude[key] = current
+                    elif empty_row_on_held or any(
+                        current.get(n) != d for n, d in shown_claude_prints.items()
+                    ):
+                        # A row drawn with no digests (or other ones) never covers a
+                        # file the folder holds now: a new row shows what it would load.
+                        raise ChoiceStale(
+                            "the folder's Claude settings changed since they were shown"
+                        )
+                    else:
+                        # Only the files the row showed: one it did not is held again
+                        # and gets its own row.
+                        kept = claude.get(key, {}) if was_on else {}
+                        claude[key] = {**kept, **shown_claude_prints}
+                    vetoed = before == OFF or key in doc.get(_CLAUDE_OFF_KEY, [])
+                    if vetoed and any(claude[key].get(n) != d for n, d in current.items()):
+                        # A file this on did not cover stays off here: no carry for it.
+                        claude_off.append(key)
+                elif not was_on:
+                    claude[key] = {}
+                    if before == OFF and key not in claude_off:
+                        # An off saved before this list existed: keep it for Claude.
+                        claude_off.append(key)
+                if do_kas:
+                    # An incomplete scan is fingerprinted with its marker: the folder then
+                    # reads as on but blocked until its files read again (and ask again).
+                    prints[key] = hooks_fingerprint(key)
+                    if shown is not None and shown != prints[key]:
+                        raise HooksChanged("the folder's hooks changed after the row was drawn")
+                elif not was_on:
+                    prints[key] = _KAS_OFF if before == OFF else _KAS_UNSET
             else:
+                # Off covers what On covered: other checkouts' yes carried here too.
+                _drop_carried_claude_on(key, folders, claude)
+                claude_off.append(key)
                 prints.pop(key, None)
+                claude.pop(key, None)
         if do_harness:
             if enabled:
                 if key not in harness and len(harness) >= _MAX_FOLDERS:
@@ -998,8 +1349,7 @@ def set_choice(
                     new = _harness_project_prints(key, only=one_backend)
                     if expect_digest is not None and new.get(one_backend) != expect_digest:
                         # The bytes changed (or became un-vouchable) since the card was
-                        # shown: approve nothing, ask again. No partial write -- we raise
-                        # before mutating the stored harness dict.
+                        # shown: approve nothing, ask again.
                         raise HarnessConfigChanged(
                             "the project config changed since it was shown; re-check it"
                         )
@@ -1008,7 +1358,12 @@ def set_choice(
                     harness[key] = merged
                 else:
                     harness[key] = _harness_project_prints(key)
+                still_off = [b for b in harness_off.pop(key, []) if one_backend not in (None, b)]
+                if still_off:
+                    harness_off[key] = still_off
             elif one_backend is not None:
+                _drop_carried_harness_on(key, one_backend, harness)
+                _mark_harness_off(harness_off, key, one_backend)
                 cur = dict(harness.get(key, {}))
                 cur.pop(one_backend, None)
                 if cur:
@@ -1016,10 +1371,19 @@ def set_choice(
                 else:
                     harness.pop(key, None)
             else:
+                for b in sorted(_HARNESS_BACKENDS):
+                    # Marked even with no config now: one that returns stays held.
+                    _drop_carried_harness_on(key, b, harness)
+                    _mark_harness_off(harness_off, key, b)
                 harness.pop(key, None)
         doc["folders"] = folders
         doc["hook_fingerprints"] = prints
+        doc[_CLAUDE_PRINTS_KEY] = claude
         doc[_HARNESS_PRINTS_KEY] = harness
+        if harness_off or _HARNESS_OFF_KEY in doc:
+            doc[_HARNESS_OFF_KEY] = harness_off
+        if claude_off or _CLAUDE_OFF_KEY in doc:
+            doc[_CLAUDE_OFF_KEY] = claude_off
         _write(doc)
     return key
 
@@ -1034,7 +1398,7 @@ def mark_kiro_cli_notice_shown(folder: str | os.PathLike[str]) -> bool:
     if key is None:
         return False
     try:
-        with _LOCK:
+        with _store_lock():
             doc = _load()
             shown = list(doc.get("kiro_cli_notified", []))
             if key in shown:

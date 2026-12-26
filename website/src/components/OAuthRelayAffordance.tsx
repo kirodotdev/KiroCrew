@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Loader2 } from 'lucide-react'
 
 import { api, ApiError } from '../api/client'
@@ -87,9 +88,13 @@ export default function OAuthRelayAffordance({
   onDeadEnd,
   onConfirmedSignedIn,
   invalidateQueryKey = ['mcp-servers'],
+  errorSlot,
 }: {
   serverName: string
   strings: RelayStrings
+  /** Takes the relay's error when the host's own box is too narrow to read it in;
+   *  unset, it shows under the input. */
+  errorSlot?: HTMLElement | null
   onDeadEnd?: (message: string) => void
   /** Called when the bounded-wait probe OBSERVES the grant. A host whose normal
    *  completion signal is out-of-band (the chat banner's `meta.completed`) uses
@@ -216,6 +221,16 @@ export default function OAuthRelayAffordance({
     }
   }
 
+  // No hand-off: the pasted return-address input is unsaved.
+  const errorNotice = (
+    <ErrorNotice
+      variant="inline"
+      className="text-[12px] whitespace-normal"
+      message={error}
+      testId="oauth-relay-error"
+    />
+  )
+
   // The paste-back path only matters after a browser-side callback failure, so
   // it collapses behind a disclosure instead of competing with Authorize. The
   // button stays MOUNTED as a real expander — aria-expanded toggles, the panel
@@ -269,13 +284,7 @@ export default function OAuthRelayAffordance({
               {hint}
             </p>
           )}
-          {/* No hand-off: the pasted return-address input above is unsaved. */}
-          <ErrorNotice
-            variant="inline"
-            className="text-[12px] whitespace-normal"
-            message={error}
-            testId="oauth-relay-error"
-          />
+          {errorSlot ? createPortal(errorNotice, errorSlot) : errorNotice}
         </>
       )}
     </div>

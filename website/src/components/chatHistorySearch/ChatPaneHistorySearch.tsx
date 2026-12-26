@@ -18,7 +18,7 @@ const ChatHistorySearch = lazyRetry(() => import('./ChatHistorySearch'), {
   askAgent: false,
 })
 
-interface ChatPaneHistorySearchProps extends Pick<ChatHistorySearchProps, 'slotKey' | 'bot' | 'onQuoteMessage'> {
+interface ChatPaneHistorySearchProps extends Pick<ChatHistorySearchProps, 'slotKey' | 'bot' | 'onQuoteMessage' | 'onQueryChange' | 'onShowInChat'> {
   isOpen: boolean
   focusNonce: number
   onClose: () => void

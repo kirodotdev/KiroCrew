@@ -1,18 +1,15 @@
 """Always-on computer-use floors, platform-free, applied to EVERY backend.
 
 A rule kept inside one driver's files would bind only that driver, and a new
-backend (the upstream driver, a remote executor, a test double) could skip it by
-not re-implementing it. The floors below are enforced here, by :mod:`.service`, on
+backend (a remote executor, a test double) could skip it by not re-implementing it. The floors below are enforced here, by :mod:`.service`, on
 whatever a backend returns or before a backend is called, so swapping the driver
 cannot weaken them.
 
 One rule here is applied by the drivers instead: :func:`representative_window`,
-which every driver that keeps one window per process calls (the macOS driver, the
-native Linux driver and the upstream driver). Only the driver knows whether its
-input goes to a process or to one window. The Windows driver lists every window,
-because its input goes to one window, and keeps a denied title per window handle
-itself. The upstream driver's backend runs :func:`check_launch_query` a second
-time, with ``shell_syntax=True``.
+which every driver that keeps one window per process calls (the macOS driver and
+the Linux driver). Only the driver knows whether its input goes to a process or to
+one window. The Windows driver lists every window, because its input goes to one
+window, and keeps a denied title per window handle itself.
 The rules:
 
 * **Screenshot suppression** (:func:`screenshot_permitted`,
@@ -26,6 +23,9 @@ The rules:
   from the backend.
 * **Live-view mirror** (:func:`emit_live_frame`): only the frame that survived
   the floor and was spooled is offered to the dashboard, once, from one place.
+* **Live-stream frames** (:func:`live_hold_reason`, :func:`capture_between_walks`):
+  a frame of the owner's live stream is captured between two walks of its window,
+  passes the same screenshot floor on both, and is a JPEG.
 * **Pointer confinement** (:func:`check_point_in_window`): a coordinate gesture
   must land inside the target window, so a click cleared for app A cannot land in
   app B. A backend with an occlusion-aware native hit test, or one that refuses
@@ -46,10 +46,9 @@ The rules:
   the deny cannot be dodged by asking about a sibling window.
 * **Launch by name only** (:func:`check_launch_query`, in
   ``service.launch_app``): a launch query is an application NAME; paths, flags and
-  URLs are refused before any backend or catalog is consulted. Shell syntax is
-  refused only on the downloaded driver's backend (``shell_syntax=True``): a native
-  driver just compares the query with its catalog's names, and an installed app's
-  name can hold a character such as ``&``.
+  URLs are refused before any backend or catalog is consulted. Shell syntax is not
+  refused: a driver only compares the query with its catalog's names, and an
+  installed app's name can hold a character such as ``&``.
 
 The JPEG spool rules (``mkstemp`` 0o600 inside a 0o700 directory, ring trim)
 are in ``service._persist_image``, which every backend that returns bytes goes
@@ -60,11 +59,20 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Sequence
+import threading
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 
-from kiro_crew.computer_use import enable_state, policy
-from kiro_crew.computer_use.types import AppRef, Snapshot
+from kiro_crew.computer_use import enable_state, live_source, policy
+from kiro_crew.computer_use.types import (
+    OMITTED_BLANK_FRAME,
+    OMITTED_MINIMIZED,
+    OMITTED_WINDOW_CHANGED,
+    AppRef,
+    Snapshot,
+    SnapshotRequest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -104,9 +112,6 @@ ERR_LAUNCH_NOT_A_NAME = (
 
 #: Characters that make a launch query a path, a URL or more than one line of text.
 _LAUNCH_NOT_A_NAME = frozenset("/\\:\n\r\t\0")
-#: Characters a shell reads as syntax. An installed app's name may hold one (the
-#: macOS bundle "Brother iPrint&Scan"), so only ``shell_syntax=True`` refuses them.
-_LAUNCH_SHELL_SYNTAX = frozenset('*?"<>|%$`;&~')
 
 
 def screenshot_withheld_reason(snap: Snapshot) -> "str | None":
@@ -151,6 +156,135 @@ def harden_snapshot(snap: Snapshot) -> Snapshot:
                 logger.debug("could not remove a withheld frame", exc_info=True)
         hardened = replace(hardened, image_jpeg=b"", image_path="", image_width=0, image_height=0)
     return hardened
+
+
+#: The live stream's reason for each withheld screenshot and each omitted-image code it
+#: names; any other code, and a missing image, read as ``window_unavailable``.
+_LIVE_WITHHELD_REASONS = {
+    WITHHELD_SECURE: live_source.REASON_SECURE_FIELD,
+    WITHHELD_INCOMPLETE: live_source.REASON_WALK_INCOMPLETE,
+    WITHHELD_NO_WINDOW: live_source.REASON_WINDOW_UNAVAILABLE,
+}
+_LIVE_OMITTED_REASONS = {
+    OMITTED_MINIMIZED: live_source.REASON_MINIMIZED,
+    OMITTED_BLANK_FRAME: live_source.REASON_BLANK,
+}
+#: The JPEG start-of-image marker every frame on the live path begins with.
+_JPEG_SOI = b"\xff\xd8\xff"
+
+
+def live_hold_reason(snap: Snapshot) -> str:
+    """Why the live stream must hold *snap*'s frame, or ``""`` when it may leave.
+
+    Read on a hardened snapshot. The screenshot floor comes first, through
+    :func:`screenshot_withheld_reason`, so the stream and the model refuse on one
+    definition. A frame that is not a JPEG is refused, never relabelled.
+    """
+    withheld = screenshot_withheld_reason(snap)
+    if withheld is not None:
+        return _LIVE_WITHHELD_REASONS.get(withheld, live_source.REASON_WINDOW_UNAVAILABLE)
+    if not snap.image_jpeg:
+        return _LIVE_OMITTED_REASONS.get(snap.image_omitted, live_source.REASON_WINDOW_UNAVAILABLE)
+    if not snap.image_jpeg.startswith(_JPEG_SOI):
+        return live_source.REASON_WINDOW_UNAVAILABLE
+    return ""
+
+
+#: How long a live walk may serve as the walk before the next frame's capture: the
+#: longest gap the duty cap leaves after a tick that has not stalled. A younger walk that
+#: permits a screenshot serves even after a pause, and the walk after that capture still
+#: decides whether its frame leaves; an older one never serves, so a stream whose turn
+#: comes later, behind the other streams, walks its window again.
+LIVE_WALK_REUSE_SECS = live_source.LIVE_SLOW_CALL_SECS / live_source.LIVE_TARGET_DUTY
+
+#: A kept walk: the window and budget it read, when it was read, and the walk.
+_KeptWalk = tuple[tuple[int, int, SnapshotRequest], float, Snapshot]
+
+
+class LiveWalks:
+    """The last walk of each live stream's window, kept so its next frame is captured after it.
+
+    The walk after one frame's capture serves as the walk before the next frame's, so a
+    stream that keeps running walks once per frame. One walk is kept per window, with the
+    budget it read and when it was read, for at most ``live_source.MAX_LIVE_STREAMS``
+    windows (the oldest kept is dropped first), and each serves one capture at most.
+    Thread-safe; each backend holds its own.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        #: (pid, window id) -> the walk kept for that window, the oldest first.
+        self._kept: dict[tuple[int, int], _KeptWalk] = {}
+
+    def take(self, app: AppRef, req: SnapshotRequest) -> "Snapshot | None":
+        """The walk kept for *app*'s window, once, when it read that window at *req*'s
+        budget less than :data:`LIVE_WALK_REUSE_SECS` ago and permits a screenshot;
+        otherwise ``None``."""
+        with self._lock:
+            kept = self._kept.pop((app.pid, app.window_id), None)
+        if kept is None:
+            return None
+        key, read_at, snap = kept
+        if key != _walk_key(app, req) or not 0 <= self._clock() - read_at <= LIVE_WALK_REUSE_SECS:
+            return None
+        if snap.app.window_id != app.window_id or not screenshot_permitted(snap):
+            return None
+        return snap
+
+    def keep(self, app: AppRef, req: SnapshotRequest, snap: Snapshot) -> None:
+        """Keep *snap*, a walk of *app*'s window at *req*'s budget read just now."""
+        with self._lock:
+            window = (app.pid, app.window_id)
+            self._kept.pop(window, None)
+            self._kept[window] = (_walk_key(app, req), self._clock(), snap)
+            while len(self._kept) > live_source.MAX_LIVE_STREAMS:
+                del self._kept[next(iter(self._kept))]
+
+
+def _walk_key(app: AppRef, req: SnapshotRequest) -> "tuple[int, int, SnapshotRequest]":
+    """The window and the walk budget a walk read, without the picture rung."""
+    return (app.pid, app.window_id, replace(req, image_max_px=0, image_quality=0))
+
+
+def capture_between_walks(
+    app: AppRef,
+    req: SnapshotRequest,
+    walks: LiveWalks,
+    walk: Callable[[], Snapshot],
+    capture: Callable[[Snapshot], Snapshot],
+) -> Snapshot:
+    """One live frame of *app*'s window, captured between two walks of it.
+
+    The walk before is the one *walks* kept from the previous frame when
+    :meth:`LiveWalks.take` gives it, otherwise a fresh *walk*. *capture* applies the
+    screenshot floor to it first, so a window that walk withholds is never captured.
+    When the capture attached a JPEG, a fresh walk follows it, is kept for the next
+    frame, and decides: a secure element, a walk the budget cut short, or another
+    window in it holds the frame (that walk comes back without an image, so
+    :func:`live_hold_reason` names it); otherwise the JPEG leaves on that walk. A
+    password field that appeared before the capture therefore holds the frame whenever
+    the walk after it still shows the field. Raises what a walk raises; the backend's
+    guard holds the frame.
+    """
+    before = walks.take(app, req)
+    if before is None:
+        before = walk()
+    captured = capture(before)
+    if not captured.image_jpeg:
+        return captured
+    after = walk()
+    walks.keep(app, req, after)
+    if not screenshot_permitted(after):
+        return after
+    if after.app.window_id != captured.app.window_id:
+        return replace(after, image_omitted=OMITTED_WINDOW_CHANGED)
+    return replace(
+        after,
+        image_jpeg=captured.image_jpeg,
+        image_width=captured.image_width,
+        image_height=captured.image_height,
+    )
 
 
 def emit_live_frame(snap: Snapshot) -> bool:
@@ -232,16 +366,14 @@ def representative_window(
     return windows[0]
 
 
-def check_launch_query(query: str, *, shell_syntax: bool = False) -> "str | None":
+def check_launch_query(query: str) -> "str | None":
     """Refuse a launch query that is not a plain application name.
 
     A query that is empty, starts with ``-`` or ``.``, or holds a path separator, a
-    colon or a control character is refused. With *shell_syntax*, so is one that holds
-    a character a shell reads as syntax.
+    colon or a control character is refused.
     """
     text = query.strip()
-    forbidden = _LAUNCH_NOT_A_NAME | _LAUNCH_SHELL_SYNTAX if shell_syntax else _LAUNCH_NOT_A_NAME
-    if not text or text.startswith(("-", ".")) or any(ch in forbidden for ch in text):
+    if not text or text.startswith(("-", ".")) or any(ch in _LAUNCH_NOT_A_NAME for ch in text):
         return ERR_LAUNCH_NOT_A_NAME.format(query=query[:64])
     return None
 
@@ -253,11 +385,15 @@ __all__ = [
     "WITHHELD_INCOMPLETE",
     "WITHHELD_NO_WINDOW",
     "WITHHELD_SECURE",
+    "LIVE_WALK_REUSE_SECS",
+    "LiveWalks",
+    "capture_between_walks",
     "check_launch_query",
     "check_point_in_window",
     "check_window_unmoved",
     "emit_live_frame",
     "harden_snapshot",
+    "live_hold_reason",
     "point_in_bounds",
     "representative_window",
     "screenshot_permitted",

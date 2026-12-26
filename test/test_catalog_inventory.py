@@ -12,6 +12,7 @@ import pathlib
 from typing import Any
 
 import pytest
+from apps_registry_helpers import CommunicatedProc
 
 from kiro_crew.apps import official_catalog as oc
 from kiro_crew.apps import registry as reg
@@ -1571,7 +1572,7 @@ class TestRestorationIsScopedToSameRepositoryMoves:
         monkeypatch.setattr(reg, "_clone_origin_url", _async_return("https://other.example/x"))
 
         async def fake_clone(*a, **k):
-            class _P:
+            class _P(CommunicatedProc):
                 returncode = 0
 
                 async def communicate(self):

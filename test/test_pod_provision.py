@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 import types
 from pathlib import Path
@@ -606,6 +607,30 @@ class TestProbePythonAgainstRealProcesses:
         reason = prov._probe_python(cand)
         assert reason is not None and reason.startswith("exit 127")
         assert "libpython3.12.so.1.0" in reason
+
+    @pytest.mark.parametrize("module", ["ctypes", "ssl", "sqlite3"])
+    def test_a_venv_that_cannot_load_a_boot_extension_is_refused(
+        self, tmp_path: Path, module: str
+    ) -> None:
+        """The venv starts and imports ``ensurepip``, but a C extension the gateway
+        imports at boot links a library only the launcher's path finds (libffi)."""
+        fake_venv_python = tmp_path / "venv-python"
+        self._script(
+            fake_venv_python,
+            f'case "$3" in *{module}*) '
+            f'echo "ImportError: lib{module}.so.6: cannot open shared object file" >&2; '
+            "exit 1;; esac\n"
+            f'exec {shlex.quote(sys.executable)} "$@"\n',
+        )
+        cand = self._script(
+            tmp_path / "python3",
+            'for a; do last="$a"; done\n'
+            'mkdir -p "$last/bin"\n'
+            f'cp {shlex.quote(str(fake_venv_python))} "$last/bin/python"\n',
+        )
+        reason = prov._probe_python(cand)
+        assert reason is not None and reason.startswith("exit 1")
+        assert f"lib{module}.so.6" in reason
 
     def test_an_interpreter_below_the_floor_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -29,9 +29,10 @@ class InterceptDecision(enum.Enum):
     """Verdict an edition returns for an inbound Slack message at the route gate.
 
     Returned by ``SlackEnterpriseGate.intercept_message`` (called at the top of
-    ``slack/events.py::_route_message``). The public default is always
-    ``PROCESS`` — the OSS build processes every allowed message inline, so this
-    seam changes nothing until a companion overrides the gate.
+    ``slack/events.py::_route_message``, and by ``slack/message_gate.py::turn_admitted``
+    for the entry points listed on ``SlackEnterpriseGate.intercept_message``). The
+    public default is always ``PROCESS`` — the OSS build processes every allowed
+    message inline, so this seam changes nothing until a companion overrides the gate.
 
     - ``PROCESS`` — handle the message inline as usual (the OSS behavior).
     - ``REDIRECTED`` — the gate has handled the message out-of-band (e.g. posted a
@@ -41,7 +42,7 @@ class InterceptDecision(enum.Enum):
       fail-closed outcome: a companion whose challenge mint/post fails returns
       ``DROPPED`` rather than falling through to inline processing.
 
-    ``REDIRECTED`` and ``DROPPED`` both short-circuit ``_route_message``; they
+    ``REDIRECTED`` and ``DROPPED`` both short-circuit the caller; they
     differ only in intent (redirected = a challenge was issued; dropped = denied),
     which the gate records in its own audit trail.
     """
@@ -179,8 +180,9 @@ class GatewayLifecycleProvider(Protocol):
     def overnight_busy(self) -> str:
         """A reason the gateway is not idle that its own census cannot see, or "".
 
-        For work outside the gateway (a terminal chat, say); while it is non-empty
-        the overnight update keeps its short grace going, then restarts anyway.
+        For work outside the gateway (a terminal chat, say). The overnight update
+        asks it only when nothing the gateway tracks itself is busy; it restarts
+        anyway, and names a non-empty answer in its "work still running" log line.
         An error reads as "". It is called on the event loop, so it must not block.
         """
         ...
@@ -477,9 +479,23 @@ class SlackEnterpriseGate(Protocol):
         """Decide the fate of an inbound Slack message before inline processing.
 
         WIRED: called at the TOP of ``slack/events.py::_route_message`` (after the
-        user-allowlist check, before the busy/queue path). The public default
-        returns ``InterceptDecision.PROCESS`` for every message, so the OSS build
-        is byte-identical — every allowed message is handled inline as today.
+        user-allowlist check, before the busy/queue path), and through
+        ``slack/message_gate.py::turn_admitted`` by five other entry points that
+        hand new text to an agent turn: ``/kirocrew conductor <goal>``, an
+        ``action::`` button (on a card or the Home tab), an OPTIONS answer, a
+        review-mode revision and the Forward to Agent shortcut; and, in a code
+        channel, by its ``/summarize``, ``/wrap-up`` and ``/create-pr`` commands
+        (the context bar's Create PR button runs ``/create-pr``) and by each
+        commenter's new plan-canvas comments. Those ask after their own sender
+        and channel checks and before their first side effect, with
+        ``clean_text=""`` and ``msg_ts=""`` (nothing to replay as a prompt) and
+        the thread the turn runs in (``None`` for a new one), so a refused action
+        leaves nothing behind and can be repeated; a refused canvas comment is
+        marked read, so a poll does not ask again. Control actions (Stop, a tool
+        approval, resume, the other slash subcommands) never ask. The
+        public default returns ``InterceptDecision.PROCESS`` for every call, so
+        the OSS build is byte-identical — every allowed message is handled inline
+        as today.
 
         A companion may return ``REDIRECTED`` (it handled the message out-of-band,
         e.g. minted + posted a presigned dashboard-session challenge link) or
@@ -495,7 +511,7 @@ class SlackEnterpriseGate(Protocol):
         **Fail-closed contract.** A gate that cannot complete its decision (e.g.
         the challenge mint/post raised) MUST return ``DROPPED``, never ``PROCESS``
         — a mis-composed or erroring gate must never silently degrade to inline
-        processing. ``_route_message`` enforces this at the call site too: the seam
+        processing. Every call site enforces this too: the seam
         is invoked through ``safe_context_call(..., fallback=DROPPED)``, so a raised
         adapter error (any non-``PlatformCompositionError``) degrades to ``DROPPED``,
         not ``PROCESS`` — deny-by-default. A ``PlatformCompositionError`` is re-raised
@@ -744,7 +760,23 @@ class McpToolingProvider(Protocol):
         like a configured ``skills.extra_paths`` entry, so an edition's SKILL.md
         catalog (e.g. a PromptFarm-synced tree, an internal recommendation-engine
         skill) is discoverable by trigger matching and the ``$skill`` picker. The
+        loader asks again before each catalog walk, so the answer may change while
+        it runs (a new version folder): a changed answer replaces the old roots. The
         public Default returns ``[]`` (no extra paths — discovery is unchanged).
+        """
+        ...
+
+    def agent_owned_skill_roots(self) -> List[Path]:
+        """The ``extra_skills()`` roots whose skills came with an installed agent.
+
+        WIRED: a session that maps no skills (the whole catalog) leaves out the
+        skills under these roots, in its skill directory, ``skill_search``,
+        ``$skill`` reads, triggered and always-loaded skills
+        (``skills_discovery._agent_owned_keys``). The agent that maps them by ``skill://``
+        still gets them, and the Skills page still lists them. Return only roots
+        that hold an agent's own skills, never a skill install the person made for
+        every agent. A root not among the ``extra_skills()`` answer is ignored.
+        The public Default returns ``[]``.
         """
         ...
 
@@ -790,6 +822,36 @@ class McpToolingProvider(Protocol):
         """
         ...
 
+    def mcp_call_meta(
+        self, server: str, session_key: str, command_args_hash: str, env_hash: str
+    ) -> Dict[str, Optional[str]]:
+        """``params._meta`` keys the gateway sets on a ``tools/call`` to *server* for *session_key*.
+
+        *command_args_hash* and *env_hash* are the receiving backend's launch
+        identity: ``hashing.hash_command`` of the command and args its spawn ran
+        (``Backend.launch_hash``) and ``launch_approval.env_fingerprint`` of the
+        declared env that spawn applied (``Backend.launch_env_hash``). Two
+        declarations may share a server name with a different command or env, so
+        an edition that binds a value to its own server compares these with its own
+        launch's.
+
+        WIRED: ``mcp_gateway.backend_stubs.forward_from_stub`` calls it for every
+        ``tools/call``, synchronously on gatewayd's loop, in the same step as the
+        caller block, right after the caller-identity strip
+        (``backend_wire._apply_edition_call_meta``); gatewayd composes the provider
+        once at start. Each key returned here belongs to the gateway alone: it is
+        first removed from what the stub sent, then set when its value is a
+        non-empty string, so a stub can never name its own value. Every key must
+        have the form ``prefix/name``; an answer with any other key is malformed
+        and, like a hook that raises, makes the gateway drop every ``prefix/name``
+        key the stub sent and set none (fail closed). Return the key with ``None``
+        to only remove it (for example while the caller's chat has no value yet).
+        *session_key* is the caller's session, ``""`` when the gateway cannot name
+        it. It runs on the loop: keep it cheap (no network, no subprocess) and never
+        raise. The public Default returns ``{}``.
+        """
+        ...
+
     def launch_token_normalizer(self, token: str) -> str:
         """*token* (one argument of an MCP launch) with a known version folder folded.
 
@@ -815,6 +877,33 @@ class McpToolingProvider(Protocol):
         keeping it in each chat until the person turns its Share switch on. List
         only servers that take full paths or call a service and never read the
         folder they start in. The public Default returns an empty set.
+        """
+        ...
+
+    def extra_mcp_body_fields(self) -> Tuple[Tuple[str, str, str], ...]:
+        """``(server, tool, field)`` message-body rows for MCP servers the edition ships.
+
+        WIRED: ``security.mcp_body_fields.reviewed_rows`` adds each row that
+        passes ``is_valid_row`` to the reviewed defaults, so the tool_input gate
+        reads that field as a document, not a command line, and the dashboard's
+        Message body fields section lists it with the defaults. Name only a field
+        that is the body of a message or document the server sends or stores.
+        The public Default returns ``()``.
+        """
+        ...
+
+    def per_chat_mcp_servers(self) -> FrozenSet[str]:
+        """MCP server names the edition keeps in each chat, never shared.
+
+        WIRED: ``mcp_gateway.folder_use.edition_per_chat`` reads it, so the
+        gateway start never shares a listed server and keeps it per chat even
+        where ``stub_overrides`` already says ``true``, and MCP Management
+        reports it as not shareable. List servers that sign in with something
+        only a chat's own copy can reach, such as the chat's ssh-agent. A name
+        in ``ssh_auth_sock_consent.json``'s ``mcp_gateway_backends`` is shared
+        as before, since its shared backend gets the gateway's socket, and so
+        is one declared with a ``secret://`` reference, which only the gateway
+        resolves. The public Default returns an empty set.
         """
         ...
 
@@ -1324,6 +1413,10 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     DecisionModelOffer,
     DecisionModelRegistry,
     DecisionRefused,
+    DuplexEvent,
+    DuplexProvider,
+    DuplexSession,
+    Ended,
     FeedbackTrackerProvider,
     JailProvider,
     MobileConnectMethod,
@@ -1333,12 +1426,16 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     ProviderStatus,
     RemoteProvisioner,
     RemoteProvisionerProvider,
+    Speech,
+    SpeechEnd,
     SpeechProviderRegistry,
     SttProvider,
     SttStreamSession,
     TelemetryProvider,
+    Transcript,
     TtsProvider,
     TunnelProvider,
+    UtteranceEnd,
 )
 from kiro_crew.platform.interfaces_structural import (  # noqa: E402,F401 - re-exported
     AppRegistryPolicy,

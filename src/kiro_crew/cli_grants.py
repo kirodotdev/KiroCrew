@@ -289,6 +289,8 @@ def _giving(row: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
         body["memory"] = args.memory
     if args.no_chat_titles:
         body["chat_titles"] = False
+    if args.memory_global:
+        body["memory_global"] = True
     return body
 
 
@@ -331,10 +333,20 @@ def _described(row: dict[str, Any], now: float, giving: dict[str, Any] | None) -
         lines.append("  Entitlements asked")
         for name in entitlements:
             lines.append(f"    {name}{given('entitlements', name, False, 'entitlement')}")
+    folders = row.get("requested_workspace_roots")
+    if isinstance(folders, list) and folders:
+        # Counted, never listed: this command gives no folder, and a path is not
+        # shown where the owner could mistake one spelling for another.
+        lines.append(
+            f"  Work folders asked   {len(folders)}   (not given here; the Owner API"
+            " decision gives them)"
+        )
     if giving is not None:
         lines.append(f"  Memory       {giving.get('memory', 'read')}   (applies with {_BOTS_CHAT})")
         titles = "hidden" if giving.get("chat_titles") is False else "shown"
         lines.append(f"  Chat titles  {titles}   (applies with the chat list scope)")
+        recall = "readable" if giving.get("memory_global") is True else "not readable"
+        lines.append(f"  Global memory {recall}   (applies with memory:read and memory.global)")
     for granted in ("granted_scopes", "granted_bots", "granted_entitlements"):
         if granted in row:
             label = granted.replace("_", " ").capitalize()

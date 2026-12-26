@@ -50,6 +50,8 @@ def kernel(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
     monkeypatch.setattr(sa, "_read_int_file", fake_int)
     monkeypatch.setattr(sa, "_cgroup_memory_roots", lambda: [(ROOT, ROOT, True)])
     monkeypatch.setattr(sa, "_agents_slice_available_gb", lambda: -1.0)
+    # On a host that runs the agents slice, its real path sits under ROOT.
+    monkeypatch.setattr(sa, "_agents_slice_cgroup_dir", lambda: None)
     monkeypatch.setattr(sa, "_memory_check_cause", threading.local())
     return files
 

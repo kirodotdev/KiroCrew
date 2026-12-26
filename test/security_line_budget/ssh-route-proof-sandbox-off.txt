@@ -1,0 +1,7 @@
++7
+With agent.sandbox set to off, the ssh config route proof refused every
+proxy-only host without reading anything, so ssh to such a host was refused on
+every try. At the off tier the operator chose no Kiro Crew sandbox, so the
+proof reads and runs unconfined: _sandbox_mode now returns "off" and it runs
+ssh -G through the same chokepoint at that tier; a tier with no backend still
+refuses. The docstrings say so.

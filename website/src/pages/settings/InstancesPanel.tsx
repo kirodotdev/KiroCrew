@@ -32,13 +32,14 @@ import { WARM_SET_CAP_AUTO_CEILING, usesSsmTransport } from '../../utils/remoteC
 import { Card, Btn } from '../../components/ui'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
 import { useGatewayPlatform } from '../../hooks/useGatewayPlatform'
-import { useConnected } from '../../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import { removeWarm, setCrewAddForm } from '../../store/instancesSlice'
 
 import { i18nT } from '../../i18n/t'
 import { fmtDuration, fmtUnit } from '../../i18n/format'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
+import { reportForError } from '../../utils/errorReport'
 import { clearConnectBackoff } from '../../lib/connectBackoff'
 import { Trans } from 'react-i18next'
 
@@ -156,6 +157,7 @@ export function AddInstanceForm({ onAdded }: { onAdded: () => void }) {
 
   // Adding writes to the gateway, so it is refused while the dashboard is offline.
   const online = useConnected()
+  const connecting = useGatewayConnecting()
   const addMutation = useMutation({
     mutationFn: () => api.addInstance(form.body()),
     onSuccess: () => {
@@ -199,7 +201,7 @@ export function AddInstanceForm({ onAdded }: { onAdded: () => void }) {
       />
       <div className="mt-3">
         <Btn primary onClick={() => addMutation.mutate()} disabled={addMutation.isPending || !form.valid || !online}
-          {...offlineProps(online, i18nT('utils.offline.manage_crews'), i18nT('pages.settings.instancesPanel.add_remote_crew'))}>
+          {...offlineProps(online, i18nT('utils.offline.manage_crews'), i18nT('pages.settings.instancesPanel.add_remote_crew'), connecting)}>
           {addMutation.isPending ? i18nT('pages.settings.instancesPanel.adding') : i18nT('pages.settings.instancesPanel.add_remote_crew')}
         </Btn>
       </div>
@@ -491,12 +493,14 @@ export function InstancesPanel() {
           {/* Nothing to lose on a failed list load: the add form below is not
               mounted in this branch. Retry stays as a sibling — it covers a
               momentary drop, the hand-off covers everything else. */}
-          <ErrorNotice message={error} askAgent />
-          <div className="mt-2">
-            <Btn onClick={() => reload()}>
-              <RefreshCw className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.retry')}
-            </Btn>
-          </div>
+          <ErrorNotice message={error} report={reportForError(instancesQuery.error)} askAgent />
+          <HiddenWhileWaiting message={error}>
+            <div className="mt-2">
+              <Btn onClick={() => reload()}>
+                <RefreshCw className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.retry')}
+              </Btn>
+            </div>
+          </HiddenWhileWaiting>
         </Card>
       ) : (
         <>

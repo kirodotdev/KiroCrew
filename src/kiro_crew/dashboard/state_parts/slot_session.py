@@ -7,8 +7,8 @@ bookkeeping, deferred resets, eager spawn and the MCP report.
 
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
-Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, ``_created_by``,
-``_created_by_sid``, ``_crew_log_opened_sid``, ``_crew_log_pending_channel``,
+Writes: ``_app``, ``_auto_tagged``, ``_billed_usage``, ``_binding``, ``_channel_runtime_origin``,
+``_created_by``, ``_created_by_sid``, ``_crew_log_opened_sid``, ``_crew_log_pending_channel``,
 ``_crew_log_previous_from_mapping``, ``_crew_log_previous_sid``,
 ``_crew_log_previous_undecided``, ``_detail_render_lock``, ``_eager_spawn_failures``,
 ``_eager_spawn_reported_resume``, ``_eager_spawn_retry_at``, ``_eager_spawn_task``,
@@ -16,7 +16,7 @@ Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, `
 ``_hidden_scratch_notice_shown``, ``_human_seen``, ``_last_stop_reason``, ``_lineage_minted``,
 ``_mcp_banner_shown``, ``_mcp_report``,
 ``_mcp_report_session_id``, ``_mcp_sign_in_notice_shown``, ``_memory_assignment_from_history``,
-``_model_pick_lock``, ``_model_withheld``,
+``_model_pick_lock``, ``_model_withheld``, ``_nest_minted``, ``_nest_parent``,
 ``_model_withheld_for``, ``_origin``, ``_pending_discard_conversation_key``,
 ``_pending_discard_from_wake``, ``_pending_discard_drops_plan``,
 ``_pending_memory_mode``, ``_pending_model_pick``,
@@ -247,17 +247,19 @@ def init_session_fields(self: _ChatSlot) -> None:
     # chat_title._maybe_auto_title / maybe_refresh_title /
     # api_chat_slot_generate_title).
     self._title_epoch = 0
-    # User-message count at the last background title refresh ATTEMPT (0 =
-    # never refreshed). Each milestone in chat_title._TITLE_REFRESH_MILESTONES
-    # fires at most once, attempt-counted (a KEEP/SKIP/error consumes it), so
-    # the refresh token budget is hard-bounded. Persisted so a gateway
-    # restart cannot re-spend consumed milestones.
+    # User-message count at the last background title refresh ATTEMPT, or at the
+    # SKIP that locked the first message as the title (0 = neither). Each
+    # milestone in chat_title._TITLE_REFRESH_MILESTONES fires at most once,
+    # attempt-counted (a KEEP/SKIP/error consumes it), so the refresh token
+    # budget is hard-bounded. Persisted so a gateway restart cannot re-spend
+    # consumed milestones.
     self._title_refresh_mark = 0
     # True when the current AUTO title was derived from a low-signal first
     # message (URL/identifier-dominated, e.g. a pasted ticket link) — the
     # one case where the name can only restate the link. Makes the title
-    # refresh due once the first turn's transcript exists (see
-    # chat_title._TITLE_EARLY_REFRESH_MILESTONE) instead of waiting for the
+    # refresh due once the first turn's transcript exists, or at a user turn
+    # after the mark when a SKIP already judged that transcript (see
+    # chat_title._TITLE_EARLY_REFRESH_MILESTONE), instead of waiting for the
     # first ordinary milestone. Persisted as ``title_low_signal`` and
     # rehydrated in chat_persistence; absent on legacy sessions = False.
     self._title_low_signal = False
@@ -307,6 +309,10 @@ def init_session_fields(self: _ChatSlot) -> None:
     # finish, and deriving anything from it would describe work that was
     # interrupted mid-flight as if it had concluded.
     self._last_stop_reason = ""
+    # What the engine billed this slot's turns in total (``turn_stats._note_turn_billed``);
+    # ``None`` until a turn reports any. In memory only. A ``/v1/responses`` slot runs one
+    # response, so there the total is that response's usage.
+    self._billed_usage = None
     #: The resolved slot key of the caller that asked for this session via the
     #: session-control create verb, or "" for a slot nobody asked for -- a
     #: person's own tab, a fork, a restore. Read by
@@ -352,6 +358,17 @@ def init_session_fields(self: _ChatSlot) -> None:
     #: ``parent`` -- ``_created_by`` alone is restored for authorization, never
     #: promoted to lineage.
     self._lineage_minted = False
+    #: The slot key of the open tab the host owner's ``POST /api/chat/slots`` named as
+    #: this tab's ``parent``, or "". Set once at mint and never rewritten. DISPLAY ONLY:
+    #: the sidebar's lineage join nests the row under it, and nothing that decides
+    #: reach, approvals, lineage or turn attribution reads it, so the parent's agent
+    #: gains no right over this tab. Kept apart from ``_created_by`` for that reason.
+    self._nest_parent = ""
+    #: True only when THIS gateway process set ``_nest_parent`` at mint, the role
+    #: ``_lineage_minted`` plays for ``_created_by``. Never persisted or restored: a
+    #: ``nest_parent`` read back from an agent-editable metadata line is a claim, and
+    #: the join nests nothing on a claim.
+    self._nest_minted = False
     #: True once the slot's own creator sent it a message through session-control
     #: in THIS process. With ``_lineage_minted`` it is the live witness that a
     #: crewmate's worker report may wake its creator
@@ -463,6 +480,7 @@ def init_session_fields(self: _ChatSlot) -> None:
     # The parent transcript's created_at when forked: a chat later created
     # on the parent's key after a permanent delete has another.
     self.forked_from_created_at = ""
+    self.fork_copy_end_mid = None  # Last copied row in the child's own transcript.
     # Where in the parent the fork was cut: the ``meta.mid`` and ``ts`` of the
     # parent's last row at or before the cut, and ``"head"`` or ``"tail"``. All
     # None on a slot that is not a fork, and on a fork made before they were

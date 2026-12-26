@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import functools
 import unicodedata
+from dataclasses import replace
 
 from kiro_crew import security
 from kiro_crew.computer_use import app_identity, keymap
@@ -193,6 +194,10 @@ def denied_rule_for(app: AppRef, bot_name: str = "") -> DeniedApp | None:
     ref adds the file name of the program the kernel reports for it
     (:func:`_deny_subjects`).
     """
+    if app.program_bundle_id and not app.bundle_id:
+        # A macOS program in a ``.bundle`` that is not an application: the rows read
+        # that bundle's id as its bundle id. Nothing but a deny reads the field.
+        app = replace(app, bundle_id=app.program_bundle_id)
     bundles, names, title = _deny_subjects(app)
     for rule in _DENIED_BUNDLE_PREFIXES:
         # Both sides are lowercased. Lowercasing only the *subject* was a real
@@ -293,8 +298,11 @@ def check_app(
     bundle = (app.bundle_id or "").strip().lower()
     name = (app.name or "").strip().lower()
     title = (app.window_title or "").strip().lower()
+    # A deny-only subject: a Windows program file, or the id of a macOS ``.bundle``.
     program = (
-        app_identity.program_file_name(app.image_path) if app.anchor == ANCHOR_IMAGE_PATH else ""
+        app_identity.program_file_name(app.image_path)
+        if app.anchor == ANCHOR_IMAGE_PATH
+        else (app.program_bundle_id or "").strip().lower()
     )
     for pattern in cfg.extra_denied_apps:
         # The TITLE is matched for a DENY only, never for the allow-list below. Deliberately
@@ -670,7 +678,7 @@ SESSION_CHORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
         (
             "ctrl+esc",
             "ctrl+shift+esc",
-            *(f"win+{key}" for key in "ersxianvghkpuc"),
+            *(f"win+{key}" for key in "ersqxianvghkpuc"),
             "win+shift+s",
             "win+space",
             "win+period",

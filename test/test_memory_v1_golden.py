@@ -497,13 +497,13 @@ def _blocks(payload: str) -> dict[str, str]:
 #: then edit different lines (testing-conventions.md § Merge-safe ratchets and
 #: counts), and each block's extent stays exact.
 EXPECTED_EXTENTS = {
-    "[CRITICAL RULES": 5303,
+    "[CRITICAL RULES": 4492,
     "[CURRENT DATE]": 48,
     "[CURRENT AGENT]": 196,
     "[WORKSPACE IDENTITY]": 376,
     "[DOCUMENTATION]": 235,
     "[Memory —": 2077,
-    "[Skills:]": 413,
+    "[Skills:]": 456,
     "[Learned corrections": 374,
 }
 
@@ -733,7 +733,13 @@ def test_memory_is_injected_on_the_first_message_only(seeded: Seeded) -> None:
 
     # Main's warm-session request boundary keeps the current user text last;
     # the reply-format reminder does not trigger another memory injection.
-    assert follow_up.startswith("[REPLY FORMAT RULES]\n")
+    # The date rides first, the default reply style as its one-line reminder, then the rules.
+    dated, _, rest = follow_up.partition("\n\n")
+    assert dated.startswith("[CURRENT DATE] ") and "\n" not in dated
+    assert rest.startswith(
+        "[RESPONSE PREFERENCES -- MANDATORY]\n## Reply style: Answer Only (still on)"
+    )
+    assert "[END RESPONSE PREFERENCES]\n\n[REPLY FORMAT RULES]\n" in follow_up
     assert "(If presenting choices," in follow_up
     assert follow_up.endswith(
         "[CURRENT USER REQUEST -- respond to this]\nand what about the rollback?"

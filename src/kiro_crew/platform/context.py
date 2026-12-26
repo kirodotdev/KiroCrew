@@ -1146,6 +1146,28 @@ _SCAN_VERDICTS_LOCK = threading.Lock()
 #: scan, on the same thread. Never acquired while :data:`_SCAN_VERDICTS_LOCK` is held.
 _SCAN_LOCK = threading.RLock()
 
+#: True inside :func:`scan_verdicts_not_kept`: scans still read the kept verdicts
+#: and still run in full, but store none.
+_VERDICTS_NOT_KEPT: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "scan_verdicts_not_kept", default=False
+)
+
+
+@contextlib.contextmanager
+def scan_verdicts_not_kept() -> Iterator[None]:
+    """Store no verdict of the content scans run in this block.
+
+    For a caller that scans many one-off windows of one large buffer (the file
+    diff's vet of a media side): each window is bytes no gate will scan again, so
+    keeping its verdict would only evict the :data:`_SCAN_VERDICTS_MAX` verdicts
+    other callers reuse. Nothing about the scan itself changes.
+    """
+    token = _VERDICTS_NOT_KEPT.set(True)
+    try:
+        yield
+    finally:
+        _VERDICTS_NOT_KEPT.reset(token)
+
 
 def _scan_verdict(kind: str, raw: bytes, scan: "Callable[[bytes], bool]") -> bool:
     """``scan(raw)``, answered from :data:`_SCAN_VERDICTS` when it can be.
@@ -1172,8 +1194,7 @@ def _scan_verdict(kind: str, raw: bytes, scan: "Callable[[bytes], bool]") -> boo
     # generation and degrade guards already retire. CodeQL's ``py/weak-sensitive-
     # data-hashing`` flow heuristic flags the sink because a scanned buffer can
     # carry credential bytes (that is what these functions exist to FIND); the same
-    # false-positive class is suppressed the repo-standard ``lgtm`` way elsewhere
-    # (see ``auto_improvement/spine/archive.py``).
+    # false-positive class is suppressed the repo-standard ``lgtm`` way elsewhere.
     digest = hashlib.sha256(  # noqa: S324 -- content key, not a security digest
         raw, usedforsecurity=False
     ).digest()  # lgtm[py/weak-sensitive-data-hashing]
@@ -1197,7 +1218,8 @@ def _scan_verdict(kind: str, raw: bytes, scan: "Callable[[bytes], bool]") -> boo
         with always_scan():
             verdict = scan(raw)
         if (
-            _redact_degrades() == degrades
+            not _VERDICTS_NOT_KEPT.get()
+            and _redact_degrades() == degrades
             and governance_generation() == generation
             and redaction_seams.generation() == setting
         ):
@@ -1367,8 +1389,7 @@ def redact_log_via_context(text: str) -> str:
       ``redact_via_context``'s fail-closed contract exists to forbid. The line's
       TEXT is withheld (:data:`LOG_WITHHELD_PLACEHOLDER`): strictly safer than
       either raising or downgrading, and the caller's own log call still records
-      that a line arrived and why its content is absent. Same shape as
-      ``auto_improvement.backend.mcp_server._redact_result``.
+      that a line arrived and why its content is absent.
     * **No context is installed at all.** Nothing here evidences a companion,
       the full OSS pass still runs, and this is byte-for-byte what the site did
       before it adopted this helper -- so withholding would DESTROY diagnostics

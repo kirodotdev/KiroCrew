@@ -45,6 +45,8 @@ async def _call(store, query: dict, retriever=None):
     req = MagicMock()
     req.query = query
     req.app = {}
+    # The owner's dashboard: no app token, no internal secret (``caller_scope``).
+    req.get = {}.get
     with (
         patch("kiro_crew.dashboard.handlers.knowledge._store", return_value=store),
         patch(

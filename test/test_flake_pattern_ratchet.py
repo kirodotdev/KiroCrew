@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from flake_pattern_elapsed_floor import K26_CASES, K26_TRIGGERS, k26_tickless_elapsed_floor
 from flake_pattern_js_detectors import JS_DETECTORS
 from flake_pattern_k8 import K8_CASES, k8_duration_bound
 from flake_pattern_log_capture import K25_CASES, K25_TRIGGERS, k25_unscoped_log_capture
@@ -552,17 +553,27 @@ def _k19_short_literal_duration_arg(module: _Module) -> Iterable[ast.AST]:
 
 #: Session-metadata writers whose last step is ``replace_with_retry``'s rename.
 _SESSION_WRITES = frozenset({"update_metadata", "update_metadata_if"})
+#: Session-file writers counted by name as well, bare or as an attribute: the
+#: dashboard's synchronous slot save, whose rename carries the transcript budget.
+_SESSION_SAVES = frozenset({"_save_slot_to_history"})
+
+
+def _is_session_write(func: ast.expr) -> bool:
+    if isinstance(func, ast.Attribute):
+        return func.attr in _SESSION_WRITES or func.attr in _SESSION_SAVES
+    return isinstance(func, ast.Name) and func.id in _SESSION_SAVES
 
 
 def _k20_on_loop_session_write(module: _Module) -> Iterable[ast.AST]:
-    """``<log>.update_metadata(...)`` or ``update_metadata_if`` in a coroutine's own frame,
-    or a call there (``seed(...)``, ``self.seed(...)``) to a sync function of this file
-    that makes one, directly or through another such function.
+    """``<log>.update_metadata(...)``, ``update_metadata_if`` or ``_save_slot_to_history``
+    in a coroutine's own frame, or a call there (``seed(...)``, ``self.seed(...)``) to a
+    sync function of this file that makes one, directly or through another such function.
     On the loop thread ``replace_with_retry`` makes one rename attempt, so a Windows
     sharing violation on the transcript fails the test;
     ``await asyncio.to_thread(log.update_metadata, ...)`` (or ``(seed, ...)``) gets the
     retry. A call in a nested ``def`` or ``lambda`` runs wherever that is sent, so it is
-    not counted. Known miss: a helper imported from another file."""
+    not counted. Known miss: a helper imported from another file. Matched by name, so a
+    test's own stub of that name is counted too; such a site carries ``# flake-ok``."""
     frames = (*FUNC_TYPES, ast.Lambda)
 
     def frame_of(node: ast.AST) -> ast.AST | None:
@@ -578,11 +589,7 @@ def _k20_on_loop_session_write(module: _Module) -> Iterable[ast.AST]:
             return func.attr
         return None
 
-    writes = {
-        node
-        for node in module.calls
-        if isinstance(node.func, ast.Attribute) and node.func.attr in _SESSION_WRITES
-    }
+    writes = {node for node in module.calls if _is_session_write(node.func)}
     helpers: set[str] = set()
     found = list(writes)
     while found:
@@ -905,12 +912,13 @@ PY_TRIGGERS: dict[str, tuple[str, ...]] = {
     "K16-module-async-state": ("create_task", "call_later", "ensure_future", "call_at"),
     "K18-xfail-strict-false": ("xfail",),
     "K19-short-literal-duration-arg": ("(",),
-    "K20-on-loop-session-write": ("update_metadata",),
+    "K20-on-loop-session-write": ("update_metadata", "_save_slot_to_history"),
     "K23-read-after-exists-wait": K23_TRIGGERS,
     "K24-silent-park-expiry": K24_TRIGGERS,
     "K25-unscoped-log-capture": K25_TRIGGERS,
     "K21-shared-total-pin": K21_TRIGGERS,
     "K22-registry-pin": K22_TRIGGERS,
+    "K26-tickless-elapsed-floor": K26_TRIGGERS,
 }
 
 #: The classes whose detector also reads the source text.
@@ -938,6 +946,7 @@ PY_DETECTORS: dict[str, Callable[..., Iterable[ast.AST]]] = {
     "K25-unscoped-log-capture": k25_unscoped_log_capture,
     "K21-shared-total-pin": k21_shared_total_pin,
     "K22-registry-pin": k22_registry_pin,
+    "K26-tickless-elapsed-floor": k26_tickless_elapsed_floor,
 }
 
 
@@ -1386,6 +1395,9 @@ PY_CASES: dict[str, tuple[tuple[str, ...], str]] = {
             "class T:\n    def _write(self):\n        self.log.update_metadata(k, {})\n"
             "    def _seed(self):\n        self._write()\n"
             "    async def test_x(self):\n        self._seed()\n",
+            "async def test_x(state, slot):\n    _save_slot_to_history(state, slot, closed=False)\n",
+            "def save(state, slot):\n    cp._save_slot_to_history(state, slot)\n"
+            "async def test_x(state, slot):\n    save(state, slot)\n",
         ),
         # Off the loop: a sync test, the method or helper handed to a worker, a nested def
         # or lambda; and another object's method of the same name.
@@ -1394,13 +1406,17 @@ PY_CASES: dict[str, tuple[tuple[str, ...], str]] = {
         "    await asyncio.to_thread(lambda: log.update_metadata(k, {}))\n"
         "    def seed():\n        log.update_metadata(k, {})\n"
         "    await asyncio.to_thread(seed)\n    await asyncio.to_thread(lambda: seed())\n"
-        "    other.seed()\n",
+        "    other.seed()\n"
+        "def test_z(state, slot):\n    _save_slot_to_history(state, slot, closed=False)\n"
+        "async def test_w(state, slot):\n"
+        "    await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)\n",
     ),
     "K23-read-after-exists-wait": K23_CASES,
     "K24-silent-park-expiry": K24_CASES,
     "K25-unscoped-log-capture": K25_CASES,
     "K21-shared-total-pin": K21_CASES,
     "K22-registry-pin": K22_CASES,
+    "K26-tickless-elapsed-floor": K26_CASES,
 }
 
 

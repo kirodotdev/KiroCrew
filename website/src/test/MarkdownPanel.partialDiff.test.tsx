@@ -17,6 +17,10 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { PartialCause } from '../utils/fileReadQuery'
 
+// The panel's diff waits on chained queries (the file read, then the diff it
+// enables) and a lazily loaded view: each such wait names this bound.
+const CHAIN = { timeout: 5_000 }
+
 vi.mock('../pierre', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   PierreFilePair: () => <div data-testid="pierre-diff" />,
@@ -123,6 +127,15 @@ function Panel({ partial = 'truncated', content = capped, readOnly = true, liveW
   )
 }
 
+// Paged diff summaries (`fileDiffSummaryKey`) of this file against two bases, and of another file.
+const OWN_SUMMARY = ['file-diff-summary', '/repo/big.py', 'head', '', '']
+const OWN_SNAPSHOT_SUMMARY = ['file-diff-summary', '/repo/big.py', 'snapshot', 'chat-1', '']
+const OTHER_SUMMARY = ['file-diff-summary', '/repo/other.py', 'head', '', '']
+function seedSummaries() {
+  for (const key of [OWN_SUMMARY, OWN_SNAPSHOT_SUMMARY, OTHER_SUMMARY]) qc.setQueryData(key, { diff_id: 'd-old' })
+}
+const summaryStale = (key: unknown[]) => qc.getQueryState(key)?.isInvalidated ?? null
+
 /** The header's -N count, if any is drawn. */
 const removedCount = () => within(screen.getByTestId('tab')).queryByText(/^-\d+$/)?.textContent ?? null
 
@@ -166,7 +179,7 @@ describe('MarkdownPanel diff of a partial (capped) read', () => {
   it('shows no partial-preview notice while the zero-diff notice replaces the preview', async () => {
     vi.mocked(api.fileDiff).mockResolvedValue(clean)
     render(<Panel />)
-    await screen.findByText('No changes in this file')
+    await screen.findByText('No changes in this file', {}, CHAIN)
     expect(screen.queryByTestId('markdown-panel-partial-notice')).toBeNull()
   })
 
@@ -192,7 +205,7 @@ describe('MarkdownPanel diff of a partial (capped) read', () => {
   ])('shows no changes and no count for a clean partial file in the %s', async (_view, readOnly) => {
     vi.mocked(api.fileDiff).mockResolvedValue(clean)
     render(<Panel readOnly={readOnly} />)
-    await screen.findByText('No changes in this file')
+    await screen.findByText('No changes in this file', {}, CHAIN)
     expect(removedCount()).toBeNull()
     expect(screen.queryByTestId('pierre-diff')).toBeNull()
     expect(screen.queryByTestId('pierre-patch')).toBeNull()
@@ -234,8 +247,8 @@ describe('MarkdownPanel diff of a partial (capped) read', () => {
   it('follows a watch frame for an edit past the cut, whose capped text is unchanged', async () => {
     vi.mocked(api.fileDiff).mockResolvedValue(clean)
     render(<Panel liveWatch />)
-    await screen.findByText('No changes in this file')
-    await waitFor(() => expect(readsLanded).toBe(1))
+    await screen.findByText('No changes in this file', {}, CHAIN)
+    await waitFor(() => expect(readsLanded).toBe(1), CHAIN)
     // The connect-time frame repeats what the tab shows: no read, no fetch.
     await frame(capped)
     await act(async () => {})
@@ -249,17 +262,44 @@ describe('MarkdownPanel diff of a partial (capped) read', () => {
     expect(removedCount()).toBe('-1')
   })
 
+  it("marks the paged view's summaries of the file stale with the patch on a write past the cut", async () => {
+    vi.mocked(api.fileDiff).mockResolvedValue(clean)
+    render(<Panel liveWatch />)
+    await screen.findByText('No changes in this file', {}, CHAIN)
+    await waitFor(() => expect(readsLanded).toBe(1), CHAIN)
+    await frame(capped) // connect-time frame: quiet
+    seedSummaries()
+    await frame(capped)
+    await waitFor(() => expect(api.fileDiff).toHaveBeenCalledTimes(2), CHAIN)
+    expect(summaryStale(OWN_SUMMARY)).toBe(true)
+    expect(summaryStale(OWN_SNAPSHOT_SUMMARY)).toBe(true)
+    expect(summaryStale(OTHER_SUMMARY)).toBe(false)
+  })
+
+  it("marks the paged view's summary stale when a watched read of a whole buffer finds new bytes", async () => {
+    readHeader = 'X-None' as typeof readHeader
+    readBody = 'one\n'
+    render(<Panel liveWatch partial={false} content="one\n" />)
+    await waitFor(() => expect(readsLanded).toBe(1), CHAIN)
+    seedSummaries()
+    readBody = 'one\ntwo\n'
+    await frame(readBody)
+    await waitFor(() => expect(readsLanded).toBe(2), CHAIN)
+    await waitFor(() => expect(summaryStale(OWN_SUMMARY)).toBe(true), CHAIN)
+    expect(summaryStale(OTHER_SUMMARY)).toBe(false)
+  })
+
   it('fetches the patch again once a fetch that a second write past the cut overtook settles', async () => {
     vi.mocked(api.fileDiff).mockResolvedValue(clean)
     render(<Panel liveWatch />)
-    await screen.findByText('No changes in this file')
-    await waitFor(() => expect(readsLanded).toBe(1))
+    await screen.findByText('No changes in this file', {}, CHAIN)
+    await waitFor(() => expect(readsLanded).toBe(1), CHAIN)
     await frame(capped) // connect-time frame: quiet
     // Write 1: its diff fetch is held in flight and answers with the OLD patch.
     let releaseStale!: () => void
     vi.mocked(api.fileDiff).mockImplementationOnce(() => new Promise(r => { releaseStale = () => r(clean) }))
     await frame(capped)
-    await waitFor(() => expect(api.fileDiff).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(api.fileDiff).toHaveBeenCalledTimes(2), CHAIN)
     // Write 2 lands while that fetch is still out. One fetch at a time: none
     // starts beside it, and once it settles the patch is fetched again, so the
     // stale answer never stays on screen.
@@ -284,29 +324,29 @@ describe('MarkdownPanel diff of a partial (capped) read', () => {
         </QueryClientProvider>
       </MemoryRouter>,
     )
-    await waitFor(() => expect(readsLanded).toBe(1))
+    await waitFor(() => expect(readsLanded).toBe(1), CHAIN)
     await waitFor(() => expect(api.fileDiff).toHaveBeenCalledTimes(1))
     await frame(capped) // connect-time frame: quiet
     await frame(capped) // a write past the cut
-    await waitFor(() => expect(readsLanded).toBe(2))
+    await waitFor(() => expect(readsLanded).toBe(2), CHAIN)
     await act(async () => {})
     expect(api.fileDiff).toHaveBeenCalledTimes(1)
     vi.mocked(api.fileDiff).mockResolvedValue(modified)
     fireEvent.click(within(screen.getByTestId('tab')).getAllByRole('button', { name: /toggle diff view/i })[0])
-    await waitFor(() => expect(api.fileDiff).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(api.fileDiff).toHaveBeenCalledTimes(2), CHAIN)
     await waitFor(() => expect(screen.getByTestId('pierre-patch').getAttribute('data-value')).toBe(gitDiff))
   })
 
   it('refetches the patch when a hidden partial tab becomes the visible one', async () => {
     vi.mocked(api.fileDiff).mockResolvedValue(clean)
     const { rerender } = render(<Panel liveWatch />)
-    await screen.findByText('No changes in this file')
-    await waitFor(() => expect(readsLanded).toBe(1))
+    await screen.findByText('No changes in this file', {}, CHAIN)
+    await waitFor(() => expect(readsLanded).toBe(1), CHAIN)
     rerender(<Panel liveWatch active={false} />)
     // While the tab is hidden, the file changes past the cut.
     vi.mocked(api.fileDiff).mockResolvedValue(modified)
     rerender(<Panel liveWatch active />)
-    await waitFor(() => expect(readsLanded).toBe(2))
+    await waitFor(() => expect(readsLanded).toBe(2), CHAIN)
     await waitFor(() => expect(screen.getByTestId('pierre-patch').getAttribute('data-value')).toBe(gitDiff))
   })
 
@@ -321,12 +361,12 @@ describe('MarkdownPanel diff of a partial (capped) read', () => {
   it("keeps the editor's patch on screen while a Refresh refetches it", async () => {
     render(<Panel readOnly={false} liveWatch />)
     await screen.findByTestId('pierre-patch')
-    await waitFor(() => expect(readsLanded).toBe(1))
+    await waitFor(() => expect(readsLanded).toBe(1), CHAIN)
     let release!: () => void
     vi.mocked(api.fileDiff).mockImplementationOnce(() => new Promise(r => { release = () => r(modified) }))
     fireEvent.click(screen.getByTestId('markdown-panel-more-options'))
     fireEvent.click(await screen.findByRole('menuitem', { name: /refresh/i }))
-    await waitFor(() => expect(api.fileDiff).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(api.fileDiff).toHaveBeenCalledTimes(2), CHAIN)
     // Let the in-flight state reach the render before reading it.
     await waitFor(() => expect(qc.isFetching({ queryKey: ['file-diff', '/repo/big.py'] })).toBe(1))
     await act(async () => {})
@@ -347,7 +387,7 @@ describe('MarkdownPanel diff of a partial (capped) read', () => {
   it('keeps "no changes" for a whole buffer whose text matches HEAD, even when git calls it modified', async () => {
     vi.mocked(api.fileDiff).mockResolvedValue({ diff: '', original: headBody, status: 'modified' })
     render(<Panel partial={false} content={headBody} />)
-    await screen.findByText('No changes in this file')
+    await screen.findByText('No changes in this file', {}, CHAIN)
     expect(screen.queryByText(changeNotShown)).toBeNull()
   })
 })
@@ -384,7 +424,7 @@ describe('MarkdownPanel diff of a redacted read whose only change is masked', ()
   it('still says "no changes" when git calls the file clean', async () => {
     vi.mocked(api.fileDiff).mockResolvedValue({ ...maskedChangeOnly, status: 'clean' })
     render(<Panel content={maskedBody} />)
-    await screen.findByText('No changes in this file')
+    await screen.findByText('No changes in this file', {}, CHAIN)
     expect(screen.queryByText(changeNotShown)).toBeNull()
   })
 })

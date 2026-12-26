@@ -2,8 +2,8 @@
 ``POST /api/slack/owner-claim/start``, ``/cancel`` and ``/confirm``.
 
 Thin HTTP layer over :class:`kiro_crew.slack.owner_claim.OwnerClaim`, which
-holds the window, the candidates and the compare-then-write. Every route is
-direct-local only, the GET included.
+holds the window, the candidates and the compare-then-write. Every route is the
+owner's and direct-local only, the GET included.
 """
 
 from __future__ import annotations
@@ -23,12 +23,18 @@ if TYPE_CHECKING:
     from kiro_crew.slack.owner_claim import OwnerClaim
 
 
-def _owner_claim_gate(request: web.Request, operation: str) -> OwnerClaim | web.Response:
-    """The gateway's claim window, or the refusal: remote 403, no claim window here 503.
+async def _owner_claim_gate(request: web.Request, operation: str) -> OwnerClaim | web.Response:
+    """The gateway's claim window, or the refusal: another person or remote 403, none here 503.
 
-    Every owner-claim route is direct-local only, the GET included: the
-    candidates it lists (names, text) must not reach a remote viewer.
+    Every owner-claim route is the owner's and direct-local only, the GET
+    included: the candidates it lists (names, text) must not reach a remote
+    viewer, and confirming one writes who owns the Crew.
     """
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, operation)
+    if owner_denied is not None:
+        return owner_denied
     caller = request.get("user", "dashboard")
     if not is_direct_local_request(request):
         code, msg, status = "remote_read_only", "local machine only", 403
@@ -50,7 +56,7 @@ def _owner_claim_refused(exc: Exception) -> web.Response:
 
 async def api_slack_owner_claim_get(request: web.Request) -> web.Response:
     """GET /api/slack/owner-claim — the window and its candidates. Direct-local only."""
-    claim = _owner_claim_gate(request, "slack.owner_claim.read")
+    claim = await _owner_claim_gate(request, "slack.owner_claim.read")
     if isinstance(claim, web.Response):
         return claim
     return web.json_response(claim.snapshot())
@@ -61,7 +67,7 @@ async def api_slack_owner_claim_start(request: web.Request) -> web.Response:
     from kiro_crew.slack.owner_claim import ClaimRefused
     from kiro_crew.slack.reconnect import CredentialStoreUnreadable
 
-    claim = _owner_claim_gate(request, "slack.owner_claim.start")
+    claim = await _owner_claim_gate(request, "slack.owner_claim.start")
     if isinstance(claim, web.Response):
         return claim
     try:
@@ -76,7 +82,7 @@ async def api_slack_owner_claim_start(request: web.Request) -> web.Response:
 
 async def api_slack_owner_claim_cancel(request: web.Request) -> web.Response:
     """POST /api/slack/owner-claim/cancel — close the window and disconnect."""
-    claim = _owner_claim_gate(request, "slack.owner_claim.cancel")
+    claim = await _owner_claim_gate(request, "slack.owner_claim.cancel")
     if isinstance(claim, web.Response):
         return claim
     await claim.close("cancelled")
@@ -94,7 +100,7 @@ async def api_slack_owner_claim_confirm(request: web.Request) -> web.Response:
     from kiro_crew.slack.reconnect import CredentialStoreUnreadable
     from kiro_crew.validation import USER_ID_RE
 
-    claim = _owner_claim_gate(request, "slack.owner_claim.confirm")
+    claim = await _owner_claim_gate(request, "slack.owner_claim.confirm")
     if isinstance(claim, web.Response):
         return claim
     try:

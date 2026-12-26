@@ -20,6 +20,9 @@ from telegram_helpers import _dispatcher, _dm, _prime_live
 
 from kiro_crew.telegram.dispatch import pickers, turn_engine
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 _ROUTE = ("direct", "7")
 _BOT = "home-bot"
 

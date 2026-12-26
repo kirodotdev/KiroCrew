@@ -75,6 +75,7 @@ def _make_backend(
     stdin = MagicMock()
     stdin.write = MagicMock()
     stdin.close = MagicMock()
+    stdin.is_closing = MagicMock(return_value=False)
     stdin.drain = AsyncMock()
     now = time.monotonic()
     return Backend(

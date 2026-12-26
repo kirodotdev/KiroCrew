@@ -478,6 +478,9 @@ class _Pointing:
             return "no hit"
 
         monkeypatch.setattr(windows_driver.apps_windows, "hwnd_owns_point", owns)
+        monkeypatch.setattr(
+            windows_driver.apps_windows, "point_in_owned_popup", lambda app, x, y: False
+        )
         monkeypatch.setattr(windows_desktop, "input_desktop_reachable", probe)
         monkeypatch.setattr(ffi, "_send", send)
         monkeypatch.setattr(windows_driver.apps_windows, "window_bounds", bounds)
@@ -679,8 +682,9 @@ class TestNoOtherSendAsksBeforeSending:
         """Matched by AST call, so a docstring naming the probe does not count. Every
         ``SendInput`` route asks through ``refused_input_reason``, after Windows refused
         it. The direct readers outside that are the focus write (``_focus`` before it,
-        ``_unless_input_lost`` after a focus refusal) and a point already refused as not
-        the window's (``_point_refusal``)."""
+        ``_unless_input_lost`` after a focus refusal), a point already refused as not
+        the window's (``_point_refusal``), and the owner's live stream, which sends
+        nothing and asks before it reads the window (``live_capture_windows.live_frame``)."""
         package = Path(inspect.getfile(windows_driver)).parent
         callers: dict[str, set[str]] = {}
         for path in sorted(package.glob("*.py")):
@@ -704,6 +708,7 @@ class TestNoOtherSendAsksBeforeSending:
                         callers.setdefault(name, set()).add(f"{path.stem}.{scope.name}")
         assert callers == {
             "input_desktop_reachable": {
+                "live_capture_windows.live_frame",
                 "windows_desktop.refused_input_reason",
                 "windows_driver._focus",
                 "windows_driver._point_refusal",

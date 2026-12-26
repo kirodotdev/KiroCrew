@@ -24,6 +24,7 @@ from dashboard_owner_helpers import as_owner
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.loader_builders import _build_dashboard_config
 from kiro_crew.dashboard import chat_default_mode, chat_handlers
+from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
 from kiro_crew.testing.wait import async_wait_until
 
 #: What the browser's New chat entry points send.
@@ -210,24 +211,44 @@ async def test_opening_a_chat_never_touches_a_yolo_grant(state, sel, _floor_monk
 
 
 @pytest.mark.parametrize(
-    "raw, want",
+    "raw, stored, start",
     [
-        ("trust_reads", "trust_reads"),
-        ("normal", "normal"),
-        ("trust", "trust"),
-        ("yolo", "normal"),
-        (1, "normal"),
-        (None, "normal"),
+        ("trust_reads", "trust_reads", "trust_reads"),
+        # The old default a full save wrote into every config: All chats was never pressed.
+        ("normal", "off", "normal"),
+        ("normal_all_chats", "normal_all_chats", "normal"),
+        ("trust", "trust", "trust"),
+        ("approve_for_me", "approve_for_me", "approve_for_me"),
+        ("off", "off", "normal"),
+        ("yolo", "off", "normal"),
+        (1, "off", "normal"),
+        (None, "off", "normal"),
     ],
 )
-def test_the_stored_value_reads_as_normal_unless_it_is_a_start_mode(raw: object, want: str) -> None:
+def test_a_stored_mode_reads_as_on_and_anything_else_as_off(
+    raw: object, stored: str, start: str
+) -> None:
+    # An existing value reads as that mode's All chats being on; All chats off,
+    # or a value that is no mode, starts new chats on Normal.
     built = _build_dashboard_config(set(), {"default_approval_mode": raw})
-    assert built.default_approval_mode == want
-    assert chat_default_mode.configured_mode(SimpleNamespace(dashboard=built)) == want
+    assert built.default_approval_mode == stored
+    assert chat_default_mode.configured_mode(SimpleNamespace(dashboard=built)) == start
 
 
-def test_an_absent_key_reads_as_normal() -> None:
-    assert _build_dashboard_config(set(), {}).default_approval_mode == "normal"
+def test_the_picker_names_normal_on_all_chats_normal() -> None:
+    from kiro_crew.config.sections_dashboard import all_chats_choice, all_chats_stored
+
+    # A Normal press is stored apart from a bare "normal", and the picker reads it back.
+    assert all_chats_stored("normal") == "normal_all_chats"
+    assert all_chats_choice(all_chats_stored("normal")) == "normal"
+    for choice in ("off", "trust_reads", "approve_for_me", "trust"):
+        assert all_chats_choice(all_chats_stored(choice)) == choice
+
+
+def test_an_absent_key_reads_as_all_chats_off() -> None:
+    built = _build_dashboard_config(set(), {})
+    assert built.default_approval_mode == "off"
+    assert chat_default_mode.configured_mode(SimpleNamespace(dashboard=built)) == "normal"
     assert chat_default_mode.configured_mode(SimpleNamespace()) == "normal"
 
 
@@ -381,3 +402,103 @@ async def test_a_teammate_cannot_set_the_owners_start_mode(
             )
             assert owner.status == 200
             assert "default_approval_mode" in path.read_text(encoding="utf-8")
+
+
+#: What ``kirocrew chat --headless --approval-mode trust`` sends.
+NAMED_TRUST = {"start_mode": "trust"}
+
+
+@pytest.mark.asyncio
+async def test_a_create_naming_trust_opens_on_trust_and_keeps_a_declared_grant(state, sel) -> None:
+    from kiro_crew.safety_override import safety_override
+
+    assert safety_override().activate_declared().active is True
+    before = set(state._slots)
+
+    status, payload = await _create(state, NAMED_TRUST)
+
+    assert status == 200
+    slot = _born(state, before)
+    # The named mode wins over the stored Reads.
+    assert (slot._trust, slot._trust_reads, slot._trust_owner_set) == (True, False, True)
+    assert payload["trust"] is True and "default_mode_refused" not in payload
+    # Opening a chat is not the selection that ends a declared grant.
+    assert safety_override().is_active() is True
+    assert safety_override().is_declared is True
+    assert sel.mode_changes() == [("chat_default_mode", "mode_change:trust")]
+
+
+@pytest.mark.asyncio
+async def test_a_named_start_mode_reaches_a_crewmates_chat(state, sel, _floor_monkeypatch) -> None:
+    """The caller chose it for this chat, so the crewmate skip of the stored mode does not apply."""
+    from kiro_crew.dashboard import crewmate_approval
+
+    _floor_monkeypatch.setattr(crewmate_approval, "crewmate_name_for", lambda c, e: "mate")
+    before = set(state._slots)
+
+    assert (await _create(state, NAMED_TRUST))[0] == 200
+
+    assert _born(state, before)._trust is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "headers"),
+    [
+        pytest.param(
+            NAMED_TRUST, {"X-Test-User": "kiro-user.teammate-ana"}, id="shared-crew-teammate"
+        ),
+        pytest.param(NAMED_TRUST, {PANE_RELAY_MARKER: "1"}, id="pane-relay"),
+        pytest.param(
+            {"start_mode": "trust_reads"}, {PANE_RELAY_MARKER: "1"}, id="pane-relay-trust-reads"
+        ),
+    ],
+)
+async def test_a_named_start_mode_reaches_no_create_but_the_owners(
+    state, sel, _floor_monkeypatch, body, headers
+) -> None:
+    from kiro_crew.shared_crew import teammate_access
+
+    _floor_monkeypatch.setattr(teammate_access, "teammate_passes_owner_gate", lambda r: True)
+    before = set(state._slots)
+
+    assert (await _create(state, body, headers=headers))[0] == 200
+
+    slot = _born(state, before)
+    assert slot._trust is False
+    assert slot._trust_reads is False
+    assert sel.mode_changes() == []
+
+
+@pytest.mark.asyncio
+async def test_a_ceiling_that_denies_a_named_trust_leaves_normal_and_says_why(
+    state, sel, _floor_monkeypatch
+) -> None:
+    from kiro_crew import approval_mode_policy
+
+    _floor_monkeypatch.setattr(
+        approval_mode_policy, "session_mode_permitted", lambda mode: mode != "trust"
+    )
+    before = set(state._slots)
+
+    status, payload = await _create(state, NAMED_TRUST)
+
+    assert status == 200
+    slot = _born(state, before)
+    # Refused, never lowered to the Reads the ceiling would allow.
+    assert (slot._trust, slot._trust_reads) == (False, False)
+    assert payload["default_mode_refused"] == "policy"
+    assert sel.mode_changes() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", ["normal", "yolo", 1])
+async def test_a_named_start_mode_that_is_not_seedable_seeds_nothing(state, sel, named) -> None:
+    """Neither the named value nor the stored Reads: the create asked for its own mode."""
+    before = set(state._slots)
+
+    assert (await _create(state, {"start_mode": named}))[0] == 200
+
+    slot = _born(state, before)
+    assert (slot._trust, slot._trust_reads) == (False, False)
+    assert sel.mode_changes() == []

@@ -129,6 +129,11 @@ dashboard_card`, the outcome and the refusal code. It is refused unless:
   hold. A card send never queues and never steers.
 - No card send went through on the thread in the last 3 seconds.
 
+The caller check runs first, before the handler names, loads or reads the thread
+(`card_send.card_caller_refusal`): no startup-restore check, no window load, no
+app-session lookup. A refused caller gets `403 card_origin_not_allowed` whatever
+state the thread is in, so the refusal says nothing about the thread.
+
 The busy check and the open-decision check run again after the handler's last await,
 before the row is appended: a typed turn can start and end in a question while the
 handler waits, and the card's row would retire that question. The second look is
@@ -222,8 +227,9 @@ on its own. The code records that in one place and reads it in one place:
   as `meta.cardOrigin` (a reserved key, section 3.4), and on a recovery requeue of the
   same turn (the entry's meta, kept across a restart; a stamp added by an edited file
   can only add prompts), so a retry stays a card turn. The same holds for Resume,
-  Continue and `session_retry` or `session_continue` on a thread whose newest user row
-  is a card's (the queued continuation carries the mark), and for Regenerate.
+  Continue and `session_retry` or `session_continue` on a thread whose newest request
+  is a card's (the queued continuation carries the mark), and for Regenerate. A steer
+  joins the turn above it, so it is not a request of its own.
 - **The crew log.** Its `actor` field has no value for this and records `user`, the
   value for any turn no dispatch claimed. This RFC does not add one. The vocabulary is
   a telemetry export contract, and `user` also decides model routing and the

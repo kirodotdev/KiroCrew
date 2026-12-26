@@ -22,12 +22,14 @@ Routes (registered in dashboard/server.py):
   POST /api/workflows/definitions                   → explicitly save a definition
   GET/PATCH /api/workflows/definitions/{ref}        → view or append a revision
   DELETE /api/workflows/definitions/{ref}           → remove (tombstone) a saved workflow
+  PUT  /api/workflows/definitions/{ref}/apps        → allow Crew API apps to run it, or stop
   POST /api/workflows/definitions/{ref}/run         → run the exact saved revision
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import math
@@ -36,9 +38,12 @@ from typing import Any, Awaitable, Callable, Optional
 from aiohttp import web
 
 from kiro_crew.dashboard.handlers._shared import internal_memory_scope, read_bounded_json
+from kiro_crew.dashboard.handlers.workflow_start_ask import model_start_refusal, read_arrival
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.dashboard.workflow_step_mode import launch_on_arrival
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.workflows.library import APPS_ALLOWED_KEY
 from kiro_crew.workflows.preview import plan_from_source
 from kiro_crew.workflows.step_transcripts import get as step_transcript
 
@@ -47,6 +52,7 @@ logger = logging.getLogger(__name__)
 _OP_DEFINITION_CREATE = "workflow_definition_create"
 _OP_DEFINITION_UPDATE = "workflow_definition_update"
 _OP_DEFINITION_REMOVE = "workflow_definition_remove"
+_OP_DEFINITION_APPS = "workflow_definition_apps"
 _OP_DEFINITION_RUN = "workflow_definition_run"
 _OP_DEFINITION_PROMOTE = "workflow_definition_promote"
 _OP_DEFINITION_UPDATE_PREVIEW = "workflow_definition_update_preview"
@@ -608,8 +614,102 @@ async def api_workflow_definition_remove(request: web.Request) -> web.Response:
     )
 
 
+async def api_workflow_definition_apps(request: web.Request) -> web.Response:
+    """PUT /api/workflows/definitions/{ref}/apps — allow Crew API apps to run it, or stop.
+
+    Body ``{"allowed": true|false, "expected_revision"?: n}``, optional ``expected_id``
+    query as on remove. With ``expected_revision`` (the revision the owner saw) a newer
+    current revision is 409 and nothing is allowed.
+    Owner-only, like every library write: this is the owner's consent that an app
+    holding ``workflows.run`` may start this workflow (``crew_api_workflows``). It
+    allows the revision current now; a later revision needs the owner again.
+    """
+    denied = _require_dashboard_user(request, _OP_DEFINITION_APPS)
+    if denied is not None:
+        return denied
+    # Body-scope import, as in ``api_workflow_definition_remove``.
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+    owner_denied = await require_owner_dashboard_request(request, _OP_DEFINITION_APPS)
+    if owner_denied is not None:
+        return owner_denied
+    # The consent is the machine owner's alone, as every other app consent is
+    # (``crew_api_grant_requests._host_owner_refusal``): a Shared Crew teammate who
+    # passed the gate above may not give an app this workflow.
+    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+
+    if not is_host_owner_dashboard_request(request):
+        error = "only the machine owner may allow apps to run a workflow"
+        _audit_authorization(request, _OP_DEFINITION_APPS, "denied", error=error)
+        return _error(error, "owner_only", 403)
+    svc = _svc(request)
+    if svc is None:
+        return _error("workflows not available", "workflows_unavailable", 503)
+    expected_id, id_err = _expected_id(request.query.get("expected_id"))
+    if id_err is not None:
+        return id_err
+    body, body_err = await read_bounded_json(request)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    allowed = body.get("allowed")
+    if not isinstance(allowed, bool):
+        return _error("allowed must be true or false", "workflow_apps_invalid", 400)
+    expected_revision = body.get("expected_revision")
+    if expected_revision is not None and (
+        isinstance(expected_revision, bool)
+        or not isinstance(expected_revision, int)
+        or expected_revision < 1
+    ):
+        return _error(
+            "expected_revision must be a whole number from 1", "workflow_apps_invalid", 400
+        )
+    workflow_ref = request.match_info.get("workflow_ref", "")
+    try:
+        out = await asyncio.to_thread(
+            functools.partial(
+                svc.set_definition_apps_allowed,
+                workflow_ref,
+                allowed,
+                expected_id=expected_id,
+                expected_revision=expected_revision,
+            )
+        )
+    except Exception:
+        logger.exception("workflow definition apps change failed")
+        _audit_authorization(
+            request, _OP_DEFINITION_APPS, "failed", error="workflow definition apps change failed"
+        )
+        return _error("could not change the workflow", "workflow_definition_write_failed", 500)
+    if out.get("conflict"):
+        return _error(
+            _redact_obj(out.get("error") or "workflow revision conflict"),
+            "workflow_definition_conflict",
+            409,
+        )
+    if out.get("builtin"):
+        return _builtin_error(out)
+    if out.get("unsupported"):
+        return _error(_redact_obj(out.get("error")), "workflow_apps_unsupported", 400)
+    if not out.get("ok"):
+        return _error("no such saved workflow", "workflow_definition_not_found", 404)
+    definition = out.get("definition") or {}
+    _audit_authorization(
+        request,
+        _OP_DEFINITION_APPS,
+        "completed",
+        resources=(
+            f"workflow_definition:{definition.get('id', '')}"
+            f" apps_allowed_revision:{definition.get(APPS_ALLOWED_KEY, 0)}"
+        ),
+    )
+    return web.json_response(_redact_obj({"ok": True, "definition": definition}))
+
+
+@launch_on_arrival
 async def api_workflow_definition_run(request: web.Request) -> web.Response:
     """POST /api/workflows/definitions/{ref}/run — execute the exact saved source."""
+    arrival = read_arrival(request)  # before any await, as the spawn route
     denied = _reject_app_caller(request, _OP_DEFINITION_RUN)
     if denied is not None:
         return denied
@@ -651,6 +751,12 @@ async def api_workflow_definition_run(request: web.Request) -> web.Response:
     )
     if folder_refusal is not None:
         return folder_refusal
+    ref = request.match_info.get("workflow_ref", "")
+    unapproved = await model_start_refusal(
+        request, f"/workflow {ref} {input_text}".rstrip(), body, arrival
+    )
+    if unapproved is not None:
+        return unapproved
     try:
         out = await _start_admitted(
             request,
@@ -694,6 +800,19 @@ async def api_workflow_definition_run(request: web.Request) -> web.Response:
 
 async def api_workflow_author(request: web.Request) -> web.Response:
     """POST /api/workflows/author — NL intent → validated workflow script."""
+    # The same split by caller class as ``api_workflow_run_intent``: only a
+    # dashboard-user request (``app == ""``) can be judged as the owner, and an
+    # ``X-Internal-Secret`` caller (the ``workflow_author`` MCP tool) arrives with
+    # ``app`` ABSENT. Authoring is a model turn on the owner's account whose prompt
+    # carries the owner's saved workflow sources, so the gate comes before the body.
+    if request.get("internal_auth") is not True and request.get("app") == "":
+        # Body-scope import: ``source_providers`` reaches back into sibling
+        # handler modules, so a module-scope import here would close a cycle.
+        from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+        owner_denied = await require_owner_dashboard_request(request, "workflow.author")
+        if owner_denied is not None:
+            return owner_denied
     svc = _svc(request)
     if svc is None:
         return web.json_response({"error": "workflows not available"}, status=503)
@@ -707,6 +826,9 @@ async def api_workflow_author(request: web.Request) -> web.Response:
     intent = intent.strip()
     if not intent:
         return web.json_response({"error": "intent is required"}, status=400)
+    redirect = _kas_chat_redirect(request)
+    if redirect is not None:
+        return redirect
     author = request.headers.get("X-Session-Key", "")
     refusal = await _private_memory_refusal(request, "workflow.author")
     if refusal is not None:
@@ -774,18 +896,34 @@ def _rerun_from_index(value: Any) -> int:
     return max(0, value)
 
 
-async def _admit_workflow_run(request: web.Request, svc: Any, body: object) -> Any:
-    """Fair admission (Shared Crew) for a workflow run: it starts now or is refused."""
+async def _admit_workflow_run(
+    request: web.Request,
+    svc: Any,
+    body: object,
+    *,
+    session_key: str | None = None,
+    request_key: bool = True,
+) -> Any:
+    """Fair admission (Shared Crew) for a workflow run: it starts now or is refused.
+
+    *session_key* is the admission's session when the caller names it (a Crew API app,
+    whose headers say nothing trusted); else the ``X-Session-Key`` header's.
+    *request_key* is ``admit_background_run``'s: False never replays on the
+    request's ``Idempotency-Key``.
+    """
     from kiro_crew.shared_crew.admission import OperationKind
     from kiro_crew.shared_crew.admission_entry import admit_background_run, workflow_probe
 
+    if session_key is None:
+        session_key = request.headers.get("X-Session-Key", "")
     return await admit_background_run(
         request,
         operation=OperationKind.WORKFLOW,
-        session_key=request.headers.get("X-Session-Key", "") or "workflow",
+        session_key=session_key or "workflow",
         probe=workflow_probe(svc),
         cancel=getattr(svc, "cancel", None),
         body=body,
+        request_key=request_key,
     )
 
 
@@ -794,15 +932,21 @@ async def _start_admitted(
     svc: Any,
     body: object,
     start: Callable[[], Awaitable[dict[str, Any]]],
+    *,
+    session_key: str | None = None,
+    request_key: bool = True,
 ) -> dict[str, Any] | web.Response:
     """Start a workflow run under fair admission (Shared Crew): now, or refused.
 
     Returns the refusal response, or the start's own result. An admitted start
-    that produced no run gives its slot back.
+    that produced no run gives its slot back. *session_key* and *request_key*
+    are :func:`_admit_workflow_run`'s.
     """
     from kiro_crew.shared_crew.containment import principal_scope
 
-    run_admission = await _admit_workflow_run(request, svc, body)
+    run_admission = await _admit_workflow_run(
+        request, svc, body, session_key=session_key, request_key=request_key
+    )
     if run_admission.rejected:
         return run_admission.refusal_response()
     if run_admission.replayed:
@@ -824,8 +968,10 @@ async def _start_admitted(
     return out
 
 
+@launch_on_arrival
 async def api_workflow_run(request: web.Request) -> web.Response:
     """POST /api/workflows/run — launch a background run, return its run_id."""
+    arrival = read_arrival(request)  # before any await, as the spawn route
     # Owner identity is a property of a dashboard-user request: ``app == ""`` is
     # the class ``is_owner_dashboard_request`` can rule on at all. The other two
     # caller classes keep the control that already governs them -- an
@@ -852,6 +998,9 @@ async def api_workflow_run(request: web.Request) -> web.Response:
     source = body.get("source", "")
     if not isinstance(source, str) or not source.strip():
         return web.json_response({"error": "source is required"}, status=400)
+    redirect = _kas_chat_redirect(request)
+    if redirect is not None:
+        return redirect
     # ``_opt_int``, not a bare int check: JSON ``true``/``false`` arrive as a
     # Python ``bool``, an ``int`` subclass, and a ceiling of 1 or 0 ends the run
     # at its first agent call.
@@ -868,6 +1017,9 @@ async def api_workflow_run(request: web.Request) -> web.Response:
     )
     if folder_refusal is not None:
         return folder_refusal
+    unapproved = await model_start_refusal(request, source, body, arrival)
+    if unapproved is not None:
+        return unapproved
     from kiro_crew.shared_crew.containment import principal_scope
 
     run_admission = await _admit_workflow_run(request, svc, body)
@@ -905,6 +1057,25 @@ async def api_workflow_run(request: web.Request) -> web.Response:
     return web.json_response(_redact_obj(out), status=status)
 
 
+def _kas_chat_redirect(request: web.Request) -> web.Response | None:
+    """Refuse a NEW Crew script from a chat whose model holds KAS's run_workflow.
+
+    Two engines offered to one model is the confusion ``agent.kas_workflows``
+    exists to end: in such a chat a new workflow is a KAS run. Only authoring is
+    refused -- a saved Crew workflow (``/definitions/{ref}/run``) still runs. The
+    header only ever narrows what its caller may do, so a forged one refuses
+    nobody but the forger.
+    """
+    from kiro_crew.kas_workflows.chat import AUTHOR_REDIRECT, has_kas_workflows
+
+    if not has_kas_workflows(request.headers.get("X-Session-Key", "")):
+        return None
+    return web.json_response(
+        {"error": AUTHOR_REDIRECT, "code": "kas_workflows_in_chat"}, status=409
+    )
+
+
+@launch_on_arrival
 async def api_workflow_run_intent(request: web.Request) -> web.Response:
     """POST /api/workflows/run_intent — launch a run that authors itself.
 
@@ -912,6 +1083,7 @@ async def api_workflow_run_intent(request: web.Request) -> web.Response:
     background run (a visible "Authoring" phase) so the slow model call never
     blocks this request (no 30s synchronous-author timeout).
     """
+    arrival = read_arrival(request)  # before any await, as the spawn route
     # Owner identity is a property of a dashboard-user request: ``app == ""`` is
     # the class ``is_owner_dashboard_request`` can rule on at all. The other two
     # caller classes keep the control that already governs them -- an
@@ -941,6 +1113,9 @@ async def api_workflow_run_intent(request: web.Request) -> web.Response:
     intent = intent.strip()
     if not intent:
         return web.json_response({"error": "intent is required"}, status=400)
+    redirect = _kas_chat_redirect(request)
+    if redirect is not None:
+        return redirect
     # ``_opt_int``, not a bare int check: JSON ``true``/``false`` arrive as a
     # Python ``bool``, an ``int`` subclass, and a ceiling of 1 or 0 ends the run
     # at its first agent call.
@@ -953,6 +1128,9 @@ async def api_workflow_run_intent(request: web.Request) -> web.Response:
     )
     if folder_refusal is not None:
         return folder_refusal
+    unapproved = await model_start_refusal(request, intent, body, arrival)
+    if unapproved is not None:
+        return unapproved
     try:
         out = await _start_admitted(
             request,
@@ -978,6 +1156,43 @@ async def api_workflow_run_intent(request: web.Request) -> web.Response:
         return out
     status = 200 if "run_id" in out else 400
     return web.json_response(_redact_obj(out), status=status)
+
+
+async def api_workflow_engine(request: web.Request) -> web.Response:
+    """GET /api/workflows/engine — which engine owns workflows on this gateway.
+
+    ``crew`` is Crew's own engine; ``kas`` means the selected harness brings its
+    own AND the operator opted in (``agent.kas_workflows``), so the dashboard may
+    offer its recipe library and runs. The answer folds the single opt-in in, so
+    ``kas`` reports only when the surfaces should actually render; the raw
+    ``backend``, the ``kas_workflows`` switch value and ``kas_backend`` (whether
+    the backend COULD serve KAS workflows) ride along so the settings UI can
+    explain whether the switch has any effect on this backend.
+    """
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.kas_workflows.engine import (
+        ENGINE_CREW,
+        ENGINE_KAS,
+        backend_brings_kas_workflows,
+        kas_workflows_enabled,
+    )
+
+    config = await asyncio.to_thread(KiroCrewConfig.load)
+    backend = config.agent.acp_backend
+    enabled = kas_workflows_enabled(config)
+    return web.json_response(
+        {
+            "engine": ENGINE_KAS if enabled else ENGINE_CREW,
+            "backend": backend,
+            # Whether the backend could serve KAS workflows at all (capability,
+            # independent of the opt-in): lets the UI say the switch has no
+            # effect until the backend is Kiro Agent.
+            "kas_backend": backend_brings_kas_workflows(backend),
+            # The single opt-in's stored value (``agent.kas_workflows``): the
+            # settings toggle reflects this even off a Kiro Agent backend.
+            "kas_workflows": bool(getattr(config.agent, "kas_workflows", False)),
+        }
+    )
 
 
 async def api_workflow_runs(request: web.Request) -> web.Response:
@@ -1270,8 +1485,10 @@ async def api_workflow_run_cancel(request: web.Request) -> web.Response:
     return web.json_response({"run_id": run_id, "cancelled": cancelled})
 
 
+@launch_on_arrival
 async def api_workflow_run_rerun(request: web.Request) -> web.Response:
     """POST /api/workflows/runs/{id}/rerun — restart, replaying the prefix."""
+    arrival = read_arrival(request)  # before any await, as the spawn route
     # A rerun launches a new run under the prior run's origin session, optionally
     # with an edited script, so it is gated like the other launch routes above.
     if request.get("internal_auth") is not True and request.get("app") == "":
@@ -1297,6 +1514,12 @@ async def api_workflow_run_rerun(request: web.Request) -> web.Response:
     refusal = await _run_scope_refusal(request, run_id)
     if refusal is not None:
         return refusal
+    asked = f"{run_id} from call {from_index}" + (f": {edited_source}" if edited_source else "")
+    unapproved = await model_start_refusal(
+        request, asked, body, arrival, tool="workflow_rerun_subtree"
+    )
+    if unapproved is not None:
+        return unapproved
     try:
         out = await _start_admitted(
             request,

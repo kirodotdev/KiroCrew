@@ -920,6 +920,33 @@ custom-rules:
       <ErrorNotice message={loadErr} />
       ```
 
+  - id: notice-retry-hides-while-waiting
+    blocking: false
+    file-patterns:
+      - "src/**/*.tsx"
+    rule: |
+      A Retry drawn beside a notice, outside it, goes in `HiddenWhileWaiting`
+      (`src/components/ErrorNotice.tsx`) with that notice's own `message`, or in
+      the notice's `actions`. Then it hides while the notice shows only the
+      wait line, and the connection banner's Retry is the one on screen.
+
+      Why: while the gateway cannot be reached, a notice built from the failed
+      read becomes "Waiting for your Crew to answer.", and a Retry left beside it
+      reads as a second, different Retry next to the banner's.
+      `ErrorNotice.siblingRetry.test.ts` lists the sites not moved yet.
+
+      Bad:
+      ```tsx
+      <ErrorNotice message={loadError} askAgent />
+      <Btn onClick={reload}>Retry</Btn>
+      ```
+
+      Good:
+      ```tsx
+      <ErrorNotice message={loadError} askAgent />
+      <HiddenWhileWaiting message={loadError}><Btn onClick={reload}>Retry</Btn></HiddenWhileWaiting>
+      ```
+
   - id: frontend-tests-are-deterministic
     blocking: true
     file-patterns:

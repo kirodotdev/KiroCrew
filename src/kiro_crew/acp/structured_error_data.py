@@ -39,7 +39,15 @@ Split out of ``transport_errors.py`` to keep that module under the file-line cap
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
+
+#: KAS's ``data.errorType`` for a request that failed on the network path:
+#: ``ClientNetworkError`` (KAS's name for ECONNREFUSED, ETIMEDOUT, ECONNABORTED or a
+#: timeout) and ``NetworkUnreachableError`` (ENOTFOUND, EAI_AGAIN, ENETUNREACH or
+#: EHOSTUNREACH). The ``message`` beside it names no such code, so the classifiers read
+#: the type name, which :func:`provider_data_text` keeps in the ``repr``.
+_RE_KAS_NETWORK_ERROR = re.compile(r"\b(?:ClientNetworkError|NetworkUnreachableError)\b")
 
 #: The ``data`` of the error reply the runtime hands a session in place of a chat
 #: prompt reply it dropped as oversize. ``transport_errors`` shows that error's
@@ -99,6 +107,26 @@ def _error_kind_from_frame(error: object) -> str:
         kind = data_field.get("errorKind")
         return kind if isinstance(kind, str) else ""
     return ""
+
+
+#: The message of a credential the model provider refused, with the provider's own text.
+CREDENTIALS_REFUSED_TEXT = (
+    "The model provider refused the agent's credentials. Refresh them, then send "
+    "your message again. Details: {detail}"
+)
+
+
+def frame_names_authentication_failure(error: object) -> bool:
+    """True when a raw ACP frame names a rejected credential by its structured kind.
+
+    claude-agent-acp 0.117.1 fails a prompt whose provider refused the
+    credentials (an expired AWS token, among others) with ``{"code": -32603,
+    "data": {"errorKind": "authentication_failed"}}``; earlier releases sent the same
+    answer as ``-32000 Authentication required``. Its prose names the remedy's
+    "proxy token" beside the provider's 403, so only the kind tells it from a proxy's
+    own refusal.
+    """
+    return _error_kind_from_frame(error) == "authentication_failed"
 
 
 def frame_is_unknown_session(error: object) -> bool:

@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import logging
 import re
-import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -173,13 +172,11 @@ def crew_is_shared(state: Any, writer: Principal) -> bool:
         if network_configured(setup_paths_dict()):
             return True
         # A team Crew on the Kiro relay is a sharing path too, as the People
-        # page counts it (``crew_mode.resolve_mode``). Read through sys.modules:
-        # a boot with the relay off never loads the relay client.
-        from kiro_crew.dashboard.kiro_relay.caller import CrewKind
+        # page counts it (``crew_mode.resolve_mode``), and so is the relay on but
+        # not bound yet, while the Crew's kind is still unknown.
+        from kiro_crew.dashboard.kiro_relay.caller import relay_team_may_reach
 
-        relay = sys.modules.get("kiro_crew.relay_client.provider")
-        binding = getattr(relay.gateway_ingress(), "binding", None) if relay else None
-        if getattr(binding, "crew_kind", None) is CrewKind.TEAM:
+        if relay_team_may_reach():
             return True
         observed = [obs.principal for obs in people_registry().snapshot()]
         owner_id = str(getattr(state, "owner_id", "") or "")

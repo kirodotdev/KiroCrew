@@ -18,6 +18,12 @@ Two layers, and the split is load-bearing rather than tidiness:
   reinterpret this one: a Windows ``VK_*`` code and a ``kVK_*`` code are different
   numbers for the same key, and a tuple that silently means different things per
   OS is how a wrong keystroke reaches a live window.
+* **A character key's code is a US key position.** ``kVK_ANSI_A`` names where the
+  US ``A`` is, and a French layout types ``q`` there, with Command held too, so
+  :func:`parse_key`'s code for ``cmd+a`` is Quit on that layout. The macOS driver
+  therefore sends the code of a character key (:data:`KEY_CHARACTERS`) through
+  ``macos_keyboard_layout``, which asks the current layout which key types it; a
+  named key (Return, an arrow, F5) keeps the code below on every layout.
 
 Every synthesized key event must carry an EXPLICIT flag mask built from zero and
 OR-ed with only the modifiers the caller asked for. Skipping that step made a
@@ -60,7 +66,9 @@ MODIFIERS: dict[str, int] = {
 }
 
 # ── Virtual keycodes (kVK_*), full US layout ──
-# Keys are lowercase so lookup is case-insensitive after normalization. The
+# The letter, digit and punctuation codes are where those keys are on a US layout
+# (see the module docstring). Keys are lowercase so lookup is case-insensitive after
+# normalization. The
 # named keys carry several aliases each (``esc``/``escape``, ``enter``/
 # ``return``, ``pgup``/``pageup``, …) because models are inconsistent and a
 # ``KeyParseError`` for a spelling difference is a pointless failure.
@@ -319,6 +327,31 @@ def parse_spec(spec: str) -> KeySpec:
     return KeySpec(key=resolved, modifiers=frozenset(names))
 
 
+#: Canonical key name -> the one character the key names: the letters, the digits
+#: and the punctuation keys (``slash`` is ``/``). These are the keys whose
+#: :data:`KEYCODES` entry is a US key position, so a driver that reads the live
+#: layout presses the key that types the character instead (:func:`key_character`).
+#: Every other key is a named key, whose code no layout moves.
+KEY_CHARACTERS: dict[str, str] = {
+    canonical_key(name): name for name in KEYCODES if len(name) == 1 and not name.isspace()
+}
+
+
+def key_character(spec: str) -> str | None:
+    """The character *spec*'s key token types, or None for a named key.
+
+    A shifted glyph is itself (the ``@`` of ``cmd+@``, the ``A`` of ``A``), as
+    :func:`shifted_glyph` gives it, and a character key is its character (``a``,
+    ``slash`` is ``/``). A written ``shift+`` is not part of the character:
+    ``shift+2`` names the ``2`` key, held with Shift. Raises :class:`KeyParseError`
+    for a spec :func:`parse_spec` refuses.
+    """
+    glyph = shifted_glyph(spec)
+    if glyph is not None:
+        return glyph
+    return KEY_CHARACTERS.get(parse_spec(spec).key)
+
+
 def shifted_glyph(spec: str) -> str | None:
     """The shifted glyph *spec*'s key token names (the ``@`` of ``ctrl+@``), or None.
 
@@ -386,7 +419,9 @@ def parse_key(spec: str) -> tuple[int, int]:
 
     The macOS-shaped counterpart to :func:`parse_spec`: the numbers are Carbon
     keycodes and CoreGraphics flag masks, so this is for the macOS driver and its
-    tests, NOT for a cross-platform caller.
+    tests, NOT for a cross-platform caller. A character key's code here is its US
+    position; ``macos_keyboard_layout.parse_key`` replaces it with the key the
+    current layout types the character on.
 
     The mask is built from ZERO — never from the current modifier state — so a
     synthesized event carries exactly the modifiers that were requested.
@@ -410,21 +445,6 @@ def parse_key(spec: str) -> tuple[int, int]:
     if keycode is None:
         raise KeyParseError(f"unknown key {key!r} in {spec!r}")
     return keycode, flags | extra
-
-
-def char_keystroke(char: str) -> tuple[int, int] | None:
-    """Return ``(keycode, flag_mask)`` for a single printable character.
-
-    For the keystroke-synthesis path (typing text into a target that exposes no
-    settable value). Returns ``None`` for a character the US layout cannot
-    reach with one keystroke — callers must skip it rather than substitute
-    something else, since typing the wrong character into a live app is worse
-    than typing nothing.
-    """
-    if not char:
-        return None
-    keycode, flags = _resolve_key(char)
-    return None if keycode is None else (keycode, flags)
 
 
 def _resolve_key(key: str) -> tuple[int | None, int]:

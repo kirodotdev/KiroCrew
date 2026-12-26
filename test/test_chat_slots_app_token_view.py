@@ -51,7 +51,6 @@ def slots_app(monkeypatch: pytest.MonkeyPatch, declared) -> web.Application:
         return None
 
     monkeypatch.setattr(source_providers, "ensure_gitlab_hosts_loaded", _noop)
-    monkeypatch.setattr(source_providers, "is_owner_dashboard_request", lambda _r: False)
     state = SimpleNamespace(
         _slots={
             "design-tweak-1": _slot(APP, SlotOrigin.APP),
@@ -67,9 +66,13 @@ def slots_app(monkeypatch: pytest.MonkeyPatch, declared) -> web.Application:
     return app
 
 
-def _request(app: web.Application, *, caller: str, dashboard: bool, internal: bool = False):
+def _request(
+    app: web.Application, *, caller: str, dashboard: bool, internal: bool = False, user: str = ""
+):
     req = make_mocked_request("GET", "/api/chat/slots", app=app)
     req["app"] = caller
+    if user:
+        req["user"] = user
     req["is_dashboard_user"] = dashboard
     if internal:
         req["internal_auth"] = True
@@ -117,7 +120,8 @@ async def test_an_unreadable_manifest_keeps_only_the_apps_own_slots(
 
 @pytest.mark.asyncio
 async def test_the_person_keeps_the_full_list(slots_app: web.Application) -> None:
-    req = _request(slots_app, caller="", dashboard=True)
+    # The owner, with no owner id configured.
+    req = _request(slots_app, caller="", dashboard=True, user="local-app")
     assert await _keys(req) == ["design-tweak-1", "chat-1-1", "other-app-1"]
 
 

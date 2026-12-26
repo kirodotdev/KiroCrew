@@ -1,6 +1,8 @@
+import { useSharedCrewMode } from '../../hooks/sharedCrew/useSharedCrew'
+import { sharedCrewKeys } from '../../hooks/sharedCrew/sharedCrewSocket'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, renderHook, act } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { ALL_UNAVAILABLE } from '../../api/sharedCrewUi'
 import type { CrewModeResponse } from '../../api/sharedCrewMode'
@@ -75,17 +77,73 @@ describe('useSharedCrewListView', () => {
     expect(result.current.creatorKeys.size).toBe(0)
   })
 
-  it('hides the filter and bylines with the Shared Crew preview off, reading no mode or People', async () => {
+  it('hides the filter and bylines with the Shared Crew preview off on a Crew not on the relay, reading no People', async () => {
     caps.mockResolvedValue({ ...ALL_UNAVAILABLE, attribution: 'available' })
     window.localStorage.setItem('kc.shared-crew.creator-filter.crew-a', 'mine')
     const { result } = renderHook(() => useSharedCrewListView(), { wrapper: wrapper() })
     await waitFor(() => expect(caps).toHaveBeenCalled())
+    // The mode is read with the preview off: it says whether this is a relay team Crew.
+    await waitFor(() => expect(modeApi).toHaveBeenCalled(), { timeout: CHAIN_TIMEOUT_MS })
     await act(async () => {})
     expect(result.current.bylines.hidden).toBe(true)
     expect(result.current.creatorFilterShown).toBe(false)
     expect(result.current.creatorKeys.size).toBe(0)
-    expect(modeApi).not.toHaveBeenCalled()
     expect(people).not.toHaveBeenCalled()
+  })
+
+  it('shows the filter and bylines on a relay team Crew with the Shared Crew preview off', async () => {
+    caps.mockResolvedValue({ ...ALL_UNAVAILABLE, attribution: 'available' })
+    modeApi.mockResolvedValue({ ...modeBody('network'), sources: [{ id: 'kiro_login', state: 'available', reason: '', people: 1 }] })
+    const { result } = renderHook(() => useSharedCrewListView(), { wrapper: wrapper() })
+    await waitFor(() => expect(result.current.creatorFilterShown).toBe(true), { timeout: CHAIN_TIMEOUT_MS })
+    expect(result.current.bylines.hidden).toBe(false)
+    expect(people).toHaveBeenCalled()
+  })
+
+  it('shows no mode notice on a Crew that cannot attribute, even when the mode read fails', async () => {
+    caps.mockResolvedValue(ALL_UNAVAILABLE)
+    modeApi.mockRejectedValue(new Error('mode unreadable'))
+    function Probe() {
+      useSharedCrewListView()
+      // Another surface (the edit rule) reads the mode whatever the Crew reports.
+      const forced = useSharedCrewMode(true)
+      return <>{forced.isError && <span data-testid="mode-read-failed" />}<SharedCrewReadNotices /></>
+    }
+    mount(<Probe />)
+    await screen.findByTestId('mode-read-failed', {}, { timeout: CHAIN_TIMEOUT_MS })
+    expect(screen.queryByTestId('creator-filter-mode-error-notice')).toBeNull()
+  })
+
+  it('shows no mode notice on an ordinary Crew with the Shared Crew preview off when the mode read fails', async () => {
+    caps.mockResolvedValue({ ...ALL_UNAVAILABLE, attribution: 'available' })
+    modeApi.mockRejectedValue(new Error('mode unreadable'))
+    function Probe() {
+      const view = useSharedCrewListView()
+      const mode = useSharedCrewMode(true, { fetchOnMount: false })
+      return <>{mode.isError && <span data-testid="mode-read-failed" />}{view.noticesAvailable && <span data-testid="notices-available" />}<SharedCrewReadNotices /></>
+    }
+    mount(<Probe />)
+    await screen.findByTestId('mode-read-failed', {}, { timeout: CHAIN_TIMEOUT_MS })
+    await act(async () => {})
+    expect(screen.queryByTestId('creator-filter-mode-error-notice')).toBeNull()
+    expect(screen.queryByTestId('notices-available')).toBeNull()
+    expect(people).not.toHaveBeenCalled()
+  })
+
+  it('reports a failed mode refresh with the Shared Crew preview off on a Crew the cached mode names a relay team Crew', async () => {
+    caps.mockResolvedValue({ ...ALL_UNAVAILABLE, attribution: 'available' })
+    modeApi.mockResolvedValue({ ...modeBody('network'), sources: [{ id: 'kiro_login', state: 'available', reason: '', people: 1 }] })
+    let qc!: QueryClient
+    function Probe() {
+      const view = useSharedCrewListView()
+      qc = useQueryClient()
+      return <>{view.creatorFilterShown && <span data-testid="filter-shown" />}<SharedCrewReadNotices /></>
+    }
+    mount(<Probe />)
+    await screen.findByTestId('filter-shown', {}, { timeout: CHAIN_TIMEOUT_MS })
+    modeApi.mockRejectedValue(new Error('mode unreadable'))
+    await act(async () => { await qc.refetchQueries({ queryKey: sharedCrewKeys.mode }) })
+    expect(await screen.findByTestId('creator-filter-mode-error-notice', {}, { timeout: CHAIN_TIMEOUT_MS })).toHaveTextContent('mode unreadable')
   })
 
   it.each([

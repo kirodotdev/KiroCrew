@@ -61,7 +61,9 @@ WECOM_MAX_PLAINTEXT_BYTES = 20 * 1024 * 1024
 #: the plaintext ceiling PLUS the padding.
 MAX_MEDIA_BYTES = WECOM_MAX_PLAINTEXT_BYTES + _PAD_BITS // 8
 
-_DOWNLOAD_TIMEOUT_SECS = 60
+#: A silent peer is cut at the idle bound; the total fits ``MAX_MEDIA_BYTES`` at ~0.3 Mbit/s.
+_DOWNLOAD_TIMEOUT_SECS = 600
+_DOWNLOAD_IDLE_SECS = 60
 
 
 class WeComMediaError(Exception):
@@ -276,7 +278,11 @@ async def download_media(
     # the answer is per-hop re-vetting (`teams/client.py::_stream_attachment` is
     # the shape), not re-enabling blind following.
     get_kwargs: dict[str, Any] = {
-        "timeout": aiohttp.ClientTimeout(total=_DOWNLOAD_TIMEOUT_SECS),
+        "timeout": aiohttp.ClientTimeout(
+            total=_DOWNLOAD_TIMEOUT_SECS,
+            sock_connect=_DOWNLOAD_IDLE_SECS,
+            sock_read=_DOWNLOAD_IDLE_SECS,
+        ),
         "allow_redirects": False,
     }
     try:

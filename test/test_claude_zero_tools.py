@@ -101,7 +101,8 @@ async def test_a_zero_tool_session_is_sent_no_tool(tmp_path, agents_dir, monkeyp
     assert client.spec_zero_tools is True
     assert params["mcpServers"] == []
     assert params["_meta"] == {
-        "claudeCode": {"options": _ZERO_TOOL_OPTIONS, "emitRawSDKMessages": _RAW_SDK_FILTER}
+        "claudeCode": {"options": _ZERO_TOOL_OPTIONS, "emitRawSDKMessages": _RAW_SDK_FILTER},
+        "systemPrompt": client_claude_session._CLAUDE_TOOL_LESS_PROMPT,
     }
 
 

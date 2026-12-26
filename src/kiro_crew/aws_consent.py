@@ -66,7 +66,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.config.loader import aws_consent_path
 from kiro_crew.constants import AWS_PROFILE_FIRST_CHARS
 
@@ -350,7 +350,9 @@ def _write_all(data: dict[str, Any]) -> None:
     # post-write lockdown failed; that state is unreachable, and the unlink
     # would instead delete the previous, healthy, already-locked-down store on
     # any transient failure.
-    atomic_write(path, json.dumps(data, indent=2, sort_keys=True), restrict_to_owner=True)
+    text = json.dumps(data, indent=2, sort_keys=True)
+    atomic_write(path, text, restrict_to_owner=True, fsync=True)
+    fsync_dir(path.parent)
 
 
 def read_grant(service: str) -> Grant | None:
@@ -985,7 +987,9 @@ def audit_decision(service: str, *, outcome: str, detail: str = "", app: str = "
             app=app,
         )
     except Exception:  # pragma: no cover - audit must never break the gate
-        logger.debug("could not write the AWS consent audit event", exc_info=True)
+        # Warning, not debug: a dropped consent row (a refused write, a changed
+        # signature) must show in the log, though it never breaks the gate.
+        logger.warning("could not write the AWS consent audit event", exc_info=True)
 
 
 def target_is_well_formed(profile: str, region: str) -> bool:

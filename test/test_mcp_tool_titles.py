@@ -49,6 +49,10 @@ def test_every_listed_tool_carries_its_declared_title(server: str, monkeypatch) 
     monkeypatch.setattr(app_tools, "app_enabled_state", lambda _name: True)
     # Likewise the code-channel tools, listed only while slack.code_channels is on.
     monkeypatch.setattr(code_channel_tools, "_toggle_on", lambda: True)
+    # And the permissions tool, listed only while somebody is on the Slack shared list.
+    from kiro_crew.mcp_tools import permissions as permission_tools
+
+    monkeypatch.setattr(permission_tools, "_somebody_is_listed", lambda: True)
     # And crew_list, listed only while work_ledger.remote_dispatch is on.
     from kiro_crew import remote_dispatch
 

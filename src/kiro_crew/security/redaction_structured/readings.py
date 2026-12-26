@@ -6,15 +6,19 @@ to an offset in the text; :func:`joined_reading` adds where it stopped reading. 
 reads the view with the whole table and moves each hit back onto the text, so a hit
 covers every character it was read through.
 
-* :func:`nfkc_reading`: long runs of token characters (``A-Za-z0-9_-.``, or what
-  Unicode NFKC maps onto them) read in NFKC from their first boundary-valid ``eyJ``
-  anchor, default-ignorable characters dropped. Other folded credentials are outside
-  this reading's scope; a header written in full-width forms is read by ``headers``.
-  Other characters stay as written: full-width punctuation (``：``, ``，``) keeps the
-  meaning the label rules and the CJK tests give it. Each character is folded once per
-  process (:func:`_fold`). The stream holds a folded ``eyJ`` run (:func:`nfkc_candidates`)
-  until it ends or reaches :data:`_MAX_SPAN` raw characters. At that bound it masks
-  the run and drops only its continuation, resuming at the first non-token character.
+* :func:`nfkc_reading`: runs of token characters (``A-Za-z0-9_-.``, or what Unicode
+  NFKC maps onto them) at least as long as the shortest published token format, read
+  in NFKC, default-ignorable characters dropped. So a link token, or any token format
+  (``github_pat_``, ``xoxb-``, ``sk_live_``, ...), written in full-width or other
+  compatibility characters is read as its ASCII spelling, and masked only where that
+  spelling is; a header written in full-width forms is read by ``headers``. Other
+  characters stay as written: full-width punctuation (``：``, ``，``) keeps the meaning
+  the label rules and the CJK tests give it. Each character is folded once per process
+  (:func:`_fold`). The stream holds a run of folding characters as one word
+  (``compat.ends_word``), so a hit in the folded run is decided as the whole text
+  decides it. It holds a folded ``eyJ`` run (:func:`nfkc_candidates`) until it ends
+  or reaches :data:`_MAX_SPAN` raw characters. At that bound it masks the run and
+  drops only its continuation, resuming at the first non-token character.
 * :func:`joined_reading`: a two-segment link token (``eyJ`` ... ``.`` signature) broken by
   line breaks, blanks, a backslash continuation, or the quotes and ``+`` of a string
   concatenation is read joined. Only a candidate shaped like the token is joined, so the
@@ -55,10 +59,10 @@ _QUOTES = frozenset("\"'+")
 #: ``redaction_patterns``), a dot, and exactly 43 signature characters.
 _MIN_PAYLOAD = 96
 _SIGNATURE = 43
-#: The shortest run of token characters the NFKC reading folds: the link token is far longer.
-#: shortcut: a shorter credential spelled in full-width characters is not read; widen the
-#: reading once the label rules can read a folded label's value as the CJK tests need.
-_MIN_RUN = 40
+#: The shortest run of token characters the NFKC reading folds: the shortest published
+#: token format, a Slack token (``xoxb-`` and 10 characters). A shorter run (a single
+#: full-width letter, a word of prose) stays as written.
+_MIN_RUN = 15
 _MAX_PAYLOAD = 2400
 #: The longest raw stretch read for a joined candidate or held for a folded run.
 _MAX_SPAN = 8192
@@ -82,11 +86,11 @@ def folds_to_token_char(c: str) -> bool:
 
 
 def nfkc_reading(text: str) -> Reading:
-    """Read long token runs in NFKC only from their first boundary-valid ``eyJ``.
+    """Read token runs in NFKC.
 
-    A run needs :data:`_MIN_RUN` characters and a non-ASCII character. Its prefix,
-    unanchored runs and shorter runs (labels among them) stay as written. Default-
-    ignorable characters are dropped, as in the plan's ignorable-free reading.
+    A run needs :data:`_MIN_RUN` characters and a non-ASCII character; shorter runs and
+    every other character stay as written. Default-ignorable characters are dropped, as
+    in the plan's ignorable-free reading.
     """
     chars: list[str] = []
     origin: list[int] = []
@@ -106,18 +110,11 @@ def nfkc_reading(text: str) -> Reading:
         if j == i:
             j = i + 1  # not a token character: kept as written
         raw = "".join(chars[i:j])
-        folded_run = "".join(map(_fold, raw)) if j - i >= _MIN_RUN and not raw.isascii() else raw
-        anchor = folded_run.find("eyJ")
-        while anchor > 0 and folded_run[anchor - 1] in _CLS:
-            anchor = folded_run.find("eyJ", anchor + 1)
-        changed = folded_run != raw
-        offset = 0
+        fold = j - i >= _MIN_RUN and not raw.isascii()
         for k in range(i, j):
-            folded = _fold(chars[k]) if changed else chars[k]
-            value = folded if anchor >= 0 and offset >= anchor else chars[k]
+            value = _fold(chars[k]) if fold else chars[k]
             parts.append(value)
             out.extend([origin[k]] * len(value))
-            offset += len(folded)
         i = j
     return "".join(parts), lambda offset: out[offset] if offset < len(out) else len(text), {}
 

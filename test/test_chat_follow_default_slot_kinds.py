@@ -80,7 +80,11 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
     ("dashboard/handlers/cron_runs.py", "api_cron_to_chat"): (
         "excluded: origin=SlotOrigin.CRON on both calls"
     ),
-    ("dashboard/handlers/members_thread.py", "api_member_thread"): (
+    ("dashboard/handlers/computer_use_desktop_agent.py", "_new_desktop_slot"): (
+        "excluded: origin=SlotOrigin.DESKTOP_AGENT at birth; the owner is also stamped as "
+        "created_by"
+    ),
+    ("dashboard/handlers/members_thread.py", "open_member_thread"): (
         "excluded: mode=members_mod.DM_SLOT_MODE ('member') at birth"
     ),
     ("dashboard/handlers/taskrunner.py", "_open_result_slot"): (
@@ -92,6 +96,7 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
         "no kept model: the gone-run fallback passes no model=, and a turn writes slot.model "
         "only from a crewmate pin, which _on_pinned_crewmate leaves alone"
     ),
+    ("dashboard/webhook_delivery.py", "_new_chat"): "excluded: origin=SlotOrigin.WEBHOOK",
     ("dashboard/openai_compat.py", "api_completions"): (
         "no kept model: the request's model field names an agent (slot.agent); slot.model is "
         "never written here, and a turn writes it only from a crewmate pin"
@@ -99,6 +104,14 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
     ("dashboard/crew_api_responses.py", "_run"): (
         "no kept model: the request's model field names an agent or Bot (slot.agent); "
         "slot.model is never written here, and the session is removed when the request returns"
+    ),
+    ("dashboard/crew_api_schedule_runs.py", "_turn"): (
+        "no kept model: a schedule run's model names an agent or Bot (slot.agent); "
+        "slot.model is never written here, and the session is removed when the run ends"
+    ),
+    ("dashboard/crew_api_bot_wake.py", "_new_slot"): (
+        "excluded: app: a grant's wake session carries the grant's claim; the owner's names "
+        "the Bot as slot.agent, writes no slot.model, and is removed when its turn ends"
     ),
     ("dashboard/session_control_parts/session_create.py", "create_session"): (
         "excluded: created_by: slot._created_by = caller_key right after the mint, with no "
@@ -134,6 +147,8 @@ _CALLS_PER_SITE: dict[tuple[str, str], int] = {
     ("apps/chat_slot_sdk.py", "open"): 2,
     ("dashboard/handlers/cron_runs.py", "api_cron_to_chat"): 2,
     ("dashboard/crew_api_responses.py", "_run"): 2,
+    ("dashboard/crew_api_schedule_runs.py", "_turn"): 2,
+    ("dashboard/crew_api_bot_wake.py", "_new_slot"): 2,
     ("dashboard/handlers/taskrunner.py", "_open_result_slot"): 2,
     ("dashboard/openai_compat.py", "api_completions"): 2,
 }

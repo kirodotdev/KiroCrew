@@ -100,7 +100,7 @@ def test_real_linux_confinement_passes_self_test_and_refuses_outside_write(tmp_p
     finally:
         confined.close()
     assert result.returncode != 0, result.stdout + result.stderr
-    # The child's own settings reach it through bubblewrap's --args descriptor.
+    # The child's own settings reach it through its first step's inherited descriptor.
     assert result.stdout.splitlines()[0] == "set-inside", result.stdout + result.stderr
     assert "Traceback" in result.stderr and str(target) in result.stderr
     assert not target.exists()

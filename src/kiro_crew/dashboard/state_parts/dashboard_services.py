@@ -57,6 +57,7 @@ from kiro_crew.dashboard.state_parts.notification_log import (
 from kiro_crew.dashboard.state_parts.transcript_rows import _mark_permission_resolved
 from kiro_crew.dashboard.websocket_hub import WebSocketHub
 from kiro_crew.messaging.link import is_channel_session_key
+from kiro_crew.notifications import inbox
 from kiro_crew.notifications.bus import NotificationValidationError, payload_from_legacy
 from kiro_crew.preview_text import strip_markdown_preview
 from kiro_crew.safety_override import safety_override
@@ -352,6 +353,18 @@ def background_turn_stats(self: DashboardState) -> dict[str, int]:
     }
 
 
+def _push_background_wait(state: DashboardState) -> None:
+    """Push the slot list for a change of a row's ``background_queued``.
+
+    Runs inside the permit accounting of :func:`run_background_turn`, so a failed
+    push only logs: the slots broadcast raises on any slot's unserializable value.
+    """
+    try:
+        state.push_slots_update()
+    except Exception:  # noqa: BLE001 - a broadcast fault must not cost the turn its permit
+        state._log.error("slot list push at a background-turn wait failed", exc_info=True)
+
+
 async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any) -> Any:
     """Await *coro* under the unattended-turn cap.
 
@@ -359,7 +372,10 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
     issue it was mid-way through, while a queued one only starts late. An
     attended slot is passed straight through, so this wrapper is inert for
     every human session and adds no semaphore traffic to the interactive
-    path.
+    path. While a turn waits, its slot's row reads ``background_queued``. The slot
+    list is pushed when the wait begins and when the turn takes its permit; a turn
+    that gives up or is cancelled leaves that push to its teardown, which ends
+    ``running`` in the same frame.
     """
     if not slot.unattended:
         return await coro
@@ -390,6 +406,9 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
             self._bg_turns_waiting,
         )
     try:
+        if queued:
+            slot._background_waits += 1
+            _push_background_wait(self)
         await asyncio.wait_for(sema.acquire(), timeout=self._BACKGROUND_QUEUE_WAIT_SECS)
     except asyncio.TimeoutError:
         coro.close()
@@ -412,9 +431,12 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
     finally:
         if queued:
             self._bg_turns_waiting -= 1
+            slot._background_waits -= 1
     self._bg_turns_running += 1
     try:
         if start_limit is not None:
+            # Here, in the try whose finally releases the permit, so a push fault cannot keep it.
+            _push_background_wait(self)
             try:
                 start_limit()
             except BaseException:
@@ -439,27 +461,48 @@ def disable_yolo(self: DashboardState) -> None:
 
 
 def is_yolo_active(self: DashboardState) -> bool:
-    """Return whether safety override is active (delegates to safety_override module)."""
-    return safety_override().is_active()
+    """Whether any YOLO is live: the gateway grant, or one chat's own (``chat_yolo``).
+
+    Callers AND it with :func:`yolo_reaches`, which says whether the live grant
+    reaches a given slot, so a per-chat YOLO answers only its own chat.
+    """
+    from kiro_crew.dashboard import chat_yolo
+
+    return safety_override().is_active() or chat_yolo.any_live()
 
 
-def yolo_reaches(self: DashboardState, slot: Any, *, channel_origin: bool = False) -> bool:
+def yolo_reaches(
+    self: DashboardState, slot: Any, *, channel_origin: bool = False, any_turn: bool = False
+) -> bool:
     """Whether a live YOLO grant (``is_yolo_active``) reaches a dashboard turn in *slot*.
 
     ``gateway --approval yolo``'s grant (``is_cli_launch``) is the dashboard's only: a
     turn a channel message started or steered, or a slot linked to a channel, keeps
     asking as it did before the flag armed a grant. Callers AND it with
-    ``is_yolo_active``.
+    ``is_yolo_active``. With no gateway grant, a chat's own YOLO reaches its slot
+    only (``effective_mode.chat_yolo_reaches``). Never a job's wake that takes no
+    grant (``background_tasks.running_wake_takes_no_grant``). *any_turn* asks for work the
+    chat started earlier (``chat_yolo_reaches``), so the turn running now is not read.
     """
+    from kiro_crew.dashboard.background_tasks import running_wake_takes_no_grant
+
+    if not any_turn and running_wake_takes_no_grant(slot):
+        return False
+    if not safety_override().has_grant():
+        from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
+
+        return chat_yolo_reaches(slot, channel_origin=channel_origin, any_turn=any_turn)
     if safety_override().is_cli_launch is not True:
         return True
     linked_key = getattr(slot, "linked_session_key", "") or ""
     linked = is_channel_session_key(linked_key) or bool(getattr(slot, "_slack_channel", ""))
     # The opener's provenance (``_turn_channel_origin``) holds for the whole turn,
-    # even if the slot is unlinked mid-turn, as does a channel steer's narrowing.
+    # even if the slot is unlinked mid-turn, as does a channel steer's narrowing
+    # and the origin of a workflow run whose end the turn reads.
     from_channel = channel_origin or any(
         getattr(slot, name, False) is True
-        for name in ("_turn_channel_origin", "_turn_channel_narrowed")
+        for name in ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_run_from_channel")
+        if not any_turn
     )
     return not (from_channel or linked)
 
@@ -478,17 +521,22 @@ async def request_approval(
     task_index: int | None = None,
     on_host_decision: Callable[[str], object] | None = None,
     person_only: bool = False,
+    yolo_answers: bool = False,
     aws_first_use: str = "",
     soft_confirm: str = "",
     soft_confirm_why: str = "",
+    session_allow: str = "",
+    deny_override: dict[str, str] | None = None,
+    requester: str = "",
 ) -> bool:
     """Request interactive approval and deny on timeout or cancellation.
 
     A task runner gate passes ``run_task_id`` and ``task_index``; the
     record carries them so ``GET /api/approvals`` names the gate's run
     and task. *on_host_decision* is for a caller that records who decided;
-    see ``ApprovalCoordinator.request``, which also reads *person_only*,
-    *aws_first_use*, *soft_confirm* and *soft_confirm_why*.
+    see ``ApprovalCoordinator.request``, which also reads *person_only*, *yolo_answers*,
+    *aws_first_use*, *soft_confirm*, *soft_confirm_why*, *session_allow*, *deny_override*
+    and *requester*.
     """
     return await _approvals_for(self).request(
         self,
@@ -505,9 +553,13 @@ async def request_approval(
         task_index=task_index,
         on_host_decision=on_host_decision,
         person_only=person_only,
+        yolo_answers=yolo_answers,
         aws_first_use=aws_first_use,
         soft_confirm=soft_confirm,
         soft_confirm_why=soft_confirm_why,
+        session_allow=session_allow,
+        deny_override=deny_override,
+        requester=requester,
     )
 
 
@@ -636,11 +688,13 @@ def resolve_slot_approval(
     *,
     rejected_once: bool = False,
     expected_future: asyncio.Future[str] | None = None,
+    by_session: bool = False,
 ) -> bool:
     """Resolve one approval on *slot*'s own future, skipping state-level approvals.
 
     *expected_future* pins the one request the caller judged: the call fails
-    when the slot now holds a different future under the same id.
+    when the slot now holds a different future under the same id. *by_session*: the
+    owner's yes on another card answers this one.
     """
     return _approvals_for(self).resolve_on_slot(
         self,
@@ -650,6 +704,7 @@ def resolve_slot_approval(
         rejected_once=rejected_once,
         permission_marker=_permission_marker(),
         expected_future=expected_future,
+        by_session=by_session,
     )
 
 
@@ -657,6 +712,15 @@ def _redact_questions(self: DashboardState, questions: list[dict]) -> list[dict]
     """Redact questions and reject text collisions introduced by redaction."""
     return _questions_for(self).redact_questions(
         questions,
+        redact_url=redact_exfiltration_urls,
+        redact_secret=redact_credentials,
+    )
+
+
+def _redact_brief(self: DashboardState, brief: dict[str, str] | None) -> dict[str, str]:
+    """Redact a question card's brief as its questions are redacted."""
+    return _questions_for(self).redact_brief(
+        brief,
         redact_url=redact_exfiltration_urls,
         redact_secret=redact_credentials,
     )
@@ -754,6 +818,7 @@ async def request_question(
     slot_key: str,
     questions: list[dict],
     timeout: int | None = None,
+    brief: dict[str, str] | None = None,
 ) -> dict[str, str] | None:
     """Run the legacy blocking owner question round-trip."""
     return await _questions_for(self).request(
@@ -762,6 +827,7 @@ async def request_question(
         slot_key,
         questions,
         timeout,
+        brief,
     )
 
 
@@ -788,10 +854,26 @@ def resolve_question(
 
 
 async def open_agent_ask(
-    self: DashboardState, ask_id: str, slot_key: str, session_key: str, questions: list[dict]
+    self: DashboardState,
+    ask_id: str,
+    slot_key: str,
+    session_key: str,
+    questions: list[dict],
+    brief: dict[str, str] | None = None,
 ) -> int | None:
-    """Open a blocking MCP ask, or return ``None`` when live asks fill the cap."""
-    return await _questions_for(self).open_agent_ask(self, ask_id, slot_key, session_key, questions)
+    """Open a blocking MCP ask, or return ``None`` when live asks fill the cap.
+
+    A Bot's turn that asks nobody (``background_tasks.slot_asks_nobody``) opens no
+    card: ``0``, as when no client is there to answer it.
+    """
+    from kiro_crew.dashboard.background_tasks import slot_asks_nobody, wake_waits
+
+    slot = (getattr(self, "_slots", None) or {}).get(slot_key)
+    if slot is not None and (slot_asks_nobody(slot) or wake_waits(self, slot)):
+        return 0
+    return await _questions_for(self).open_agent_ask(
+        self, ask_id, slot_key, session_key, questions, brief
+    )
 
 
 async def wait_agent_ask(
@@ -821,8 +903,8 @@ async def _flush_loop(self: DashboardState) -> None:
 
 def flush_slot_now(
     self: DashboardState, slot: _ChatSlot, takeover_basis: TakeoverBasis | None = None
-) -> None:
-    _persistence_for(self).flush_slot_now(self, slot, takeover_basis=takeover_basis)
+) -> bool:
+    return _persistence_for(self).flush_slot_now(self, slot, takeover_basis=takeover_basis)
 
 
 def _flush_dirty_slots(self: DashboardState) -> None:
@@ -847,8 +929,10 @@ def notify(
     publisher_session: str | None = None,
     i18n: dict[str, Any] | None = None,
     dnd_exempt: bool = False,
-) -> None:
-    """Validate and deliver a legacy notification without raising.
+    waits_on_person: bool = False,
+    kas_ask: str = "",
+) -> dict[str, Any] | None:
+    """Validate and deliver a legacy notification without raising; return the note.
 
     ``channel`` overrides the system channel ``kind`` maps to (see
     :func:`payload_from_legacy`); ``kind`` still reaches the frontend.
@@ -856,8 +940,9 @@ def notify(
     ``publisher_session`` is the attested session publishing it; its mute applies.
     ``i18n`` names the dashboard copy the bell renders in the reader's language.
     ``dnd_exempt`` marks a note Do Not Disturb must not hold; a session mute still applies.
+    ``waits_on_person`` marks a note that waits on the person (``notifications.inbox``).
     """
-    _notifications_for(self).notify(
+    return _notifications_for(self).notify(
         self,
         kind,
         title,
@@ -870,6 +955,8 @@ def notify(
         publisher_session=publisher_session,
         i18n=i18n,
         dnd_exempt=dnd_exempt,
+        waits_on_person=waits_on_person,
+        **inbox.wait_fields(kas_ask=kas_ask),
     )
 
 
@@ -1102,9 +1189,10 @@ async def clear_visible_notifications(
 
 
 async def acknowledge_visible_notifications(
-    self: DashboardState, hidden: Callable[[dict[str, Any]], bool]
-) -> bool:
-    """Persist, then acknowledge the unread notes *hidden* does not withhold."""
+    self: DashboardState, hidden: Callable[[dict[str, Any]], bool] | None
+) -> list[Any] | None:
+    """Persist, then acknowledge the unread notes *hidden* does not withhold: their stamps,
+    or ``None`` when they could not be written."""
     return await _notifications_for(self).acknowledge_visible(self, hidden)
 
 

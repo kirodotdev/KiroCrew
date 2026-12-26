@@ -114,14 +114,21 @@ export function hidesTeamAttribution(mode: CrewMode): boolean {
   return mode === 'personal'
 }
 
+/** Whether this Crew is shared as a team Crew over the Kiro relay: its mode
+ *  body reports the `kiro_login` source on (`crew_mode.sources_view`). */
+export function relayTeamCrew(resp: CrewModeResponse | null | undefined): boolean {
+  return sourceOn(resp?.sources?.find(s => s.id === 'kiro_login'))
+}
+
 /** Whether the dashboard shows who did what: the creator filter, session and
- *  message bylines, decision attribution and presence. Every one of these is
- *  part of the Shared Crew preview, so all must hold: the preview is on, the
- *  Crew can attribute, its mode is read and not personal, and someone besides
- *  the owner has joined (`someoneJoined`). Until then the dashboard looks as it
- *  does for one person. */
-export function showsTeamAttribution(s: { previewOn: boolean; attributes: boolean; mode: CrewMode | null; joined: boolean }): boolean {
-  return s.previewOn && s.attributes && s.mode !== null && !hidesTeamAttribution(s.mode) && s.joined
+ *  message bylines, decision attribution and presence. All must hold: the
+ *  Shared Crew preview is on or this is a team Crew on the Kiro relay
+ *  (`relayTeamCrew`, whose teammates get in without the preview), the Crew can
+ *  attribute, its mode is read and not personal, and someone besides the owner
+ *  has joined (`someoneJoined`). Until then the dashboard looks as it does for
+ *  one person. */
+export function showsTeamAttribution(s: { previewOn: boolean; relayTeam: boolean; attributes: boolean; mode: CrewMode | null; joined: boolean }): boolean {
+  return (s.previewOn || s.relayTeam) && s.attributes && s.mode !== null && !hidesTeamAttribution(s.mode) && s.joined
 }
 
 /** The Console URL to open, re-checked here: https to a named host, else none.

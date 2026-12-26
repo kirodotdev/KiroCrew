@@ -4,7 +4,7 @@
  * shared fixtures are in src/test/DrivePageTestUtils.tsx.
  */
 import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
-import { screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { i18nT } from '../../i18n/t'
 import type {
   DriveSearchHit, DriveListing,
@@ -56,6 +56,8 @@ vi.mock('../../api/client', () => ({
     awsConsent: vi.fn(),
     grantAwsConsent: vi.fn(),
     revokeAwsConsent: vi.fn(),
+    // The shared HTML viewer loads the page from a minted sandbox-doc URL.
+    sandboxDocUrl: vi.fn(async () => ({ url: '/sandbox-doc/d/tok' })),
   },
 }))
 
@@ -213,10 +215,12 @@ describe('DrivePage sections: preview, rename, search', () => {
     await renderDrive('drive')
 
     fireEvent.click((await screen.findAllByTestId('drive-preview-open'))[0])
-    const frame = (await screen.findByTestId('drive-preview-text')).querySelector('iframe')
-    expect(frame).toBeTruthy()
+    const pane = await screen.findByTestId('drive-preview-text')
+    await waitFor(() => expect(pane.querySelector('iframe')).toBeTruthy())
+    const frame = pane.querySelector('iframe')
     expect(frame).toHaveAttribute('sandbox', '')
-    expect(frame).toHaveAttribute('srcdoc', '<h1>Quarter</h1>')
+    expect(vi.mocked(api.sandboxDocUrl)).toHaveBeenCalledWith('<h1>Quarter</h1>')
+    expect(frame).toHaveAttribute('src', '/sandbox-doc/d/tok')
   })
 
   it('a csv file renders as a table', async () => {
@@ -937,17 +941,17 @@ describe('DrivePage sections: preview, rename, search', () => {
     await chooseFromMenu(screen.getByTestId('drive-search-more'), 'drive-search-goto')
 
     // Well past the window with the listing still in flight.
-    await vi.advanceTimersByTimeAsync(6000)
-    releaseListing({
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+    await act(async () => releaseListing({
       files: [{ key: 'docs/deep/report.pdf', size: 55, modified: '2026-09-01T00:00:00Z' }],
       folders: [],
-    })
+    }))
     const rows = await screen.findAllByTestId('drive-file')
     expect(rows[0]).toHaveAttribute('data-highlighted', 'true')
     expect(scrolled).toHaveBeenCalled()
 
     // And the clock does run once the row is there.
-    await vi.advanceTimersByTimeAsync(4500)
+    await act(async () => { await vi.advanceTimersByTimeAsync(4500) })
     await waitFor(() => expect(screen.getByTestId('drive-file')).not.toHaveAttribute('data-highlighted'))
   })
 
@@ -1197,7 +1201,9 @@ describe('DrivePage sections: preview, rename, search', () => {
     await renderDrive('drive')
 
     // Fail a download from photo.png's row menu (first file row)...
-    await chooseFromMenu((await screen.findAllByTestId('drive-more'))[0], 'drive-download')
+    fireEvent.keyDown((await screen.findAllByTestId('drive-more'))[0], { key: 'Enter' })
+    const download = await screen.findByTestId('drive-download')
+    await act(async () => { fireEvent.click(download) })
     expect(await screen.findByTestId('drive-download-error')).toBeTruthy()
     // ...then preview notes.md: the pane still shows it, the dialog does not.
     fireEvent.click(screen.getAllByTestId('drive-preview-open')[1])

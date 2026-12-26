@@ -27,6 +27,7 @@ reverse write could bind to.
 from __future__ import annotations
 
 import copy
+import json
 import os
 import re
 import shlex
@@ -107,6 +108,13 @@ def _names_the_chat_folder(value: str, *, filter_value: bool = False) -> bool:
         return True
     if any(p in low for p in _FOLDER_PLACEHOLDERS):
         return True
+    # A JSON array or object (an argv list, an options map) is not a path. The
+    # strings it holds can be, so each one is read by this same rule. A value
+    # past the size bound is not parsed and keeps the path rule below.
+    if text.startswith(("[", "{")) and len(text) <= _JSON_VALUE_MAX_CHARS:
+        leaves = _json_string_leaves(text)
+        if leaves is not None:
+            return any(_names_the_chat_folder(leaf) for leaf in leaves)
     # A bare relative path (``src``, ``data/db.sqlite``) resolves against the folder.
     # A package spec (``@scope/pkg``, ``pkg@1.2``), a flag, a URL or an absolute path
     # does not.
@@ -126,6 +134,37 @@ def _names_the_chat_folder(value: str, *, filter_value: bool = False) -> bool:
         ):
             return False
     return "@" not in text and ("/" in text or low.endswith((".js", ".mjs", ".cjs", ".ts", ".py")))
+
+
+#: The longest arg or env value read as JSON. An argv list or an options map is
+#: far shorter; each string in a parsed value is tested, and this runs where a
+#: card is built, so the work one value can cause is bounded here.
+_JSON_VALUE_MAX_CHARS = 8192
+
+
+def _json_string_leaves(text: str) -> list[str] | None:
+    """The strings a JSON array or object holds, or None when *text* is not JSON.
+
+    Object keys are included: a key can be a path too (a mount map), and a key
+    that is a plain name does not match the path rule. Text nested too deep to
+    parse is not read as JSON: the caller then keeps the path rule for it.
+    """
+    try:
+        parsed = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    leaves: list[str] = []
+    pending: list[Any] = [parsed]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            leaves.append(item)
+        elif isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+    return leaves
 
 
 #: An IANA time zone name: one of the fixed top-level areas, then a location, as
@@ -154,6 +193,10 @@ def detects_chat_folder(name: str, entry: dict[str, Any] | None) -> bool:
     passed to a flag whose name contains ``filter`` (case-insensitive) is exempt:
     ``--filter foo/*`` and ``--filter=foo/*``. Explicit relative roots and folder
     placeholders still win. Other arguments and all env values keep the path rule.
+    A value that is a JSON array or object (an argv list such as
+    ``["/usr/bin/python3", "-m", "pkg.helper"]``) is read by the strings it holds,
+    object keys included, each by the same rule, so only a relative path inside
+    it counts. A value too long to be such a list keeps the path rule.
     The one shell script read word by word is ``sh`` or ``dash`` running
     ``-c 'exec <fixed path> ...'`` (:func:`_sh_execs_a_fixed_path`). The server's
     name and package are not read: a name says nothing certain about the folder. A
@@ -576,13 +619,77 @@ def entry_rows(before: dict[str, Any] | None, after: dict[str, Any] | None) -> l
     return rows
 
 
+#: How a change refusal names each scope ``server_state`` reports for a server it
+#: cannot change (``change_cards_readers._mcp_scopes`` labels). Any other label is
+#: an edition's provider file.
+_SCOPE_NAMES = {
+    "kirocrew": "Kiro Crew's own mcp.json",
+    "kiroGlobal": "kiro-cli's settings/mcp.json in the Kiro home folder",
+}
+
+
+def _not_editable_reason(name: str, snapshot: dict[str, Any]) -> str:
+    """Why a ``change`` cannot apply, naming the files that hold an entry for it.
+
+    Only the scope labels and the unreadable marker are read, never a
+    fingerprint's value, so nothing from the entry reaches the text. The text is
+    addressed to the person: an agent cannot write those files.
+    """
+    from kiro_crew.dashboard.change_cards import _MCP_SCOPE_UNREADABLE
+
+    scopes = snapshot.get("scopes")
+    held: list[str] = []
+    unread: list[str] = []
+    for label, digest in (scopes if isinstance(scopes, dict) else {}).items():
+        place = _SCOPE_NAMES.get(label, "another tool's MCP settings file")
+        places = unread if digest == _MCP_SCOPE_UNREADABLE else held
+        if place not in places:
+            places.append(place)
+    exists = bool(snapshot.get("exists"))
+    check = f"could not be read as JSON, so a person can check whether '{name}' is declared there"
+    store = _SCOPE_NAMES["kirocrew"]
+    store_unread = store in unread
+    if store_unread:
+        unread.remove(store)
+        parts = [f"{store}, the only file this card changes, {check}"]
+    elif exists:
+        parts = [f"'{name}' is not in Kiro Crew's own store, the only place this card changes"]
+    elif held:
+        parts = [f"no command or url for '{name}' was found"]
+    else:
+        parts = [f"no MCP server '{name}' was found"]
+    origin = "it comes from an installed app or Kiro Crew's own agent setup and is changed there"
+    if held:
+        where = " and ".join(held)
+        # A tool or switch turned off on the MCP page leaves an entry with no
+        # launch line, and the scope labels cannot tell the two apart.
+        parts.append(
+            f"it has an entry in {where}, which may hold only its tool or switch settings;"
+            " if an entry there has a command or url, a person can change it there or with"
+            f" the tool that installed it, and if not, {origin}"
+            if exists
+            else f"{where} has an entry for it with no command or url, such as tool or switch"
+            " settings alone or a pointer to a registry an administrator manages"
+        )
+    if unread:
+        parts.append(f"{' and '.join(unread)} {check}")
+    if exists and not held:
+        parts.append(
+            f"if no file declares it, {origin}"
+            if unread or store_unread
+            else f"no MCP settings file declares it under that name, so {origin}"
+        )
+    return "; ".join(parts)
+
+
 def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, Any]) -> None:
     """Fill *out* (title, changes, risk, apply) for one ``mcp.server`` card.
 
     *snapshot* is :func:`dashboard.handlers.request_server_page.server_state`:
     ``exists`` (the name is on the MCP page anywhere), ``editable`` (it is in the
-    Kiro Crew store, the one store a change writes) and ``entry`` (that stored
-    entry). Raises ``CardCatalogError`` for a card that cannot apply.
+    Kiro Crew store, the one store a change writes), ``entry`` (that stored
+    entry) and ``scopes`` (the files that hold an entry for it, or could not be
+    read, which a refused change names). Raises ``CardCatalogError`` for a card that cannot apply.
     """
     from kiro_crew.change_card_catalog_kinds import RISK_CODE_EXEC, RISK_TIGHTEN, _fail
     from kiro_crew.change_card_catalog_plans import step
@@ -610,7 +717,7 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
         if not snapshot.get("editable") or stored is None:
             raise _fail(
                 "not_found" if not snapshot.get("exists") else "not_editable",
-                f"'{name}' is not a server this card can change; change it on the MCP page",
+                _not_editable_reason(name, snapshot),
             )
         # Build the same spec the PUT stores, including carried fields and OAuth hints.
         from kiro_crew.dashboard.handlers.mcp_custom import _build_update_spec

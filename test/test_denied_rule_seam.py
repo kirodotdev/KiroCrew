@@ -347,17 +347,26 @@ def test_a_contributed_pattern_that_would_be_capped_is_not_published(monkeypatch
 
     Same principle as the ``is_safe_user_regex`` screen: publishing it would put a
     row in Settings that reads enabled and toggles cleanly while being bypassable
-    by padding. A top-level ``.*`` is what forces the bounded engine, so the
-    edition rewrites the gap as a bounded class (``[^;&|\\n]*``) — which keeps the
-    pattern one fragment — or uses the un-weakenable overlay for the loose form.
+    by padding. A variable-width part before a top-level ``.*`` is what forces the
+    bounded engine, so the edition writes fixed text there, rewrites the gap as a
+    bounded class (``[^;&|\\n]*``), or uses the un-weakenable overlay.
     """
-    capped = _rule(rid="acme-capped", pattern=r"ada.*credentials")
+    capped = _rule(rid="acme-capped", pattern=r"ada\s+.*credentials")
     assert security._matches_full_input(capped.pattern) is False
 
     _with_context(monkeypatch, denied_rules=_Source([capped, _rule()]))
     published = {r.id for r in security.edition_denied_rules()}
     assert "acme-capped" not in published
     assert _EDITION_ID in published
+
+
+def test_a_contributed_pattern_with_fixed_text_before_its_gap_is_published(monkeypatch) -> None:
+    """Fixed text before a top-level ``.*`` keeps the walk exact, so nothing caps it."""
+    walked = _rule(rid="acme-walked", pattern=r"ada.*credentials")
+    assert security._matches_full_input(walked.pattern) is True
+
+    _with_context(monkeypatch, denied_rules=_Source([walked]))
+    assert "acme-walked" in {r.id for r in security.edition_denied_rules()}
 
 
 def test_deny_matcher_full_input_agreement() -> None:
@@ -373,6 +382,12 @@ def test_deny_matcher_full_input_agreement() -> None:
         r"isengardcli\b",
         r"[^;&#>|\n]*\bcredentials\b",
         r"ada.*credentials",
+        r"ada\s+.*credentials",
+        r"wipe-tool .*--everything",
+        r"curl.*evil",
+        r"curl.*ba+a+$",
+        r"xa?.*ab",
+        r"x.*a+a+$",
         r"needle \S+ .* tail",
         r"(ab|a).*b",
         r"a|b",

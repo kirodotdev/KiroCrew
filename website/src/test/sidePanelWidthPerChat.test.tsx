@@ -232,6 +232,23 @@ describe('SidePanel size per chat', () => {
     expect(renderedWidth()).toBe(`${DEFAULT_W}px`)
   })
 
+  it('rests narrower on a laptop-sized window, beside the session sidebar', () => {
+    // A 1440 window, the expanded 236 rail and a 260 sidebar: the row is 944,
+    // 40% of it is 378, which leaves the chat 566.
+    window.innerWidth = 1440
+    renderPanel({ extraReserveW: 260 })
+    act(() => { ctl!.openView('git') })
+    expect(renderedWidth()).toBe('378px')
+  })
+
+  it('opens a chat at the width last dragged, not the resting width', () => {
+    window.innerWidth = 1440
+    localStorage.setItem(SIDE_PANEL_WIDTH_KEY, '500')
+    renderPanel({ extraReserveW: 260 })
+    act(() => { ctl!.openView('git') })
+    expect(renderedWidth()).toBe('500px')
+  })
+
   it('lets a host choose the resting width without changing the chat default', () => {
     renderPanel({ defaultWidth: 780 })
     act(() => { ctl!.openView('git') })

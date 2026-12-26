@@ -620,6 +620,8 @@ def _note_on_enable_failed_after_update_to(state: Any, name: str, reason: str) -
             meta={"app": name},
             url=f"/apps/detail/{name}",
             channel=NOTE_CHANNEL,
+            # The script runs again only when the person enables or updates the app.
+            waits_on_person=True,
         )
     except Exception:  # noqa: BLE001 - the update has landed
         logger.warning("could not deliver the onEnable failure note for %s", name, exc_info=True)

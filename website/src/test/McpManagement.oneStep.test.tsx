@@ -729,12 +729,22 @@ describe('the launch a share approves', () => {
     ['a direct server', server(), 'why_direct'],
     ['a server marked while sharing is off', server({ stub: true, in_allowlist: true }), 'why_stub_off'],
     ['a credential vendor', server({ name: 'creds-agent', can_stub: false, denylisted: true }), 'why_credentials'],
+    [
+      'a credential vendor that also asks for roots',
+      server({ name: 'creds-agent', can_stub: false, denylisted: true, cwd_roots: true }),
+      'why_credentials',
+    ],
     ['a server with no stdio pipe', server({ can_stub: false, transport: 'http' }), 'why_no_stdio'],
     ["a server that asks for the chat's session label", server({ can_stub: false, session_label: true }), 'why_session_label'],
     [
       'a server that opts into the label and also asks for roots',
       server({ can_stub: false, cwd_roots: true, session_label: true }),
       'why_session_label',
+    ],
+    [
+      'a server the edition keeps in each chat that also asks for roots',
+      server({ can_stub: false, cwd_roots: true, edition_per_chat: true }),
+      'why_edition_per_chat',
     ],
     [
       'a server whose env keeps it per chat',
@@ -754,9 +764,10 @@ describe('the launch a share approves', () => {
     mount()
     const details = await openDetails(row.name as string)
     expect(within(details).getByText(M(key))).toBeTruthy()
-    if (row.transport === 'http') {
-      // Nothing to run, so nothing is read.
+    if (row.transport === 'http' || row.denylisted) {
+      // No launch the gateway resolves, so nothing is read and nothing fails.
       expect(preview).not.toHaveBeenCalled()
+      expect(within(details).queryByText(M('details_runs_loading'))).toBeNull()
     } else {
       await waitFor(() => expect(pres(details)).toEqual(['/opt/alpha --one']), { timeout: 5000 })
     }

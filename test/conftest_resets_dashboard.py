@@ -7,6 +7,7 @@ its own. Plain module, never collected.
 from __future__ import annotations
 
 import sys
+from collections import OrderedDict
 from typing import Any
 
 from conftest_guards import per_test_guard
@@ -79,6 +80,66 @@ def _forget_chat_turn_event_writes():
 
 
 @per_test_guard
+def _forget_chat_list_event_books():
+    """Start and end each test with no chat list book, served state,
+    pending compare or started turn (``crew_api_chat_list_events``), and no live
+    turn stream record (``crew_api_chat_stream``).
+
+    Each is keyed weakly by a state or slot object, but a state a module-scoped
+    fixture keeps across tests would carry an earlier test's book (read from that
+    test's data home) into a later one. Read from ``sys.modules``, so the floor does
+    not import the module.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.crew_api_chat_list_events")
+        if module is not None:
+            module._BOOKS.clear()
+            module._WAITING.clear()
+            module._SERVED.clear()
+            module._SOON.clear()
+            module._STARTED.clear()
+        # The live turn stream's records (crew_api_chat_stream), keyed by state too.
+        stream = sys.modules.get("kiro_crew.dashboard.crew_api_chat_stream")
+        if stream is not None:
+            stream._BOOKS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _forget_chat_event_streams():
+    """Start and end each test with no gateway chat-stream log and no chat-stream
+    state (``crew_api_chat_event_records``, ``crew_api_chat_events``).
+
+    The log holds one data home's file ends, open markers, closed flag and the loop
+    its waits belong to; the publisher's tables hold each state's opened chats and id
+    key and each slot's running turn. Read from ``sys.modules``, so the floor does not
+    import the modules.
+    """
+
+    def clear():
+        records = sys.modules.get("kiro_crew.dashboard.crew_api_chat_event_records")
+        if records is not None:
+            with records._gateway_lock:
+                records._gateway = None
+        events = sys.modules.get("kiro_crew.dashboard.crew_api_chat_events")
+        if events is not None:
+            for table in (events._CHATS, events._TURNS, events._SEEN, events._TURN_CHATS):
+                table.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_creator_titles():
     """Give every test an EMPTY last-known-title registry (``dashboard.creator_titles``).
 
@@ -132,6 +193,55 @@ def _forget_seen_notifications_file(_floor_monkeypatch):
         _floor_monkeypatch.setattr(module, "_seen_file", None, raising=False)
 
 
+@per_test_guard
+def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
+    """Start every test with no Kiro Workflows boot recovery, trigger install or death listener.
+
+    ``handlers.kas_workflows._BOOT_RECOVERY`` holds the one boot-recovery task a process
+    starts, so a task one test started, bound to that test's loop, would make every later
+    ``start_kas_boot_recovery`` on the worker return without starting one.
+    ``kas_workflow_triggers._UNSUBSCRIBE`` holds what an install undoes, so a later
+    install would call into an earlier test's dashboard state. ``runtime_death._listeners``
+    holds the crash listener that install subscribes, so a death a later test announces
+    would schedule a reconnect for an earlier test's chats. The background-task hooks
+    are reset the same way: ``dashboard.background_tasks._UNINSTALL`` (what their install
+    undoes) and ``agent_sdk.background_tasks.STORE`` (the gateway's one record, which the
+    KAS and Claude adapters write), so no test inherits another's tasks or listeners, and
+    so are ``agent_sdk.held_job_notices._HELD`` (the notices KAS holds for a running turn)
+    and its drop counts.
+    Each module is only reset when it is loaded, so the floor imports nothing.
+    """
+    for name, attr in (
+        ("kiro_crew.dashboard.handlers.kas_workflows", "_BOOT_RECOVERY"),
+        ("kiro_crew.dashboard.kas_workflow_triggers", "_UNSUBSCRIBE"),
+        ("kiro_crew.runtime_death", "_listeners"),
+        ("kiro_crew.dashboard.background_tasks", "_UNINSTALL"),
+    ):
+        module = sys.modules.get(name)
+        if module is not None:
+            _floor_monkeypatch.setattr(module, attr, [])
+    store = sys.modules.get("kiro_crew.agent_sdk.background_tasks")
+    if store is not None:
+        _floor_monkeypatch.setattr(store, "STORE", store.BackgroundTaskStore())
+        # What each session start stated, which the operating contract reads.
+        _floor_monkeypatch.setattr(store, "_STARTED_WITH_JOBS", {})
+    # The runs that read their own jobs.
+    settle = sys.modules.get("kiro_crew.agent_sdk.background_settle")
+    if settle is not None:
+        for attr in ("_ADMITTED", "_PROVIDERS", "_STARTED", "_EVENTS", "_SEEN", "_EARLIER"):
+            _floor_monkeypatch.setattr(settle, attr, {})
+        _floor_monkeypatch.setattr(settle, "_STOPPING", set())
+        _floor_monkeypatch.setattr(settle, "_LAST_STAMP", [0.0])
+    # The job-end notices KAS holds for a running turn.
+    held = sys.modules.get("kiro_crew.agent_sdk.held_job_notices")
+    if held is not None:
+        _floor_monkeypatch.setattr(held, "_HELD", OrderedDict())
+        _floor_monkeypatch.setattr(held, "_DROPPED", dict.fromkeys(held._DROPPED, 0))
+    dash = sys.modules.get("kiro_crew.dashboard.background_tasks")
+    if dash is not None:
+        _floor_monkeypatch.setattr(dash, "_GRANT_ENDED_AT", [0.0])
+
+
 _DASH = "kiro_crew.dashboard."
 
 #: Module -> the dicts and ordered maps production code only fills in place. Each is a memo
@@ -141,9 +251,14 @@ _CLEARED_IN_PLACE = {
     _DASH + "handlers.usage_outcome": ("_memo",),
     _DASH + "handlers.artifacts_parts.remote_artifacts": ("_remote_comment_cache",),
     _DASH + "handlers.knowledge_sync": ("_LIVE_SYNC_CLAIMS",),
+    # Each loop's latest Sources estimate task, which holds that test's loop.
+    _DASH + "handlers.knowledge_sources": ("_running_estimates",),
     _DASH + "state_parts.status_payload": ("_BUNDLE_ID_CACHE",),
     _DASH + "terminal_commands": ("_cache",),
     _DASH + "warm_task_brief_inputs": ("_live_cache",),
+    # The tool calls YOLO alone approved, which a timed grant's end stops, the calls put
+    # to a card, which a YOLO switched on may answer, and whose YOLO holds each noted job.
+    _DASH + "background_tasks": ("_GRANT_CALLS", "_CARD_CALLS", "_NOTED_JOB_HOLDERS"),
     # Each test sees its own first scoped-hook miss logged.
     "kiro_crew.hook_scope": ("_LOGGED_MISSES",),
 }
@@ -159,10 +274,11 @@ _SYSTEM_MEMOS: dict[str, Any] = {
 }
 _REBOUND_EMPTY: dict[str, dict[str, Any]] = {
     _DASH + "handlers.usage": {"_CACHE": dict},
+    _DASH + "handlers.member_usage": {"_SHARD_ROWS": dict},
     _DASH + "handlers.usage_context": {"_CONTEXT_CACHE": None, "_CONTEXT_CACHE_KEY": None},
     _DASH + "handlers.usage_cost": {"_COST_CACHE": None, "_COST_CACHE_KEY": None},
     _DASH + "handlers.usage_history": {"_TOKEN_CACHE": dict, "_TOKEN_CACHE_KEY": None},
-    _DASH + "handlers.usage_series": {"_SCAN_CACHE": None, "_SCAN_CACHE_KEY": None},
+    "kiro_crew.usage_rows": {"_SCAN_CACHE": None, "_SCAN_CACHE_KEY": None},
     _DASH + "handlers.usage_sessions": {"_SESSIONS_CACHE": None},
     _DASH + "handlers.usage_spend": {"_SLOT_SPEND_CACHE": dict, "_SLOT_SPEND_CACHE_SIG": ()},
     _DASH + "handlers.telemetry": {"_CACHE": None, "_CACHE_KEY": None},
@@ -174,17 +290,30 @@ _REBOUND_EMPTY: dict[str, dict[str, Any]] = {
     _DASH + "handlers.relay_viewer": {"_last_crews_outcome": None},
     # ``install_hook_scope_projects`` closes over one test's ``DashboardState``.
     "kiro_crew.hook_scope": {"_project_resolver": None, "_root_resolver": None},
+    # The store readers bound at first use, so a test's patched ``card_store_for``
+    # is not the reader every later test on the worker gets.
+    _DASH + "full_chat_waits": {"_READERS": None},
+    # Singletons built at first use on ``config_dir()``, or a skills loader rooted in the
+    # data home, so they keep the data home of the test that built them, and every later
+    # test on the worker reads and writes there.
+    "kiro_crew.artifacts": {"_default_store": None, "_default_folder_store": None},
+    "kiro_crew.slack.events_home_tab": {"_skills_loader": None},
+    # Loads one data home's code-channel bindings once and answers them from memory.
+    "kiro_crew.slack.code_channels.store": {"_STORE": None},
+    # Keyed on the marker files' names, mtimes and sizes, not on the data home they sit in.
+    "kiro_crew.crewmate_prune_migration": {"_removed_cache": None},
 }
 
 
 @per_test_guard
 def _forget_dashboard_plain_caches():
-    """Start and end each test with these dashboard memos empty.
+    """Start and end each test with these memos empty and these lazy singletons unbuilt.
 
-    Each one is keyed by a url, path, session or data home, or is a single reading of the
-    machine or a data folder, and tests reuse those keys under a fresh home, so a value one
-    test filled would be answered to the next test on the same xdist worker: a usage total,
-    a link preview, a system metric. Left out on purpose: threads, tasks, futures, locks and
+    Each one is keyed by a url, path, session or data home, is a single reading of the
+    machine or a data folder, or is a store or loader built on one test's data home, and
+    tests reuse those keys under a fresh home, so a value one test filled would be answered
+    to the next test on the same xdist worker: a usage total, a link preview, a system
+    metric, an artifact store. Left out on purpose: threads, tasks, futures, locks and
     pools, the caches that hold a token, a grant, a sign-in or a redaction, and the ones
     another reset in this file already owns. Cleared without each module's lock, since a
     test may hold a replacement lock that refuses entry when this guard tears down. Read
@@ -209,6 +338,28 @@ def _forget_dashboard_plain_caches():
 
 
 @per_test_guard
+def _forget_inventory_gauges():
+    """Start and end each test with ``inventory_gauges`` read afresh.
+
+    Its ``_cache`` of counts, ``_probe_failures``, warned probes and the
+    ``_skills_loader`` / ``_lesson_store`` it builds on first use all come from one
+    test's data home. ``reset_for_testing`` drops them under the module's ``_lock``,
+    which its metric-reader threads also take.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.metrics.inventory_gauges")
+        if module is not None:
+            module.reset_for_testing()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_crew_workers_cache():
     """Give every test an EMPTY Crew worker list cache (``handlers.crew_workers``).
 
@@ -220,3 +371,59 @@ def _reset_crew_workers_cache():
     if mod is not None:
         mod._reset_for_tests()
     yield
+
+
+@per_test_guard
+def _forget_app_event_declarations():
+    """Start and end each test with no app in ``ws_event_scope._declared_cache``.
+
+    It keeps each app's enablement, declared events and token cutoff for 30 s, keyed by
+    the app's name, and tests reuse names under a fresh home, so an entry one test read
+    would decide a later test's socket. Read from ``sys.modules``, so it never loads the
+    module for a test.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.ws_event_scope")
+        if module is not None:
+            module._declared_cache.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _forget_background_compaction():
+    """Start and end each test with no background compaction summary, seed, cooldown or fallback.
+
+    ``chat_turn/background_compaction`` keeps them per session key, process-wide, and
+    tests reuse keys, so a summary one test left would switch a later test's chat. Read
+    from ``sys.modules``, so it never loads the module for a test.
+    """
+    names = (
+        "_BG_COMPACT_SUMMARIES",
+        "_BG_COMPACT_SEEDS",
+        "_BG_COMPACT_LANDINGS",
+        "_BG_COMPACT_SWITCHED",
+        "_BG_COMPACT_NO_REPLAY",
+        "_BG_COMPACT_LAUNCHES",
+    )
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.chat_turn.background_compaction")
+        if module is not None:
+            for name in names:
+                getattr(module, name).clear()
+        scope = sys.modules.get("kiro_crew.background_compaction_scope")
+        if scope is not None:
+            scope._FALLBACK.clear()
+            scope._COVERED.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

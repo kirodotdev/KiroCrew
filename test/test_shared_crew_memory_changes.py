@@ -442,8 +442,8 @@ def test_a_crew_with_only_its_operator_is_personal(monkeypatch):
 
 
 def test_a_team_crew_on_the_relay_is_shared_before_any_teammate_is_seen(monkeypatch):
+    from kiro_crew.dashboard.kiro_relay import ingress as relay_ingress
     from kiro_crew.dashboard.kiro_relay.caller import CrewKind
-    from kiro_crew.relay_client import provider as relay_provider
     from kiro_crew.shared_crew import access, people
     from kiro_crew.shared_crew.identity import local_operator_principal
 
@@ -451,9 +451,31 @@ def test_a_team_crew_on_the_relay_is_shared_before_any_teammate_is_seen(monkeypa
     monkeypatch.setattr(people, "registry", lambda: MagicMock(snapshot=lambda: []))
     operator = local_operator_principal("owner")
     for kind, shared in ((CrewKind.PERSONAL, False), (CrewKind.TEAM, True)):
-        ingress = MagicMock(binding=MagicMock(crew_kind=kind))
-        monkeypatch.setattr(relay_provider, "gateway_ingress", lambda ingress=ingress: ingress)
+        ingress = MagicMock(enabled=True, binding=MagicMock(crew_kind=kind))
+        monkeypatch.setattr(relay_ingress, "_published_ingress", ingress)
         assert memory_changes.crew_is_shared(MagicMock(owner_id=""), operator) is shared
+
+
+@pytest.mark.parametrize(
+    "enabled, personal_sign_in, shared",
+    [(True, False, True), (True, True, False), (False, False, False)],
+    ids=["unbound-team-capable-config", "unbound-personal-sign-in", "relay-off"],
+)
+def test_an_unbound_relay_reads_as_shared_only_when_it_could_bind_as_a_team(
+    monkeypatch, enabled, personal_sign_in, shared
+):
+    """From boot until the first lease binds, and after a drop until the next, the
+    config decides: a personal sign-in leases a personal Crew, a team key might not."""
+    from kiro_crew.dashboard.kiro_relay import ingress as relay_ingress
+    from kiro_crew.shared_crew import access, people
+    from kiro_crew.shared_crew.identity import local_operator_principal
+
+    monkeypatch.setattr(access, "setup_paths_dict", lambda: {})
+    monkeypatch.setattr(people, "registry", lambda: MagicMock(snapshot=lambda: []))
+    ingress = MagicMock(enabled=enabled, binding=None, team_capable=not personal_sign_in)
+    monkeypatch.setattr(relay_ingress, "_published_ingress", ingress)
+    operator = local_operator_principal("owner")
+    assert memory_changes.crew_is_shared(MagicMock(owner_id=""), operator) is shared
 
 
 @pytest.mark.asyncio

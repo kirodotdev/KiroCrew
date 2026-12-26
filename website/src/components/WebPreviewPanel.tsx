@@ -10,6 +10,7 @@ import { safeSetItem } from '../utils/safeStorage'
 import { Btn } from './ui'
 import { SettingRef } from './settingRef/LazySettingRef'
 import { api } from '../api/client'
+import { saveFailureText } from '../api/apiError'
 import { isScreenSnipSupported } from '../hooks/useScreenSnip'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { useNativeBrowser } from '../hooks/useNativeBrowser'
@@ -887,7 +888,7 @@ export default function WebPreviewPanel({ sessionKey, active = true }: { session
               {allow.isError && (
                 <ErrorNotice
                   variant="inline"
-                  message={allow.error instanceof Error && allow.error.message ? allow.error.message : i18nT('components.webPreviewPanel.allow_origin_failed')}
+                  message={saveFailureText(allow.error, allow.error instanceof Error && allow.error.message ? allow.error.message : i18nT('components.webPreviewPanel.allow_origin_failed'))}
                   className="max-w-[360px] text-left"
                 />
               )}

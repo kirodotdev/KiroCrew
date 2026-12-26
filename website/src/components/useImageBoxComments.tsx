@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { InlineComment } from './CommentOverlay'
 import { ImageCommentComposer } from './ImageCommentComposer'
 import { composerDraftStoreFor } from '../utils/composerDraftStore'
-import { IMAGE_BOX_DRAFT_SLOT, boxBelongsToImage, boxRectOf, imageAnchorOf, imageDraftKeyOf, imageUseAt, parseImageBoxDraft, serializeImageBoxDraft, type ImageBoxPlacement, type ImageCommentHost, type ImageUse, type PlainRect } from '../utils/imageComments'
+import { IMAGE_BOX_DRAFT_SLOT, boxBelongsToImage, imageBoxDraftStoreKey, boxRectOf, imageAnchorOf, imageDraftKeyOf, imageUseAt, parseImageBoxDraft, serializeImageBoxDraft, type ImageBoxPlacement, type ImageCommentHost, type ImageUse, type PlainRect } from '../utils/imageComments'
 
 /**
  * Image box comments in the file viewer.
@@ -31,8 +31,10 @@ type ImageSpot = { src: string; line?: number; column?: number }
  * for a text draft. One box per file is kept in the draft store as its
  * placement and typed text, so a slot switch brings the box and its text back.
  */
-export function useImageBoxDraft(filePath: string, readOnly: boolean) {
-  const store = useMemo(() => composerDraftStoreFor(`mc-image-box-draft:${filePath}`), [filePath])
+export function useImageBoxDraft(filePath: string, readOnly: boolean, draftKey: string = filePath) {
+  // Keyed by the panel's comment-list key, so a pop-out window (which starts
+  // with a copy of its opener's sessionStorage) never sees the side panel's box.
+  const store = useMemo(() => composerDraftStoreFor(imageBoxDraftStoreKey(draftKey)), [draftKey])
   const [draft, setDraft] = useState<BoxDraft | null>(null)
   const textRef = useRef<{ key: string; text: string } | null>(null)
   // Whether this box's comment box is on screen. The host keeps it current

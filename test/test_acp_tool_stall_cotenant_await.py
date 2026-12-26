@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import session_handle
 from kiro_crew.acp.liveness import EVIDENCE_SHELL_CHILD_ABSENT, VERDICT_UNKNOWN, ToolCallState
 from kiro_crew.acp.session_handle import AcpSessionHandle, WatchdogSettings
@@ -73,6 +74,7 @@ class _Clock:
 def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
     fake = _Clock()
     monkeypatch.setattr(session_handle, "time", types.SimpleNamespace(monotonic=fake))
+    monkeypatch.setattr(platform_compat, "awake_now", fake)
     return fake
 
 

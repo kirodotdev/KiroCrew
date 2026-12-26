@@ -1,0 +1,322 @@
+{
+  "count": 5,
+  "enabled": true,
+  "items": [
+    {
+      "answer": [
+        {
+          "action": "approve",
+          "auth": "token",
+          "body": {},
+          "method": "POST",
+          "path": "/api/approvals/cron%3Asweep/approve?origin=coordinator&slot=chat-approval&instance=<instance-1>"
+        },
+        {
+          "action": "reject_once",
+          "auth": "token",
+          "body": {},
+          "method": "POST",
+          "path": "/api/approvals/cron%3Asweep/reject_once?origin=coordinator&slot=chat-approval&instance=<instance-1>"
+        }
+      ],
+      "approval_id": "cron:sweep",
+      "brief": {
+        "options": [
+          {
+            "action": "approve",
+            "i18n": {
+              "id": "components.notifications.notificationInbox.approve_leads_to"
+            }
+          },
+          {
+            "action": "reject_once",
+            "i18n": {
+              "id": "components.notifications.notificationInbox.reject_leads_to"
+            }
+          }
+        ],
+        "why_you": "Delete the old build cache"
+      },
+      "chat_title": "New Session…",
+      "context": {
+        "last_reply": {
+          "text": "The cache is full; I will delete it.",
+          "truncated": false
+        },
+        "request": {
+          "text": "Clear the build cache",
+          "truncated": false
+        }
+      },
+      "id": "approval:cron:sweep:<instance-1>",
+      "instance": "<instance-1>",
+      "kind": "approval",
+      "open": "chat-approval",
+      "payload": {
+        "approval": {
+          "id": "cron:sweep",
+          "instance": "<instance-1>",
+          "slot": "chat-approval",
+          "source": "cron",
+          "tool": "shell",
+          "tool_input": "",
+          "tool_purpose": "Delete the old build cache",
+          "ts": "<ts>"
+        },
+        "origin": "coordinator"
+      },
+      "slot": "chat-approval",
+      "summary": "Delete the old build cache",
+      "title": "shell",
+      "ts": "<ts>"
+    },
+    {
+      "answer": [
+        {
+          "action": "approve",
+          "auth": "session",
+          "body": {
+            "action": "approved",
+            "origin": "native",
+            "request_id": "req-1",
+            "request_mid": "<mid-2>"
+          },
+          "method": "POST",
+          "path": "/api/chat/slots/chat-native/approve"
+        },
+        {
+          "action": "reject_once",
+          "auth": "session",
+          "body": {
+            "action": "rejected_once",
+            "origin": "native",
+            "request_id": "req-1",
+            "request_mid": "<mid-2>"
+          },
+          "method": "POST",
+          "path": "/api/chat/slots/chat-native/approve"
+        }
+      ],
+      "brief": {
+        "options": [
+          {
+            "action": "approve",
+            "i18n": {
+              "id": "components.notifications.notificationInbox.approve_leads_to"
+            }
+          },
+          {
+            "action": "reject_once",
+            "i18n": {
+              "id": "components.notifications.notificationInbox.reject_leads_to"
+            }
+          }
+        ]
+      },
+      "chat_title": "New Session…",
+      "context": {
+        "request": {
+          "text": "List the hosts",
+          "truncated": false
+        }
+      },
+      "id": "native:chat-native:req-1:<mid-2>",
+      "kind": "approval",
+      "open": "chat-native",
+      "payload": {
+        "approval": {
+          "origin": "native",
+          "request_id": "req-1",
+          "request_mid": "<mid-2>",
+          "tool": "Run shell command",
+          "tool_input": "ls -la",
+          "tool_kind": ""
+        },
+        "origin": "native"
+      },
+      "request_id": "req-1",
+      "request_mid": "<mid-2>",
+      "slot": "chat-native",
+      "summary": "ls -la",
+      "title": "Run shell command",
+      "ts": "<ts>"
+    },
+    {
+      "answer": null,
+      "brief": {
+        "reply": {
+          "text": "Pick one",
+          "truncated": false
+        }
+      },
+      "chat_title": "New Session…",
+      "context": {
+        "request": {
+          "text": "help me pick",
+          "truncated": false
+        }
+      },
+      "id": "options:chat-choice:<options-ts-3>",
+      "kind": "choice",
+      "open": "chat-choice",
+      "options_ts": "<options-ts-3>",
+      "payload": {
+        "options": [
+          "Short",
+          "Long",
+          "/deploy"
+        ]
+      },
+      "slot": "chat-choice",
+      "summary": "Pick one",
+      "title": "New Session…",
+      "ts": "<ts>"
+    },
+    {
+      "answer": [
+        {
+          "action": "ack",
+          "auth": "token",
+          "body": {
+            "ts": "<ts>"
+          },
+          "method": "POST",
+          "path": "/api/notifications/ack"
+        }
+      ],
+      "brief": {
+        "body": {
+          "text": "now",
+          "truncated": false
+        }
+      },
+      "chat_title": "New Session…",
+      "context": {
+        "last_reply": {
+          "text": "The cache is full; I will delete it.",
+          "truncated": false
+        },
+        "request": {
+          "text": "Clear the build cache",
+          "truncated": false
+        }
+      },
+      "id": "note:<note-ts-4>",
+      "kind": "note",
+      "note_ts": "<note-ts-4>",
+      "open": "chat-approval",
+      "payload": {
+        "note": {
+          "body": "now",
+          "channel": "system.cron",
+          "inbox": "waiting",
+          "kind": "cron",
+          "priority": "default",
+          "slot": "chat-approval",
+          "source": "system",
+          "tag": "ts:<note-ts-4>",
+          "title": "Reminder: standup",
+          "ts": "<ts>"
+        }
+      },
+      "slot": "chat-approval",
+      "summary": "now",
+      "title": "Reminder: standup",
+      "ts": "<ts>"
+    },
+    {
+      "answer": [
+        {
+          "action": "answer",
+          "auth": "token",
+          "body": {
+            "answers": {
+              "Which region?": "us"
+            }
+          },
+          "label": "us",
+          "method": "POST",
+          "path": "/api/ask-question/<ask-5>/answer"
+        },
+        {
+          "action": "answer",
+          "auth": "token",
+          "body": {
+            "answers": {
+              "Which region?": "eu"
+            }
+          },
+          "label": "eu",
+          "method": "POST",
+          "path": "/api/ask-question/<ask-5>/answer"
+        },
+        {
+          "action": "answer",
+          "auth": "token",
+          "body": {
+            "answers": {}
+          },
+          "fill": "answers",
+          "method": "POST",
+          "path": "/api/ask-question/<ask-5>/answer"
+        },
+        {
+          "action": "dismiss",
+          "auth": "token",
+          "body": {
+            "dismissed": true
+          },
+          "method": "POST",
+          "path": "/api/ask-question/<ask-5>/answer"
+        }
+      ],
+      "ask_id": "<ask-5>",
+      "brief": {
+        "background": "The cache bucket is full.",
+        "why_you": "Only you know which region is paid for."
+      },
+      "chat_title": "New Session…",
+      "context": {
+        "last_reply": {
+          "text": "Half done; I need a region.",
+          "truncated": false
+        },
+        "request": {
+          "text": "Move the build cache",
+          "truncated": false
+        }
+      },
+      "id": "question:chat-q:<ask-5>",
+      "kind": "question",
+      "open": "chat-q",
+      "payload": {
+        "questions": [
+          {
+            "header": "",
+            "multiSelect": false,
+            "options": [
+              {
+                "consequence": "Europe builds slow down.",
+                "description": "",
+                "label": "us"
+              },
+              {
+                "consequence": "A new bucket bills from today.",
+                "description": "",
+                "label": "eu"
+              }
+            ],
+            "question": "Which region?",
+            "recommended": "eu",
+            "recommended_reason": "The other buckets are there."
+          }
+        ]
+      },
+      "slot": "chat-q",
+      "summary": "",
+      "title": "Which region?",
+      "ts": "<ts>"
+    }
+  ],
+  "session": "Open GET /?token=<link> once and send the mc_token_<port> cookie it sets with every action marked auth=session."
+}

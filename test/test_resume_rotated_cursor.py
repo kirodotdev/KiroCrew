@@ -232,33 +232,89 @@ async def test_a_chat_that_never_rotated_keeps_its_cursor(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_a_chain_whose_later_member_rotated_keeps_the_live_cursor(tmp_path, monkeypatch):
+@pytest.mark.parametrize("opened", ["after", "before"])
+@pytest.mark.parametrize("older_rows", [3, 0])
+async def test_a_chain_whose_later_member_rotated_pages_back_through_its_archive(
+    tmp_path, monkeypatch, older_rows, opened
+):
+    """However many live rows the older file has, none included, and whether the tab
+    was opened before that rotation or after it."""
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     state = _make_state(tmp_path)
     log = state.conversation_log
     # Only ``dashboard:chat-*`` transcripts join a tab chain.
     tab, older, later = "tabrot0001", "dashboard:chat-1-100", "dashboard:chat-2-200"
-    for i in range(3):
+    head = {"_type": "metadata", "created_at": "2026-01-01T00:00:00+00:00", "tab_id": tab}
+    log._path(older).write_text(json.dumps(head) + "\n", encoding="utf-8")
+    for i in range(older_rows):
         log.append(older, "user", f"older-{i}", tab_id=tab)
-    monkeypatch.setattr(history_module, "_SESSION_MAX_BYTES", 60_000)
     monkeypatch.setattr(history_module, "_SESSION_KEEP_LINES", _RESUME_PAGE)
+    monkeypatch.setattr(history_module, "_SESSION_MAX_BYTES", 10**9)
+
+    def rotate() -> None:
+        monkeypatch.setattr(history_module, "_SESSION_MAX_BYTES", 60_000)
+        with log._lock:
+            log._maybe_rotate(log._path(later), later)
+
     for i in range(_ROWS):
         role = "user" if i % 2 == 0 else "assistant"
         log.append(later, role, f"row-{i:04d} " + "x" * 150, tab_id=tab)
     await asyncio.to_thread(
         log.update_metadata, later, {"closed": True, "closed_at": 1.0, "title": "Rotated"}
     )
-    assert log.chain_mid_rotation(later), "fixture: the later member must rotate"
-    live = len(await asyncio.to_thread(log.read_messages_chained, later))
-    async with TestClient(TestServer(_make_app(state))) as client:
+    assert log.chained_keys(later) == [older, later]
+
+    async def resume(client: TestClient) -> dict:
         resp = await client.post(
             "/api/chat/slots/chat-2-200/resume", json={"key": later, "title": "chain"}
         )
         assert resp.status == 200
-        first = await resp.json()
+        return await resp.json()
 
-    # Known limit: the archive sits between live rows, so the answer stays main's.
-    assert (first["next_before"], first["total"]) == (live - _RESUME_PAGE, live)
+    if opened == "after":
+        rotate()
+    async with TestClient(TestServer(_make_app(state))) as client:
+        first = await resume(client)
+        if opened == "before":
+            rotate()
+            first = await resume(client)
+        assert log.chain_mid_rotation(later), "fixture: the later member must rotate"
+        corpus = await asyncio.to_thread(log.read_messages_chained_full, later)
+        assert len(corpus) == older_rows + _ROWS
+        before = first["next_before"]
+        assert before == len(corpus) - _RESUME_PAGE
+        if opened == "after":
+            assert first["total"] == len(corpus)
+        resp = await client.get(f"/api/chat/slots/chat-2-200?limit=50&before={before}")
+        older_page = (await resp.json())["messages"]
+
+    # The rows just above the page are the newer file's archived ones.
+    assert [m["content"] for m in older_page] == [
+        m["content"] for m in corpus[before - 50 : before]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_first_rotation_while_a_resume_loads_counts_no_row_twice(tmp_path, monkeypatch):
+    """The window was loaded before the rotation, so its own count has the moved rows."""
+    state = await _chat(tmp_path, monkeypatch, max_bytes=10**9)
+    log, real = state.conversation_log, archived_prefix.live_offset
+
+    async def rotates_first(*args, **kwargs):
+        monkeypatch.setattr(history_module, "_SESSION_MAX_BYTES", 60_000)
+        with log._lock:
+            log._maybe_rotate(log._path(_KEY), _KEY)
+        assert archived_prefix.count(log, _KEY), "fixture must rotate"
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(archived_prefix, "live_offset", rotates_first)
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post("/api/chat/slots/rot1/resume", json={"key": _KEY, "title": "rot1"})
+        first = await resp.json()
+        walked = await _walk_back(client, first)
+
+    assert (first["next_before"], first["total"]) == (_ROWS - _RESUME_PAGE, _ROWS)
+    assert walked == list(range(_ROWS))
 
 
 @pytest.mark.asyncio

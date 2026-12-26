@@ -28,7 +28,8 @@ it fixes the parts an app must not choose:
   return is model output the app's own code reads, and the model can repeat a
   secret it read, so the whole reply runs through the credential redactor first
   (:func:`kiro_crew.apps.app_redaction.redacted_for_app`), whatever the owner's
-  redaction setting.
+  redaction setting. The error a failed turn raises is a clean copy, masked the same way
+  (:func:`kiro_crew.apps.app_redaction.masks_errors`).
 * **Admission.** Every turn is admitted as Crew automation
   (``OperationKind.BACKGROUND``); a refusal raises ``TurnRefused`` and the work
   never runs. A one-shot made ``on_behalf_of`` a request is charged to the person
@@ -108,7 +109,7 @@ if TYPE_CHECKING:
     from kiro_crew.apps.agent_turn_pool import AgentTurnPool
     from kiro_crew.apps.agent_turn_limits import TaskControls
 
-from kiro_crew.apps.app_redaction import redacted_for_app_off_loop
+from kiro_crew.apps.app_redaction import masks_errors, redacted_for_app_off_loop
 
 logger = logging.getLogger(__name__)
 
@@ -314,6 +315,37 @@ async def _turn_backend(sessions: Any, key: str) -> str | None:
     from kiro_crew.apps.agent_launch import app_agent_turn_backend
 
     return await app_agent_turn_backend(sessions, key)
+
+
+async def _start_on_auto(provider: Any, key: str) -> None:
+    """Move a Bot turn's KAS session that started on a concrete model onto its Auto pin.
+
+    A start sends nothing for ``auto`` (``acp_effective_model`` reads it as nothing
+    pinned), so a KAS start inherits kiro-cli's ``chat.defaultModel``; a hand-off's slot
+    moves it back before its first prompt (``model_fallback._reassert_explicit_auto``).
+    Here too, only when the ids that judge the pick list ``auto`` (``session_lists_auto``).
+    Best effort: a failed switch leaves the turn on the model it has.
+    """
+    from kiro_crew.agent_sdk.capabilities import capabilities_of
+    from kiro_crew.agent_sdk.kas_model_catalog import session_lists_auto
+    from kiro_crew.llm_helpers import provider_raw_model
+    from kiro_crew.platform import redact_log_via_context
+
+    if not capabilities_of(provider).model_auto_switches_in_place:
+        return
+    client = getattr(provider, "client", None)
+    running = provider_raw_model(client)
+    if not running or running == "auto" or not session_lists_auto(client):
+        return
+    try:
+        await provider.set_model("auto")
+    except Exception as exc:  # noqa: BLE001 - the turn runs on the model it has
+        logger.warning(
+            "Bot turn %s is pinned to auto but stays on %s: %s",
+            key,
+            running,
+            redact_log_via_context(str(exc)),
+        )
 
 
 def _launch_plan(
@@ -607,7 +639,7 @@ class AgentTurnSDK:
             stale = await asyncio.to_thread(_claim_refusal, self._app, live, launch)
             if stale:
                 await sessions.reset(key)
-        bind_session_app_agent(key, self._app, agent)
+        bind_session_app_agent(key, self._app, agent, unattended=unattended)
         return launch
 
     def _manager(self) -> Any:
@@ -636,6 +668,7 @@ class AgentTurnSDK:
 
         return AgentTurnPool(self, max_concurrent)
 
+    @masks_errors
     async def run(
         self,
         key: str,
@@ -783,7 +816,7 @@ class AgentTurnSDK:
         except BaseException:
             sessions.release(key)
             raise
-        reply = await self._drive(
+        reply, _billed = await self._drive(
             provider,
             sessions,
             key,
@@ -809,8 +842,11 @@ class AgentTurnSDK:
         verify_open: Callable[[Any], Awaitable[None]],
         timeout_secs: float | None,
         cancel_ack_secs: float,
-    ) -> str:
-        """The turn ``ctx.members.run`` runs for one of this app's own Bots; the reply.
+        model: str = "",
+        reasoning_effort: str = "",
+    ) -> tuple[str, Any]:
+        """The turn ``ctx.members.run`` runs for one of this app's own Bots; the reply and
+        the ``TurnUsage`` the engine reported for it, read before the session ends.
 
         Not an app's door: *key* is a host-derived Bot turn key
         (``members.member_app_turn_session_key``), which :meth:`check_key` never admits,
@@ -818,7 +854,8 @@ class AgentTurnSDK:
         *agent* is the agent the Bot's work runs on (its worker), asked of the spawn
         ceiling under this app like any turn's agent but not held to the own-agent rule,
         since the app does not choose it. *cwd* is the folder the session works in (the
-        Bot's own workspace). *before_open* is awaited once the ceiling
+        Bot's own workspace). *model* and *reasoning_effort* are what the session starts
+        on (the Bot's worker pair), ``""`` the default. *before_open* is awaited once the ceiling
         permits it and before the session is acquired (the Bot's execution is bound
         there); *verify_open* is awaited with the session manager once the session is
         held, and a refusal there releases it. Each call has a session of its own: whatever
@@ -836,7 +873,13 @@ class AgentTurnSDK:
         await before_open()
         try:
             provider, _is_new, _resumed = await sessions.get_or_create(
-                key, agent=asked, crew_agent="", owning_app=self._app, cwd=cwd
+                key,
+                agent=asked,
+                crew_agent="",
+                owning_app=self._app,
+                cwd=cwd,
+                model=model or None,
+                reasoning_effort_override=reasoning_effort or None,
             )
         except BaseException:
             await self._end(sessions, key, release=False)
@@ -846,10 +889,15 @@ class AgentTurnSDK:
             if running != asked:
                 raise self._refuse(running, "the session does not run the Bot's worker")
             await verify_open(sessions)
+            if model == "auto":
+                await _start_on_auto(provider, key)
         except BaseException:
             await self._end(sessions, key)
             raise
         try:
+            # The session is this turn's alone (ended before it opened), so its billing
+            # is this turn's: the total its usage row read, before the session ends. A
+            # second read would find that total consumed and get the last attempt only.
             return await self._drive(
                 provider,
                 sessions,
@@ -893,8 +941,9 @@ class AgentTurnSDK:
         release: bool = True,
         observer: Callable[[Any], Awaitable[None]] | None = None,
         controls: TaskControls | None = None,
-    ) -> str:
-        """Stream *text* on the held session *key* through the gate, admitted; the reply.
+    ) -> tuple[str, Any]:
+        """Stream *text* on the held session *key* through the gate, admitted; the reply
+        and the ``TurnUsage`` the turn's usage row read (the turn's whole billed total).
 
         *gate_agent* is the name the hook gate judges each call under, with *running*
         (the agent the session runs) judged too when it differs; empty is *running*
@@ -916,8 +965,9 @@ class AgentTurnSDK:
             approver = _approver_for(app, own_agent=own_agent) or _refuse_unsettled
         also_agent = running if gate_agent and gate_agent != running else ""
 
-        async def _run_turn() -> str:
+        async def _run_turn() -> tuple[str, Any]:
             from kiro_crew.channel_spec_hooks import SessionSpecGate
+            from kiro_crew.dashboard.handlers.usage import turn_usage_row
             from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
             from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
             from kiro_crew.session_directive import strip_quoted_markers
@@ -932,28 +982,32 @@ class AgentTurnSDK:
                 if observer is not None:
                     await observer(event)
 
-            reply = await stream_and_collect(
-                provider,
-                text,
-                approval_policy=ToolApprovalPolicy.HOOK_BASED,
-                hooks=hooks,
-                session_key=key,
-                agent=gate_agent or running,
-                # A Bot's turn only; a plain turn's is empty, judged under one name.
-                also_agent=also_agent,
-                app=app,
-                on_tool_approval=approver,
-                on_event=_on_event,
-                # The session agent's own spec PreToolUse hooks, asked first.
-                spec_hooks=SessionSpecGate(provider, key),
-                **(controls.stream_options() if controls is not None else {}),
-            )
+            async with turn_usage_row(
+                key, provider, surface="app", trigger="app", agent=running, app=app
+            ) as billed:
+                reply = await stream_and_collect(
+                    provider,
+                    text,
+                    approval_policy=ToolApprovalPolicy.HOOK_BASED,
+                    hooks=hooks,
+                    session_key=key,
+                    agent=gate_agent or running,
+                    # A Bot's turn only; a plain turn's is empty, judged under one name.
+                    also_agent=also_agent,
+                    app=app,
+                    on_tool_approval=approver,
+                    on_event=_on_event,
+                    # The session agent's own spec PreToolUse hooks, asked first.
+                    spec_hooks=SessionSpecGate(provider, key),
+                    **(controls.stream_options() if controls is not None else {}),
+                )
+                # A directive tool result the reply quotes is protocol, not reply text.
+                reply = "\n\n".join([*refusals, strip_quoted_markers(reply)])
+                billed.delivered = bool(reply)
             if controls is not None:
                 controls.settle()
-            # A directive tool result the reply quotes is protocol, not reply text.
-            reply = "\n\n".join([*refusals, strip_quoted_markers(reply)])
             # The app's code is never the owner alone: a secret the model repeats is masked.
-            return await redacted_for_app_off_loop(reply)
+            return await redacted_for_app_off_loop(reply), billed.usage
 
         from kiro_crew.shared_crew.admission import OperationKind
         from kiro_crew.shared_crew.turn_gate import run_admitted_or_raise
@@ -1020,6 +1074,7 @@ class AgentTurnSDK:
             # The next turn starts a new session, which is judged again then.
             _own_agent_by_session.pop(key, None)
 
+    @masks_errors
     async def run_oneshot(
         self, prompt: str, *, label: str = "oneshot", on_behalf_of: Any = None
     ) -> str:
@@ -1029,9 +1084,11 @@ class AgentTurnSDK:
         agent, which has no tools and a cheaper model than the interactive
         default, and every tool request is rejected even if one were offered. It
         is released and destroyed afterwards, so no ``kiro-cli`` child outlives
-        the call. *label* is 1 to 32 of ``a-z 0-9 _ -``, starting with a letter
-        or digit; anything else is :class:`ValueError`. The spawn ceiling is asked
-        about ``kirocrew-lite``, and the session's recorded agent checked, as for
+        the call. *prompt* is sent as text only: it is the app's own composition,
+        quoting what the app was handed, so a picture path in it stays a path.
+        *label* is 1 to 32 of ``a-z 0-9 _ -``, starting with a letter or digit;
+        anything else is :class:`ValueError`. The spawn ceiling is asked about
+        ``kirocrew-lite``, and the session's recorded agent checked, as for
         :meth:`run`. That agent is the SDK's, not one the app names, so it is not
         held to the own-agent rule; the session opens in the template namespace
         (``crew_agent=""``) as :meth:`run`'s does.
@@ -1055,15 +1112,27 @@ class AgentTurnSDK:
         await self._require_spawn_permit(key, _ONESHOT_AGENT, own_only=False)
 
         async def _call() -> str:
+            from kiro_crew.dashboard.handlers.usage import turn_usage_row
             from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
 
             provider, _is_new, _resumed = await sessions.get_or_create(
                 key, agent=_ONESHOT_AGENT, crew_agent="", **open_kwargs
             )
             await self._require_recorded_agent(sessions, key, _ONESHOT_AGENT, own_only=False)
-            reply = await stream_and_collect(
-                provider, prompt, approval_policy=ToolApprovalPolicy.REJECT_ALL
-            )
+            async with turn_usage_row(
+                key,
+                provider,
+                surface="bg:app_oneshot",
+                trigger="app",
+                agent=_ONESHOT_AGENT,
+                app=self._app,
+            ):
+                reply = await stream_and_collect(
+                    provider,
+                    prompt,
+                    approval_policy=ToolApprovalPolicy.REJECT_ALL,
+                    allow_image=False,
+                )
             return await redacted_for_app_off_loop(reply)
 
         from kiro_crew.shared_crew.admission import OperationKind

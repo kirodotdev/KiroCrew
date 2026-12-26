@@ -20,11 +20,12 @@ export function captureTopAnchorFrom(
   el: HTMLDivElement,
   entries: Iterable<[Element, number]>,
   keyAt: (index: number) => string | null,
-): { key: string; top: number; index: number } | null {
+): { key: string; top: number; bottom: number; index: number } | null {
   if (typeof el.getBoundingClientRect !== 'function') return null
   const srTop = el.getBoundingClientRect().top
   let bestIdx = Infinity
   let bestTop = 0
+  let bestBottom = 0
   let bestKey: string | null = null
   for (const [node, idx] of entries) {
     const rect = (node as HTMLElement).getBoundingClientRect()
@@ -37,10 +38,11 @@ export function captureTopAnchorFrom(
       if (key === null) continue
       bestIdx = idx
       bestTop = top
+      bestBottom = rect.bottom - srTop
       bestKey = key
     }
   }
-  return bestKey !== null ? { key: bestKey, top: bestTop, index: bestIdx } : null
+  return bestKey !== null ? { key: bestKey, top: bestTop, bottom: bestBottom, index: bestIdx } : null
 }
 
 /** Screen offset of the mounted row whose key matches, relative to the
@@ -57,6 +59,23 @@ export function rowTopFrom(
     if (keyAt(idx) !== key) continue
     const srTop = el.getBoundingClientRect().top
     return (node as HTMLElement).getBoundingClientRect().top - srTop
+  }
+  return null
+}
+
+/** Like `rowTopFrom`, with the row's bottom edge and its index too. */
+export function rowBoxFrom(
+  el: HTMLDivElement,
+  entries: Iterable<[Element, number]>,
+  keyAt: (index: number) => string | null,
+  key: string,
+): { top: number; bottom: number; index: number } | null {
+  if (typeof el.getBoundingClientRect !== 'function') return null
+  for (const [node, idx] of entries) {
+    if (keyAt(idx) !== key) continue
+    const srTop = el.getBoundingClientRect().top
+    const r = (node as HTMLElement).getBoundingClientRect()
+    return { top: r.top - srTop, bottom: r.bottom - srTop, index: idx }
   }
   return null
 }

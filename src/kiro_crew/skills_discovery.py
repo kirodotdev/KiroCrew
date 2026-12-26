@@ -7,9 +7,11 @@ trusted project's ``.kiro/skills``, and the bounds on how long a walk's answer i
 Each function here whose first parameter is ``self`` is a ``SkillsLoader`` method: the class
 binds it by name.
 
-Instance fields written: ``_configured_extra_paths``, ``_extra_paths``.
+Instance fields written: ``_agent_owned_keys_memo``, ``_agent_owned_roots``,
+``_configured_extra_paths``, ``_edition_extra_paths``, ``_extra_paths``,
+``_shipped_root_memo``.
 
-Instance fields read: ``_edition_extra_paths``, ``_roots_lock``.
+Instance fields read: ``_roots_lock``.
 """
 
 from __future__ import annotations
@@ -60,7 +62,11 @@ _CATALOG_READ_BATCH = 64
 # (skill_live_loaders). The fence is otherwise per loader: another loader, in
 # this process or another one, that already HOLDS a list keeps serving it until
 # this deadline, and only a loader that reads the stored snapshot afterwards sees
-# the drop.
+# the drop. Loaders of the same roots in one process share the re-walk: one that
+# reaches this deadline, owing no failed drop, reuses a walk of those roots that is
+# still running, or that published its rows and started less than this long ago,
+# with no invalidation or index epoch change between that start and the claim, and
+# serves it until this long after that walk started (skill_runtime.shared_walk).
 #
 # The value is sized against the walk it amortizes, not picked for tidiness: a walk
 # of a real skills tree (645 files across 21 roots on a dev desktop, incl.
@@ -119,12 +125,15 @@ _PROJECT_SKILL_MAX_DEPTH = 64
 #: The package directory the built-in skills ship in, as the RECORD names it.
 _BUILTIN_SKILLS_PART = "builtin_skills"
 
+# The official theme packs, in the package too (``dashboard.theme_validate``)
+_OFFICIAL_THEMES_PART = "official_themes"
+
 # Bundled fallback — inside the kiro_crew package
 _BUILTIN_SKILLS_DIR = Path(__file__).parent / _BUILTIN_SKILLS_PART
 
 #: The installed ``kiro_crew`` package tree: a trusted provider root for skill
 #: symlinks, and the only tree whose hardlinked ``SKILL.md``, packaged built-in
-#: skill files and built-in app ``.json`` files can be admitted (see
+#: skill files, built-in app ``.json`` files and official theme files can be admitted (see
 #: :func:`_installed_package_bytes_match`, :func:`_recorded_bytes_match` and
 #: :func:`_installed_builtin_app_file_match`). A module binding so a test can stand
 #: up a fake site dir.
@@ -231,9 +240,10 @@ def _read_package_record(
 ) -> tuple[tuple[int, int, int], dict[str, tuple[str, str]]] | None:
     """*record*'s identity and the digests it lists that can admit a hardlink, or ``None``.
 
-    Three kinds of row are kept: every ``SKILL.md`` in the package, every file
+    Four kinds of row are kept: every ``SKILL.md`` in the package, every file
     under ``<package>/builtin_skills/`` (the packaged built-in skill trees the
-    skill sync fingerprints), and every ``.json`` file inside a built-in app's own
+    skill sync fingerprints), every file under ``<package>/official_themes/``, and
+    every ``.json`` file inside a built-in app's own
     directory (``<package>/apps/builtins/<app>/...``), which is where a shipped app
     keeps its ``app.json`` and agent specs. A RECORD that does not list the package's own
     ``__init__.py`` vouches for nothing, so it answers no digests. ``None`` means
@@ -249,12 +259,13 @@ def _read_package_record(
     owned = f"{package}/__init__.py"
     skill_row = f"/{_SKILL_FILE}"
     builtin_prefix = "/".join((package, *_BUILTIN_APPS_PARTS)) + "/"
-    builtin_skills_prefix = f"{package}/{_BUILTIN_SKILLS_PART}/"
+    package_trees = (_BUILTIN_SKILLS_PART, _OFFICIAL_THEMES_PART)
+    tree_prefixes = tuple(f"{package}/{part}/" for part in package_trees)
     owns = False
     digests: dict[str, tuple[str, str]] = {}
     try:
         with open(record, encoding="utf-8", newline="") as fh:
-            # A substring test first: only four kinds of row matter, and running
+            # A substring test first: only five kinds of row matter, and running
             # every one of a few thousand rows through the CSV parser is what
             # made this the slow part.
             wanted = (
@@ -262,7 +273,7 @@ def _read_package_record(
                 for line in fh
                 if line.startswith(owned)
                 or skill_row in line
-                or line.startswith(builtin_skills_prefix)
+                or line.startswith(tree_prefixes)
                 or (line.startswith(builtin_prefix) and ".json," in line)
             )
             for row in csv.reader(wanted):
@@ -276,7 +287,7 @@ def _read_package_record(
                     len(row) < 2
                     or not (
                         parts[-1:] == (_SKILL_FILE,)
-                        or parts[1:2] == (_BUILTIN_SKILLS_PART,)
+                        or parts[1:2] in {(part,) for part in package_trees}
                         or _is_builtin_app_json(parts[1:])
                     )
                     or parts[:1] != (package,)
@@ -298,7 +309,7 @@ def _recorded_skill_digests() -> dict[str, frozenset[tuple[str, str]]]:
     """The installed package's recorded admission digests, re-read on reinstall.
 
     Keyed by absolute path: every ``SKILL.md``, every packaged built-in skill
-    file and every built-in app ``.json`` the RECORD lists
+    file, every official theme file and every built-in app ``.json`` the RECORD lists
     (:func:`_read_package_record`). Cached per process under
     the site dir's stamp and every candidate RECORD's,
     so the steady state costs a few ``stat`` calls and a reinstall, a dist-info
@@ -455,6 +466,8 @@ _PROJECT_DIR_OPEN_FLAGS = (
 #: once per link. The outside-root skill-link warning (a direct-child link in the
 #: skills base whose target is outside every allowed root) shares it too under
 #: ``(str(link), _OUTSIDE_ROOT_MARKER, 0)``, so that drop is named once per link.
+#: The Windows containment diagnostic shares it under
+#: ``(candidate, _WINDOWS_REJECT_MARKER, 0)``, once per rejected candidate.
 #: Bounded: past the cap the warning is still emitted, just not
 #: recorded.
 _CHAIN_REFUSALS_WARNED: set[tuple[str, str, int]] = set()
@@ -677,6 +690,10 @@ def _walk_confined_skill_tree(base: Path) -> Iterator[tuple[str, list[str], list
 #: and from ``_LINKED_ENTRIES_MARKER`` (a NUL cannot appear in a filename).
 _OUTSIDE_ROOT_MARKER = "\x00outside-root-link"
 
+#: Sentinel "component" that marks a Windows containment diagnostic in the
+#: shared ``_CHAIN_REFUSALS_WARNED`` set.
+_WINDOWS_REJECT_MARKER = "\x00windows-containment-reject"
+
 
 def _warn_skill_link_outside_roots(link: Path, target: str) -> None:
     """Warn that a link placed in the skills tree was skipped as out of bounds.
@@ -747,8 +764,10 @@ def _iter_skill_files(
     direct-child link whose resolved target is under one of ``extra_path_roots``
     (the configured ``skills.extra_paths``) does NOT warn, because that target
     loads through a separate extra-path walk and the operator already followed
-    the advice. This gates only the warning; the containment decision that
-    refuses the link in THIS walk is unchanged.
+    the advice. On Windows such a target also skips the containment diagnostic,
+    which is otherwise logged once per rejected candidate. This gates only the
+    warnings; the containment decision that refuses the link in THIS walk is
+    unchanged.
     """
     if confine_to is not None:
         if len(confine_to) != 1:
@@ -803,13 +822,22 @@ def _iter_skill_files(
                 if is_direct_child_link and not _within_any(real, extra_path_roots):
                     _warn_skill_link_outside_roots(directory, real)
                     warned = True
-            if not warned and os.name == "nt":
+            marker = (real, _WINDOWS_REJECT_MARKER, 0)
+            if (
+                not warned
+                and os.name == "nt"
+                and not _within_any(real, extra_path_roots)
+                and marker not in _CHAIN_REFUSALS_WARNED
+            ):
                 # On Windows, record the resolved child and the roots it is
-                # judged against whenever the containment gate turns a child of
-                # the skills base away, so a CI run surfaces the exact
-                # (candidate, roots) pair the gate rejects. Windows-only and
-                # logging-only: the return is unchanged, so no platform's
-                # behaviour is affected.
+                # judged against when the containment gate turns a child of the
+                # skills base away, so a CI run surfaces the exact (candidate,
+                # roots) pair the gate rejects. Once per candidate per process,
+                # and silent for a target under ``extra_path_roots`` (it loads
+                # through the extra-path walk). Windows-only and logging-only:
+                # the return is unchanged, so no platform's behaviour is affected.
+                if len(_CHAIN_REFUSALS_WARNED) < _CHAIN_REFUSALS_WARNED_CAP:
+                    _CHAIN_REFUSALS_WARNED.add(marker)
                 logger.warning(
                     "skill discovery: _within_any rejected a child of base "
                     "(candidate=%r, roots=%r)",
@@ -956,3 +984,119 @@ def _adopt_extra_paths(self, resolved_paths: list[Path]) -> None:
                 merged.append(edition_path)
         self._extra_paths = merged
         _catalog._retire_root_set(self)
+
+
+def _read_edition_paths(configured: list[Path]) -> list[Path] | None:
+    """Screen the edition's ``extra_skills()`` roots; ``None`` when that failed.
+
+    The one screening for construction and refresh -- expanduser, resolve, skip a
+    root *configured* or an earlier entry already holds, ``is_sensitive_path``
+    reject, existence check. ``None``, not ``[]``, so a refresh can tell a failed
+    lookup from an edition that contributes nothing, and keep the roots it has.
+    """
+    from kiro_crew.platform.context import current_context, safe_context_call
+
+    def screened() -> list[Path]:
+        kept: list[Path] = []
+        for edition_path in current_context().mcp_tooling.extra_skills():
+            resolved = Path(edition_path).expanduser().resolve()
+            if resolved in configured or resolved in kept:
+                continue
+            if is_sensitive_path(str(resolved)):
+                logger.warning("Skipping sensitive edition skill path: %s", edition_path)
+            elif resolved.is_dir():
+                kept.append(resolved)
+            else:
+                logger.debug("Edition skill path does not exist: %s", edition_path)
+        return kept
+
+    return safe_context_call(screened, fallback=None, log_message="extra_skills lookup failed")
+
+
+def _refresh_edition_paths(self) -> bool:
+    """Re-read the edition's skill roots; adopt them if they changed. True if adopted.
+
+    ``extra_skills()`` can answer differently while a loader lives (a package
+    manager installs a new version into a new folder), so each catalog walk asks
+    again (``catalog._run_catalog_build``). A changed answer replaces the edition
+    roots, still last, and retires the lists as a config change does. An unchanged
+    answer or a failed lookup changes nothing.
+    """
+    found = _read_edition_paths(self._configured_extra_paths)
+    with self._roots_lock:
+        if found is None or found == self._edition_extra_paths:
+            self._agent_owned_roots = _read_agent_owned_roots(self._edition_extra_paths)
+            return False
+        self._edition_extra_paths = found
+        self._shipped_root_memo.clear()
+        self._agent_owned_roots = _read_agent_owned_roots(found)
+        # The same list object: the gateway's boot adoption checks its identity
+        # (``service_boot._adopt_unless_reloaded``) to tell a reload landed.
+        self._adopt_extra_paths(self._configured_extra_paths)
+    return True
+
+
+def _read_agent_owned_roots(edition_roots: list[Path]) -> list[Path]:
+    """The *edition_roots* inside a folder ``agent_owned_skill_roots()`` names.
+
+    Those roots hold skills that came with an installed agent, which a session that
+    maps no skills leaves out (:func:`_agent_owned_keys`). *edition_roots* are the
+    screened, resolved ``extra_skills()`` roots, so a configured root, the data home
+    and ``~/.kiro/skills`` never count unless the edition also advertised them. A
+    failed lookup counts none.
+    """
+    from kiro_crew.platform.context import current_context, safe_context_call
+
+    def screened() -> list[Path]:
+        named = [
+            Path(raw).expanduser().resolve()
+            for raw in current_context().mcp_tooling.agent_owned_skill_roots()
+        ]
+        return [root for root in edition_roots if any(root.is_relative_to(n) for n in named)]
+
+    return safe_context_call(
+        screened, fallback=[], log_message="agent_owned_skill_roots lookup failed"
+    )
+
+
+def _known_owned_roots(known: list[Path] | None, edition_roots: list[Path]) -> list[Path]:
+    """*known*, or a first read of the agent-owned roots when there is none yet."""
+    return known if known is not None else _read_agent_owned_roots(edition_roots)
+
+
+def _agent_owned_path(self, path: str | Path) -> bool:
+    """Whether the skill file at *path* sits in a root an installed agent owns."""
+    roots = _known_owned_roots(self._agent_owned_roots, self._edition_extra_paths)
+    self._agent_owned_roots = roots
+    return any(Path(path).is_relative_to(root) for root in roots)
+
+
+def _agent_owned_keys(self, project_dir: str | Path | None = None) -> set[str]:
+    """The catalog keys a session that maps no skills leaves out.
+
+    A key counts when every copy of it sits in a root an installed agent owns
+    (:func:`_read_agent_owned_roots`). A key with a copy anywhere else (the
+    skills directory, ``~/.kiro/skills``, a project, an install for every agent) is
+    the person's too and stays. The agent that maps such a skill by ``skill://``
+    still gets it, and the Skills page still lists it.
+    """
+    from kiro_crew.skill_runtime import catalog as _catalog
+
+    roots = _known_owned_roots(self._agent_owned_roots, self._edition_extra_paths)
+    self._agent_owned_roots = roots
+    if not roots:
+        return set()
+    rows = _catalog._iter_rows(self, project_dir)
+    # The catalog hands back the same list until it is rebuilt, and context
+    # assembly asks several times a turn, so the answer is kept against it.
+    memo = self._agent_owned_keys_memo
+    if memo is not None and memo[0] is rows and memo[1] == roots:
+        return memo[2]
+    owned: set[str] = set()
+    shared: set[str] = set()
+    for name, skill_file, _within in rows:
+        held = any(Path(skill_file).is_relative_to(root) for root in roots)
+        (owned if held else shared).add(name)
+    keys = owned - shared
+    self._agent_owned_keys_memo = (rows, list(roots), keys)
+    return keys

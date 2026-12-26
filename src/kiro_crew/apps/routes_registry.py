@@ -456,8 +456,11 @@ async def handle_registry_install(request: web.Request) -> web.Response:
         if was_installed:
             result = await _reinstall_from_registry(name, name)
         else:
+            # The card's `grantsConsent` only narrows what the resolved row's card lists.
             result = await install_from_registry(
-                name, agent_tools_consent=agent_tools_consent(body)
+                name,
+                agent_tools_consent=agent_tools_consent(body),
+                grants_consent=body.get("grantsConsent"),
             )
 
         # Redact install log and error before returning to client — build output
@@ -512,7 +515,7 @@ async def handle_registry_install(request: web.Request) -> web.Response:
                 if refused := await _resync_app_crons_after_update(
                     getattr(state, "crons", None) if state else None, result["name"], "dashboard"
                 ):
-                    result["warnings"] = refused
+                    result.setdefault("warnings", []).extend(refused)
             # Spawn the backend now so apps with a server are reachable immediately —
             # without this the backend only starts on the next gateway reboot (via
             # start_enabled_app_backends), leaving the app's UI with "no reachable
@@ -676,7 +679,10 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
                 r = await _reinstall_from_registry(name, name, log_lines=streaming_log)
             else:
                 r = await install_from_registry(
-                    name, log_lines=streaming_log, agent_tools_consent=agent_tools_consent(body)
+                    name,
+                    log_lines=streaming_log,
+                    agent_tools_consent=agent_tools_consent(body),
+                    grants_consent=body.get("grantsConsent"),
                 )
             if r.get("ok") and not r.get("needsClientInstall"):
                 try:
@@ -704,7 +710,7 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
                             r["name"],
                             "dashboard",
                         ):
-                            r["warnings"] = refused
+                            r.setdefault("warnings", []).extend(refused)
                     # Spawn the backend immediately (see handle_registry_install) so
                     # the app is reachable without a gateway reboot. No-op for
                     # backend-less apps.

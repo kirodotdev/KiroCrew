@@ -61,6 +61,15 @@ def test_installer_global_npm_installs_use_the_pinned_spec(name: str) -> None:
     assert "scripts/lib/acp-adapter-pin.sh" in text, f"{name} must source the shared pin helper"
 
 
+@pytest.mark.parametrize("name", INSTALLERS)
+def test_installer_install_hints_never_print_the_bare_package_name(name: str) -> None:
+    text = (REPO_ROOT / name).read_text(encoding="utf-8")
+    hints = [line.strip() for line in text.splitlines() if "npm i -g" in line]
+    assert hints, f"{name}: no printed install hint found; did the step move?"
+    bare = [line for line in hints if 'npm i -g $ACP_NPM_PKG"' in line]
+    assert not bare, f"{name}: an install hint names the unpinned package: {bare}"
+
+
 def test_pinned_acp_version_is_exact_and_above_the_settings_floor() -> None:
     version = _pinned_version()
     assert re.fullmatch(r"\d+\.\d+\.\d+", version), f"pin must be an exact x.y.z, got {version!r}"
@@ -79,10 +88,13 @@ def test_dependabot_refreshes_the_acp_pin_with_a_cooldown() -> None:
     assert re.search(r"default-days:\s*7\b", entry), "the ACP pin bump needs the 7-day cooldown"
 
 
-def _spec(tmp_path: Path, version: str | None) -> subprocess.CompletedProcess[str]:
+def _spec(
+    tmp_path: Path, version: str | None, path: str | None = None
+) -> subprocess.CompletedProcess[str]:
     """Run ``acp_adapter_spec`` against a repo root whose manifest pins *version*.
 
-    ``version=None`` uses the real repo root and its committed manifest.
+    ``version=None`` uses the real repo root and its committed manifest. *path*
+    replaces ``PATH`` for the shell, so an empty directory leaves node off it.
     """
     root = REPO_ROOT
     if version is not None:
@@ -91,8 +103,11 @@ def _spec(tmp_path: Path, version: str | None) -> subprocess.CompletedProcess[st
         (root / "packaging" / "acp-adapters" / "package.json").write_text(
             json.dumps({"dependencies": {ACP_PKG: version}}), encoding="utf-8"
         )
+    sh = shutil.which("sh")
+    assert sh is not None
     return subprocess.run(
-        ["sh", "-c", '. "$1" && acp_adapter_spec "$2"', "sh", str(ACP_PIN_LIB), str(root)],
+        [sh, "-c", '. "$1" && acp_adapter_spec "$2"', "sh", str(ACP_PIN_LIB), str(root)],
+        env=None if path is None else {**os.environ, "PATH": path},
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -120,3 +135,22 @@ def test_spec_helper_refuses_anything_but_an_exact_version(tmp_path: Path, bad: 
     proc = _spec(tmp_path, bad)
     assert proc.returncode != 0
     assert proc.stdout == ""
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or shutil.which("sh") is None, reason="sources a POSIX shell helper"
+)
+def test_spec_helper_reads_the_pin_without_node(tmp_path: Path) -> None:
+    # The npm-not-found hints run where node is absent too; an empty PATH also
+    # proves the fallback calls no external command.
+    no_node = tmp_path / "empty-path"
+    no_node.mkdir()
+    committed = _spec(tmp_path, None, path=str(no_node))
+    assert committed.returncode == 0, committed.stderr
+    assert committed.stdout.strip() == f"{ACP_PKG}@{_pinned_version()}"
+    exact = _spec(tmp_path / "exact", "0.93.0", path=str(no_node))
+    assert exact.returncode == 0, exact.stderr
+    assert exact.stdout.strip() == f"{ACP_PKG}@0.93.0"
+    ranged = _spec(tmp_path / "range", "^0.93.0", path=str(no_node))
+    assert ranged.returncode != 0
+    assert ranged.stdout == ""

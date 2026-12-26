@@ -49,6 +49,7 @@ from collections.abc import Callable
 from typing import Any
 
 from kiro_crew import mcp_core
+from kiro_crew.agent_ipc_client import ListenerNotGateway
 from kiro_crew.browser_harness import budgets
 from kiro_crew.browser_harness import quick_ask as qa
 from kiro_crew.browser_harness import url_gate
@@ -58,6 +59,7 @@ from kiro_crew.browser_harness.op_classes import reads_only as _reads_only
 from kiro_crew.browser_harness.ops import SLOW_OPS, fit_outline
 from kiro_crew.chat_attachments import _encode_destination
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.loopback_http import stale_socket_refused
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
 from kiro_crew.mcp_tools.catalog.browser import (  # noqa: F401
@@ -66,7 +68,14 @@ from kiro_crew.mcp_tools.catalog.browser import (  # noqa: F401
     schemas,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.validation import ASK_WAIT_SLICE_SECS, TextWithImage, format_ask_answers
+from kiro_crew.validation import (
+    ASK_WAIT_SLICE_SECS,
+    FieldSpec,
+    TextWithImage,
+    ToolSchema,
+    coerce_mcp_tool_args,
+    format_ask_answers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +90,12 @@ KEEPALIVE_PATH = "/api/session-keepalive"
 #: both reset on it, and the dispatch loop's MCP progress heartbeat beats at the same
 #: rate.
 HOLD_KEEPALIVE_SECS = 30.0
+
+# The flag names ``browser_harness.recording._FLAG_ARGS`` keeps; the op reads each by truthiness.
+_FLAG_SCHEMA = ToolSchema(
+    "browser", [FieldSpec(name, bool) for name in ("submit", "doubleClick", "load")]
+)
+
 # Derived from the gateway's own waits (``browser_harness.budgets``), with a
 # margin, so this shim never gives up on an op the gateway is still running: a
 # "did not answer" here while the click lands there is a click the model retries.
@@ -105,8 +120,9 @@ _NOT_INSTALLED_TEXT = (
 _URL_GATE_TEXT = (
     "Error: the browser tool only opens public http(s) URLs, plus local origins "
     "the user listed under Settings -> Browser -> Local preview origins "
-    "(dashboard.browser_local_origins, exact host:port such as localhost:5173, or a "
-    "dev name such as myapp.test:80). "
+    "(dashboard.browser_local_origins, exact host:port such as localhost:5173, a "
+    "dev name such as myapp.test:80, or a private-network IPv4 address such as "
+    "10.0.0.1:80 for a router or NAS). "
     "A localhost, loopback, private or link-local address is refused otherwise. Do "
     "not edit the setting yourself; if the user wants it opened, ask them to add "
     "the origin there (or run `kirocrew config set dashboard.browser_local_origins "
@@ -185,6 +201,23 @@ def _url_allowed(url: Any) -> bool:
     )
 
 
+#: The call's own keys. Anything else at the top level is an op's argument in the wrong
+#: place: the tool, the approval card and the site grants read an op only from ``args``.
+_CALL_KEYS = ("op", "args", "handback_options")
+
+
+def _beside_op_note(op: str, args: dict[str, Any]) -> str:
+    """Names the arguments a call put beside ``op``, where nothing reads them, or ''.
+
+    Their values are left out: one can be text meant for a page.
+    """
+    keys = [str(key)[:40] for key in args if key not in _CALL_KEYS][:8]
+    if not keys:
+        return ""
+    shown = json.dumps({"op": op, "args": dict.fromkeys(keys, "...")})
+    return f"Not read: {', '.join(keys)}. An op's arguments go inside args: {shown}"
+
+
 def _gated_url(op: str, op_args: dict[str, Any]) -> Any:
     """The URL an op would open, or None when it opens none.
 
@@ -237,7 +270,7 @@ def _post_command(
     """POST one op to the gateway, surfacing the HTTP status.
 
     Returns ``(status, body)`` -- ``status`` is ``None`` for a transport failure
-    (no gateway listening, a timeout). ``session_key`` goes in the BODY, where
+    (no gateway listening, a timeout; :func:`_send_json` tells the two apart). ``session_key`` goes in the BODY, where
     the gateway keys the live card and the input lock by it. ``session_header``
     is the ``dashboard:``-namespaced key for the ``X-Session-Key`` header, sent
     together with the per-session token (``_session_token_header``) only when
@@ -292,6 +325,12 @@ def _headers(session_header: str) -> dict[str, str]:
 
 
 def _send_json(req: urllib.request.Request, timeout_s: float) -> tuple[int | None, dict]:
+    """``(status, body)``; ``(None, {})`` when nothing reached a gateway.
+
+    Any other failure (a read timeout, a reset mid-reply) answers ``(None,
+    {"transport_error": True})``: the gateway may have taken the op and still be
+    running it, as ``mcp_core._post`` reports the same failure.
+    """
     try:
         # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- URL is the loopback gateway (_api_base()) + a fixed internal path; never agent-controlled  # noqa: E501
         with mcp_core._api_urlopen(req, timeout=timeout_s) as resp:
@@ -301,10 +340,64 @@ def _send_json(req: urllib.request.Request, timeout_s: float) -> tuple[int | Non
             return int(exc.code), json.loads(exc.read())
         except Exception:
             return int(exc.code), {}
-    except (urllib.error.URLError, TimeoutError, socket.timeout):
-        return None, {}
-    except Exception:
-        return None, {}
+    except Exception as exc:
+        return None, ({} if _nothing_sent(exc) else {"transport_error": True})
+
+
+def _nothing_sent(exc: BaseException) -> bool:
+    """Whether *exc* ended the request before a gateway could take it.
+
+    A refused or missing socket, a failed name lookup, or an agent socket whose
+    listener is not the gateway (refused before a byte of the request is written).
+    """
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    return stale_socket_refused(exc) or isinstance(reason, (socket.gaierror, ListenerNotGateway))
+
+
+def _lost_reply(status: int | None, payload: Any) -> bool:
+    """The gateway may have taken the op, but its answer never arrived."""
+    return status is None and isinstance(payload, dict) and payload.get("transport_error") is True
+
+
+#: Ops whose call the gateway may put on an Allow card (``browser_card_ask.OPS``).
+_CARD_OPS = frozenset({"js", "cdp", "http_get", "upload"})
+#: How long the agent is told to wait before it posts a card op again. An Allow
+#: card nothing polls closes itself after ``DashboardState._AGENT_ASK_STALE_SECS``
+#: plus one watcher tick; ``test_browser_lost_reply`` pins the margin.
+_CARD_CLOSE_WAIT_MINUTES = 3
+
+
+def _lost_reply_text(op: str, card_answered: bool = False) -> str:
+    """The tool's answer when the gateway may have taken the op but no answer came.
+
+    Neither "is Kiro Crew running?" nor a failure: the op may have run, and an
+    ``ask`` or a card op may have put a card in the chat that nothing waits on.
+    *card_answered* is a card op re-posted after its Allow, whose card is closed.
+    """
+    head = (
+        f"Error: no answer to the browser {op} arrived in time, so the outcome is unknown: "
+        f"this is not a refusal. The gateway may have received the {op}, and it may have "
+        "run, or may still run."
+    )
+    if op == "ask":
+        return (
+            f"{head} Its question may be on the user's card now, and nothing waits for the "
+            "answer. Take a snapshot first: it shows whether they filled the page. If the "
+            "snapshot is refused (ask_pending), the question is still open: tell the user in "
+            "chat what you need and end your turn. Do not ask it again: a new ask is refused "
+            "(busy) for the rest of this turn, even after the user has answered."
+        )
+    if op in _CARD_OPS and not card_answered:
+        return (
+            f"{head} It may have run with no card, where the chat trusts browser steps. Check "
+            "whether it took effect before you repeat it, and repeat it only if it did not. "
+            "Its Allow card may also be in this chat, or may still appear; nothing waits on "
+            "it, so Allow there runs nothing. A card nothing waits on closes itself about two "
+            f"minutes after it appears, so wait about {_CARD_CLOSE_WAIT_MINUTES} minutes before "
+            "you call it again, and tell the user that an older card for this step, if they "
+            "still see one, does nothing."
+        )
+    return f"{head} Look before you repeat it: a snapshot shows what the page did."
 
 
 def _redacted(text: str) -> str:
@@ -434,12 +527,13 @@ def _read_text(result: dict[str, Any]) -> str:
     content = str(result.get("content", ""))
     offset = result.get("offset", 0)
     offset = offset if isinstance(offset, int) else 0
-    head = f"Browser read of {url}"
+    head = f"Browser read {'(html) ' if result.get('format') == 'html' else ''}of {url}"
     head += f"\ncharacters {offset}-{offset + len(content)} of {result.get('total', len(content))}"
     if isinstance(result.get("digest"), str):
         head += f"; digest {result['digest']}"
     if result.get("next_offset") is not None:
-        head += f"; more: call read again with offset {result['next_offset']}"
+        head += "; more: call read again with the same format and ref, and offset "
+        head += str(result["next_offset"])
     if result.get("truncated"):
         head += "; the page is longer than the gateway reads, the content stops there"
     # The gateway's own fixed text (ops.py), never page content.
@@ -552,6 +646,8 @@ def _settle(op: str, status: int | None, payload: Any) -> str | None:
             + note
             + said
         )
+    if _lost_reply(status, payload):
+        return _lost_reply_text(op)
     if status is None:
         return "Error: the gateway did not answer the browser op (is Kiro Crew running?)"
     code = payload.get("code") if isinstance(payload, dict) else None
@@ -700,11 +796,18 @@ def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         return "Error: args must be a JSON object"
     if not _args_are_scalar(op, op_args):
         return "Error: args values must be strings, numbers, or booleans (or lists of those)"
+    # A runtime that sends boolean arguments as text sends a flag as "false", which an
+    # op reads as true: the exact texts "true" and "false" of these flags become the
+    # boolean, so the op, its recording and its card read the boolean.
+    op_args = coerce_mcp_tool_args(op_args, _FLAG_SCHEMA, scalar_strings=True)
 
     # The navigate gate, applied to every URL an op would open (see _gated_url).
     gated = _gated_url(op, op_args)
+    beside = _beside_op_note(op, args)
     if gated is not None and not _url_allowed(gated):
-        return _url_refusal_text(gated)
+        if beside and "url" not in op_args:  # no page was refused: the call named none
+            return f"Error: {op} got no url. {beside}"
+        return _url_refusal_text(gated) + (f"\n{beside}" if beside else "")
 
     # The caller's session key, resolved LENIENTLY like every other X-Session-Key
     # tool (artifacts, sessions, skills): on a default install the strict
@@ -731,7 +834,7 @@ def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         return carded
     text = _settle(op, status, payload)
     if text is not None:
-        return _with_shot_image(op, op_args, payload, text)
+        return _with_shot_image(op, op_args, payload, text + (f"\n{beside}" if beside else ""))
     # The person holds the browser: park, poll for the hand-back, then run the op.
     interrupted = isinstance(payload, dict) and payload.get("code") == "interrupted"
     return _HandbackWait(
@@ -756,10 +859,10 @@ _ASK_OUTCOME_TEXT = {
     "submitted": "the user's sign-in was typed into each screen of the site and submitted; "
     "you never see it. Take a snapshot: a code, a check or an error may follow.",
     "declined": "the user declined. Do not ask for the same thing again this turn.",
-    "passed": "the user finished it on the page themselves (the check, or the sign-in). "
-    "Passed only means they finished; it does not mean the sign-in succeeded. Take a "
-    "snapshot and check the page (e.g. their name in the top bar, not 'Sign in') "
-    "before you say they are signed in.",
+    "passed": "the user took over the page and the ask is over. Passed does not mean the "
+    "sign-in succeeded, or that they entered, submitted or finished anything. Take a "
+    "snapshot and check the page (e.g. their name in the top bar, not 'Sign in') before "
+    "you say they are signed in.",
     "confirmed": "the user confirmed and the button was clicked once. Take a snapshot.",
     "cancelled": "the user dismissed the ask, or the turn moved on. Nothing was entered.",
     "origin_changed": "the page changed under the ask, so the answer may not have landed "
@@ -789,6 +892,8 @@ _ASK_REFUSAL_HINT = {
     "bad_summary": f"confirm needs summary: what the click does, one line (<= "
     f"{qa.SUMMARY_MAX} chars).",
     "busy": "another ask is still open in this session: wait for its outcome first.",
+    "no_asker": "this turn was started by a background job in a Bot's chat, and such a "
+    "turn asks nobody: say in your reply what you need from the user instead.",
     "no_live_view": "there is no live card to answer on (live view is off, or this tab is "
     "another chat's): tell the user in chat what you need instead.",
     "not_web_page": "the page is not an http(s) page: navigate to a public one first. If the "
@@ -1023,6 +1128,8 @@ class _CardWait(DeferredTool):
             self.timeout_s,
             approval=self.ask_id,
         )
+        if _lost_reply(status, payload):
+            return _lost_reply_text(self.op, card_answered=True)
         typed = _typed_answer(status, payload)
         if typed is not None:
             # The route refused the step: words typed in the card's answer box are not

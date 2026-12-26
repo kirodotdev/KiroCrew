@@ -23,8 +23,24 @@ from kiro_crew.apps import manager_lookup
 from kiro_crew.apps.hooks_integration import manifest_declares_hooks
 from kiro_crew.testing.wait import async_wait_until
 
-#: Two shipped apps that declare hooks and grant families, as on a full gateway.
-ENABLED = ("auto-improvement", "aws-control")
+#: A stand-in built-in that declares a hook and grant families, ``members`` included, so
+#: the listing has two such apps; aws-control is the only one that ships.
+HOOKED_STAND_IN = {
+    "name": "aaa-hooked",
+    "version": "1.0.0",
+    "displayName": "Hooked stand-in",
+    "description": "A built-in that declares a hook and grant families.",
+    "author": "kirocrew",
+    "backend": {"hooks": {"on_startup": "backend.crew:on_startup"}},
+    "permissions": {
+        "api": ["/api/apps/aaa-hooked/*"],
+        "events": ["notification"],
+        "members": True,
+        "agentTurns": True,
+    },
+}
+#: Two built-in apps that declare hooks and grant families, as on a full gateway.
+ENABLED = ("aaa-hooked", "aws-control")
 #: A shipped app that declares no hooks, enabled too.
 HOOKLESS = "workflows"
 
@@ -35,7 +51,8 @@ def _grant_keys(row: dict[str, Any]) -> set[str]:
 
 
 @pytest.fixture
-def home(app_home):
+def home(app_home, monkeypatch):
+    monkeypatch.setattr(apps_manager, "_BUILTIN_APPS", [HOOKED_STAND_IN])
     apps_manager.register_builtin_apps()
     for name in (*ENABLED, HOOKLESS):
         apps_manager.enable_app(name)
@@ -326,13 +343,15 @@ def test_a_grant_row_cannot_replace_the_manifest(home, monkeypatch):
     monkeypatch.setattr(members_grant, "members_grant_row", clashing)
     rows = {r["name"]: r for r in apps_manager.list_apps()}
 
-    assert rows["auto-improvement"]["manifest"] != {"replaced": True}
-    assert manifest_declares_hooks(rows["auto-improvement"])
+    assert rows["aaa-hooked"]["manifest"] != {"replaced": True}
+    assert manifest_declares_hooks(rows["aaa-hooked"])
 
 
 @pytest.mark.asyncio
 async def test_one_tick_lists_the_real_apps_without_the_grant_rows(home, monkeypatch):
-    """The real listing, through the loop's own binding, keyword included."""
+    """The real listing, through the loop's own binding, keyword included. The hookless
+    app is disabled first, so the tick also lists a disabled app."""
+    apps_manager.disable_app(HOOKLESS)
     seen: list[list[dict[str, Any]]] = []
     real = hr.list_apps
     real_pass = hr.reconcile_once

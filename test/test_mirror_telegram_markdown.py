@@ -5,7 +5,8 @@ compaction notice share ``messaging.egress``. The agent's reply or result is
 markdown, the text the Telegram renderer would have converted to HTML, and
 Telegram's plain send shows ``**bold**``, a code fence and a table's pipes
 literally. The proactive ``send_message`` tool's ``format="markdown"`` already
-sends through ``TelegramTransport.send_markdown``; these legs do too for that text.
+sends through ``TelegramTransport.send_markdown``; these legs do too for that text,
+and so do the dashboard mirror link's catch-up of past answers and its disconnect note.
 Host text on the same legs (a cron failure alert's traceback) keeps the plain send,
 so ``__init__`` and ``2**10`` arrive as written.
 
@@ -16,11 +17,15 @@ The real mirror leg and the real egress pair run against the real
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from chat_mirror_helpers import _make_mirror_app, _prep
 from chat_test_helpers import _make_state
 from telegram_wire_helpers import telegram_wire
+from test_chat_mirror import _FakeDiscordClient
 from test_cron_channel_delivery import (
     _cron_service_double,
     _discord_orch,
@@ -35,7 +40,9 @@ from kiro_crew.dashboard.chat_compaction_notice import (
     deliver_channel_compaction_notice,
     deliver_channel_text,
 )
+from kiro_crew.dashboard.chat_mirror import api_chat_slot_mirror_pause
 from kiro_crew.dashboard.chat_runner import _deliver_cross_surface_reply
+from kiro_crew.discord.transport import DiscordTransport
 from kiro_crew.messaging.egress import channel_egress_parts, send_channel_parts
 from kiro_crew.messaging.link import ChannelLink
 from kiro_crew.telegram.client import TELEGRAM_MAX_TEXT
@@ -253,3 +260,77 @@ async def test_a_cron_failure_alert_keeps_the_plain_send_byte_for_byte() -> None
     assert delivered is True
     tr.send_markdown.assert_not_awaited()
     assert [call.args[1] for call in tr.send_message.await_args_list] == [_TRACEBACK]
+
+
+_ANSWER = "**Done.** run `make test` and see [the docs](https://docs.example/a_b)"
+_PLAN = "## Plan\n\n- read the log\n- fix the test"
+
+
+async def _link_then_pause(monkeypatch: pytest.MonkeyPatch, tmp_path, transport, target: str):
+    """Link slot ``s1``, which holds two answered turns, then disconnect it."""
+    monkeypatch.setattr(
+        "kiro_crew.platform.governance_profiles.governance_permits",
+        lambda *args, **kwargs: SimpleNamespace(permitted=True),
+    )
+    state = _prep(tmp_path, monkeypatch)
+    state.sessions.set_mirror_paused = MagicMock(return_value=False)
+    state.register_channel_transport(transport)
+    slot = state.get_or_create_slot("s1")
+    for question, answer in (("is it fixed", _ANSWER), ("what next", _PLAN)):
+        slot.append("user", question)
+        slot.append("assistant", answer)
+    slot.drain()
+    app = _make_mirror_app(state)
+    app.router.add_post("/api/chat/slots/{name}/mirror-pause", api_chat_slot_mirror_pause)
+    async with TestClient(TestServer(app)) as http:
+        resp = await http.post(
+            "/api/chat/slots/s1/mirror-link",
+            json={"channel_type": transport.channel_type, "target_id": target},
+        )
+        assert resp.status == 200, await resp.text()
+        resp = await http.post("/api/chat/slots/s1/mirror-pause", json={"paused": True})
+        assert resp.status == 200, await resp.text()
+
+
+@pytest.mark.asyncio
+async def test_a_mirror_link_catch_up_and_its_disconnect_note_are_telegram_html(
+    monkeypatch, tmp_path
+) -> None:
+    """Each answer starts a line under its label, so one that opens with a heading
+    renders it; the ``You:`` lines keep the plain send."""
+    async with telegram_wire(monkeypatch) as wire:
+        transport = TelegramTransport(wire.client, allowed_user_ids=[123])
+        await _link_then_pause(monkeypatch, tmp_path, transport, "user:123")
+        sent = [(call.get("parse_mode"), call.get("text")) for call in wire.messages()]
+
+    assert sent[1:] == [
+        (None, "You: is it fixed"),
+        (
+            "HTML",
+            "Kiro Crew:\n<b>Done.</b> run <code>make test</code> and see "
+            '<a href="https://docs.example/a_b">the docs</a>',
+        ),
+        (None, "You: what next"),
+        ("HTML", "Kiro Crew:\n<b>Plan</b>\n\n\u2022 read the log\n\u2022 fix the test"),
+        (
+            "HTML",
+            "\U0001f50c <i>Disconnected \u2014 the conversation continues in the dashboard.</i>",
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_discord_catch_up_and_its_disconnect_note_are_sent_as_written(
+    monkeypatch, tmp_path
+) -> None:
+    """Discord's ``send_markdown`` is the base's plain send: the text is unchanged."""
+    transport = DiscordTransport(_FakeDiscordClient(), allowed_user_ids=["42"])
+    await _link_then_pause(monkeypatch, tmp_path, transport, "user:42")
+
+    assert [text for _, text in transport.client.sent[1:]] == [
+        "You: is it fixed",
+        f"Kiro Crew: {_ANSWER}",
+        "You: what next",
+        f"Kiro Crew: {_PLAN}",
+        "\U0001f50c _Disconnected \u2014 the conversation continues in the dashboard._",
+    ]

@@ -77,7 +77,9 @@ never wrapped in a card. All groups share one content width
 - **One indent.** A group heading, its description and any loose note between the
   heading and the box start at the row text's inset (16px), never at the box
   edge. Draw a heading with `SettingsSection` or `SettingsGroupHeader`, not a bare
-  `h4`: those two are the only owners of the indent. Loose text inside a
+  `h4`: those two are the only owners of the indent. A control that acts on the
+  whole group, such as an Open for what the heading names, goes at the heading's
+  right end (`SettingsSection` `action`), not in a row of its own. Loose text inside a
   `SettingsSection` body gets the indent from the body itself.
 - **No box inside a box.** A `SettingsCard` or a grouped `Card` drawn inside
   another box loses its own frame (`index.css`, `[data-settings-box]`). A row

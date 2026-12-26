@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -908,6 +909,173 @@ def test_a_layout_of_version_15_is_not_served(two_topics) -> None:
     db.close()
     assert side.meta() is None
     assert side.needs_rebuild()
+
+
+def _page_size(head: bytes) -> int:
+    size = int.from_bytes(head[16:18], "big")
+    return 65536 if size == 1 else size
+
+
+def _root_pages(path: Path) -> dict[str, int]:
+    """Each table's and index's root page in the SQLite file at *path*."""
+    db = sqlite3.connect(path)
+    try:
+        return dict(db.execute("SELECT name, rootpage FROM sqlite_schema WHERE rootpage > 0"))
+    finally:
+        db.close()
+
+
+def _leaf_under(path: Path, page: int) -> int:
+    """A leaf page of the b-tree rooted at *page*: its right-most child, followed down."""
+    data = path.read_bytes()
+    size = _page_size(data)
+    # 0x0A and 0x0D mark an index and a table leaf; an interior page names its
+    # right-most child at byte 8.
+    while data[(page - 1) * size] not in (0x0A, 0x0D):
+        at = (page - 1) * size + 8
+        page = int.from_bytes(data[at : at + 4], "big")
+    return page
+
+
+def _smash(path: Path, page: int) -> None:
+    """Write bytes no b-tree page holds over page *page* of the SQLite file at
+    *path*, in place, as a failing disk or a torn copy can leave it."""
+    with open(path, "r+b") as f:
+        size = _page_size(f.read(100))
+        f.seek((page - 1) * size)
+        f.write(bytes((i * 37 + 11) % 256 for i in range(size)))
+
+
+def test_a_page_damaged_past_the_meta_table_makes_the_file_unusable(
+    tmp_path: Path, two_topics
+) -> None:
+    side, *_ = two_topics
+    roots = _root_pages(side.path)
+    # The meta table's own page is not here: a file whose meta does not read is
+    # already unusable.
+    pages = {name: page for name, page in roots.items() if name != "meta"}
+    pages["a leaf of nodes"] = _leaf_under(side.path, roots["nodes"])
+    assert pages["a leaf of nodes"] != roots["nodes"]
+    for name, page in pages.items():
+        damaged = LayoutSidecar(tmp_path / f"damaged-{page}.sqlite")
+        shutil.copy(side.path, damaged.path)
+        _smash(damaged.path, page)
+        assert damaged.meta() is not None, name
+        assert damaged.find_damage(), name
+        assert damaged.meta() is None and damaged.needs_rebuild(), name
+    assert not side.find_damage()
+    assert side.meta() is not None and not side.needs_rebuild(DIM)
+
+
+def test_an_index_out_of_step_with_its_table_makes_the_file_unusable(two_topics) -> None:
+    side, *_ = two_topics
+    page = _root_pages(side.path)["idx_nodes_x"]
+    old = side.path.read_bytes()
+    size = _page_size(old)
+    db = sqlite3.connect(side.path)
+    db.execute("UPDATE nodes SET x = x + 0.5")
+    db.commit()
+    db.close()
+    # A torn copy: the index on x (one leaf page) from before the write, the rest after it.
+    assert old[(page - 1) * size] == side.path.read_bytes()[(page - 1) * size] == 0x0A
+    with open(side.path, "r+b") as f:
+        f.seek((page - 1) * size)
+        f.write(old[(page - 1) * size : page * size])
+    assert side.meta() is not None and side.find_damage()
+    assert side.meta() is None and side.needs_rebuild()
+
+
+def test_each_file_is_checked_once_and_again_only_when_asked(tmp_path: Path, two_topics) -> None:
+    side, _rng, store = two_topics
+    assert not side.find_damage()
+    # Damaged in place after its check: the same file, so it is not read again...
+    _smash(side.path, _root_pages(side.path)["nodes"])
+    assert not side.find_damage()
+    assert side.meta() is not None
+    # ...until asked again, as a forced pass or a pass that failed on SQLite asks.
+    assert side.find_damage(again=True)
+    assert side.meta() is None and side.needs_rebuild()
+    # Found once: a file that reads as unusable is not checked again.
+    assert not side.find_damage(again=True)
+    # A finished build replaces it, and is a new file to check.
+    built = tmp_path / "rebuild.sqlite"
+    gl.build_sidecar(store, built)
+    side.adopt(built)
+    assert side.meta() is not None and not side.needs_rebuild(DIM)
+    assert not side.find_damage()
+
+
+def test_a_file_whose_meta_does_not_read_is_rebuilt_unchecked(tmp_path: Path, two_topics) -> None:
+    side, *_ = two_topics
+    data = side.path.read_bytes()
+    empty = LayoutSidecar(tmp_path / "empty.sqlite")
+    empty.path.write_bytes(b"")
+    short = LayoutSidecar(tmp_path / "short.sqlite")
+    short.path.write_bytes(data[: len(data) // 2 // _page_size(data) * _page_size(data)])
+    old = LayoutSidecar(tmp_path / "old.sqlite")
+    shutil.copy(side.path, old.path)
+    db = sqlite3.connect(old.path)
+    db.execute("UPDATE meta SET value = '1' WHERE key = 'version'")
+    db.commit()
+    db.close()
+    for unusable in (empty, short, old):
+        assert unusable.meta() is None, unusable.path.name
+        assert not unusable.find_damage(), unusable.path.name
+        assert unusable.needs_rebuild(), unusable.path.name
+
+
+def test_a_check_that_cannot_take_the_files_lock_finds_nothing(two_topics, monkeypatch) -> None:
+    from kiro_crew._sqlite_compat import sqlite3 as layout_sqlite
+
+    side, *_ = two_topics
+    # The layout's own SQLite library, so the two connections see each other's locks.
+    holder = layout_sqlite.connect(str(side.path), isolation_level=None)
+    opened: list[object] = []
+    connect = side._connect
+
+    def connect_then_lock():
+        db = connect()
+        opened.append(db)
+        if len(opened) == 2:
+            # The check's own connection (the first read the meta): another writer
+            # holds the file now, and this connection does not wait for it.
+            holder.execute("BEGIN EXCLUSIVE")
+            db.execute("PRAGMA busy_timeout = 0")
+        return db
+
+    monkeypatch.setattr(side, "_connect", connect_then_lock)
+    try:
+        assert not side.find_damage()
+    finally:
+        if holder.in_transaction:
+            holder.execute("ROLLBACK")
+        holder.close()
+    assert len(opened) == 2
+    assert side.meta() is not None and not side.needs_rebuild(DIM)
+    # A check that could not answer is not taken as sound: the next one reads the file.
+    _smash(side.path, _root_pages(side.path)["nodes"])
+    assert side.find_damage()
+
+
+def test_a_file_cut_short_under_its_check_is_found_damaged(two_topics, monkeypatch) -> None:
+    side, *_ = two_topics
+    data = side.path.read_bytes()
+    half = len(data) // 2 // _page_size(data) * _page_size(data)
+    opened: list[object] = []
+    connect = side._connect
+
+    def connect_then_cut():
+        db = connect()
+        opened.append(db)
+        if len(opened) == 2:
+            # Between its meta read and its check: SQLite stops the check itself.
+            with open(side.path, "r+b") as f:
+                f.truncate(half)
+        return db
+
+    monkeypatch.setattr(side, "_connect", connect_then_cut)
+    assert side.find_damage()
+    assert side.meta() is None and side.needs_rebuild()
 
 
 def test_adopt_swaps_in_a_finished_build(tmp_path: Path, two_topics) -> None:

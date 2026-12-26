@@ -57,6 +57,8 @@ from prepare_pr_prove_helpers import (
 from python_script_child import PythonScriptChild
 from skill_script_helpers import no_bytecode
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 # A cold interpreter start per case, fanned out to several workers at once, stalls a
 # whole shard (D8). So every prove.py run here goes through one child, and the group
 # keeps the module, with the pytest runs prove.py starts, on one worker.
@@ -175,6 +177,8 @@ def test_collection_errors_alone_are_inconclusive_not_proof(tmp_path: Path) -> N
     assert r.returncode == EXIT_INCONCLUSIVE, r.stdout + r.stderr
     assert "INCONCLUSIVE" in r.stdout
     assert "PROVEN:" not in r.stdout
+    assert "only errored (at collection)" in r.stdout
+    assert "collect error in test_mod.py: ImportError" in r.stdout
 
 
 def test_production_only_change_has_nothing_to_prove(tmp_path: Path) -> None:
@@ -211,6 +215,78 @@ def test_a_red_baseline_is_refused_before_mutating(tmp_path: Path) -> None:
     assert r.returncode == EXIT_BASELINE_RED, r.stdout + r.stderr
 
 
+def _an_interpreter_without_pytest(root: Path) -> Path:
+    """A bare virtual environment's interpreter: the standard library and nothing else."""
+    venv = root / "bare-venv"
+    subprocess.run(
+        [sys.executable, "-I", "-m", "venv", "--without-pip", str(venv)],
+        check=True,
+        capture_output=True,
+        cwd=str(root),
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    if os.name == "nt":
+        return venv / "Scripts" / "python.exe"
+    return venv / "bin" / "python"
+
+
+def test_an_interpreter_without_pytest_is_an_environment_error(tmp_path: Path) -> None:
+    """pytest that never starts says nothing about the tests, so it is no red baseline."""
+    repo = _repo(tmp_path)
+    (repo / "mod.py").write_text(_FIXED_MOD)
+    (repo / "test_mod.py").write_text(_FIXED_TEST)
+    _git(repo, "commit", "-aqm", "fix off-by-one")
+    python = _an_interpreter_without_pytest(tmp_path)
+
+    r = subprocess.run(
+        [str(python), PROVE, "--base", "main"],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+
+    assert r.returncode == EXIT_ENV, r.stdout + r.stderr
+    assert "BASELINE_RED" not in r.stdout
+    assert str(python) in r.stderr
+    assert "No module named pytest" in r.stderr
+
+
+def test_a_changed_test_file_that_holds_no_test_is_an_environment_error(
+    tmp_path: Path,
+) -> None:
+    """pytest exits 5 when it collects nothing; no test failed, so the baseline is not red."""
+    repo = _repo(tmp_path)
+    (repo / "mod.py").write_text(_FIXED_MOD)
+    (repo / "test_helpers.py").write_text("EXPECTED = 'c'\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "fix off-by-one with a helper and no test")
+
+    r = _run(repo)
+
+    assert r.returncode == EXIT_ENV, r.stdout + r.stderr
+    assert "BASELINE_RED" not in r.stdout
+    assert "no test" in r.stderr
+
+
+def test_a_session_hook_that_fails_a_passing_run_is_a_red_baseline(tmp_path: Path) -> None:
+    """pytest exits 1 with every test passed when a hook fails the session; that is red."""
+    repo = _repo(tmp_path)
+    (repo / "mod.py").write_text(_FIXED_MOD)
+    (repo / "test").mkdir()
+    (repo / "test" / "conftest.py").write_text(
+        "def pytest_sessionfinish(session, exitstatus):\n    session.exitstatus = 1\n"
+    )
+    (repo / "test" / "test_mod.py").write_text(_FIXED_TEST)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "fix off-by-one under a hook that fails the session")
+
+    r = _run(repo)
+
+    assert r.returncode == EXIT_BASELINE_RED, r.stdout + r.stderr
+
+
 def test_uncommitted_edits_in_files_under_proof_are_refused(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     (repo / "mod.py").write_text("def last_char(s):\n    return s[len(s) - 1]\n")
@@ -240,6 +316,7 @@ def test_pytest_runs_with_bytecode_writing_disabled(monkeypatch, tmp_path: Path)
 
     class _Done:
         returncode = 0
+        stderr = ""
 
     def fake_run(cmd, **kwargs):
         seen.update(kwargs)
@@ -249,6 +326,25 @@ def test_pytest_runs_with_bytecode_writing_disabled(monkeypatch, tmp_path: Path)
     prove.run_pytest(Path("/nonexistent"), ["test_mod.py"], tmp_path / "x.json")
 
     assert seen["env"]["PYTHONDONTWRITEBYTECODE"] == "1"
+
+
+def test_a_run_retains_only_the_last_stderr_line_within_the_cap(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Every run's stderr stays on disk until the proof ends, so only the line read is kept."""
+    prove = _load_prove()
+    last_line = "E" * (prove._MAX_STDERR_TAIL_CHARS * 2)
+
+    class _Done:
+        returncode = 2
+        stderr = "noise\n" * 1000 + last_line + "\n\n"
+
+    monkeypatch.setattr(prove.subprocess, "run", lambda cmd, **kwargs: _Done())
+    report = tmp_path / "x.json"
+    prove.run_pytest(Path("/nonexistent"), ["test_mod.py"], report)
+
+    kept = prove._stderr_file(report).read_text(encoding="utf-8")
+    assert kept == last_line[: prove._MAX_STDERR_TAIL_CHARS]
 
 
 def test_a_non_python_production_file_is_still_reverted(tmp_path: Path) -> None:
@@ -463,6 +559,82 @@ def test_a_call_phase_exception_is_not_proof(tmp_path: Path) -> None:
 
     r = _run(repo)
     assert r.returncode == EXIT_INCONCLUSIVE, r.stdout + r.stderr
+    # The report names the phase and the exception, so the author knows to assert on
+    # the value instead; a call-phase error is not a collection error.
+    assert "at call with an exception that is not an assertion" in r.stdout
+    assert "at collection" not in r.stdout
+    assert "call error in test_mod.py::test_bump: AttributeError" in r.stdout
+
+
+def test_a_phase_past_the_detail_cap_is_still_named(tmp_path: Path) -> None:
+    """The reporter keeps only the first 20 error details, but every error's phase.
+
+    Twenty-one setup errors fill the cap before the one call error, so a reason built
+    from the kept details alone would say setup only and drop the advice to assert on
+    the value. The cut details are counted under the revert.
+    """
+    repo = tmp_path / "capped"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "prove@test")
+    _git(repo, "config", "user.name", "prove")
+    (repo / "mod.py").write_text("class Thing:\n    pass\n")
+    (repo / "test_mod.py").write_text(
+        "from mod import Thing\n\n\ndef test_exists():\n    assert Thing() is not None\n"
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base")
+    _git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "mod.py").write_text("class Thing:\n    def bump(self):\n        return 1\n")
+    (repo / "test_mod.py").write_text(
+        "import pytest\n"
+        "from mod import Thing\n\n\n"
+        "@pytest.fixture\n"
+        "def bumped():\n    return Thing().bump()\n\n\n"
+        '@pytest.mark.parametrize("n", range(21))\n'
+        "def test_setup(bumped, n):\n    assert bumped == 1\n\n\n"
+        "def test_call():\n    assert Thing().bump() == 1\n"
+    )
+    _git(repo, "commit", "-aqm", "add bump")
+
+    r = _run(repo)
+    assert r.returncode == EXIT_INCONCLUSIVE, r.stdout + r.stderr
+    assert "in setup, at call with an exception that is not an assertion" in r.stdout
+    assert "assert on the value the bug changes" in r.stdout
+    assert r.stdout.count("setup error in test_mod.py::test_setup[") == 20
+    assert "2 more errors not shown" in r.stdout
+
+
+def test_an_error_detail_names_the_exception_type_line(tmp_path: Path) -> None:
+    """A multi-line exception message continues on more "E" lines after the type line.
+
+    The detail is the first line of the last such run: the final exception of a chain,
+    by its type. A report whose text cannot be rendered gives an empty detail rather
+    than failing the pytest hook it runs in.
+    """
+    plugin = _load_reporter_plugin(tmp_path)
+
+    class _Report:
+        longreprtext = (
+            "    def test_x():\n"
+            '>       raise KeyError("a")\n'
+            "E       KeyError: 'a'\n"
+            "\n"
+            "During handling of the above exception, another exception occurred:\n"
+            '>       raise ValueError("first line\\nsecond line")\n'
+            "E       ValueError: first line\n"
+            "E       second line\n"
+            "\n"
+            "test_x.py:3: ValueError\n"
+        )
+
+    class _Unrenderable:
+        @property
+        def longreprtext(self):
+            raise RuntimeError("cannot render")
+
+    assert plugin._error_text(_Report()) == "ValueError: first line"
+    assert plugin._error_text(_Unrenderable()) == ""
 
 
 def test_an_unmet_pytest_raises_still_counts_as_proof(tmp_path: Path) -> None:

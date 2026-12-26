@@ -25,7 +25,8 @@ Two properties make the verdict trustworthy:
   a symbol a test imports, and then every test fails at collection.  The exit
   code is non-zero and the run looks like proof while proving nothing.  So the
   verdict comes from pytest's own per-phase report and requires a failure at
-  phase ``call``; a collection or setup fault is inconclusive.
+  phase ``call`` raised by an assertion; a collection or setup fault, or any other
+  exception mid-test, is inconclusive, and the report names each one.
 
 Operates on committed state.  A dirty changed file is refused rather than
 silently proving a snapshot the caller cannot see.
@@ -110,7 +111,52 @@ import sys
 
 import pytest
 
-_counts = {"failures": 0, "errors": 0, "tests_run": 0, "failed_ids": [], "opened": []}
+_counts = {
+    "failures": 0,
+    "errors": 0,
+    "tests_run": 0,
+    "failed_ids": [],
+    "opened": [],
+    "error_details": [],
+    "error_phases": [],
+    "errors_not_shown": 0,
+}
+
+# Enough to say why a run is inconclusive without copying a whole broken suite.
+_MAX_ERROR_DETAILS = 20
+_MAX_ERROR_CHARS = 300
+
+
+def _error_text(report):
+    # pytest starts each line of the raised exception with "E" at column 0. The last run of
+    # such lines is the final exception of a chain, and its first line names the exception
+    # type; later lines continue a multi-line message. A report without one gives its last
+    # line. A report that cannot render its text gives none: this runs inside a pytest hook.
+    try:
+        lines = str(getattr(report, "longreprtext", "") or "").splitlines()
+    except Exception:
+        return ""
+    starts = [i for i, ln in enumerate(lines) if ln.startswith("E ")]
+    first_of_last_run = [i for i in starts if i - 1 not in starts]
+    rest = [ln.strip() for ln in lines if ln.strip()]
+    if first_of_last_run:
+        text = lines[first_of_last_run[-1]][1:].strip()
+    else:
+        text = rest[-1] if rest else ""
+    return text[:_MAX_ERROR_CHARS]
+
+
+def _note_error(report, when):
+    # The phases are kept for every error, so a phase whose errors all come after the
+    # detail cap is still named in the reason; the cut details are counted.
+    if when not in _counts["error_phases"]:
+        _counts["error_phases"].append(when)
+    if len(_counts["error_details"]) < _MAX_ERROR_DETAILS:
+        _counts["error_details"].append(
+            {"test": report.nodeid, "when": when, "error": _error_text(report)}
+        )
+    else:
+        _counts["errors_not_shown"] += 1
 
 
 def _watched_paths():
@@ -184,14 +230,17 @@ def pytest_runtest_logreport(report):
                 _counts["failed_ids"].append(report.nodeid)
             else:
                 _counts["errors"] += 1
+                _note_error(report, "call")
     elif report.failed:
         # setup/teardown fault: the test never reached its assertion.
         _counts["errors"] += 1
+        _note_error(report, report.when)
 
 
 def pytest_collectreport(report):
     if report.failed:
         _counts["errors"] += 1
+        _note_error(report, "collect")
 
 
 def pytest_sessionfinish(session):
@@ -218,6 +267,12 @@ DEFAULT_BASE = "refs/remotes/origin/main"
 # files; a run that reaches this bound is reported as an environment fault
 # rather than silently read as a verdict.
 PYTEST_TIMEOUT_SECS = 900
+
+# Longest stderr tail a run keeps on disk: the last non-empty line is all that is read.
+_MAX_STDERR_TAIL_CHARS = 300
+
+# pytest.ExitCode.TESTS_FAILED, spelled as a literal so this script imports no pytest.
+_PYTEST_TESTS_FAILED = 1
 
 # The record ``diff_signals.py --check-body`` reads, inside the git directory.
 RECORD_FILENAME = "prepare-pr-prove.json"
@@ -687,7 +742,42 @@ def run_pytest(
         )
     except subprocess.TimeoutExpired:
         return None
+    lines = (r.stderr or "").strip().splitlines()
+    tail = lines[-1][:_MAX_STDERR_TAIL_CHARS] if lines else ""
+    _stderr_file(report).write_text(tail, encoding="utf-8")
     return r.returncode
+
+
+def _stderr_file(report: Path) -> Path:
+    return report.with_name(report.stem + ".stderr")
+
+
+def raise_unless_a_test_failed(code: int, report: Path) -> None:
+    """Raise EnvironmentError unless the run that wrote *report* failed its tests.
+
+    A non-zero pytest exit is a red baseline when a test failed or errored, or when
+    pytest exited 1 (TESTS_FAILED) with a report, which a session hook can set after
+    every test passed. pytest that never started (an interpreter without pytest or
+    pytest-xdist, a usage error) or was killed before its session finished writes no
+    report. A collection error exits 2 and is red, since the report counts it as an
+    error. With no failed or errored test, a run that collected no test (exit 5), an
+    interrupted run (2), an internal error (3) or a usage error (4) shows no failing run.
+    """
+    try:
+        failures, errors, _ = read_outcome(report)
+    except EnvironmentError:
+        tail = _stderr_file(report).read_text(encoding="utf-8")
+        said = f": {tail}" if tail else ""
+        raise EnvironmentError(
+            f"pytest exited {code} under {sys.executable} without writing a usable report{said}; "
+            "if pytest or pytest-xdist is missing there, run prove.py with the interpreter "
+            "of the checkout's environment"
+        ) from None
+    if not failures and not errors and code != _PYTEST_TESTS_FAILED:
+        cause = ": the changed test files hold no test it could run" if code == 5 else ""
+        raise EnvironmentError(
+            f"pytest exited {code} with no failed test, so the baseline is not red{cause}"
+        )
 
 
 def read_outcome(report: Path) -> tuple[int, int, int]:
@@ -716,6 +806,32 @@ def read_failed_ids(report: Path) -> list[str]:
     return [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else []
 
 
+def read_error_details(report: Path) -> tuple[list[dict[str, str]], list[str], int]:
+    """The errors in the run that wrote *report*: their details, phases and cut count.
+
+    These are the faults that make a revert inconclusive, so the caller can tell a
+    collection error from a test that raised something other than an assertion. The
+    details are capped; the phases cover every error, and the count says how many
+    details the cap left out.
+    """
+    try:
+        data = json.loads(report.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], [], 0
+    details = data.get("error_details", [])
+    keys = ("test", "when", "error")
+    shown = (
+        [{k: str(d.get(k, "")) for k in keys} for d in details if isinstance(d, dict)]
+        if isinstance(details, list)
+        else []
+    )
+    phases = data.get("error_phases", [])
+    seen = [p for p in phases if isinstance(p, str)] if isinstance(phases, list) else []
+    not_shown = data.get("errors_not_shown", 0)
+    cut = not_shown if isinstance(not_shown, int) and not_shown > 0 else 0
+    return shown, seen, cut
+
+
 def read_opened(report: Path) -> list[str]:
     """The watched paths a test opened in the run that wrote *report*, as they were given.
 
@@ -740,6 +856,27 @@ def escape_name(name: str) -> str:
     ``proof_line_check.py``, which decodes it before comparing with the record.
     """
     return name.replace("<!--", "<&#33;--")
+
+
+# The phase pytest reports an error in, worded for the INCONCLUSIVE reason.
+_ERROR_PHASES = {
+    "collect": "at collection",
+    "setup": "in setup",
+    "call": "at call with an exception that is not an assertion",
+    "teardown": "in teardown",
+}
+
+
+def inconclusive_reason(rows: list[dict]) -> str:
+    """Why the inconclusive *rows* are no proof, naming the phases their errors were in."""
+    seen = [w for row in rows for w in row.get("error_phases", [])]
+    seen += [d.get("when", "") for row in rows for d in row.get("error_details", [])]
+    phases = [_ERROR_PHASES[w] for w in _ERROR_PHASES if w in seen]
+    where = ", ".join(phases) if phases else "before any assertion ran"
+    reason = f"the mutated run only errored ({where}), so no assertion observed the bug"
+    if "call" in seen:
+        reason += "; assert on the value the bug changes instead of letting the test raise"
+    return reason
 
 
 def proof_line(result: dict, head: str) -> Optional[str]:
@@ -1088,6 +1225,7 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
         if baseline is None:
             raise ProveTimeout(f"baseline run exceeded {PYTEST_TIMEOUT_SECS}s")
         if baseline != 0:
+            raise_unless_a_test_failed(baseline, baseline_report)
             return {
                 "verdict": "BASELINE_RED",
                 "exit": EXIT_BASELINE_RED,
@@ -1110,6 +1248,7 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
 
             failures, errors, total = read_outcome(report)
             failed = read_failed_ids(report)
+            error_details, error_phases, errors_not_shown = read_error_details(report)
             flaky: list[str] = []
             if failed:
                 # A test that passed the baseline and fails once with the bug back may only
@@ -1123,6 +1262,12 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
                 # A test that errors here never reached its assertion, so its revert is
                 # judged inconclusive rather than uncaught.
                 errors += read_outcome(confirm_report)[1]
+                again_details, again_phases, again_not_shown = read_error_details(confirm_report)
+                error_details += [d for d in again_details if d not in error_details]
+                error_phases += [p for p in again_phases if p not in error_phases]
+                # The confirming run repeats the same tests on the same tree, so the
+                # details its cap cut are the first run's cut details again.
+                errors_not_shown = max(errors_not_shown, again_not_shown)
                 failed_again = set(read_failed_ids(confirm_report))
                 flaky = [t for t in failed if t not in failed_again]
                 failed = [t for t in failed if t in failed_again]
@@ -1147,6 +1292,9 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
                     "tests_run": total,
                     "failed": failed,
                     "flaky": flaky,
+                    "error_details": error_details,
+                    "error_phases": error_phases,
+                    "errors_not_shown": errors_not_shown,
                 }
             )
 
@@ -1165,9 +1313,7 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
             reason = "the tests still pass with the bug reintroduced"
         elif inconclusive:
             verdict, code = "INCONCLUSIVE", EXIT_INCONCLUSIVE
-            reason = (
-                "the mutated run only errored at collection, so no assertion " "observed the bug"
-            )
+            reason = inconclusive_reason(inconclusive)
         elif not caught:
             verdict, code = "NOTHING_TO_PROVE", EXIT_NOTHING_TO_PROVE
             reason = "test-only change: no test reads the prose, frontend tests or media it changes"
@@ -1243,6 +1389,11 @@ def main() -> int:
     for row in result.get("results", []):
         if row["outcome"] != "caught":
             print(f"  {row['outcome']}: {row['hunk']}")
+        if row["outcome"] == "inconclusive":
+            for detail in row.get("error_details", []):
+                print(f"    {detail['when']} error in {detail['test']}: {detail['error']}")
+            if row.get("errors_not_shown"):
+                print(f"    {row['errors_not_shown']} more errors not shown")
         for test_id in row.get("flaky", []):
             print(f"  not named, failed only one of two runs with the bug back: {test_id}")
     line = proof_line(result, commit)

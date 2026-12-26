@@ -43,8 +43,11 @@ by an indexer that writes the deleted session's text back. That is guarded by th
 per-session lock in ``history`` (``ConversationLog._locked``), which layers a
 POSIX ``flock`` on a ``.lock`` sidecar — an advisory lock held against the file,
 not against the process — so it serializes this child against the gateway exactly
-as it serialized two gateway threads before. ``index_session`` takes it for the
-whole stat -> read -> write, so the race stays closed across the process boundary.
+as it serialized two gateway threads before. ``index_session`` reads the session
+and derives its row without it, then takes it for the write, and writes only if
+the session's files are still the ones it read (``history_index_hold``), so the
+race stays closed across the process boundary while a long chat's writers never
+wait out its read.
 
 Deletion itself stays in the gateway on purpose. ``delete_session`` removes the
 index row BEFORE unlinking the transcript and aborts the delete when the row
@@ -73,6 +76,8 @@ import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from kiro_crew.config.resolution import NOT_UTF8_NOTICE
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from multiprocessing.context import SpawnProcess
@@ -144,6 +149,7 @@ def _configure_child_logging(log_level: int) -> None:
         handler.setFormatter(
             logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%H:%M:%S")
         )
+        handler.addFilter(lambda r: not hasattr(r, NOT_UTF8_NOTICE))  # the gateway logs it itself
         root.addHandler(handler)
     root.setLevel(log_level)
 

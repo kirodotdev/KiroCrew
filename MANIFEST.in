@@ -43,6 +43,8 @@ recursive-include src/kiro_crew/agent_panel_templates *.html
 # on purpose -- that is the TemplateSpec registry package, and a card page that does not
 # use that framework must not sit under the gate that requires a registry row.
 recursive-include src/kiro_crew/dashboard_card_pages *.html
+# The official theme packs, for the same reason.
+recursive-include src/kiro_crew/official_themes *
 # Dashboard-template pages, for the same reason: a page missing from the sdist is
 # missing from the wheel built out of it, and a page that never shipped renders an
 # empty card with every gate green.
@@ -59,6 +61,8 @@ recursive-include src/kiro_crew/connections *.json
 recursive-include src/kiro_crew/data *.json
 recursive-include src/kiro_crew/decisions/local_servers *.py *.txt
 recursive-include src/kiro_crew/apps *.json
+# The App Kit seam level files: apps/app_sdk_level.py reads them at import.
+include src/kiro_crew/apps/sdk_levels/*.txt
 # ATTRIBUTION.md / README.md under a builtin app carry the upstream-author credit
 # for apps ported from third-party work; Apache-2.0 attribution must ship.
 recursive-include src/kiro_crew/apps *.md
@@ -78,8 +82,8 @@ recursive-include src/kiro_crew/agent_sdk/gate_extensions *.mjs
 # --- Pruning: never ship test trees, vendored node deps, or build cruft ------
 prune test
 prune tests
-# In-package `tests/` is deliberately NOT pruned: the builtin apps (`auto_improvement`,
-# `aws_control` and the rest) ship theirs, so that is the established convention for a
+# In-package `tests/` is deliberately NOT pruned: the builtin apps (`aws_control`
+# and the rest) ship theirs, so that is the established convention for a
 # builtin app and changing it belongs in its own change.
 prune website/node_modules
 prune build

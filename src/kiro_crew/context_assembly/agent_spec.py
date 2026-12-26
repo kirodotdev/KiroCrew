@@ -5,7 +5,9 @@ The ``[AGENT SYSTEM PROMPT]`` contract: which file a session's contract comes fr
 the bot name and the template tokens it carries (:func:`_resolve_prompt_templates`),
 and the per-session readings those tokens resolve to -- the delegation cap, the
 Computer Use gate and the browse gate, each read once per session
-(:func:`_session_reading`). Beside it,
+(:func:`_session_reading`) -- with the skills its skill index leaves out: those the
+rendered contract's off-blocks name, and those that start agents where the session
+may not (:func:`contract_unlisted`). Beside it,
 the other reads of an agent's spec: its ``includeCrewContext`` flag
 (:func:`_read_include_crew_context`), its ``includeCrossSessionContext`` flag
 (:func:`_read_include_cross_session_context`) and the Claude Code steering load
@@ -20,7 +22,8 @@ methods read builder state through ``self``, so a class or instance patch applie
 Builder state read and written: ``_bot_name``; ``_cap_figures`` and
 ``_cap_figures_lock``; ``_computer_use_gates`` and ``_computer_use_gates_lock``;
 ``_browser_gates`` and ``_browser_gates_lock``; ``_engine_subagent_gates`` and
-``_engine_subagent_gates_lock``; the class constants
+``_engine_subagent_gates_lock``; ``_contract_unlisted`` and
+``_contract_unlisted_lock``; the class constants
 ``_CAP_FIGURE_SESSIONS``, ``_MAX_SUBAGENTS_TOKEN`` and ``_COMPUTER_USE_TOKEN``.
 
 New agent-spec reads and prompt templates belong here.
@@ -38,6 +41,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.context_assembly import output_contract as _output_contract
 from kiro_crew.context_assembly import sections as _sections
+from kiro_crew.context_assembly import turn_message_skills as _turn_skills
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -48,6 +52,22 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.context")
 
 _WIDGET_TOKEN = "{{WIDGET_BLOCK}}"
+
+
+def agent_prompt_not_held(agent_prompt: str, native_prompt: str) -> str:
+    """Return the part of *agent_prompt* absent from the harness's native prompt.
+
+    Harness records normalize the prompt they carry. Compare the same normalized
+    text, and remove a held prefix only at a line boundary so an appended contract
+    section still reaches the model.
+    """
+    prompt = agent_prompt.strip()
+    held = native_prompt.strip()
+    if held and prompt.startswith(held):
+        rest = prompt[len(held) :]
+        if not rest or rest.startswith("\n"):
+            return rest.strip()
+    return agent_prompt
 
 
 def steering_target_admissible(resolved: Path, base: Path | None = None) -> bool:
@@ -104,6 +124,17 @@ def steering_target_refusal(resolved: Path, base: Path | None = None) -> str | N
 #: there (:func:`harness_reads_agents_md`).
 _PROJECT_DEFAULT_RESOURCES = ("file://.kiro/steering/**/*.md", "file://AGENTS.md")
 
+#: The project's own Claude Code memory files. Claude Code loads them only with the
+#: ``project`` setting source, so a Claude session that leaves that source out (its
+#: folder's settings files are held, or excluded) gets them from this load instead,
+#: with the markdown files their ``@`` imports bring from inside the project
+#: (:func:`_claude_memory_imports`).
+_CLAUDE_MEMORY_NAMES = ("CLAUDE.md", ".claude/CLAUDE.md")
+_CLAUDE_MEMORY_RESOURCES = tuple(f"file://{name}" for name in _CLAUDE_MEMORY_NAMES)
+#: The owner's own ``CLAUDE.local.md``, which Claude Code loads with the ``local``
+#: setting source instead: carried only while that source is left out.
+_CLAUDE_LOCAL_MEMORY_RESOURCE = "file://CLAUDE.local.md"
+
 
 #: The global half: the operator's steering under the host ``~/.kiro``. It stays
 #: there under a relocated ``KIRO_HOME`` because the folder-steering dedup
@@ -155,11 +186,149 @@ def harness_reads_agents_md(
     return claude_memory_imports_agents_md(project)
 
 
+def claude_loaded_user_files(
+    provider_type: str | None, project: str | None, *, user_memory_loaded: frozenset[str]
+) -> frozenset[Path]:
+    """Resolved steering files the session's Claude Code loads whole from
+    ``~/.claude/rules``, so Crew sends none of them again.
+
+    Empty on every other harness. *user_memory_loaded* is the live provider's record of
+    the files this session loaded when it started (``LLMProvider.user_memory_loaded``).
+    Claude Code does not read them again until a compaction, so a file counts only while
+    the disk still answers the same (:func:`kiro_crew.steering_plan.claude_user_memory_stamps`):
+    one linked or edited since is sent by Crew.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    if not isinstance(user_memory_loaded, frozenset) or not user_memory_loaded:
+        return frozenset()
+    if not ctx.is_claude_code(provider_type):
+        return frozenset()
+    from kiro_crew.steering_plan import claude_user_memory_stamps
+
+    now = claude_user_memory_stamps(project)
+    return frozenset(path for stamp, path in now.items() if stamp in user_memory_loaded)
+
+
+def _parent_claude_memory(project_root: Path | None) -> list[str]:
+    """``file://`` entries for the ``CLAUDE.md`` files of each folder above *project_root*,
+    up to and including its repository root (the nearest folder with a ``.git`` entry).
+
+    Claude Code loads those parent files with the ``project`` setting source too. Outside
+    a repository, and at the home folder, none are added.
+    shortcut: folders above the repository root are not walked; add them if a held
+    session ever needs a parent outside its repository.
+    """
+    if project_root is None:
+        return []
+    import glob
+
+    try:
+        start = project_root.resolve()
+        home = Path.home().resolve()
+        parents = list(start.parents)
+        # Never at or above home: its .claude is the user tier, already loaded.
+        if home in parents:
+            parents = parents[: parents.index(home)]
+        root = next((p for p in parents if (p / ".git").exists()), None)
+    except (OSError, RuntimeError):
+        return []
+    if root is None or (start / ".git").exists():
+        return []
+    entries: list[str] = []
+    for folder in parents[: parents.index(root) + 1]:
+        anchor = glob.escape(folder.as_posix())
+        entries += [f"file://{anchor}/{name}" for name in _CLAUDE_MEMORY_NAMES]
+    return entries
+
+
+def _claude_memory_imports(memory: list[str], project_root: Path | None) -> list[str]:
+    """``file://`` entries for the markdown files the ``@`` imports of *memory* bring.
+
+    *memory* are the carried memory entries; only the files the admission gate admits
+    for them are read. An import is followed as Claude Code follows it
+    (:func:`kiro_crew.steering_plan.claude_imports_inside`), but only inside
+    *project_root*, and each entry names its file by its absolute path, glob-escaped,
+    so the gate re-checks that file when the load reads it. A file the load already
+    reads (the project's ``AGENTS.md`` among its defaults) is read once.
+    shortcut: an import that leaves the project, such as a repository root
+    ``CLAUDE.md``'s for a sub-folder chat, is not carried, and a member whose
+    snapshot holds ``AGENTS.md`` gets a second copy when ``CLAUDE.md`` imports it.
+    """
+    if project_root is None or not memory:
+        return []
+    import glob
+
+    from kiro_crew.platform_compat_links import strip_extended_length_prefix
+    from kiro_crew.steering_plan import claude_imports_inside
+
+    holders = [
+        path
+        for path, _resolved, _body in _admitted_documents(
+            memory, project_root, set(), linked_anywhere=frozenset(memory)
+        )
+    ]
+    try:
+        targets = claude_imports_inside(
+            holders, strip_extended_length_prefix(project_root.resolve())
+        )
+    except Exception as exc:  # noqa: BLE001 - a steering read must never fail a turn
+        logger.debug("claude memory imports skipped: %s", type(exc).__name__)
+        return []
+    return [f"file://{glob.escape(t.as_posix())}" for t in targets if t.suffix == ".md"]
+
+
+def crew_loads_claude_memory(
+    provider_type: str | None, project: str | None, *, loads_project_memory: bool
+) -> bool:
+    """Whether the steering load carries the project's ``CLAUDE.md`` files.
+
+    True on a Claude Code session with a project whose envelope left the ``project``
+    setting source out (*loads_project_memory* False), so Claude Code does not read them.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    return bool(project) and not loads_project_memory and ctx.is_claude_code(provider_type)
+
+
+def crew_loads_claude_local_memory(
+    provider_type: str | None, project: str | None, *, local_memory_held: bool | None = None
+) -> bool:
+    """Whether the steering load carries the project's ``CLAUDE.local.md``.
+
+    True on a Claude Code session whose folder's ``settings.local.json`` is held, so
+    the ``local`` setting source is left out and Claude Code does not read it.
+    *local_memory_held* is the live session's own record of that, taken as its envelope
+    was built (``LLMProvider.local_memory_held``): a Turn on saved since does not reach
+    the running session, so it keeps carrying the file until a new session starts.
+    ``None`` (no live session, or no envelope sent yet) reads the folder instead.
+    shortcut: a session that excludes every tier for the owner's own local file does
+    not get it.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    if not project or not ctx.is_claude_code(provider_type):
+        return False
+    if local_memory_held is not None:
+        return local_memory_held
+    try:
+        from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
+
+        return "local" in folder_hold(project).tiers
+    except Exception:  # noqa: BLE001 - a steering read must never fail a turn
+        logger.debug("could not check the folder's local Claude settings", exc_info=True)
+        return False
+
+
 def _load_steering_resources(
     project: str | None = None,
     excluded: Collection[str] = frozenset(),
     *,
     harness_reads_agents_md: bool = False,
+    claude_memory: bool = False,
+    claude_memory_only: bool = False,
+    claude_local_memory: bool = False,
+    harness_loaded: Collection[Path] = frozenset(),
 ) -> str:
     """The steering text :func:`steering_resource_documents` keeps, joined.
 
@@ -173,7 +342,12 @@ def _load_steering_resources(
     parts = [
         body
         for _path, resolved, body in steering_resource_documents(
-            project, harness_reads_agents_md=harness_reads_agents_md
+            project,
+            harness_reads_agents_md=harness_reads_agents_md,
+            claude_memory=claude_memory,
+            claude_memory_only=claude_memory_only,
+            claude_local_memory=claude_local_memory,
+            harness_loaded=harness_loaded,
         )
         if body is not None and str(resolved) not in off
     ]
@@ -185,7 +359,13 @@ def _load_steering_resources(
 
 
 def steering_resource_documents(
-    project: str | None = None, *, harness_reads_agents_md: bool = False
+    project: str | None = None,
+    *,
+    harness_reads_agents_md: bool = False,
+    claude_memory: bool = False,
+    claude_memory_only: bool = False,
+    claude_local_memory: bool = False,
+    harness_loaded: Collection[Path] = frozenset(),
 ) -> list[tuple[Path, Path, str | None]]:
     r"""``(path, resolved, body)`` for each document the steering load admits.
 
@@ -201,6 +381,14 @@ def steering_resource_documents(
     (:func:`harness_reads_agents_md`). The load then leaves that file out, whether the
     default or the spec's own entry names it, because the harness reads it
     whatever the spec lists, and a second copy only doubles its tokens.
+
+    *claude_memory* adds the project's ``CLAUDE.md`` files
+    (:data:`_CLAUDE_MEMORY_RESOURCES`), for a Claude session that does not load them
+    itself, through the same admission gate. *claude_memory_only* loads those files
+    alone, for a member or named-agent session whose own steering arrives elsewhere.
+    *claude_local_memory* adds ``CLAUDE.local.md`` (:func:`crew_loads_claude_local_memory`).
+    *harness_loaded* are resolved files the harness loads itself
+    (:func:`claude_loaded_user_files`), left out as ``AGENTS.md`` is.
 
     Loads steering files from the agent config's resources array.
 
@@ -218,11 +406,29 @@ def steering_resource_documents(
     only itself.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
-    from kiro_crew.file_uri import file_uri_path_text
-    from kiro_crew.folder_steering import every_session_body
     from kiro_crew.platform_compat_links import strip_extended_length_prefix
 
     try:
+        project_root = Path(project).expanduser() if project else None
+        local_memory = (
+            (_CLAUDE_LOCAL_MEMORY_RESOURCE,)
+            if claude_local_memory and project_root is not None
+            else ()
+        )
+        if claude_memory_only:
+            # A member or named-agent session: its own steering arrives elsewhere,
+            # and only the project's Claude memory files need this load.
+            resources = [
+                *(_CLAUDE_MEMORY_RESOURCES if claude_memory and project_root is not None else ()),
+                *(_parent_claude_memory(project_root) if claude_memory else ()),
+                *local_memory,
+            ]
+            return _admitted_documents(
+                [*resources, *_claude_memory_imports(resources, project_root)],
+                project_root,
+                set(harness_loaded),
+                linked_anywhere=frozenset(resources),
+            )
         cfg_path = ctx.kiro_agents_dir() / "kirocrew.json"
         if not cfg_path.exists():
             return []
@@ -245,26 +451,56 @@ def steering_resource_documents(
         if cfg is None:
             return []
         declared = cfg.get("resources", [])
-        project_root = Path(project).expanduser() if project else None
+        memory = [
+            *(_CLAUDE_MEMORY_RESOURCES if claude_memory and project_root is not None else ()),
+            *(_parent_claude_memory(project_root) if claude_memory else ()),
+            *local_memory,
+        ]
         resources = [
             *(declared if isinstance(declared, list) else []),
             _GLOBAL_DEFAULT_RESOURCE,
             *(_PROJECT_DEFAULT_RESOURCES if project_root is not None else ()),
+            *memory,
+            *_claude_memory_imports(memory, project_root),
         ]
         # Matched by resolved path, as the de-duplication below is: an entry
         # that reaches the same file another way is the same file. Folded like
         # every identity compare here, so a resolve that kept the ``\\?\``
         # prefix cannot admit a second copy of a document.
-        read_by_harness = (
-            {strip_extended_length_prefix((project_root / "AGENTS.md").resolve())}
-            if harness_reads_agents_md and project_root is not None
-            else set()
-        )
+        read_by_harness = set(harness_loaded)
+        if harness_reads_agents_md and project_root is not None:
+            read_by_harness.add(
+                strip_extended_length_prefix((project_root / "AGENTS.md").resolve())
+            )
     except Exception as exc:
         logger.debug("steering load failed: %s", type(exc).__name__)
         return []
+    return _admitted_documents(
+        resources, project_root, read_by_harness, linked_anywhere=frozenset(memory)
+    )
+
+
+def _admitted_documents(
+    resources: list[Any],
+    project_root: Path | None,
+    seen: set[Path],
+    *,
+    linked_anywhere: frozenset[str] = frozenset(),
+) -> list[tuple[Path, Path, str | None]]:
+    """``(path, resolved, body)`` for each ``file://`` *resources* hit the gate admits.
+
+    *seen* holds resolved paths already read (or read by the harness), skipped here.
+    *linked_anywhere* are the Claude memory entries this load adds for a held session:
+    Claude Code follows their links wherever they lead (a dotfiles ``CLAUDE.md``, a
+    monorepo sibling's), so their target is checked for being a markdown file and not
+    a sensitive path, never for staying under its glob anchor.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.file_uri import file_uri_path_text
+    from kiro_crew.folder_steering import every_session_body
+    from kiro_crew.platform_compat_links import strip_extended_length_prefix
+
     documents: list[tuple[Path, Path, str | None]] = []
-    seen: set[Path] = set(read_by_harness)
     for res in resources:
         if not isinstance(res, str) or not res.startswith("file://"):
             continue
@@ -283,7 +519,12 @@ def steering_resource_documents(
                 plain = strip_extended_length_prefix(resolved)
                 if plain in seen:
                     continue
-                refusal = steering_target_refusal(resolved, base=anchor)
+                base = Path(resolved.anchor) if res in linked_anywhere else anchor
+                refusal = steering_target_refusal(resolved, base=base)
+                if refusal is None and res in linked_anywhere and resolved.suffix != ".md":
+                    # A memory link is followed wherever it leads, but only to a
+                    # markdown file: never to /proc/self/environ or any other file.
+                    refusal = "not_markdown"
                 if refusal is not None:
                     logger.debug("steering document not admitted: reason=%s", refusal)
                     continue
@@ -661,6 +902,61 @@ def _live_browser_gate() -> bool:
         return True
 
 
+#: The packaged skills whose procedure is to start agents or sessions and manage them.
+_AGENT_STARTING_SKILLS = (
+    "best-of-n",
+    "goal-conductor",
+    "llm-council",
+    "pipeline-conductor",
+    "security-conductor",
+    "team-lead",
+)
+
+
+def contract_unlisted(contract: str, *, spawns_forbidden: bool = False) -> tuple[str, ...]:
+    """The skill keys that the index of *contract*'s session leaves out.
+
+    A contract carries the Computer Use or the Browser off-block only while the
+    session has no such tools, and each block names the skill to read should they
+    arrive mid-session, so for that session the block is the line that reaches the
+    skill and an index row would only repeat it. ``browser-auth`` is reached from
+    ``web-browse``, the skill the Browser block names. Read from the rendered text,
+    so a contract without the block -- a custom agent's own prompt -- keeps every
+    row. *spawns_forbidden*: the contract carries no sub-agent span because the
+    session was told not to create agents, so it cannot carry out a skill whose
+    procedure starts them (:data:`_AGENT_STARTING_SKILLS`).
+    """
+    named = (
+        (_sections._COMPUTER_USE_UNAVAILABLE, (_turn_skills._COMPUTER_USE_SKILL,)),
+        (_sections._BROWSER_UNAVAILABLE, ("web-browse", "browser-auth")),
+    )
+    keys = tuple(key for block, keys in named if block in contract for key in keys)
+    return keys + _AGENT_STARTING_SKILLS if spawns_forbidden else keys
+
+
+def _session_unlisted_skills(self, session_key: str, agent: str | None) -> tuple[str, ...]:
+    """The skill keys *session_key*'s contract keeps out of its skill index.
+
+    Read from the record :func:`_resolve_agent_prompt` leaves at each render of the
+    session's contract, and only for the agent that render was for. No record, or
+    one for another agent, keeps every row: a row listed by mistake costs its
+    characters, while one dropped by mistake is a skill no line in the session's
+    context names.
+    """
+    with self._contract_unlisted_lock:
+        held = self._contract_unlisted.get(self._cap_memo_key(session_key))
+    if held is None or held[0] != _named_agent(agent):
+        return ()
+    return held[1]
+
+
+def _named_agent(agent: str | None) -> str:
+    """*agent* by name: no agent named is the default one."""
+    from kiro_crew.agent_sdk.kas_engine_subagents import DEFAULT_AGENT
+
+    return agent or DEFAULT_AGENT
+
+
 def _resolve_prompt_templates(
     prompt: str,
     session_key: str,
@@ -682,6 +978,10 @@ def _resolve_prompt_templates(
     carry its usage text, and a short pointer to the setting when it does not. The section marked by ``{{BROWSER_BEGIN}}``
     and ``{{BROWSER_END}}`` stays while browsing is set up on this host
     (``browser``, or a live reading), and becomes a short pointer while it is not.
+    The ``{{SLACK_BEGIN}}`` span and each ``{{PERSON_CHAT_BEGIN}}`` span go for a
+    session no person reads (``sections.no_person_reads``: a sub-agent's or a workflow
+    run's own *session_key* that no dashboard tab shows), and the
+    ``{{AGENT_READER_BEGIN}}`` span stays only there.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -702,6 +1002,15 @@ def _resolve_prompt_templates(
     if _sections.BROWSER_BEGIN in prompt or _sections.BROWSER_END in prompt:
         available = _live_browser_gate() if browser is None else browser
         prompt = _sections.browser_section(prompt, available)
+
+    # The Slack span reads the key alone, which never changes within a session.
+    # The person-chat spans read it too, and for a ``subagent:`` key also whether a
+    # dashboard tab shows it (a workflow's result tab), the reading the widget
+    # block below takes.
+    if _sections.SLACK_BEGIN in prompt or _sections.SLACK_END in prompt:
+        prompt = _sections.slack_section(prompt, session_key)
+    if any(marker in prompt for marker in _sections.READER_MARKERS):
+        prompt = _sections.person_chat_section(prompt, session_key)
 
     if _sections.PINNED_MEMORY_TOKEN in prompt:
         from kiro_crew import pinned_memory, pinned_memory_upkeep
@@ -753,12 +1062,15 @@ def _load_agent_prompt(
     owner_template: str = "",
     spec_path: Path | None = None,
     unread_out: list[Path] | None = None,
+    managed_out: list[bool] | None = None,
 ) -> str:
     """Read the resolved execution prompt, excluding an owner source in essentials.
 
     *spec_path* is the file a pinned session runs from (``skill_scope_pin``), read
     by its path instead of resolving *agent* by name project-first. A ``file://``
-    prompt it cannot use is appended to *unread_out*.
+    prompt it cannot use is appended to *unread_out*. ``True`` is appended to
+    *managed_out* when the spec carries the managed contract, so the text returned
+    is Kiro Crew's own contract file.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.agent_discovery import _read_agent_spec
@@ -793,6 +1105,8 @@ def _load_agent_prompt(
         # takes the same reader: a bad user override degrades to the shipped
         # prompt with a WARNING instead of silently erasing the contract.
         if ctx.is_managed_prompt(prompt):
+            if managed_out is not None:
+                managed_out.append(True)
             return _read_prompt_file(ctx._prompt_path())
         if agent == owner_template:
             return ""
@@ -847,7 +1161,7 @@ def _read_agent_prompt_file(
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.agent_sdk.agent_specs import expand_prompt_ref, is_unsafe_prompt_path
-    from kiro_crew.member_essential_context import resolve_relative_prompt_path
+    from kiro_crew.member_essential_context import _share_as_drive, resolve_relative_prompt_path
 
     def _unread(name: object, why: str) -> str:
         if unread_out is not None:
@@ -864,8 +1178,8 @@ def _read_agent_prompt_file(
     try:
         source = expand_prompt_ref(ref)
         if source.is_absolute() and not _is_checkout_spec(spec_path, project):
-            source = source.resolve()
-            if is_unsafe_prompt_path(source):
+            handed, source = source, source.resolve()
+            if is_unsafe_prompt_path(source, handed):
                 return _unread(source, "not an allowed location")
             text = ctx.safe_read_file(str(source))
         else:
@@ -875,9 +1189,11 @@ def _read_agent_prompt_file(
             if resolved_source is None:
                 return _unread(ref, "outside the agent's folder")
             source, root = resolved_source
-            if is_unsafe_prompt_path(source.resolve()):
+            if is_unsafe_prompt_path(source.resolve(), source):
                 return _unread(source, "not an allowed location")
-            prompt_bytes = ctx.safe_read_file_bytes_nolink(str(source), within_root=str(root))
+            prompt_bytes = ctx.safe_read_file_bytes_nolink(
+                _share_as_drive(str(source)), within_root=str(root)
+            )
             if prompt_bytes is None:
                 return _unread(source, "refused at read time")
             text = prompt_bytes.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
@@ -928,9 +1244,11 @@ def _crewmate_worker_prompt(
     try:
         disk = _worker_base().get("prompt")
         disk_prompt = disk if isinstance(disk, str) else ""
-        merged = worker_session_spec({"prompt": disk_prompt}, session_key, mounted=mounted).get(
-            "prompt"
-        )
+        # Without the channel rewrite, so the Bot's additions come off the disk prompt
+        # intact; a channel session's rewrite is applied to the whole block below.
+        merged = worker_session_spec(
+            {"prompt": disk_prompt}, session_key, mounted=mounted, channel=False
+        ).get("prompt")
     except (WorkerKitUnreadable, AgentSpecUnreadable):
         # The session itself is refused where its spec is projected; the
         # contract keeps the worker's base rather than failing the turn's assembly.
@@ -938,7 +1256,11 @@ def _crewmate_worker_prompt(
         return worker_base
     merged = merged if isinstance(merged, str) else ""
     addition = merged[len(disk_prompt) :].strip() if merged.startswith(disk_prompt) else ""
-    return f"{worker_base}\n\n{addition}" if addition else worker_base
+    block = f"{worker_base}\n\n{addition}" if addition else worker_base
+    from kiro_crew.channel_host.bot_messaging_session import channel_session_spec
+
+    rewritten = channel_session_spec({"prompt": block}, session_key).get("prompt")
+    return rewritten if isinstance(rewritten, str) else block
 
 
 def _resolve_agent_prompt(
@@ -952,6 +1274,8 @@ def _resolve_agent_prompt(
     session_start: bool,
     provider_type: str | None = None,
     member_dispatch_mounted: bool | None = None,
+    spawns_forbidden: bool = False,
+    managed_out: list[bool] | None = None,
 ) -> str:
     """Return the agent contract for the ``[AGENT SYSTEM PROMPT]`` block, or "".
 
@@ -961,11 +1285,22 @@ def _resolve_agent_prompt(
     that restores the block reuses the session's own. *member_dispatch_mounted*
     is the live session's own answer for its session-control mount, which a
     crewmate worker's conducting rules follow (:func:`_crewmate_worker_prompt`).
+    *spawns_forbidden*: the session's spawn told it not to create agents (a
+    sub-agent run that names no agent), so Kiro Crew's own contract carries no
+    sub-agent span (:func:`sections.subagent_section`), and the skill index no row
+    for a skill that starts agents (:func:`contract_unlisted`). That holds for a custom
+    agent whose spec carries the managed contract (a fork) too: KAS sends it the
+    stub and renders nothing live. A custom agent's own prompt keeps what its
+    author wrote: KAS renders that prompt into its wire definition live, without
+    this reading (``kas_prompt.with_rendered_prompt``), so a block without the span
+    would not match the held text and would be sent as well.
+    *managed_out* gets True for such a fork.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.agent_files import is_kirocrew_default_agent
     from kiro_crew.agent_sdk.capabilities import capabilities_for
     from kiro_crew.agent_sdk.kas_tool_names import backend_of_provider_label
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
 
     is_custom = bool(agent) and not is_kirocrew_default_agent(agent)
     # Asked of the backend behind the provider label
@@ -973,6 +1308,9 @@ def _resolve_agent_prompt(
     # carries, ``None`` and ``""`` answer False.
     backend = backend_of_provider_label(provider_type)
     sends_persona = backend is not None and capabilities_for(backend).crew_sends_persona_prompt
+    # Set when a custom agent's spec carries the managed contract, so its text is
+    # Kiro Crew's own contract, as the default agent's is.
+    managed: list[bool] = [] if managed_out is None else managed_out
     agent_prompt: str
     if sends_persona and not is_custom:
         # CC gets the same Kiro Crew persona prompt as kiro — including
@@ -995,12 +1333,18 @@ def _resolve_agent_prompt(
             project,
             owner_template=(agent or "") if private_owner else "",
             spec_path=ctx.pinned_session_skill_spec(session_key),
+            managed_out=managed,
         )
     else:
         pp = ctx._prompt_path()
         logger.debug("Prompt selection: mode=%r → %s", mode, pp)
         agent_prompt = _read_prompt_file(pp)
     key = session_key or ""
+    # One reading for the contract's sub-agent span and the index rows that go with
+    # it. A crewmate's conductor keeps its own delegation rule, which says the same.
+    spawns_forbidden = (
+        spawns_forbidden and (not is_custom or bool(managed)) and agent != MATE_CONDUCTOR_AGENT
+    )
     # Any host-derived token in this prompt must be snapshotted per session:
     # the contract block is asserted byte-identical across a session's
     # renders, so a token resolved live on each render cannot hold it. The
@@ -1027,12 +1371,29 @@ def _resolve_agent_prompt(
             lambda: _live_engine_subagents(provider_type, agent, key),
             refresh=session_start,
         ),
+        # Not snapshotted here: the record already holds still between a session's
+        # starts and loads, and a load must change it (``contract_jobs_mode``).
+        background_jobs=lambda: _live_background_jobs(provider_type, key),
         member_dispatch_mounted=member_dispatch_mounted,
+        spawns_forbidden=spawns_forbidden,
     )
-    # A repo's or the owner's conductor.md (the ``conductor_worker_guidance``
-    # preview), after a shipped conductor's whole contract. "" while it is off.
+    # A repo's or the owner's conductor.md (``kiro_crew.worker_guidance``), after a
+    # shipped conductor's whole contract. "" in the LTS edition.
     from kiro_crew import worker_guidance as _guidance
 
+    # Taken at every render, so the skill index assembled after it follows the
+    # contract this render produced (``_session_unlisted_skills``).
+    if session_key:
+        self._session_reading(
+            self._contract_unlisted,
+            self._contract_unlisted_lock,
+            session_key,
+            lambda: (
+                _named_agent(agent),
+                contract_unlisted(rendered, spawns_forbidden=spawns_forbidden),
+            ),
+            refresh=True,
+        )
     if not rendered:
         return rendered
     return rendered + _guidance.conductor_rules_section(agent, project)
@@ -1040,14 +1401,19 @@ def _resolve_agent_prompt(
 
 def _live_engine_subagents(provider_type: str | None, agent: str | None, key: str) -> str:
     """A live reading of how *key*'s contract names the engine's sub-agent tool."""
-    from kiro_crew.agent_sdk.kas_engine_subagents import (
-        DEFAULT_AGENT,
-        contract_engine_subagent_mode,
-    )
+    from kiro_crew.agent_sdk.kas_engine_subagents import contract_engine_subagent_mode
 
     # No agent named is the default agent, as ``_resolve_agent_prompt`` reads it, so
     # this reading agrees with the session head's, which names it.
-    return contract_engine_subagent_mode(provider_type, agent or DEFAULT_AGENT, key)
+    return contract_engine_subagent_mode(provider_type, _named_agent(agent), key)
+
+
+def _live_background_jobs(provider_type: str | None, key: str) -> str:
+    """A live reading of how *key*'s contract tells of background jobs
+    (``background_job_contract.contract_jobs_mode``): ``""`` where it does not."""
+    from kiro_crew.agent_sdk.background_job_contract import contract_jobs_mode
+
+    return contract_jobs_mode(provider_type, key)
 
 
 def _fill_live_bot_name(prompt: str) -> str:
@@ -1075,6 +1441,7 @@ def render_live_contract(
         browser=_live_browser_gate,
         substitute_bot_name=_fill_live_bot_name,
         engine_subagents=lambda: _live_engine_subagents(provider_label, agent, session_key),
+        background_jobs=lambda: _live_background_jobs(provider_label, session_key),
     )
 
 
@@ -1088,7 +1455,9 @@ def _render_contract(
     browser: Callable[[], bool],
     substitute_bot_name: Callable[[str], str],
     engine_subagents: Callable[[], str] = lambda: "",
+    background_jobs: Callable[[], str] = lambda: "",
     member_dispatch_mounted: bool | None = None,
+    spawns_forbidden: bool = False,
 ) -> str:
     """The ``[AGENT SYSTEM PROMPT]`` text for *agent_prompt*, the agent's raw contract.
 
@@ -1096,7 +1465,10 @@ def _render_contract(
     the host-derived tokens, and :func:`render_live_contract` passes live ones for
     the session head and the KAS wire prompt, so the renders
     agree byte for byte whenever the readings do. Each reading is taken only when
-    its token is in the prompt.
+    its token is in the prompt. *spawns_forbidden* drops the sub-agent span
+    (:func:`_resolve_agent_prompt`). The live render leaves it off: no sub-agent
+    gets a session head, and the other text it renders, a custom agent's own prompt
+    on KAS's wire and in Claude's envelope, keeps its span.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.crew_mode import CONDUCTOR_TEMPLATES
@@ -1117,20 +1489,46 @@ def _render_contract(
     # Resolved before the capacity token below, which sits inside that span.
     # A session without a member key never gets the session tools, so outside its
     # own thread it is told to do the work itself. The key never changes within
-    # a session, so every render of the block agrees.
+    # a session, so every render of the block agrees. A sub-agent told not to
+    # create agents gets no span.
     if _sections.SUBAGENTS_BEGIN in agent_prompt or _sections.SUBAGENTS_END in agent_prompt:
         agent_prompt = _sections.subagent_section(
             agent_prompt,
             conductor=agent == MATE_CONDUCTOR_AGENT,
             own_thread=is_member_session_key(session_key),
+            forbidden=spawns_forbidden,
         )
     # A KAS chat whose agent mounts the engine's own sub-agent tool: the one
     # ``spawn_sub_agents`` sentence names that tool instead (the kas_subagents preview).
     from kiro_crew.agent_sdk import kas_engine_subagents as _engine
 
-    if _engine.SPAWN_SUB_AGENTS_SENTENCE in agent_prompt:
+    if _engine.sub_agents_sentence(agent_prompt):
         if engine_subagents():
             agent_prompt = _engine.with_engine_sentence(agent_prompt)
+    # A KAS session whose start stated background jobs on: its long calls move to
+    # jobs, so the process-lifetime rule and the ``wait`` advice change, worded for a
+    # run that waits for its own jobs or for a chat.
+    jobs = background_jobs()
+    if jobs and _sections.names_background_jobs_rules(agent_prompt):
+        from kiro_crew.agent_sdk.background_job_contract import CONTRACT_JOBS_RUN
+
+        agent_prompt = _sections.background_jobs_section(
+            agent_prompt, run=jobs == CONTRACT_JOBS_RUN
+        )
+    # A worker or conductor with jobs on: how a job it starts meets its reports.
+    # A custom agent with no prompt of its own gets the rule alone.
+    if jobs:
+        from kiro_crew.agent_sdk.background_tasks import chat_kind
+
+        role_rule = _sections.background_jobs_role_rule(chat_kind(session_key or "", agent or ""))
+        if role_rule:
+            agent_prompt = f"{agent_prompt}\n\n{role_rule}" if agent_prompt else role_rule
+    # Native Windows refuses a ``command`` cron, so the rule names a ``script`` job,
+    # and its shell is PowerShell, so a background-jobs watch loop is put in words.
+    from kiro_crew import platform_compat
+
+    if platform_compat.IS_WINDOWS:
+        agent_prompt = _sections.windows_cron_section(agent_prompt)
     # The Bot conductor's spec prompt is the shared stub, so its ask policy (the
     # shared core and conductor tail, the same constants Conductor mode carries)
     # rides here at agent rank. After any user prompt.md is read, so a custom
@@ -1158,9 +1556,9 @@ def _render_contract(
     # that held only the pointer empty: no block rather than a blank one.
     if not agent_prompt.strip():
         return ""
-    # A dispatched worker's guidance file (the ``conductor_worker_guidance``
-    # preview), after the stock prompt and after every placeholder above is filled,
-    # so nothing in a repo's text is ever resolved. "" while the preview is off.
+    # A dispatched worker's guidance file (``kiro_crew.worker_guidance``), after the
+    # stock prompt and after every placeholder above is filled, so nothing in a
+    # repo's text is ever resolved. "" in the LTS edition.
     from kiro_crew import worker_guidance as _guidance
 
     guidance = (

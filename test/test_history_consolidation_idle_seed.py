@@ -22,6 +22,7 @@ import pytest
 from kiro_crew import history as history_mod
 from kiro_crew.history import ConversationLog, HistoryConsolidator
 from kiro_crew.session_map import SessionMap
+from kiro_crew.testing.wait import await_until
 
 STEM = "dashboard_chat-left-behind"
 LIVE = "dashboard:chat-left-behind"
@@ -364,6 +365,12 @@ def _live(
     return log, consolidator
 
 
+async def _drain(consolidator: HistoryConsolidator) -> None:
+    """Wait out every tracked task, and the counts an idle sweep's stat thread starts."""
+    while pending := [t for t in consolidator._tasks if not t.done()]:
+        await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=30)
+
+
 async def _sweep(
     consolidator: HistoryConsolidator,
     log: ConversationLog,
@@ -377,9 +384,7 @@ async def _sweep(
     counts ``_live``'s turns started are drained first. *after_read* runs right after
     each read, in the worker thread, as a writer in another thread would.
     """
-    await asyncio.wait_for(
-        asyncio.gather(*list(consolidator._tasks), return_exceptions=True), timeout=30
-    )
+    await _drain(consolidator)
     reads: list[str] = []
     counts = consolidator._count_rows
 
@@ -396,9 +401,7 @@ async def _sweep(
         patch.object(consolidator, "_consolidate", fake),
     ):
         consolidator.check_idle_sessions()
-        await asyncio.wait_for(
-            asyncio.gather(*list(consolidator._tasks), return_exceptions=True), timeout=30
-        )
+        await _drain(consolidator)
     return reads, fake
 
 
@@ -569,9 +572,7 @@ async def test_a_deleted_session_is_forgotten_once_its_count_has_ended(tmp_path)
     undone by the count's own write and leave a stamp for a key no sweep visits again."""
     key = "dashboard:chat-counting"
     log, consolidator = _live(tmp_path, [key], consolidated=True)
-    await asyncio.wait_for(
-        asyncio.gather(*list(consolidator._tasks), return_exceptions=True), timeout=30
-    )
+    await _drain(consolidator)
     entered, release = threading.Event(), threading.Event()
     counts = consolidator._count_rows
 
@@ -588,12 +589,11 @@ async def test_a_deleted_session_is_forgotten_once_its_count_has_ended(tmp_path)
             stamp = consolidator._transcript_stamp(key)
             _delete(log, key)
             consolidator.check_idle_sessions()  # the transcript is gone, the count still runs
+            await await_until(consolidator._idle_probe, what="the second sweep's stat thread")
             assert key in consolidator._last_activity
         finally:
             release.set()
-        await asyncio.wait_for(
-            asyncio.gather(*list(consolidator._tasks), return_exceptions=True), timeout=30
-        )
+        await _drain(consolidator)
     assert consolidator._idle_clean.get(key) == stamp  # the count recorded its result
 
     await _sweep(consolidator, log)
@@ -629,15 +629,11 @@ async def test_a_count_that_reads_nothing_leaves_no_clean_stamp(tmp_path):
     refused by the retry deadline) proved nothing, so the next sweep counts again."""
     key = "dashboard:chat-unread"
     log, consolidator = _live(tmp_path, [key], consolidated=True)
-    await asyncio.wait_for(
-        asyncio.gather(*list(consolidator._tasks), return_exceptions=True), timeout=30
-    )
+    await _drain(consolidator)
 
     with patch.object(consolidator, "_count_rows", side_effect=OSError(errno.EIO, "I/O error")):
         consolidator.check_idle_sessions()
-        await asyncio.wait_for(
-            asyncio.gather(*list(consolidator._tasks), return_exceptions=True), timeout=30
-        )
+        await _drain(consolidator)
     assert key not in consolidator._idle_clean
 
     reads, _ = await _sweep(consolidator, log)

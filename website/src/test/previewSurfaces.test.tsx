@@ -53,11 +53,10 @@ import {
   PREVIEW_REMOTE_CREW_CHAT,
   PREVIEW_VISUAL_REFRESH,
   PREVIEW_CREW_REPLY_STATUS,
-  PREVIEW_WEBHOOKS,
-  PREVIEW_DASHBOARD_STALE_FIELDS,
-  PREVIEW_DASHBOARD_STALE_WAKE,
+  PREVIEW_CREW_API_DATA,
+  PREVIEW_FIRST_RUN_CARDS,
+  PREVIEW_ARTIFACT_DEPLOY,
   PREVIEW_BRIDGE_APPROVALS,
-  PREVIEW_WORKER_GRILL,
   PREVIEW_APP_BROWSER_SDK,
   PREVIEW_WIDGETS,
   readPreviewFlag,
@@ -137,7 +136,7 @@ describe('preview flag storage', () => {
   it('keeps every flag under the shared prefix', () => {
     // Cross-tab listeners match on the prefix rather than a list of known flags,
     // so a flag named outside it would silently stop updating other tabs.
-    for (const flag of [PREVIEW_WEBHOOKS, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_INSTANCE_SESSIONS]) {
+    for (const flag of [PREVIEW_ARTIFACT_DEPLOY, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_INSTANCE_SESSIONS]) {
       expect(flag.startsWith(PREVIEW_FLAG_PREFIX)).toBe(true)
     }
   })
@@ -357,6 +356,8 @@ describe('Settings > Developer > Feature Previews', () => {
     vi.spyOn(api, 'kirocrewConfig').mockResolvedValue({ managed_env_available: true } as never)
     // The Shared Crew card draws only for the owner; a 404 leaves it out of the census.
     vi.spyOn(api, 'sharedCrewPreview').mockResolvedValue(null)
+    // The Slack v2 row reads the gateway status the same way (its restart baseline).
+    vi.spyOn(api, 'status').mockResolvedValue({} as never)
     vi.spyOn(api, 'getDecisionsConsent').mockResolvedValue({
       enabled: false, endpoint: '', configured_endpoint: 'https://api.typesafe.ai/v1/systemone', permits: false,
     })
@@ -421,7 +422,7 @@ describe('Settings > Developer > Feature Previews', () => {
     })
 
   /** Declared rows the stubbed state does not draw, because their gate is closed. */
-  const ROWS_GATED_OFF_IN_STUB = new Set(['Remote dispatch', 'Shared Crew', 'Wake bots to update out-of-date fields'])
+  const ROWS_GATED_OFF_IN_STUB = new Set(['Remote dispatch', 'Shared Crew'])
 
   it('gives every drawn row the InfoTip its declaration asks for', async () => {
     // A `hint` the row was given but does not show leaves an unfinished feature
@@ -461,25 +462,25 @@ describe('Settings > Developer > Feature Previews', () => {
   /** `aria-checked` via the ATTRIBUTE: the Toggle is a `div role="switch"`, and
    *  the reflected `ariaChecked` DOM property is not populated for one. */
   const toggleState = () =>
-    screen.getByRole('switch', { name: /webhooks/i }).getAttribute('aria-checked')
+    screen.getByRole('switch', { name: /artifact deploy/i }).getAttribute('aria-checked')
 
   it('starts off and offers no way into the hidden page', () => {
     renderTab()
     expect(toggleState()).toBe('false')
-    expect(screen.queryByRole('button', { name: /open webhooks/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /open artifact deploy/i })).toBeNull()
   })
 
   it('persists the opt-in and then links to the page', async () => {
     renderTab()
     await act(async () => {
-      screen.getByRole('switch', { name: /webhooks/i }).click()
+      screen.getByRole('switch', { name: /artifact deploy/i }).click()
     })
-    expect(localStorage.getItem(PREVIEW_WEBHOOKS)).toBe('1')
-    expect(screen.getByRole('button', { name: /open webhooks/i })).toBeTruthy()
+    expect(localStorage.getItem(PREVIEW_ARTIFACT_DEPLOY)).toBe('1')
+    expect(screen.getByRole('button', { name: /open artifact deploy/i })).toBeTruthy()
   })
 
   it('reflects an opt-in made in another tab', () => {
-    localStorage.setItem(PREVIEW_WEBHOOKS, '1')
+    localStorage.setItem(PREVIEW_ARTIFACT_DEPLOY, '1')
     renderTab()
     expect(toggleState()).toBe('true')
   })
@@ -498,25 +499,20 @@ describe('Settings > Developer > Feature Previews', () => {
     )
     expect(screen.queryByTestId('feature-previews-save-error')).toBeNull()
     await act(async () => {
-      screen.getByRole('switch', { name: /webhooks/i }).click()
+      screen.getByRole('switch', { name: /artifact deploy/i }).click()
     })
     await waitFor(() => expect(screen.getByTestId('feature-previews-save-error').textContent)
-      .toMatch(/only the owner of this Kiro Crew can change feature previews, so “Webhooks” was switched back/i))
+      .toMatch(/only the owner of this Kiro Crew can change feature previews, so “Artifact Deploy” was switched back/i))
     act(() => { __resetPreviewFlagServerSyncForTests() })
   })
 
-  it('offers no ingress button besides the webhooks link', async () => {
-    // `webhooks` is `hiddenFromNav`, so its card is that page's ONLY door and
-    // carries a link once on. No other card here does.
+  it('offers no ingress button besides the Artifact Deploy link', async () => {
+    // The Artifact Deploy card carries a link to its page once on. No other card here does.
     //
     // Counted as `<button>` ELEMENTS rather than by accessible name: the name of
     // a link that no longer exists is not in any catalog, so a name query could
     // never fail. A row's switch is a `button role="switch"`: it flips a setting
-    // and never opens a page, so it is excluded by that role. The "See what it
-    // looks like" button each card
-    // may carry (`FeaturePreviewIntroButton`) is excluded by its test id: it is
-    // not an ingress — it opens an explainer dialog, never the page — and it is
-    // present on either side of the toggle by design.
+    // and never opens a page, so it is excluded by that role.
     const { container } = renderTab()
     await expectAllRows()
     /**
@@ -535,7 +531,7 @@ describe('Settings > Developer > Feature Previews', () => {
      */
     const realButtons = () =>
       Array.from(
-        container.querySelectorAll('button:not([data-testid="feature-preview-intro-button"]):not([role="switch"])'),
+        container.querySelectorAll('button:not([role="switch"])'),
       )
     /**
      * The Decisions card is WALKED, not allowed for.
@@ -561,7 +557,7 @@ describe('Settings > Developer > Feature Previews', () => {
     const decisionsButtons = () =>
       Array.from(
         decisionsFrame()?.querySelectorAll(
-          'button:not([data-testid="feature-preview-intro-button"]):not([role="switch"])',
+          'button:not([role="switch"])',
         ) ?? [],
       )
         .map(nameOf)
@@ -597,12 +593,12 @@ describe('Settings > Developer > Feature Previews', () => {
     await waitFor(() => {
       expect(decisionsButtons()).toEqual(['Ask the agent', 'More information', 'More information'])
     })
-    // The webhooks card HAS its link, so the empty census above is not the
+    // The Artifact Deploy card HAS its link, so the empty census above is not the
     // ingress mechanism having been broken.
     await act(async () => {
-      screen.getByRole('switch', { name: /webhooks/i }).click()
+      screen.getByRole('switch', { name: /artifact deploy/i }).click()
     })
-    expect(partition()).toEqual({ tips: INFO_TIP_COUNT, ingress: ['Open Webhooks'] })
+    expect(partition()).toEqual({ tips: INFO_TIP_COUNT, ingress: ['Open Artifact Deploy'] })
     // And the card beside it still draws only its own two.
     expect(decisionsButtons()).toEqual(['Ask the agent', 'More information', 'More information'])
   })
@@ -654,24 +650,16 @@ describe('Settings > Developer > Feature Previews', () => {
     await act(async () => { toggle().click() })
     expect(localStorage.getItem(PREVIEW_REMOTE_CREW_CHAT)).toBe('1')
     expect(toggle().getAttribute('aria-checked')).toBe('true')
-    for (const other of [PREVIEW_WEBHOOKS, PREVIEW_INSTANCE_SESSIONS]) {
+    for (const other of [PREVIEW_ARTIFACT_DEPLOY, PREVIEW_INSTANCE_SESSIONS]) {
       expect(localStorage.getItem(other)).not.toBe('1')
     }
   })
 
-  it('shows the stale-wake switch only while out-of-date fields are marked', async () => {
-    // Waking a Bot for its out-of-date fields needs the mark: with it off the
-    // switch is not drawn, and turning the mark on brings it, off by default.
+  it('draws no out-of-date fields switch: the mark and the wake are always on', async () => {
     renderTab()
-    const wake = () => screen.queryByRole('switch', { name: /^wake bots to update out-of-date fields$/i })
-    expect(wake()).toBeNull()
-    await act(async () => {
-      screen.getByRole('switch', { name: /^mark out-of-date dashboard fields$/i }).click()
-    })
-    expect(wake()?.getAttribute('aria-checked')).toBe('false')
-    await act(async () => { wake()?.click() })
-    expect(localStorage.getItem(PREVIEW_DASHBOARD_STALE_WAKE)).toBe('1')
-    expect(localStorage.getItem(PREVIEW_DASHBOARD_STALE_FIELDS)).toBe('1')
+    // A neighbouring switch first, so the list is drawn when the absence is read.
+    await screen.findByRole('switch', { name: /^send pending approvals to chat apps$/i })
+    expect(screen.queryByRole('switch', { name: /out-of-date (dashboard )?fields/i })).toBeNull()
   })
 
   it('offers the pending-approvals switch, off by default', async () => {
@@ -683,12 +671,10 @@ describe('Settings > Developer > Feature Previews', () => {
     expect(localStorage.getItem(PREVIEW_BRIDGE_APPROVALS)).toBe('1')
   })
 
-  it('offers the worker grill switch, off by default', async () => {
+  it('offers no switch for the worker grill or worker guidance, which are always on', () => {
     renderTab()
-    const grill = screen.getByRole('switch', { name: /^quick worker check before a hard choice$/i })
-    expect(grill.getAttribute('aria-checked')).toBe('false')
-    await act(async () => { grill.click() })
-    expect(localStorage.getItem(PREVIEW_WORKER_GRILL)).toBe('1')
+    expect(screen.queryByRole('switch', { name: /^quick worker check before a hard choice$/i })).toBeNull()
+    expect(screen.queryByRole('switch', { name: /^worker guidance for conductor chats$/i })).toBeNull()
   })
 
   it('offers the app browser access switch, off by default', async () => {
@@ -729,6 +715,30 @@ describe('Settings > Developer > Feature Previews', () => {
     const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
       .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
     expect(written).toEqual([PREVIEW_CREW_REPLY_STATUS])
+  })
+
+  it('has a first-run cards switch that starts off and writes only its own key', async () => {
+    expect(readPreviewFlag(PREVIEW_FIRST_RUN_CARDS)).toBe(false)
+    renderTab()
+    const toggle = () => screen.getByRole('switch', { name: /^three starter cards on a new chat$/i })
+    expect(toggle().getAttribute('aria-checked')).toBe('false')
+    await act(async () => { toggle().click() })
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
+      .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
+    expect(written).toEqual([PREVIEW_FIRST_RUN_CARDS])
+  })
+
+  it('has an Artifacts via Crew API switch that starts off and writes only its own key', async () => {
+    expect(readPreviewFlag(PREVIEW_CREW_API_DATA)).toBe(false)
+    renderTab()
+    const toggle = () => screen.getByRole('switch', { name: /^artifacts via crew api$/i })
+    expect(toggle().getAttribute('aria-checked')).toBe('false')
+    await act(async () => { toggle().click() })
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
+      .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
+    expect(written).toEqual([PREVIEW_CREW_API_DATA])
   })
 
   it('reads the retired instance-sessions key as on, and clears it when turned off', async () => {

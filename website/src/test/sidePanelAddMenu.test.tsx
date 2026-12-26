@@ -50,7 +50,9 @@ vi.mock('../utils/fileReadQuery', async (importOriginal) => ({
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as never
 
 import SidePanel, { newMenuSections, NEW_MENU_LABEL_KEY } from '../pages/chat/SidePanel'
-import { usePanelTabs, __resetPanelTabs } from '../hooks/usePanelTabs'
+import { usePanelTabs, __resetPanelTabs, type TabKind } from '../hooks/usePanelTabs'
+import { iconForKind } from '../pages/chat/SidePanelTabIcons'
+import type { ReactElement, ReactNode } from 'react'
 import { LONG_PRESS_MS } from '../hooks/useLongPressReorder'
 import { api } from '../api/client'
 import { sseWorkflowEvent } from '../store/chatSlice'
@@ -273,7 +275,7 @@ describe('side panel Crew tab in a build without conductor mode (LTS)', () => {
 
 describe('newMenuSections', () => {
   const DIAGNOSTICS = new Set(['logs', 'context', 'crewlog'] as const)
-  const kinds = (o: { terminalEnabled: boolean; summaryEnabled?: boolean; crewMode?: boolean; searchAvailable?: boolean }) =>
+  const kinds = (o: { terminalEnabled: boolean; summaryEnabled?: boolean; crewMode?: boolean; searchAvailable?: boolean; backgroundTasks?: boolean }) =>
     newMenuSections({ summaryEnabled: true, hasWorkflowRuns: true, ...o }).map(g => g.items.map(i => i.kind))
   // Every gate open: the catalog as the menu offers it. The cases below compare
   // a gated menu with this one, so a new row needs no edit here.
@@ -285,11 +287,28 @@ describe('newMenuSections', () => {
     // Both gates open, so nothing is filtered but the auto-pinned views. Any
     // view added to NEW_MENU_LABEL_KEY without being placed in a group — or
     // placed in two — fails here instead of quietly vanishing from the menu.
-    const flat = kinds({ terminalEnabled: true, crewMode: true, searchAvailable: true }).flat()
+    const flat = kinds({ terminalEnabled: true, crewMode: true, searchAvailable: true, backgroundTasks: true }).flat()
     const pinned = ['changes', 'files', 'artifacts']
     const catalogued = Object.keys(NEW_MENU_LABEL_KEY).filter(k => !pinned.includes(k))
     expect([...flat].sort()).toEqual([...catalogued].sort())
     expect(new Set(flat).size).toBe(flat.length)
+  })
+
+  it("draws each row with the glyph its tab wears on the strip", () => {
+    // The menu keeps its own icon list, so a tab re-glyphed in one place and not
+    // the other shows two icons for one view (the Board tab's bolt, for one).
+    const rows = newMenuSections({ terminalEnabled: true, summaryEnabled: true, hasWorkflowRuns: true, crewMode: true, searchAvailable: true })
+      .flatMap(g => g.items)
+      .filter(i => i.kind !== 'search')
+    const glyph = (n: ReactNode) => (n as ReactElement).type
+    const mismatched = rows.filter(i => glyph(i.icon) !== glyph(iconForKind(i.kind as TabKind, [])))
+    expect(mismatched.map(i => i.kind)).toEqual([])
+    expect(rows.map(i => i.kind)).toContain('workers')
+  })
+
+  it('offers Background tasks only while the feature is on for the chat', () => {
+    expect(kinds({ terminalEnabled: true }).flat()).not.toContain('background')
+    expect(kinds({ terminalEnabled: true, backgroundTasks: true }).flat()).toContain('background')
   })
 
   it('withholds Pinned memory through hiddenViews alone', () => {

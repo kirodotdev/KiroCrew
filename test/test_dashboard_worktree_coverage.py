@@ -36,6 +36,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 
 from kiro_crew import git_config_hooks
 from kiro_crew.dashboard.handlers import worktree as wt
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # ── injected git boundary ────────────────────────────────────────────────
 
@@ -283,17 +284,38 @@ class TestRepoLock:
         held = wt._repo_lock("held-root")
         await held.acquire()
         try:
-            # Fill to exactly the cap: the sweep runs on the call that would
-            # exceed it, so one more root than this would evict early.
-            for i in range(wt._MAX_REPO_LOCKS - 1):
-                wt._repo_lock(f"idle-{i}")
-            assert len(wt._REPO_LOCKS) == wt._MAX_REPO_LOCKS
-            wt._repo_lock("brand-new")
+            for i in range(3):
+                async with wt._repo_lock(f"idle-{i}"):
+                    pass
+            assert list(wt._REPO_LOCKS) == ["held-root"]
             assert wt._REPO_LOCKS["held-root"] is held
-            assert "brand-new" in wt._REPO_LOCKS
-            assert len(wt._REPO_LOCKS) == 2
         finally:
             held.release()
+        assert wt._REPO_LOCKS == {}
+
+    @pytest.mark.asyncio
+    async def test_a_lock_just_handed_to_a_waiter_is_not_evicted(self):
+        """Released with a waiter not yet resumed, a lock reads unlocked; evicting it
+        then gives the next caller a second lock for the same root."""
+        lock = wt._repo_lock("busy-root")
+        await lock.acquire()
+        inside = asyncio.Event()
+
+        async def _waiter() -> None:
+            async with lock:
+                inside.set()
+                await asyncio.sleep(0)
+
+        task = asyncio.create_task(_waiter())
+        await asyncio.sleep(0)  # the waiter is now queued on the lock
+        for i in range(63):
+            wt._repo_lock(f"idle-{i}")
+        lock.release()  # handed to the waiter, which has not resumed yet
+        wt._repo_lock("brand-new")  # the sweep runs in that window
+        assert wt._repo_lock("busy-root") is lock
+        # A handover that never woke the waiter fails here, not at the suite timeout.
+        await asyncio.wait_for(task, FALLBACK_TIMEOUT_SECS)
+        assert inside.is_set()
 
 
 # ── config / listing probes ──────────────────────────────────────────────

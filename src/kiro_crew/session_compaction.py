@@ -6,8 +6,8 @@ the exact-identity ``_recycling`` marker; compaction borrows those seams without
 becoming a second session manager.
 
 ``_compact_session`` starts the ``compaction.keep`` shadow measurement
-(``decisions/points/compaction_keep.py``) as an unawaited task before it picks an arm;
-it observes only and never changes the compaction.
+(``decisions/points/compaction_keep.py``) before a native arm runs; a rotation that
+finishes without handing to native never starts it. The task observes only.
 
 Calls between patchable ``SessionManager`` methods go back through the owner, which
 keeps the monkeypatch surface and one authoritative place for lifecycle operations
@@ -24,7 +24,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Protocol
 
-from kiro_crew import session_compaction_mark
+from kiro_crew import background_compaction_scope, session_compaction_mark
+from kiro_crew import session_compaction_rotation as _rotation
 from kiro_crew.agent_sdk import stale_compaction
 from kiro_crew.agent_sdk.capabilities import UNKNOWN_BACKEND_CAPABILITIES, capabilities_of
 from kiro_crew.messaging.commands import compact_unsupported_backend as _compact_unsupported_backend
@@ -36,6 +37,14 @@ from kiro_crew.metrics.sessions import (
     record_session_started,
     started_trigger_of,
 )
+from kiro_crew.session_compaction_kas_budget import (
+    TimeoutBackoff,
+    arm_timeout_backoff,
+    compact_run_budget_secs,
+    failed_by_timeout,
+    timeout_backoff_declines,
+)
+from kiro_crew.session_compaction_methods import COMPACTION_METHOD_NATIVE
 from kiro_crew.session_idle_compaction import (
     COMPACT_TRIGGER_IDLE,
     IdleCompaction,
@@ -99,6 +108,16 @@ CompactingCallback = Callable[[str, bool], None]
 
 
 class CompactCallback(Protocol):
+    """Surface hook fired once per compaction verdict.
+
+    *outcome* says WHICH arm ran (compacted in place, recycled, or recycled
+    because the backend cannot compact at all); *method* names what ran: the
+    rotation method (``soft``) or ``native``. The surface needs both because a
+    rotation, an in-place summary and a plain recycle reach it through the
+    same call with ``success=True``, and the notice it posts has to say which
+    one the user now lives with.
+    """
+
     async def __call__(  # noqa: E704
         self,
         key: str,
@@ -106,6 +125,7 @@ class CompactCallback(Protocol):
         *,
         success: bool,
         outcome: str = COMPACT_OUTCOME_COMPACTED,
+        method: str,
     ) -> None: ...
 
 
@@ -125,6 +145,10 @@ class CompactionState:
     #: holds at most the handful of keys recycling right now.
     uncompactable_recycles: set[str] = field(default_factory=set)
     cooldown_until: dict[str, float] = field(default_factory=dict)
+    #: The long hold after a KAS ``/compact`` ran out of time
+    #: (``session_compaction_kas_budget``), apart from ``cooldown_until`` so the
+    #: 60 s failure cooldown every other path arms keeps its meaning.
+    timeout_backoff: dict[str, TimeoutBackoff] = field(default_factory=dict)
     pending_verdict: dict[str, float] = field(default_factory=dict)
     #: Per-session threshold overrides (folded key -> pct). A key absent here
     #: falls back to the default its agent declares, then to the published
@@ -143,6 +167,20 @@ class CompactionState:
     #: it runs rather than only announce its verdict. Synchronous and fail-soft: it
     #: is called from the same tick that commits the membership change.
     on_compacting_changed: CompactingCallback | None = None
+    #: Sessions being rotated ON PURPOSE (folded key -> method name), held for
+    #: the span of the rotation: from the held permit through the sub-agent wait,
+    #: the restart and its ``_recycle_held``. The same recycle primitive serves the native
+    #: failure path, so this is what tells the success counter a rotation apart
+    #: from a replaced provider, and what makes every notice posted inside the
+    #: rotation (a Stop's, a failed start's, its own) name the method.
+    rotating: dict[str, str] = field(default_factory=dict)
+    #: Whether the surface holds a transcript that re-seeds *key*'s successor
+    #: (``SessionManager.set_compaction_seed_probe``). The coordinator owns no
+    #: transcript, and the dashboard replay is the only thing that re-seeds a
+    #: rotated session, so a rotation asks this before it projects. Synchronous and
+    #: cheap (no transcript read); ``False``, or no probe, makes ``soft``
+    #: ``unavailable``, so ``native`` runs.
+    seed_probe: Callable[[str], bool] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,6 +236,8 @@ class _CompactionOwner(Protocol):
     _background_tasks: set[asyncio.Task[Any]]
 
     def _fold_key(self, key: str) -> str: ...
+
+    def _idle_held_keys(self) -> frozenset[str]: ...
 
     def _advance_session_generation(self, key: str) -> int: ...
 
@@ -479,9 +519,10 @@ class CompactionCoordinator:
 
         The holder is read from ``turn_owner``. Each compaction path names itself
         there in the step its acquire returns (the Claude arm of
-        ``_compact_session``, ``_recycle_unmanaged``, ``_compact_in_place``), and
-        every release clears it in the same step (``SessionManager.release``, those
-        three paths, ``recycle_background``), so the record never names a task that
+        ``_compact_session``, ``_recycle_unmanaged``, ``_compact_in_place``,
+        ``_rotate``), and every release clears it in the same step
+        (``SessionManager.release``, those four paths, ``recycle_background``), so
+        the record never names a task that
         let the permit go. In the hand-off from a turn to the parked compaction the
         record names nobody, and a Stop there is declined: the permit is already the
         compaction's.
@@ -667,6 +708,12 @@ class CompactionCoordinator:
         )
         return "cancelled"
 
+    def set_seed_probe(self, fn: Callable[[str], bool] | None) -> None:
+        """Install the predicate the rotation method asks first; ``None`` uninstalls it."""
+        if self.state.seed_probe is not None and fn is not None:
+            self._deps.logger.warning("Compaction seed probe already installed; replacing it")
+        self.state.seed_probe = fn
+
     def mark_needs_reinjection(self, key: str) -> None:
         """Flag the live session to restore skill context on its next turn.
 
@@ -820,6 +867,9 @@ class CompactionCoordinator:
             # later turn's growth and is only safe for cooldown damping.
             self._owner._judge_compact_effect(key, baseline, pct)
 
+        if timeout_backoff_declines(self.state.timeout_backoff, key, provider, pct) is None:
+            # Run out, outgrown, or armed on a predecessor: it holds nothing now.
+            self.state.timeout_backoff.pop(key, None)
         return self._gate_rung(key, provider, pct, log=True)
 
     def _gate_rung(
@@ -833,21 +883,38 @@ class CompactionCoordinator:
     ) -> str | None:
         """The gate's declining rungs, in lifecycle order, with no state change.
 
-        The ONE ladder both questions read: :meth:`_compaction_gate_decision`
-        (which settles a pending verdict first, then asks here with ``log=True``)
-        and :meth:`compaction_due_after_turn` (which asks mid-turn with
+        The ONE ladder every question reads: :meth:`_compaction_gate_decision`
+        (which settles a pending verdict first, then asks here with ``log=True``),
+        :meth:`compaction_due_after_turn` (which asks mid-turn with
         ``log=False``, so a reading taken inside a turn writes no line the real
-        check writes again at turn end).
+        check writes again at turn end) and :meth:`reaches_method_ladder` (which
+        reads only the permanent rungs).
 
         *skip_threshold* drops only the ``below_threshold`` rung, for the idle
         trigger (``session_idle_compaction``), whose own minimum context replaces
-        it. Every other rung answers the same.
+        it, and for :meth:`reaches_method_ladder`, which asks before any reading.
+        Every other rung answers the same.
         """
         if self._deps.is_cc_managed(provider):
             return "cc_managed"
         if not skip_threshold and pct < self.effective_autocompact_pct(key):
             return "below_threshold"
         harness_managed = _harness_managed_backend(provider)
+        if harness_managed is not None and background_compaction_scope.applies(
+            key, provider, self.effective_autocompact_pct(key)
+        ):
+            # The background_compaction preview covers this chat: its summary is
+            # written in the background and the chat switches between two turns
+            # (``dashboard/chat_turn/background_compaction.py``), so neither the
+            # threshold nor the idle trigger compacts it here.
+            if log:
+                self._deps.logger.info(
+                    "Session %s context at %.0f%% -- background compaction covers it; "
+                    "skipping Crew's threshold compaction",
+                    key,
+                    pct,
+                )
+            return "background_compaction"
         if harness_managed is not None and self.crew_compacts_harness_managed(key, provider):
             # An explicit threshold on a harness-managed backend that serves
             # ``/compact``: Crew compacts it here, so this is not a decline and
@@ -924,6 +991,16 @@ class CompactionCoordinator:
                     cooldown_until - time.monotonic(),
                 )
             return "cooldown"
+        backoff_left = timeout_backoff_declines(self.state.timeout_backoff, key, provider, pct)
+        if backoff_left is not None:
+            if log:
+                self._deps.logger.info(
+                    "Session %s compaction skipped — the last /compact ran out of time; "
+                    "waiting %.0fs more or for the context to grow",
+                    key,
+                    backoff_left,
+                )
+            return "cooldown"
         return None
 
     def compaction_due_after_turn(self, key: str, provider: LLMProvider) -> bool:
@@ -951,6 +1028,29 @@ class CompactionCoordinator:
             or self.crew_compacts_harness_managed(key, provider)
         )
 
+    def reaches_method_ladder(self, key: str, provider: LLMProvider) -> bool:
+        """Whether a threshold compaction of *key* would reach :meth:`_run_method_ladder`.
+
+        For a caller that must know before a compaction whether
+        ``session.compaction_method`` decides it (a dashboard turn reports a
+        rotation only for a session that can rotate). It reads the gate's own
+        ladder (:meth:`_gate_rung`) and changes nothing. False when a rung
+        declines the session, not one reading: ``cc_managed``;
+        ``background_compaction``, which declines a KAS chat its preview covers;
+        or ``compact_unsupported``, which declines for example a harness-managed
+        backend (KAS) at the global threshold, because the harness summarizes on
+        its own. False too when :meth:`_compact_session` takes its Claude arm,
+        which compacts in place.
+        A rung that declines one reading (``unconfirmed``, ``in_progress``,
+        ``cooldown``) delays the compaction and leaves its path as it is, so it
+        answers True.
+        """
+        key = self._owner._fold_key(key)
+        decline = self._gate_rung(key, provider, 0.0, log=False, skip_threshold=True)
+        if decline in ("cc_managed", "background_compaction", "compact_unsupported"):
+            return False
+        return not capabilities_of(provider).keeps_session_across_compaction
+
     def _trigger_compaction(
         self, key: str, reason: str, pct: float, provider: LLMProvider
     ) -> str | None:
@@ -972,11 +1072,13 @@ class CompactionCoordinator:
     def _shadow_score_compaction(self, key: str) -> None:
         """Start the ``compaction.keep`` shadow measurement. Never raises, never waits.
 
-        Called at the top of :meth:`_compact_session`, the one funnel both AUTOMATIC
-        entry points reach (``check_context_usage`` -> ``_trigger_compaction``, and
-        ``compact_if_needed``) before any backend arm, so it sees the transcript as it
-        stood when the compaction was decided. A MANUAL ``/compact`` runs as an
-        ordinary turn via ``provider.stream_command("/compact")`` and never gets here.
+        Started before the first branch when no rotation can run, or at the native
+        arm after a configured rotation steps aside. Both AUTOMATIC entry points
+        reach :meth:`_compact_session` (``check_context_usage`` ->
+        ``_trigger_compaction``, and ``compact_if_needed``), and the boundary is
+        captured before the chosen native arm changes the transcript. A MANUAL
+        ``/compact`` runs as an ordinary turn via
+        ``provider.stream_command("/compact")`` and never gets here.
 
         The transcript boundary is captured HERE, not in the task, because the task
         runs beside the compaction (see ``before`` below). The task is never
@@ -1020,20 +1122,25 @@ class CompactionCoordinator:
             )
 
     async def _compact_session(self, key: str, pct: float) -> str:
-        """Run the backend-specific in-place compaction policy.
+        """Run the backend-specific compaction: Claude in place, everything else through the configured method.
 
         The trigger is the one recorded in ``compaction_triggers`` before this
         call. An idle compaction takes only the non-destructive branch of each
-        arm: it never waits for a held turn permit, never recycles a backend that
-        cannot compact, and never answers a reported failure or a still-critical
-        reading with a restart or a reset. A ``/compact`` that reports no status
-        is settled by ``_settle_idle_unconfirmed``, which keeps the session.
+        arm: it never waits for a held turn permit, never rotates or recycles,
+        and never answers a reported failure or a still-critical reading with a
+        restart or a reset. A ``/compact`` that reports no status is settled by
+        ``_settle_idle_unconfirmed``, which keeps the session.
         """
         owner = self._owner
         idle = self._is_idle_trigger(key)
-        # Before the first branch, so the observation covers every backend; not
-        # awaited, so it cannot sit between the trigger and the compaction.
-        self._shadow_score_compaction(key)
+        rotation_first = (
+            not idle and owner._cfg.session.compaction_method != COMPACTION_METHOD_NATIVE
+        )
+        # With no rotation possible the measurement starts before the first branch;
+        # a configured rotation defers it to the native arm the call reaches, and a
+        # rotation that runs never starts it.
+        if not rotation_first:
+            self._shadow_score_compaction(key)
         try:
             session = owner._sessions.get(key)
             if idle and (session is None or session.semaphore.locked()):
@@ -1041,6 +1148,8 @@ class CompactionCoordinator:
                 # change since then is activity, and the idle trigger yields to it.
                 return "absent" if session is None else "busy"
             if session and capabilities_of(session.provider).keeps_session_across_compaction:
+                if rotation_first:
+                    self._shadow_score_compaction(key)
                 # The harness keeps the same native session across its compact
                 # boundary, so the durable mapping remains untouched.
                 claude_session = session
@@ -1111,6 +1220,10 @@ class CompactionCoordinator:
                             # frames only after that turn's prompt was built.
                             claude_session.needs_context_reinjection = True
                             await self._persist_reinjection_mark(key)
+                            # The write yields: a Stop that lands during it ends
+                            # this compaction as the guard above does.
+                            if self._stop_generation(key) > stop_gen:
+                                return await self._settle_cancelled(key, pct)
                     else:
                         self._deps.logger.exception("Compact failed for %s", key)
                     self.state.cooldown_until[key] = (
@@ -1141,17 +1254,9 @@ class CompactionCoordinator:
                 return "absent"
             if idle and _compaction_unmanaged_backend(session.provider) is not None:
                 return "unmanaged"
-            if _compaction_unmanaged_backend(session.provider) is not None:
-                # No ``/compact`` to send and no harness-side summarization to
-                # wait for, so there is nothing for ``_compact_in_place`` to do
-                # except spend its whole timeout proving it: the prompt would
-                # land as ordinary text, no compaction status would follow, and
-                # ``wait_for_compaction`` would strand until the deadline before
-                # recycling anyway. Recycle straight away instead -- same
-                # destination, none of the wait, and the reason is stated rather
-                # than inferred from a timeout.
-                return await owner._recycle_unmanaged(key, session, pct)
-            outcome = await owner._compact_in_place(key, session, pct)
+            outcome = await self._run_method_ladder(
+                key, session, pct, idle=idle, score_native_fallback=rotation_first
+            )
             if (
                 outcome == "busy"
                 and not idle
@@ -1170,6 +1275,14 @@ class CompactionCoordinator:
             return "failed"
         finally:
             self._set_compacting(key, False)
+
+    # The method ladder lives with the rotation it asks first
+    # (``session_compaction_rotation.run_method_ladder``).
+    _run_method_ladder = _rotation.run_method_ladder
+
+    async def _rotate(self, method: str, key: str, session: Any, pct: float) -> str:
+        """Run the rotation method (``session_compaction_rotation.rotate``)."""
+        return await _rotation.rotate(self, method, key, session, pct)
 
     async def _recycle_held(
         self, key: str, session: Any, pct: float, *, uncompactable: bool = False
@@ -1241,7 +1354,12 @@ class CompactionCoordinator:
         return [info.id for info in lifecycle._select_shared_children(key)]
 
     async def _await_cotenants(
-        self, key: str, pct: float, *, stopped: Callable[[], bool] | None = None
+        self,
+        key: str,
+        pct: float,
+        *,
+        stopped: Callable[[], bool] | None = None,
+        method: str = COMPACTION_METHOD_NATIVE,
     ) -> bool:
         """Hold a context restart while sub-agents share the process.
 
@@ -1257,6 +1375,11 @@ class CompactionCoordinator:
         already reset the parent, and this task's restart is then stale -- cancelling
         the live sub-agents and recycling again would end work the Stop did not ask
         to end. Returns False when the wait ended for that reason, True otherwise.
+
+        *method* names what restarts the session: ``native`` for the restart after a
+        failed or impossible compaction, or the rotation method for a planned
+        rotation, so the waiting notice and the stopped sub-agents' reason do not
+        call a rotation a failure.
         """
         lifecycle = self._owner._lifecycle_boundary()
         # The ``SubagentManager`` registered as the parent-end teardown handler.
@@ -1268,10 +1391,19 @@ class CompactionCoordinator:
         if callback is not None:
             try:
                 await callback(
-                    key, pct, success=False, outcome=COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS
+                    key,
+                    pct,
+                    success=False,
+                    outcome=COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS,
+                    method=method,
                 )
             except Exception:
                 self._deps.logger.exception("Compact callback failed for %s", key)
+        stop_origin = (
+            "stopped at a context restart"
+            if method == COMPACTION_METHOD_NATIVE
+            else f"stopped when an auto-compaction rotated the session ({method})"
+        )
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._deps.cotenant_wait_secs
         while self._live_cotenants(lifecycle, key):
@@ -1282,14 +1414,20 @@ class CompactionCoordinator:
                 await lifecycle._stop_shared_children(
                     key,
                     lifecycle._select_shared_children(key),
-                    origin="stopped at a context restart",
+                    origin=stop_origin,
                 )
                 return True
             await asyncio.sleep(min(remaining, self._deps.cotenant_poll_secs))
         return not (stopped is not None and stopped())
 
     async def _restart_held(
-        self, key: str, session: Any, pct: float, *, uncompactable: bool = False
+        self,
+        key: str,
+        session: Any,
+        pct: float,
+        *,
+        uncompactable: bool = False,
+        successor_out: list[Any] | None = None,
     ) -> str:
         """Start the successor first and hand it the held session's queue, then recycle.
 
@@ -1298,6 +1436,7 @@ class CompactionCoordinator:
         Taken even with an empty queue: a message can still queue during the teardown.
         Both restarts come here: a failed compaction and a backend that has none
         (*uncompactable*, threaded to ``_recycle_held`` for the outcome label).
+        *successor_out*, when given, receives the successor this call started.
         """
         owner = self._owner
         if owner._sessions.get(key) is not session:
@@ -1314,6 +1453,9 @@ class CompactionCoordinator:
             await owner.get_or_create(
                 key,
                 **allocation_identity(owner, key, session),
+                # The same run goes on in this successor, so it is started as that run's.
+                # Any other successor serves the key's next user.
+                **({"subagent_run": session.subagent_run} if session.subagent_run else {}),
                 speculative=True,
             )
             started = True
@@ -1345,6 +1487,8 @@ class CompactionCoordinator:
                     )
         try:
             successor = owner._sessions.get(key)
+            if successor_out is not None and successor is not session:
+                successor_out.append(successor)
             live = [e for e in session.queue if e[0] not in session.cancelled]
             if successor is not None and successor is not session:
                 for entry in live:
@@ -1461,6 +1605,10 @@ class CompactionCoordinator:
         # wait, so a live ``session.compact_wait_secs`` change mid-compaction
         # cannot split one compaction across two deadlines.
         timeout = self._deps.compact_wait_timeout_secs()
+        # The compaction itself may run longer than the permit wait: on KAS it gets
+        # the engine's own limit plus its session load, so a summary the engine
+        # finishes is not cut first and counted as a failure.
+        run_budget = compact_run_budget_secs(session.provider, timeout)
         idle = self._is_idle_trigger(key)
         if idle and session.semaphore.locked():
             # An idle compaction never parks ahead of a turn that took the permit.
@@ -1511,7 +1659,7 @@ class CompactionCoordinator:
                     # site instead would have left the same strand at every
                     # other site that awaits a compaction.
                     result_wait_used = self._deps.compact_result_wait_secs(
-                        time.monotonic() - started, timeout
+                        time.monotonic() - started, run_budget
                     )
                     result = await session.provider.wait_for_compaction(timeout=result_wait_used)
                     status = result.get("type") if isinstance(result, dict) else None
@@ -1523,7 +1671,7 @@ class CompactionCoordinator:
             # The inner status wait spends the full remainder; margin keeps its
             # graceful no-result diagnostic ahead of the outer backstop.
             await asyncio.wait_for(
-                _run_compaction(), timeout=timeout + self._deps.compact_result_wait_margin_secs
+                _run_compaction(), timeout=run_budget + self._deps.compact_result_wait_margin_secs
             )
         except (Exception, asyncio.TimeoutError):
             if self._stop_generation(key) > stop_gen:
@@ -1559,6 +1707,10 @@ class CompactionCoordinator:
                     # and its fresh claim drops the persisted copy.
                     session.needs_context_reinjection = True
                     await self._persist_reinjection_mark(key)
+                    # The write yields: a Stop that lands during it ends this compaction
+                    # as the guard above does, before either arm below acts on it.
+                    if self._stop_generation(key) > stop_gen:
+                        return await self._settle_cancelled(key, pct)
                 if (
                     _harness_managed_backend(session.provider) is not None
                     and self._owner._sessions.get(key) is session
@@ -1573,16 +1725,23 @@ class CompactionCoordinator:
                     # failed verdict, not a recycle that would end the conversation.
                     # An engine without the verb is declined at the gate
                     # (``crew_compacts_harness_managed``) and does not get here.
+                    elapsed = time.monotonic() - started
+                    timed_out = failed_by_timeout(session.provider, elapsed)
                     self._deps.logger.warning(
                         "Session %s in-place /compact failed after %.0fs on a backend that "
-                        "compacts on its own — cooldown, no recycle",
+                        "compacts on its own — %s, no recycle",
                         key,
-                        time.monotonic() - started,
+                        elapsed,
+                        "ran out of time, long backoff" if timed_out else "cooldown",
                         exc_info=True,
                     )
                     self.state.cooldown_until[key] = (
                         time.monotonic() + self._deps.compact_failure_cooldown_secs
                     )
+                    if timed_out:
+                        # The next turn end would send the same call on a larger
+                        # context and run out the same clock.
+                        arm_timeout_backoff(self.state.timeout_backoff, key, session.provider, pct)
                     await self._owner._fire_compact_callback(key, pct, success=False)
                     return "failed"
                 return await self._restart_after_failure(
@@ -1705,6 +1864,7 @@ class CompactionCoordinator:
             )
             return still_critical
         self.state.cooldown_until.pop(key, None)
+        self.state.timeout_backoff.pop(key, None)
         return False
 
     async def _reset_still_critical(
@@ -1770,17 +1930,28 @@ class CompactionCoordinator:
         # success=True (the session has headroom) exactly when an in-place /compact
         # FAILED. The recycling marker, popped only after this call, separates the
         # two; ``test_a_failed_compact_that_recycles_is_not_counted_successful``
-        # pins that ordering.
+        # pins that ordering. A rotation method (``soft``) reaches this funnel
+        # through the SAME recycle primitive, on purpose: for it the recycle IS the
+        # compaction, so ``rotating`` (set for the whole rotation, which contains
+        # the marker's span) restores the success the marker would otherwise
+        # demote. It is never set for ``native``, whose series is unchanged.
         recycled = key in self._owner._recycling
+        intentional = key in self.state.rotating
         emit_counter(
             CONTEXT_COMPACTIONS,
-            {"success": bool(success) and not recycled, "trigger": trigger},
+            {"success": bool(success) and (not recycled or intentional), "trigger": trigger},
         )
+        # The callback gets the method's name: the notice it posts is the only
+        # place the user learns that the pre-tail history was dropped rather than
+        # summarized in place.
+        method = self.state.rotating.get(key, COMPACTION_METHOD_NATIVE)
         # The same marker that keeps a recycle out of the success counter also tells
         # the callback WHICH outcome it is reporting. Without it a recycle arrives
         # indistinguishable from a compaction, and the dashboard announced one as the
         # other -- "Auto-compacted at N%." on a session whose history had just been
-        # discarded, which is the untruth this whole change set out to remove.
+        # discarded, which is the untruth this whole change set out to remove. A
+        # rotation is a recycle here too; ``method`` is what tells the surface it
+        # was the intended kind.
         if outcome is not None:
             pass
         elif not recycled:
@@ -1808,6 +1979,6 @@ class CompactionCoordinator:
         if callback is None:
             return
         try:
-            await callback(key, pct, success=success, outcome=outcome)
+            await callback(key, pct, success=success, outcome=outcome, method=method)
         except Exception:
             self._deps.logger.exception("Compact callback failed for %s", key)

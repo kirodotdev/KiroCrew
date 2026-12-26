@@ -356,6 +356,8 @@ async def _handle_resumed_busy(
     recipient stamp so a drop notice can be authorized against the roster.
     """
     chat_id = int(msg.conversation_id)
+    # Read with *session_key*, before the hand-off below can wait.
+    gen = self._conv.current_gen(route)
     # Deferred, like every dashboard import the dispatcher makes: it is on the
     # gateway boot path and the dashboard package is not.
     from kiro_crew.dashboard.channel_handoff import (
@@ -429,6 +431,7 @@ async def _handle_resumed_busy(
                 reply_thread=thread,
                 interpret_commands=interpret_commands,
                 drain=drain,
+                gen=gen,
             )
             return
     await self._reply(

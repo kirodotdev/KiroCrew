@@ -34,10 +34,12 @@ from kiro_crew.computer_use.linux_driver_texts import (
     _named,
 )
 from kiro_crew.computer_use.types import (
+    READBACK_MATCHED,
     TOOL_PRESS_KEY,
     TOOL_TYPE_TEXT,
     AppRef,
     DriverResult,
+    EffectFact,
     ElementRec,
     SnapshotRequest,
 )
@@ -204,8 +206,13 @@ def _type(
                     deadline=deadline,
                 )
                 if result.inserted == result.expected:
+                    # The character count read back through the field is the readback.
                     return DriverResult(
-                        ok=True, text=_RESULT_TYPED.format(n=len(text), index=rec.index)
+                        ok=True,
+                        text=_RESULT_TYPED.format(n=len(text), index=rec.index),
+                        effect=EffectFact(
+                            READBACK_MATCHED, same_handle=True, surface=refs.surfaces[rec.index]
+                        ),
                     )
                 raise atspi_actions.short_insert_refusal(result, index=rec.index, app_label=label)
         if self._raw_input_off():

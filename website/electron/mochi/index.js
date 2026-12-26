@@ -17,7 +17,7 @@ const Store = require("electron-store");
 const { seedRenamedStore } = require("../store-rename");
 const { STORE_FILE_MODE, tightenStoreFileMode } = require("../store-file-mode");
 const { openLocalImage } = require("../app-local-files");
-const { sessionCookieHeader } = require("../mochi-session-token");
+const { sessionCookieHeader, sessionPortShared } = require("../mochi-session-token");
 const { linkTokenIsStale } = require("../link-token-age");
 const {
   MOCHI_APP,
@@ -128,6 +128,8 @@ let cachedGatewayAuth = { value: "" };
 let cachedGatewayAuthAt = 0;
 
 async function gatewayToken() {
+  // A shared `localhost` port sends no credential of any kind, cached or new.
+  if (sessionPortShared(BACKEND_URL)) return { value: "" };
   if (cachedGatewayAuth.value && !linkTokenIsStale(cachedGatewayAuth, cachedGatewayAuthAt, Date.now())) {
     return cachedGatewayAuth;
   }
@@ -135,6 +137,8 @@ async function gatewayToken() {
   const resolvedAt = Date.now();
   cachedGatewayAuth = (await fetchGatewayAuth()) || { value: "" };
   cachedGatewayAuthAt = resolvedAt;
+  // Asked again: the port can become shared while the mint is in flight.
+  if (sessionPortShared(BACKEND_URL)) return { value: "" };
   return cachedGatewayAuth;
 }
 
@@ -952,6 +956,9 @@ async function reconcileMochi() {
   // built-in pet may stay on screen beside it, whatever instance it shows.
   if (state === "hosted" || (state === "disabled" && hostDisabledMeansTeardown(shownInstanceId, shownStillUsable))) {
     closePetWindow();
+    // The crop window loads from the shown crew and holds a capture grant for
+    // its origin; it must not outlive the pet it was opened for.
+    require("./snipWindow").closeSnipWindow();
     // Nothing is shown now, so say so. Leaving the remote's id here would let a
     // later non-answer read as "keep the remote pet" and open one for a host
     // that has Mochi switched off.
@@ -1003,6 +1010,9 @@ async function reconcileMochi() {
     if (switched) {
       glog(`mochi instance: target changed — rebuilding Mochi's windows at ${target.baseUrl}`);
       closePetWindow();
+      // A crop window opened for the old crew still loads its page and holds a
+      // capture grant for its origin. Close it with the pet.
+      require("./snipWindow").closeSnipWindow();
       // Destroy, don't hide: a hidden panel is still a live window that the next
       // open would simply show() — still rendering the OLD instance's chat slot.
       // This variant remembers it was open, so it comes back on the new instance.
@@ -1508,4 +1518,9 @@ function shutdownMochi() {
   try { require("./shortcuts").unregisterMochiShortcuts(); } catch { /* never registered */ }
 }
 
-module.exports = { initMochi, shutdownMochi };
+/** The desktop app's pet content-protection setting (pet-content-protection.js). */
+function setMochiContentProtection(on) {
+  require("./petOverlays").setOverlayContentProtection(on);
+}
+
+module.exports = { initMochi, shutdownMochi, setMochiContentProtection };

@@ -40,6 +40,15 @@ function toolMsg(overrides: Partial<ChatMessage> = {}): ChatMessage {
 }
 
 describe('ToolCallLine simplifiedToolNames', () => {
+  it('isolates Hebrew purpose labels from the English tool controls', () => {
+    localStorage.setItem(LS_KEY, JSON.stringify({ simplifiedToolNames: true }))
+    const message = toolMsg({ meta: { tool_call_id: 'tc_he', purpose: 'בדיקת AWS (123)' } })
+    const store = createTestStore({ chat: { messages: [message], toolLog: [], slotRunning: false } as unknown as ChatState })
+    renderWithProviders(<ToolCallLine message={message} />, { store })
+    expect(screen.getByTestId('tool-pill-label')).toHaveAttribute('dir', 'auto')
+    expect(screen.getByTestId('tool-pill-label')).toHaveTextContent('בדיקת AWS (123)')
+  })
+
   it('shows purpose text when simplifiedToolNames is enabled', () => {
     localStorage.setItem(LS_KEY, JSON.stringify({ simplifiedToolNames: true }))
     const store = createTestStore({
@@ -617,6 +626,30 @@ describe('ToolCallLine file-open icon', () => {
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled())
     expect(screen.queryByTitle(/in side panel$/)).toBeNull()
   })
+
+  it('does not probe a running write tool path until the call returns', async () => {
+    // Probed while the write is still running, the path reads `missing`, and
+    // that verdict is shared with every chip that names the same path.
+    let written = false
+    const fetchMock = stubPathKinds(() => (written ? 'file' : null))
+    const msg = fileMsg({ content: '🔧 Write /x/new.md', meta: { tool_call_id: 'tc_write', purpose: 'Write a file' } })
+    const store = createTestStore({
+      chat: {
+        activeSlot: 'S',
+        messages: [msg],
+        toolLog: [{ type: 'tool', text: 'Write /x/new.md', purpose: 'Write a file', tool_call_id: 'tc_write', input: '{"path":"/x/new.md"}', ts: 1 }],
+        slotRunning: true,
+      } as unknown as ChatState,
+    })
+    renderWithProviders(<ToolCallLine message={msg} onFileOpen={vi.fn()} />, { store })
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+    expect(probedPaths(fetchMock)).toEqual([])
+
+    written = true
+    act(() => { store.dispatch(sseToolResult({ slot: 'S', output: 'ok', tool_call_id: 'tc_write' })) })
+    await screen.findByTitle('Open /x/new.md in side panel')
+    expect(probedPaths(fetchMock)).toEqual(['/x/new.md'])
+  })
 })
 
 // `.ft-block-reveal` animates opacity, so while it is present the row keeps a
@@ -940,6 +973,47 @@ describe('ToolCallLine auto-denied detection', () => {
     expect(screen.getByText(/blocked the call|blocked by security policy/i)).toBeTruthy()
     expect(screen.queryByText(/hook blocked/)).toBeFalsy()
     expect(screen.queryByText('User denied tool execution')).toBeFalsy()
+  })
+
+  it('says a call its open approval card held back was waiting, not blocked by a policy', () => {
+    const pill = toolMsg({ meta: { tool_call_id: 'tc_wait' } })
+    const denySibling: ChatMessage = {
+      role: 'tool',
+      content: 'Refused: make deploy (waiting for approval)',
+      cls: 'msg msg-tool',
+      meta: { tool_call_id: 'tc_wait', host_decline_cause: 'approval_deferred' },
+    }
+    const store = createTestStore({
+      chat: {
+        messages: [pill, denySibling],
+        toolLog: [{ type: 'tool', text: 'make deploy', tool_call_id: 'tc_wait', output: '', ts: 1 }],
+        slotRunning: false,
+      } as unknown as ChatState,
+    })
+    renderWithProviders(<ToolCallLine message={pill} />, { store })
+    fireEvent.click(screen.getByRole('button', { name: /show details/i }))
+    expect(screen.getByText('Did not run: it was waiting for approval')).toBeInTheDocument()
+    expect(screen.queryByText(/blocked by security policy/i)).toBeNull()
+  })
+
+  it('says a call still waits for approval while its card can be answered', () => {
+    const pill = toolMsg({ meta: { tool_call_id: 'tc_wait' } })
+    const store = createTestStore({
+      chat: {
+        messages: [
+          pill,
+          { role: 'permission', content: 'make deploy', cls: '', meta: { tool_call_id: 'tc_wait', outlives_turn: '1' } },
+          { role: 'tool', content: 'Refused: make deploy (waiting for approval)', cls: 'msg msg-tool', meta: { tool_call_id: 'tc_wait', host_decline_cause: 'approval_deferred' } },
+        ],
+        toolLog: [{ type: 'tool', text: 'make deploy', tool_call_id: 'tc_wait', output: '', ts: 1 }],
+        slotRunning: false,
+      } as unknown as ChatState,
+    })
+    const { container } = renderWithProviders(<ToolCallLine message={pill} />, { store })
+    expect(container.querySelector('.lucide-lock')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /show details/i }))
+    expect(screen.getByText('Waiting for approval')).toBeInTheDocument()
+    expect(screen.queryByText(/did not run/i)).toBeNull()
   })
 
   it('keeps the green success state when no 🚫 sibling exists', () => {

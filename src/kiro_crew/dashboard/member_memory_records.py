@@ -230,6 +230,23 @@ def _last_used(tier: Any, entries: list[dict]) -> dict[str, tuple[str, int | Non
     return {str(r["id"]): (str(r["last_accessed_at"] or ""), None) for r in rows}
 
 
+def _verdicts(tier: Any, entries: list[dict]) -> dict[str, dict[str, Any]]:
+    """Each row's ``memory_rate`` verdicts on its current version, by record id. Blocking.
+
+    A row no agent rated, or rated only on an earlier version, has no entry.
+    """
+    from kiro_crew import memory_verdicts
+    from kiro_crew.memory_record_metadata import record_identity_or_none
+
+    idents = {
+        str(e["id"]): ident
+        for e in entries
+        if (ident := record_identity_or_none(e["kind"], e["id"])) is not None
+    }
+    found = memory_verdicts.read(tier, idents.values())
+    return {rid: found[ident] for rid, ident in idents.items() if ident in found}
+
+
 async def list_own(
     state: Any,
     member: str,
@@ -245,8 +262,10 @@ async def list_own(
     Each row: ``kind``, ``id`` (a lesson's is its ``lesson.*`` key), ``text`` (as the
     memory page shows it), ``created_at``, ``updated_at``, ``last_used`` (when recall last returned the
     row: every kind on V2, which also gives ``uses``; experiences only on V1), ``confidence`` (facts and lessons) or
-    ``importance`` (experiences), and a lesson's ``negative``, ``repo_scope`` and
-    ``applies`` when it has them. Raises ``CardCatalogError`` or
+    ``importance`` (experiences), a lesson's ``negative``, ``repo_scope`` and
+    ``applies`` when it has them, and, when an agent rated the row's current
+    version with ``memory_rate``, ``helped``, ``wrong``, ``helped_n``,
+    ``last_helped_at``, ``last_verdict``, ``last_day`` and ``replaced_by``. Raises ``CardCatalogError`` or
     ``memory_edit.MemoryEditError``.
     """
     from kiro_crew import memory_edit
@@ -268,6 +287,7 @@ async def list_own(
     )
     entries = [e for e in page.get("entries") or [] if e.get("kind") in memory_kind.MEMORY_KINDS]
     used = await asyncio.to_thread(_last_used, tier, entries)
+    rated = await asyncio.to_thread(_verdicts, tier, entries)
     rows = []
     for e in entries:
         row: dict[str, Any] = {
@@ -287,6 +307,8 @@ async def list_own(
                 row["last_used"], row["uses"] = used[str(e["id"])]
         elif e["kind"] == "episode":
             row["last_used"] = used.get(str(e["id"]), ("", None))[0]
+        # helped, wrong, helped_n, last_helped_at, last_verdict, last_day, replaced_by.
+        row.update(rated.get(str(e["id"]), {}))
         if e["kind"] == memory_kind.LESSON:
             row.update(_lesson_fields(e))
         rows.append(row)

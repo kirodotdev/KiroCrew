@@ -28,7 +28,7 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.dashboard import tailnet_live_allowlist
 from kiro_crew.dashboard.tailnet_live_allowlist import AccessSnapshot, _norm
 from kiro_crew.shared_crew import tailscale_invite_store as store
@@ -105,8 +105,11 @@ def _save(state: dict[str, Any]) -> None:
     """Write *state*; on a failed write the cache is dropped, so the disk stays the truth."""
     global _STATE
     try:
+        path = _path()
         store.ensure_root()
-        atomic_write(_path(), json.dumps(state, indent=2, sort_keys=True), restrict_to_owner=True)
+        payload = json.dumps(state, indent=2, sort_keys=True)
+        atomic_write(path, payload, restrict_to_owner=True, fsync=True)
+        fsync_dir(path.parent)
     except BaseException:
         _STATE = None
         raise

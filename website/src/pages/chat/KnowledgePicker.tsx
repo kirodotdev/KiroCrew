@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { Brain, X, Loader2, Type, Network } from 'lucide-react'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import type { KnowledgeResult } from './useKnowledgeFetch'
 
 import { i18nT } from '../../i18n/t'
@@ -68,13 +68,15 @@ export function KnowledgePicker({ results, query, loading, error, onRetry, onInj
           onDismiss={onSkip}
         />
         {onRetry && (
-          <button
-            type="button"
-            onClick={onRetry}
-            className="px-3 py-1.5 text-[13px] border border-border rounded bg-transparent text-text hover:bg-bg-hover cursor-pointer"
-          >
-            {i18nT('pages.chat.knowledgePicker.retry')}
-          </button>
+          <HiddenWhileWaiting message={error}>
+            <button
+              type="button"
+              onClick={onRetry}
+              className="px-3 py-1.5 text-[13px] border border-border rounded bg-transparent text-text hover:bg-bg-hover cursor-pointer"
+            >
+              {i18nT('pages.chat.knowledgePicker.retry')}
+            </button>
+          </HiddenWhileWaiting>
         )}
       </div>
     )

@@ -196,6 +196,22 @@ def test_quote_character_pieces_do_not_keep_a_name_run_as_written() -> None:
     assert security.is_denied(_QUOTE_PIECES_MINT)
 
 
+# A prefixed piece on each side folds the run into one literal that names no module
+# (``'xkiro_crew.clix'``); the plain-only fold keeps ``'kiro_crew.cli'`` whole.
+_PREFIXED_PIECE_MINTS = [
+    "echo \"import sys; sys.argv = ['k', 'token']; "
+    "__import__((u'x' 'kiro_' 'crew.cli' u'x')[1:-1]).cli.main()\" | python3 -",
+    "echo \"import sys; sys.argv = ['k', 'token']; "
+    "m = ('kiro_' 'crew.cli' u'x')[:-1]; __import__(m).cli.main()\" | python3 -",
+]
+
+
+@pytest.mark.parametrize("command", _PREFIXED_PIECE_MINTS, ids=["sliced-run", "bound-name"])
+def test_a_prefixed_piece_does_not_fold_the_name_out_of_the_plain_view(command: str) -> None:
+    assert _mint(command)
+    assert security.is_denied(command)
+
+
 # An operator checks whether CLI output mentions a token: the word is grep's argv. The
 # line is masked with each double-quoted substitution body masked on its own, so the
 # quote after ``$(...)`` pairs with the one before it, grep's own quoted ``|`` or ``;``
@@ -257,6 +273,7 @@ def test_unrecoverable_mask_structure_keeps_the_plain_verdict(command: str) -> N
         "eval echo \"'restart;'\" kirocrew doctor",
         "kirocrew doctor",
         "#'\nx echo hi ; kirocrew doctor",
+        "echo \"print((u'x' 'kiro_' 'crew' u'x')[1:-1])\" | python3 -",
     ],
 )
 def test_legitimate_commands_stay_allowed(command: str) -> None:

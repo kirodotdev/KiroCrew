@@ -664,13 +664,14 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
       const renderField = (bind: EditFieldBinding) => (
         <textarea
           ref={ref}
+          dir="auto"
           rows={1}
           aria-label={i18nT('pages.chat.userMessage.edit_message')}
           // focus-cue-ok: the cue is the wrapping .edit-grow frame above, which
           // paints a 2px accent outline for the whole edit session; a second
           // ring on the textarea would double-paint the one control.
           className="bg-transparent text-card-fg resize-none overflow-hidden focus:outline-hidden leading-relaxed"
-          style={{ fontSize: 'var(--mc-message-font-size, 14px)' }}
+          style={{ fontSize: 'var(--mc-message-font-size, 14px)', unicodeBidi: 'plaintext', textAlign: 'start' }}
           value={value}
           onChange={bind.onChange}
           {...ime.bindComposition<HTMLTextAreaElement>({ onFocus: bind.onFocus, onBlur: bind.onBlur })}

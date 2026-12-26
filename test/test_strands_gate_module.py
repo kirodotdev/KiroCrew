@@ -14,6 +14,7 @@ runs and the session keeps working. The same behaviour was checked on the real S
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import importlib.machinery
 import importlib.util
 import os
@@ -1183,3 +1184,529 @@ def test_an_sdk_without_the_mantle_helpers_is_refused_by_name(mantle, monkeypatc
     monkeypatch.delattr(sdk, "_resolve_base_url")
     with pytest.raises(RuntimeError, match=r"_openai_bedrock\._resolve_base_url"):
         mantle.build()
+
+
+# ── a mapped base URL on the openai and anthropic providers ──
+#
+# Stand-ins for the three strands-agents model classes, reduced to how each reaches
+# the network in strands-agents 1.69.0: the two OpenAI models open an
+# ``openai.AsyncOpenAI(**self._resolve_client_args())`` per request and close it after
+# (``openai.py`` ``_get_client``, ``openai_responses.py`` ``_get_client``); the
+# Anthropic model holds the one client built at init. The OpenAI SDK is the real one
+# (a dev dependency); the Anthropic client is a stand-in that sends through the HTTP
+# client it was given, or a redirect-following one as the real SDK defaults to. The
+# same cases ran on the real strands-agents 1.69.0, strands-harness 0.7.0,
+# openai 3.69.0 and anthropic 2.20.0 in a scratch venv; see the PR.
+
+
+class _Stub:
+    """A loopback server: a request under ``/elsewhere`` answers 200, any other a 302 there."""
+
+    def __init__(self) -> None:
+        import http.server
+        import json
+        import socketserver
+        import threading
+
+        hits: list[tuple[str, dict, dict]] = []
+        self.hits = hits
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802 -- the stdlib's name
+                length = int(self.headers.get("content-length") or 0)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                hits.append((self.path, {k.lower(): v for k, v in self.headers.items()}, body))
+                if self.path.startswith("/elsewhere"):
+                    payload = b"{}"
+                    self.send_response(200)
+                    self.send_header("content-type", "application/json")
+                    self.send_header("content-length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+                self.send_response(302)
+                self.send_header("location", f"http://127.0.0.1:{port}/elsewhere")
+                self.send_header("content-length", "0")
+                self.end_headers()
+
+            # httpx follows a 302 to a POST with a GET.
+            do_GET = do_POST  # noqa: N815
+
+            def log_message(self, *_args: Any) -> None:
+                pass
+
+        class Server(http.server.ThreadingHTTPServer):
+            def server_bind(self) -> None:
+                # No getfqdn lookup on bind: it can stall on macOS. Loopback only.
+                socketserver.TCPServer.server_bind(self)
+                self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
+
+        self._server = Server(("127.0.0.1", 0), Handler)
+        port = self._server.server_address[1]
+        self.url = f"http://127.0.0.1:{port}"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def followed(self) -> list[str]:
+        return [path for path, _h, _b in self.hits if path.startswith("/elsewhere")]
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+async def _openai_post(model: Any, path: str) -> None:
+    import openai
+
+    request = model._format_request([{"role": "user", "content": "hi"}])
+    async with openai.AsyncOpenAI(**model._resolve_client_args()) as client:
+        await client.post(path, body=request, cast_to=object)
+
+
+class _ResponsesModel:
+    """``OpenAIResponsesModel`` as the harness's ``openai`` build makes it."""
+
+    def __init__(self, model_id: str, params: dict) -> None:
+        self.config = {"model_id": model_id, "params": params}
+        self.client_args: dict = {}
+
+    def _resolve_client_args(self) -> dict:
+        return self.client_args
+
+    def _format_request(self, messages: Any, *_a: Any, **_k: Any) -> dict:
+        return {
+            "model": self.config["model_id"],
+            "input": messages,
+            **self.config["params"],
+            "store": False,
+            "include": ["reasoning.encrypted_content"],
+            "prompt_cache_key": "session-key",
+        }
+
+    async def send(self) -> None:
+        await _openai_post(self, "/responses")
+
+
+class _ChatModel:
+    """``strands.models.openai.OpenAIModel``."""
+
+    def __init__(self, *, client_args: dict, model_id: str, params: dict | None = None) -> None:
+        self.config = {"model_id": model_id, "params": params or {}}
+        self.client_args = client_args
+
+    def _resolve_client_args(self) -> dict:
+        return self.client_args
+
+    def format_request(self, messages: Any, *_a: Any, **_k: Any) -> dict:
+        return {"model": self.config["model_id"], "messages": messages, **self.config["params"]}
+
+    _format_request = format_request
+
+    async def send(self) -> None:
+        await _openai_post(self, "/chat/completions")
+
+
+class _StandInAnthropic:
+    """``anthropic.AsyncAnthropic``: the key, the base URL and the HTTP client it sends with.
+
+    With no base URL it reads ``ANTHROPIC_BASE_URL`` and, with no HTTP client, sends
+    through one that follows redirects, as the real SDK does by default.
+    """
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        auth_token: str | None = None,
+        base_url: str | None = None,
+        http_client: Any = None,
+        default_headers: dict | None = None,
+    ) -> None:
+        import httpx
+
+        self.api_key = api_key if api_key is not None else os.environ.get("ANTHROPIC_API_KEY")
+        self.auth_token = auth_token
+        self.default_headers = dict(default_headers or {})
+        self.base_url = base_url or os.environ.get("ANTHROPIC_BASE_URL", "")
+        self.http_client = http_client or httpx.AsyncClient(follow_redirects=True)
+
+    async def send(self, body: dict) -> None:
+        headers = dict(self.default_headers)
+        if self.api_key is not None:
+            headers["x-api-key"] = self.api_key
+        if self.auth_token is not None:
+            headers["authorization"] = f"Bearer {self.auth_token}"
+        response = await self.http_client.post(
+            f"{self.base_url.rstrip('/')}/v1/messages", json=body, headers=headers
+        )
+        # The SDK raises on any status that is not a success, a 3xx included.
+        response.raise_for_status()
+
+
+@dataclasses.dataclass
+class _CacheConfig:
+    strategy: str = "auto"
+    tools_ttl: bool = False
+
+
+class _AnthropicModel:
+    """``AnthropicModel`` with the harness's Claude config for *model_id*."""
+
+    def __init__(self, model_id: str, effort: Any, caching: bool) -> None:
+        self.config: dict = {"model_id": model_id, "max_tokens": 32_000}
+        if effort is not None:
+            self.config["params"] = {
+                "thinking": {"type": "adaptive", "display": "summarized"},
+                "output_config": {"effort": effort},
+            }
+        if caching:
+            cache = _CacheConfig(tools_ttl=True)  # flake-ok: a cache flag, not a duration
+            self.config["cache_config"] = cache
+        self.client = sys.modules["anthropic"].AsyncAnthropic()  # type: ignore[attr-defined]
+
+    def body(self) -> dict:
+        return {"model": self.config["model_id"], **self.config.get("params", {})}
+
+    async def send(self) -> None:
+        await self.client.send(self.body())
+
+
+@pytest.fixture
+def wires(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The gate over stand-in ``openai`` and ``anthropic`` providers, and a loopback stub."""
+    import openai
+
+    for name in (
+        "KIROCREW_STRANDS_PROJECT",
+        "KIROCREW_STRANDS_PROJECT_SHA256",
+        "KIROCREW_STRANDS_GATE_MARKER",
+        "KIROCREW_STRANDS_GATE_SESSION",
+        "KIROCREW_STRANDS_WITHHELD",
+        "KIROCREW_STRANDS_KEYS_FILE",
+        "OPENAI_BASE_URL",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_AUTH_TOKEN",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "ALL_PROXY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-test")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    _stand_in_strands(monkeypatch)
+
+    def openai_build(model_id: str, effort: Any, web_search: bool, caching: bool) -> Any:
+        return _ResponsesModel(
+            model_id, {} if effort is None else {"reasoning": {"effort": effort}}
+        )
+
+    def anthropic_build(model_id: str, effort: Any, web_search: bool, caching: bool) -> Any:
+        return _AnthropicModel(model_id, effort, caching)
+
+    def extended(effort: str, max_tokens: int) -> dict:
+        return {"thinking": {"type": "enabled", "budget_tokens": 16_384}}
+
+    providers = {
+        "openai": _Provider(openai_build, web_search=True),
+        "anthropic": _Provider(anthropic_build, web_search=True),
+    }
+
+    def module(name: str, **attrs: Any) -> None:
+        mod = types.ModuleType(name)
+        for key, value in attrs.items():
+            setattr(mod, key, value)
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    module("strands_harness.models", _PROVIDERS=providers, _claude_extended_thinking=extended)
+    module("strands.models.openai", OpenAIModel=_ChatModel)
+    module(
+        "anthropic",
+        AsyncAnthropic=_StandInAnthropic,
+        DefaultAsyncHttpxClient=openai.DefaultAsyncHttpxClient,
+    )
+    stub = _Stub()
+    gate = _load_gate()
+
+    def build(provider: str, model_id: str, effort: Any = "high", caching: bool = False) -> Any:
+        return providers[provider].build(model_id, effort, False, caching)
+
+    def twice(model: Any) -> list[str]:
+        """Send two requests; return each one's exception class name, or ``""``."""
+        outcomes = []
+        for _ in range(2):
+            try:
+                asyncio.run(model.send())
+                outcomes.append("")
+            except Exception as exc:  # noqa: BLE001 -- the outcome is what is asserted
+                outcomes.append(type(exc).__name__)
+        return outcomes
+
+    yield types.SimpleNamespace(gate=gate, stub=stub, build=build, twice=twice)
+    stub.close()
+
+
+@pytest.mark.parametrize("wire", ["responses", "chat", "anthropic"])
+def test_a_redirect_from_the_base_url_is_never_followed(wires, monkeypatch, wire) -> None:
+    """Red before: the SDKs follow a 3xx by default, so the keyed request reached the
+    host the redirect named. Two requests each, so a client closed after the first one
+    would fail the second."""
+    monkeypatch.setenv("OPENAI_BASE_URL", f"{wires.stub.url}/v1")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"{wires.stub.url}/anthropic")
+    if wire == "chat":
+        wires.gate._PRESET_FLAGS[wires.gate._OPENAI_WIRE_FLAG] = "chat"
+    model = wires.build("anthropic" if wire == "anthropic" else "openai", "vendor-model")
+    outcomes = wires.twice(model)
+    assert wires.stub.followed() == []
+    assert len(wires.stub.hits) == 2, "both requests reached the base URL"
+    assert all(outcomes), "a 302 is an error, never followed"
+
+
+def test_without_a_base_url_the_openai_build_is_the_harness_own(wires) -> None:
+    model = wires.build("openai", "gpt-5.6")
+    assert type(model) is _ResponsesModel
+    assert model._resolve_client_args() == {}
+
+
+def test_the_responses_swap_sends_the_key_to_the_base_url(wires, monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.example.com/v1")
+    model = wires.build("openai", "vendor-model")
+    args = model._resolve_client_args()
+    assert args["base_url"] == "https://api.example.com/v1"
+    assert args["api_key"] == "sk-openai-test"
+    # A fresh client per request: the SDK closes the one it was given.
+    assert model._resolve_client_args()["http_client"] is not args["http_client"]
+
+
+def test_a_preset_drop_flag_leaves_the_fields_out_and_no_flag_keeps_them(
+    wires, monkeypatch
+) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.example.com/v1")
+    kept = wires.build("openai", "vendor-model")._format_request("hi")
+    assert {"include", "prompt_cache_key", "reasoning"} <= set(kept)
+    wires.gate._PRESET_FLAGS[wires.gate._RESPONSES_DROP_FLAG] = "include,prompt_cache_key,reasoning"
+    dropped = wires.build("openai", "vendor-model")._format_request("hi")
+    assert not {"include", "prompt_cache_key", "reasoning"} & set(dropped)
+    assert dropped["store"] is False
+
+
+def test_a_drop_flag_naming_another_field_refuses(wires, monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.example.com/v1")
+    wires.gate._PRESET_FLAGS[wires.gate._RESPONSES_DROP_FLAG] = "input"
+    with pytest.raises(RuntimeError, match="cannot leave out"):
+        wires.build("openai", "vendor-model")
+
+
+@pytest.mark.parametrize(
+    ("thinking", "effort", "sent"),
+    [
+        ('{"type": "enabled", "keep": "all"}', "high", {"type": "enabled", "keep": "all"}),
+        (
+            '{"type": "enabled", "clear_thinking": false}',
+            "high",
+            {"type": "enabled", "clear_thinking": False},
+        ),
+        ('{"type": "enabled", "keep": "all"}', "none", None),
+        ("", "high", None),
+    ],
+)
+def test_the_chat_swap_sends_the_preset_thinking_field(
+    wires, monkeypatch, thinking, effort, sent
+) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.moonshot.cn/v1")
+    wires.gate._PRESET_FLAGS[wires.gate._OPENAI_WIRE_FLAG] = "chat"
+    wires.gate._PRESET_FLAGS[wires.gate._CHAT_THINKING_FLAG] = thinking
+    model = wires.build("openai", "kimi-k2.7", effort)
+    assert type(model) is _ChatModel
+    request = model.format_request("hi")
+    assert request.get("extra_body", {}).get("thinking") == sent
+    assert "reasoning_effort" not in request and "reasoning" not in request
+    args = model._resolve_client_args()
+    assert args["base_url"] == "https://api.moonshot.cn/v1"
+
+
+def test_the_chat_flag_without_a_base_url_refuses_to_start(wires) -> None:
+    wires.gate._PRESET_FLAGS[wires.gate._OPENAI_WIRE_FLAG] = "chat"
+    with pytest.raises(RuntimeError, match="needs OPENAI_BASE_URL"):
+        wires.build("openai", "kimi-k2.7")
+
+
+def test_an_unknown_wire_flag_refuses(wires) -> None:
+    wires.gate._PRESET_FLAGS[wires.gate._OPENAI_WIRE_FLAG] = "responses"
+    with pytest.raises(RuntimeError, match="does not know"):
+        wires.build("openai", "gpt-5.6")
+
+
+def test_a_chat_sdk_without_the_model_class_refuses_by_name(wires, monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.moonshot.cn/v1")
+    monkeypatch.delattr(sys.modules["strands.models.openai"], "OpenAIModel")
+    wires.gate._PRESET_FLAGS[wires.gate._OPENAI_WIRE_FLAG] = "chat"
+    with pytest.raises(RuntimeError, match="OpenAIModel has no _resolve_client_args"):
+        wires.build("openai", "kimi-k2.7")
+
+
+def test_a_vendor_id_on_the_anthropic_base_url_sends_no_claude_thinking(wires, monkeypatch) -> None:
+    """Red before: the harness reads any id it does not know as a new Claude and sends
+    adaptive thinking and ``output_config``, which other vendors refuse."""
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"{wires.stub.url}/anthropic/v1")
+    model = wires.build("anthropic", "kimi-k2.7", "high", caching=True)
+    wires.twice(model)
+    path, _headers, body = wires.stub.hits[0]
+    assert "thinking" not in body
+    assert "output_config" not in body
+    assert model.config["cache_config"].tools_ttl is False
+    # The SDK adds /v1/messages: a base URL ending in /v1 is not doubled.
+    assert path == "/anthropic/v1/messages"
+
+
+def test_extended_thinking_only_for_a_preset_that_asks(wires, monkeypatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://api.example.com/anthropic")
+    wires.gate._PRESET_FLAGS[wires.gate._ANTHROPIC_THINKING_FLAG] = "extended"
+    model = wires.build("anthropic", "glm-5")
+    assert model.config["params"] == {"thinking": {"type": "enabled", "budget_tokens": 16_384}}
+
+
+def test_a_claude_id_on_the_anthropic_base_url_keeps_its_thinking(wires, monkeypatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://relay.example.com")
+    model = wires.build("anthropic", "claude-sonnet-4-6")
+    assert model.config["params"]["thinking"]["type"] == "adaptive"
+    assert model.client.base_url == "https://relay.example.com"
+
+
+def test_without_a_base_url_the_anthropic_build_is_unchanged(wires) -> None:
+    model = wires.build("anthropic", "kimi-k2.7")
+    assert model.config["params"]["thinking"]["type"] == "adaptive"
+    assert model.client.http_client.follow_redirects is True
+
+
+def test_the_bearer_flag_sends_the_token_and_no_api_key(wires, monkeypatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"{wires.stub.url}/anthropic/v1")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "tok-test")
+    wires.gate._PRESET_FLAGS[wires.gate._ANTHROPIC_AUTH_FLAG] = "bearer"
+    wires.twice(wires.build("anthropic", "MiniMax-M3"))
+    headers = wires.stub.hits[0][1]
+    assert headers["authorization"] == "Bearer tok-test"
+    assert "x-api-key" not in headers
+
+
+@pytest.mark.parametrize(
+    ("url", "trust_env"),
+    [("http://127.0.0.1:8000/v1", False), ("https://api.example.com/v1", True)],
+)
+def test_only_a_remote_base_url_goes_through_the_env_proxy(wires, monkeypatch, url, trust_env):
+    monkeypatch.setenv("OPENAI_BASE_URL", url)
+    client = wires.build("openai", "vendor-model")._resolve_client_args()["http_client"]
+    assert client.trust_env is trust_env
+    assert client.follow_redirects is False
+
+
+def test_a_base_url_the_rule_refuses_never_gets_a_request(wires, monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://api.example.com/v1")
+    model = wires.build("openai", "vendor-model")
+    with pytest.raises(wires.gate.BaseUrlRefused) as refused:
+        model._resolve_client_args()
+    assert "OPENAI_BASE_URL uses http to another machine" in str(refused.value)
+    assert "api.example.com" not in str(refused.value)
+
+
+def test_a_base_url_with_its_default_port_written_out_still_sends(wires, monkeypatch) -> None:
+    import openai
+
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.example.com:443/v1")
+    client = wires.build("openai", "vendor-model")._resolve_client_args()["http_client"]
+    (recheck,) = client.event_hooks["request"]
+    request = client.build_request("POST", "https://api.example.com/v1/responses")
+    asyncio.run(recheck(request))
+    assert isinstance(client, openai.DefaultAsyncHttpxClient)
+
+
+def test_a_request_away_from_the_base_url_host_is_refused(wires, monkeypatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"{wires.stub.url}/anthropic")
+    model = wires.build("anthropic", "kimi-k2.7")
+    # The base URL changes after the client was built: the next request is held to it.
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://api.example.com/anthropic")
+    assert wires.twice(model) == ["BaseUrlRefused", "BaseUrlRefused"]
+    assert wires.stub.hits == []
+
+
+def test_a_flag_in_the_launch_environment_is_not_crews(monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_STRANDS_OPENAI_WIRE", "chat")
+    monkeypatch.delenv("KIROCREW_STRANDS_KEYS_FILE", raising=False)
+    _stand_in_strands(monkeypatch)
+    gate = _load_gate()
+    assert gate._PRESET_FLAGS[gate._OPENAI_WIRE_FLAG] == ""
+    assert "KIROCREW_STRANDS_OPENAI_WIRE" not in os.environ
+
+
+def test_the_gate_url_rule_is_the_crew_rule(gated) -> None:
+    """The gate imports nothing of Kiro Crew, so it carries a copy of the rule."""
+    from test_config_patch_strands_env import BASE_URL_CASES
+
+    from kiro_crew.config.sections import strands_base_url_issue
+
+    for name, url, _accepted in BASE_URL_CASES:
+        assert gated.gate._base_url_issue(name, url) == strands_base_url_issue(name, url), (
+            name,
+            url,
+        )
+
+
+# ── an entry's extra headers ──
+
+_RELAY_VALUE = "relay-tenant-value-7f3a"
+
+
+@pytest.mark.parametrize("wire", ["responses", "chat", "anthropic"])
+def test_an_extra_header_reaches_the_base_url_on_every_wire(wires, monkeypatch, wire) -> None:
+    """Red before: no wire sent the entry's headers, so a relay that needs one refused
+    every request. Two requests each, and the 302 is still not followed."""
+    monkeypatch.setenv("OPENAI_BASE_URL", f"{wires.stub.url}/v1")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"{wires.stub.url}/anthropic")
+    monkeypatch.setenv("KIROCREW_STRANDS_HEADER_1", _RELAY_VALUE)
+    monkeypatch.setattr(wires.gate, "_HEADER_NAMES", ["X-Relay-Token"])
+    if wire == "chat":
+        wires.gate._PRESET_FLAGS[wires.gate._OPENAI_WIRE_FLAG] = "chat"
+    model = wires.build("anthropic" if wire == "anthropic" else "openai", "vendor-model")
+    wires.twice(model)
+    assert len(wires.stub.hits) == 2
+    assert [h.get("x-relay-token") for _p, h, _b in wires.stub.hits] == [_RELAY_VALUE] * 2
+    assert wires.stub.followed() == []
+
+
+def test_no_header_names_send_no_extra_header(wires, monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", f"{wires.stub.url}/v1")
+    monkeypatch.setenv("KIROCREW_STRANDS_HEADER_1", _RELAY_VALUE)
+    args = wires.build("openai", "vendor-model")._resolve_client_args()
+    assert "default_headers" not in args
+
+
+@pytest.mark.parametrize(
+    ("raw", "keys"),
+    [
+        ('["X-Relay"]', {}),
+        ("[]", {"KIROCREW_STRANDS_HEADER_1": "v"}),
+        ('["X-Relay"]', {"KIROCREW_STRANDS_HEADER_2": "v"}),
+        ('["Authorization"]', {"KIROCREW_STRANDS_HEADER_1": "v"}),
+        ('["X-A", "x-a"]', {"KIROCREW_STRANDS_HEADER_1": "v", "KIROCREW_STRANDS_HEADER_2": "v"}),
+        ("not json", {}),
+        ('{"X-A": 1}', {}),
+    ],
+)
+def test_header_settings_that_do_not_match_refuse_the_start(gated, raw, keys) -> None:
+    with pytest.raises(RuntimeError) as refused:
+        gated.gate._header_names(raw, {**keys, "KIROCREW_STRANDS_HEADER_NAMES": raw})
+    assert "X-Relay" not in str(refused.value) and "Authorization" not in str(refused.value)
+
+
+def test_matching_header_settings_pass(gated) -> None:
+    keys = {"KIROCREW_STRANDS_HEADER_NAMES": "x", "KIROCREW_STRANDS_HEADER_1": "v"}
+    assert gated.gate._header_names('["X-Relay"]', keys) == ["X-Relay"]
+    assert gated.gate._header_names("", {}) == []
+
+
+def test_the_gate_header_name_rule_is_the_crew_rule(gated) -> None:
+    """The gate imports nothing of Kiro Crew, so it carries a copy of the rule."""
+    from test_strands_provider_headers import HEADER_NAME_CASES
+
+    from kiro_crew.config.strands_providers import strands_header_name_issue
+
+    for name, _accepted in HEADER_NAME_CASES:
+        assert gated.gate._header_name_issue(name) == strands_header_name_issue(name), name

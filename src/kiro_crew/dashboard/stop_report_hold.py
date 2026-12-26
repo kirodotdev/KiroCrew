@@ -9,7 +9,8 @@ stays armed and does not fire (:func:`holds`). The next turn that is not a re-ru
 a Continue, puts the reports back at the head of the queue (:func:`release`), and that
 turn's end delivers them. A discarded conversation drops them and the synthesis they
 armed (:func:`drop`); the hold stays for that next turn, since a child of the dropped
-conversation may still report. A tab bound to another session since the Stop drops
+conversation may still report. The open approval cards of that conversation close with it.
+A tab bound to another session since the Stop drops
 what it held at its next drain, report or turn (:func:`end_if_rebound`).
 """
 
@@ -19,18 +20,19 @@ import json
 import logging
 from typing import Any
 
+from kiro_crew.dashboard import deferred_approvals
 from kiro_crew.dashboard.chat_runner import (
     _REPLAYS_COMPLETION_KEY,
     settle_drained_subagent_notices,
 )
 from kiro_crew.dashboard.chat_utils_injected_rows import SUBAGENT_COMPLETION_KIND
 from kiro_crew.dashboard.recovery_replays import ENTRY_FAMILIES, replays_of
-from kiro_crew.dashboard.slot_queue_repository import (
-    MAX_DURABLE_QUEUE_BYTES,
-    MAX_LIVE_QUEUE_ENTRIES,
-)
+from kiro_crew.dashboard.slot_queue_repository import MAX_LIVE_QUEUE_ENTRIES
 
 logger = logging.getLogger(__name__)
+
+#: Byte cap on a held tab's sub-agent reports; they stay in memory, never on the line.
+HELD_REPORTS_MAX_BYTES = 256_000
 
 
 def _ledger_replays(slot: Any) -> set[str]:
@@ -122,16 +124,16 @@ def set_aside(state: Any, slot: Any) -> bool:
     """Move a held *slot*'s queued reports aside; whether any moved.
 
     Past ``MAX_LIVE_QUEUE_ENTRIES`` held reports, the live queue's own count bound, or
-    ``MAX_DURABLE_QUEUE_BYTES`` of them (each whole entry, as the saved queue measures
-    one), the hold ends instead and they go back to the queue. A tab bound to another session since the Stop ends its hold here
-    (:func:`end_if_rebound`).
+    :data:`HELD_REPORTS_MAX_BYTES` of them (each whole entry, as the saved queue
+    measures one), the hold ends instead and they go back to the queue. A tab bound
+    to another session since the Stop ends its hold here (:func:`end_if_rebound`).
     """
     if end_if_rebound(state, slot) or not holds(slot):
         return False
     reports = _reports(slot)
     count = len(slot._held_reports) + len(reports)
     size = sum(_size(item) for item in [*slot._held_reports, *reports])
-    if count > MAX_LIVE_QUEUE_ENTRIES or size > MAX_DURABLE_QUEUE_BYTES:
+    if count > MAX_LIVE_QUEUE_ENTRIES or size > HELD_REPORTS_MAX_BYTES:
         logger.warning(
             "Stop hold on slot %s ended: %d sub-agent reports of %d bytes, past the %d-entry"
             " or %d-byte cap",
@@ -139,7 +141,7 @@ def set_aside(state: Any, slot: Any) -> bool:
             count,
             size,
             MAX_LIVE_QUEUE_ENTRIES,
-            MAX_DURABLE_QUEUE_BYTES,
+            HELD_REPORTS_MAX_BYTES,
         )
         _end(slot)
         return False
@@ -163,10 +165,11 @@ def release(state: Any, slot: Any) -> None:
     """End *slot*'s hold: its reports go back to the head of the queue, in order.
 
     A tab bound to another session since the Stop (``hold`` refuses a bound one)
-    runs there now, so what it held for the dashboard session is dropped instead.
+    runs there now, so what it held for the dashboard session is dropped instead. Every
+    new turn of a bound tab comes through here, so its open approval cards stay.
     """
     if slot.linked_session_key:
-        drop(state, slot)
+        _drop_reports(state, slot, None)
     _end(slot)
 
 
@@ -186,7 +189,15 @@ def drop(state: Any, slot: Any, queue_ids: set[str] | None = None) -> None:
     """A discarded conversation: drop what was held for it (only *queue_ids*, when
     given), settling its delivery as a drained queue's (``settle_drained_subagent_notices``),
     and, once nothing is held, the synthesis it kept armed, as
-    ``_drop_single_turn_synthesis`` consumes one."""
+    ``_drop_single_turn_synthesis`` consumes one. With the whole conversation go its open
+    approval cards and the late answers to them."""
+    if queue_ids is None:
+        deferred_approvals.retire_cut_cards(slot, ())
+    _drop_reports(state, slot, queue_ids)
+
+
+def _drop_reports(state: Any, slot: Any, queue_ids: set[str] | None) -> None:
+    """The part of :func:`drop` that is about the held reports and their synthesis."""
     taken = take(slot, queue_ids)
     if taken:
         settle_drained_subagent_notices(

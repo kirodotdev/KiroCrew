@@ -37,7 +37,10 @@ _PIN_TEXT = (_REPO / "src" / "kiro_crew" / "acp" / "kas_pin.py").read_text(encod
 _NEW = {
     "version": "0.99.1-node22.30.0",
     "sha256": "a" * 64,
-    "al2_suffix": "-al2",
+    # A revision no real pin carries, so all four lines differ from the real
+    # kas_pin.py whatever AL2 suffix it pins (a pin of plain "-al2" made the
+    # AL2 line an unchanged one).
+    "al2_suffix": "-al2.99",
     "al2_sha256": "b" * 64,
 }
 
@@ -56,7 +59,7 @@ class TestRewrite:
         assert [b for _, b in changed] == [
             'KAS_PIN_VERSION = "0.99.1-node22.30.0"',
             f'KAS_PIN_MANIFEST_SHA256 = "{"a" * 64}"',
-            'KAS_PIN_AL2_VERSION = f"{KAS_PIN_VERSION}-al2"',
+            'KAS_PIN_AL2_VERSION = f"{KAS_PIN_VERSION}-al2.99"',
             f'KAS_PIN_AL2_MANIFEST_SHA256 = "{"b" * 64}"',
         ]
 
@@ -240,3 +243,48 @@ class TestOpenPrResumes:
         with pytest.raises(SystemExit, match="gh pr create failed"):
             bump.open_pr(_NEW, "main")
         assert calls["posted"] == []
+
+
+class TestNewestPublished:
+    """The CDN cannot be listed, so the newest release is found by probing manifests."""
+
+    @pytest.fixture
+    def served(self, monkeypatch):
+        live: set[str] = set()
+        monkeypatch.setattr(bump, "_served", lambda cdn, version: version in live)
+        return live
+
+    def test_picks_the_newest_release_with_both_manifests_and_its_newest_al2(self, served):
+        served.update(
+            {
+                "0.66.130-node22.23.4",
+                "0.66.130-node22.23.4-al2",
+                "0.66.140-node22.23.4",  # no AL2 release yet: skipped
+                "0.66.135-node22.23.4",
+                "0.66.135-node22.23.4-al2",
+                "0.66.135-node22.23.4-al2.2",
+                "0.66.150-node22.30.0",  # another Node: not this pin's
+                "0.66.150-node22.30.0-al2",
+            }
+        )
+        pin = {"version": "0.66.127-node22.23.4"}
+        assert bump.newest_published(_CDN, pin) == (
+            "0.66.135-node22.23.4",
+            "0.66.135-node22.23.4-al2.2",
+        )
+
+    def test_reaches_into_the_next_minor(self, served):
+        served.update({"0.67.0-node22.23.4", "0.67.0-node22.23.4-al2"})
+        pin = {"version": "0.66.127-node22.23.4"}
+        assert bump.newest_published(_CDN, pin) == ("0.67.0-node22.23.4", "0.67.0-node22.23.4-al2")
+
+    def test_nothing_past_the_pin_is_none(self, served):
+        served.update({"0.66.127-node22.23.4", "0.66.127-node22.23.4-al2.2"})
+        assert bump.newest_published(_CDN, {"version": "0.66.127-node22.23.4"}) is None
+
+    def test_a_missing_key_reads_as_not_served(self, monkeypatch):
+        def urlopen(req, timeout):
+            raise bump.urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+
+        monkeypatch.setattr(bump.urllib.request, "urlopen", urlopen)
+        assert bump._served(_CDN, "0.66.128-node22.23.4") is False

@@ -527,6 +527,14 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "harness gains. A wrong membership is a defect: a member's card keeps a generic "
         "title, or a non-member's better title is replaced by a bare tool name"
     ),
+    "ACP_BACKENDS_SETTLED_TOOL_CALL": (
+        "which frame ends a call -- a tool_call that already carries a terminal "
+        "status, for this set, as well as a tool_call_update; the update alone "
+        "elsewhere. A call's row ends the same on every harness, so the membership "
+        "selects a reader rather than a feature someone choosing a harness gains. A "
+        "wrong membership is a defect: a member's call stays open and holds its "
+        "steers, or a non-member's call gets a second result"
+    ),
     "ACP_BACKENDS_COMPACTION_SUMMARY": (
         "which frames carry a harness's compaction summary to the chat's compaction card "
         "-- a native compaction_update's summary and its compaction_summary_chunk "
@@ -713,8 +721,8 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "silent compaction dropped would be withheld"
     ),
     "ACP_BACKENDS_COMPACTION_REPORTED": (
-        "whether the engine is sent the reply-format rules and the unchanged [RUNTIME] "
-        "and [PROJECT] lines once per conversation and again after a compaction, or "
+        "whether the engine is sent the reply-format rules and the other unchanged lines "
+        "([RUNTIME] and [PROJECT], say) once per conversation and again after a compaction, or "
         "with every message. The model has them either way; outside the set each "
         "message carries one more copy, and a wrong membership is a defect -- rules "
         "a silent compaction dropped would not return"
@@ -813,6 +821,12 @@ OFF_CARD_SETS: Mapping[str, str] = {
     "ACP_BACKENDS_FORK_AT_MESSAGE": (
         "whether an edited message's rewind forks the native session or replays "
         "the transcript as text. The edit runs either way"
+    ),
+    "ACP_BACKENDS_CREW_NAMES_SESSION": (
+        "whether Crew names each session it creates, so the harness spends no model "
+        "request on a title of its own. Crew never reads a harness's session title, so "
+        "a non-member loses nothing a card could show; only the harness's own session "
+        "list and tools show the name"
     ),
     "ACP_BACKENDS_RELOAD_DISPOSED_SESSION": (
         "whether Crew reads one harness's own error for a session it disposed in a "

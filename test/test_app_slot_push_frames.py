@@ -95,6 +95,11 @@ _READ_UNCHANGED = {
     "voice_complete": "voice playback",
     "voice_error": "voice playback",
     "autonudge_state": "autonudge chip",
+    "background_task_update": "background-task panel",
+    "background_tasks_reset": "background-task panel",
+    "background_wake_state": "background-task panel",
+    "background_wake_turn": "background-task panel",
+    "background_wake_turn_end": "background-task panel",
     "spawn_batch_started": "subagent batch progress",
     "batch_finished": "subagent batch progress",
     # The task-runner refine panel; its payload names no slot at all.

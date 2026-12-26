@@ -20,6 +20,7 @@ from kiro_crew.context import ContextBuilder
 from kiro_crew.context_assembly.markers import neutralize_untrusted_text
 from kiro_crew.dashboard.chat_title import _ui_language
 from kiro_crew.history import TranscriptWithheld, is_incognito_transcript
+from kiro_crew.history_archive_tail import ArchivedRowsUnreadable
 from kiro_crew.llm_helpers import run_bg_oneliner
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
@@ -239,7 +240,10 @@ def _build_context(state: DashboardState) -> str:
                         # and the rows; the seam validates the line with the rows
                         # under one lock and raises TranscriptWithheld (caught
                         # with everything else below: the session is skipped).
-                        recent = state.conversation_log.derive_recent(key, max_messages=6)
+                        try:
+                            recent = state.conversation_log.derive_recent(key, max_messages=6)
+                        except ArchivedRowsUnreadable as exc:
+                            recent = exc.rows
                         exchange_lines = _exchange_lines(recent, offered)
                         if exchange_lines:
                             line += "\n" + "\n".join(exchange_lines)
@@ -289,14 +293,16 @@ def _coerce_suggestion(item: object) -> Suggestion | None:
     return {"text": text, "kind": kind if kind in SUGGESTION_KINDS else _DEFAULT_KIND}
 
 
+def _strip_markdown_fence(text: str) -> str:
+    if not text.startswith("```"):
+        return text
+    lines = text.split("\n")
+    return "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:]).strip()
+
+
 def _parse_suggestions(text: str) -> list[Suggestion]:
     """Parse LLM response into a list of {text, kind} suggestions."""
-    text = text.strip()
-    # Strip markdown fences if present
-    if text.startswith("```"):
-        lines = text.split("\n")
-        text = "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:])
-        text = text.strip()
+    text = _strip_markdown_fence(text.strip())
 
     try:
         result = json.loads(text)

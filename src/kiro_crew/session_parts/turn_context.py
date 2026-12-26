@@ -119,6 +119,15 @@ def compaction_due_after_turn(self: SessionManager, key: str, provider: LLMProvi
     return self._compaction.compaction_due_after_turn(key, provider)
 
 
+def reaches_method_ladder(self: SessionManager, key: str, provider: LLMProvider) -> bool:
+    """Delegate: would a threshold compaction of *key* run ``session.compaction_method``?
+
+    Read-only, for a dashboard turn deciding after its session claim whether the
+    session can rotate. The answer reads no threshold value, so no sync is needed.
+    """
+    return self._compaction.reaches_method_ladder(key, provider)
+
+
 def agent_autocompact_default(self: SessionManager, key: str) -> tuple[str, float] | None:
     """The crew behind *key*'s live session and the threshold it declares.
 
@@ -198,6 +207,15 @@ def compaction_waits_for_turn(self: SessionManager, key: str) -> bool:
     return self._compaction.compaction_waits_for_turn(key)
 
 
+def set_compaction_seed_probe(self: SessionManager, fn: Callable[[str], bool] | None) -> None:
+    """Install the "can the surface re-seed *key*?" predicate a rotation asks first.
+
+    Synchronous by contract. ``None`` uninstalls it; with none installed ``soft``
+    is ``unavailable``.
+    """
+    self._compaction.set_seed_probe(fn)
+
+
 def mark_needs_reinjection(self: SessionManager, key: str) -> None:
     """Mark a live session for one-shot context reinjection."""
     self._compaction.mark_needs_reinjection(key)
@@ -224,6 +242,35 @@ def agent_spawn_context(self: SessionManager, key: str) -> tuple[str, ...]:
     """The ``agentSpawn`` hook output kept for a live session; empty if none."""
     session = self._sessions.get(self._fold_key(key))
     return session.agent_spawn_context if session is not None else ()
+
+
+def mark_agent_spawn_context_owed(self: SessionManager, key: str) -> None:
+    """Owe a live session's kept ``agentSpawn`` output to its next prompt.
+
+    For a first turn that ran the hooks and sent no prompt, and for a prompt that
+    sent the output and that a retry's rewind then dropped. The mark lives on the
+    session, so a later session under *key* starts without it.
+    """
+    session = self._sessions.get(self._fold_key(key))
+    if session is not None:
+        session.agent_spawn_context_owed = True
+
+
+def agent_spawn_context_owed_pending(self: SessionManager, key: str) -> bool:
+    """Whether a live session still owes its kept ``agentSpawn`` output to a prompt.
+
+    Read without clearing, like :func:`first_turn_history_owed_pending`: the turn
+    that sends the output settles it once the provider keeps that prompt.
+    """
+    session = self._sessions.get(self._fold_key(key))
+    return bool(session is not None and session.agent_spawn_context_owed)
+
+
+def consume_agent_spawn_context_owed(self: SessionManager, key: str) -> None:
+    """Settle the owed ``agentSpawn`` output once a prompt that sent it was kept."""
+    session = self._sessions.get(self._fold_key(key))
+    if session is not None:
+        session.agent_spawn_context_owed = False
 
 
 def provider_switch_replay_pending(self: SessionManager, key: str) -> bool:
@@ -299,6 +346,13 @@ def first_turn_history_owed_pending(self: SessionManager, key: str) -> bool:
     return bool(session is not None and session.first_turn_history_owed)
 
 
+def rotation_replay_owed(self: SessionManager, key: str) -> int:
+    """Return the rotation window owed to *key*'s first replay, without clearing."""
+    session = self._sessions.get(self._fold_key(key))
+    window = getattr(session, "rotation_replay_window", 0)
+    return window if type(window) is int and window > 0 else 0
+
+
 def unlanded_marker_pending(self: SessionManager, key: str) -> bool:
     """Whether *key*'s mapped sid carries an unlanded marker that must reach disk.
 
@@ -350,6 +404,8 @@ def consume_first_turn_history_owed(self: SessionManager, key: str) -> bool:
     reset suppresses it."""
     folded = self._fold_key(key)
     session = self._sessions.get(folded)
+    if session is not None:
+        session.rotation_replay_window = 0
     if session is None or not session.first_turn_history_owed:
         return False
     session.first_turn_history_owed = False

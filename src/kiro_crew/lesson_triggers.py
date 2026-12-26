@@ -27,6 +27,13 @@ _SHELL_KEYS: Final = frozenset({"tool", "command", "match"})
 _TOOL_KEYS: Final = frozenset({"tool", "arg", "value", "match"})
 #: Characters the lexer groups into punctuation tokens.
 _PUNCTUATION: Final = ";&|<>\n"
+#: By quote state (none, single, double), the characters that leave the simple grammar
+#: :func:`_lex` reads; a command holding one is read by :func:`_raw_tokens`, pattern too.
+_LEAVES: Final[dict[int, frozenset[str]]] = {
+    0: frozenset("\\$`()#<>\r"),
+    1: frozenset(),
+    2: frozenset("\\$`"),
+}
 #: Tokens that end one shell command and start the next, for ``prefix`` matching.
 _SEPARATORS: Final = frozenset({"&&", "||", "|", ";", "&", "|&"})
 
@@ -132,6 +139,43 @@ def _is_separator(tok: str) -> bool:
     return "\n" in tok and all(c in _PUNCTUATION for c in tok)
 
 
+def _lex(command: str) -> list[str]:
+    """Words and punctuation runs of *command*, with a quote opening anywhere in a word.
+
+    Only for the simple grammar the matcher reads as the shell does: words, single-quoted
+    text, double-quoted text with no ``$``, backtick or backslash, spaces and tabs, and the
+    ``;``, ``&``, ``|`` and newline separators. Quoting comes from the shell checks' quote
+    walker. Raises ValueError on any other character, on an unclosed quote, or on a quoted
+    word that :func:`_words` reads otherwise than the shell.
+    """
+    from kiro_crew.security import _iter_shell_chars
+
+    out: list[str] = []
+    tok: list[str] = []
+    state, in_run = 0, False  # *in_run*: *tok* is a punctuation run, not a word
+    for step in _iter_shell_chars(command):
+        state = step.state
+        if step.text[0] in _LEAVES[state]:
+            raise ValueError("outside the simple grammar")
+        blank = step.active and step.char in " \t"
+        punct = step.active and step.char in _PUNCTUATION
+        if tok and (blank or punct != in_run):
+            out.append("".join(tok))
+            tok = []
+        if not blank:
+            tok.append(step.text)
+            in_run = punct
+    if state:
+        raise ValueError("unclosed quote")
+    if tok:
+        out.append("".join(tok))
+    # The normalizer resolves some quoted text the shell leaves alone (``$'``, ``$HOME``, a
+    # leading ``~``, a pair of quote marks inside quotes), so such a word leaves the grammar.
+    if any(("'" in t or '"' in t) and _words(t) != shlex.split(t) for t in out):
+        raise ValueError("a quoted word the normalizer reads otherwise")
+    return out
+
+
 def _raw_tokens(command: str) -> list[str]:
     """Words and punctuation of *command*, lexed whole so quotes hold across lines."""
     # Non-posix lexing keeps quotes, so only an unquoted separator or newline splits.
@@ -149,46 +193,72 @@ def _raw_tokens(command: str) -> list[str]:
         return out
 
 
-def _tokens(command: str) -> list[tuple[str, bool]]:
-    """``(token, is_separator)`` for *command*; a quoted ``;`` or newline is an argument."""
+def _words(tok: str) -> list[str]:
     from kiro_crew.security.shell_normalizer import normalize_shell_command
 
-    out: list[tuple[str, bool]] = []
-    for tok in _raw_tokens(command):
+    try:
+        return normalize_shell_command(tok) or [tok]
+    except Exception:  # noqa: BLE001 - an unreadable token matches as written
+        return [tok]
+
+
+def _command_segments(tokens: list[str]) -> list[tuple[list[str], list[str]]]:
+    """Each command in *tokens* as ``(words, argv)``; a quoted ``;`` or newline is an argument.
+
+    *argv* is *words* without the ``NAME=value`` (or ``NAME+=value``) assignments in front
+    of the command word. Each is told by its token as written, as the shell tells one, so
+    a quoted ``"NAME=value"`` stays the command word.
+    """
+    from kiro_crew.security import _SHELL_ASSIGN_RE
+
+    segments: list[tuple[list[str], list[str]]] = [([], [])]
+    for tok in tokens:
         if _is_separator(tok):
-            out.append((tok, True))
+            segments.append(([], []))
             continue
-        try:
-            words = normalize_shell_command(tok) or [tok]
-        except Exception:  # noqa: BLE001 - an unreadable token matches as written
-            words = [tok]
-        out.extend((w, False) for w in words)
-    return out
+        words, argv = segments[-1]
+        read = _words(tok)
+        words.extend(read)
+        if argv or not _SHELL_ASSIGN_RE.fullmatch(tok):
+            argv.extend(read)
+    return [s for s in segments if s[0]]
 
 
-def _command_segments(command: str) -> list[list[str]]:
-    segments: list[list[str]] = [[]]
-    for tok, is_sep in _tokens(command):
-        if is_sep:
-            segments.append([])
-        else:
-            segments[-1].append(tok)
-    return [s for s in segments if s]
-
-
-def _prefix_match(text: str, pattern: str) -> bool:
-    # The pattern is read the way the command is, so ``~`` expands on both sides.
-    want = [t for t, is_sep in _tokens(pattern) if not is_sep]
-    if not want:
+def _prefix_match(text: str, pattern: str, *, one_command: bool = False) -> bool:
+    # The pattern is read the way the command is, so ``~`` expands on both sides: as the
+    # shell reads them when both fit the simple grammar, else both by ``_raw_tokens``,
+    # which can cut a quoted value at a blank, so nothing is stepped over there.
+    try:
+        tokens, want_tokens, step_over = _lex(text), _lex(pattern), True
+    except ValueError:  # outside the simple grammar, or an unclosed quote
+        tokens, want_tokens, step_over = _raw_tokens(text), _raw_tokens(pattern), False
+    # A pattern of several commands meets as many commands in a row, each by its start,
+    # unless *one_command* lets only a pattern of one command meet.
+    want = [words for words, _ in _command_segments(want_tokens)]
+    line = _command_segments(tokens)
+    n = len(want)
+    if one_command and n > 1:
         return False
-    return any(seg[: len(want)] == want for seg in _command_segments(text))
+    # A pattern that itself starts with an assignment still meets the command as written.
+    return n > 0 and any(
+        all(
+            words[: len(w)] == w or (step_over and argv[: len(w)] == w)
+            for (words, argv), w in zip(line[i : i + n], want)
+        )
+        for i in range(len(line) - n + 1)
+    )
 
 
-def _text_match(kind: str, text: str, pattern: str) -> bool:
+def _text_match(kind: str, text: str, pattern: str, shell_line: bool) -> bool:
     text = text[:MATCH_WINDOW_CHARS]
     if kind == "contains":
         return pattern in text
-    return _prefix_match(text, pattern)
+    if shell_line:
+        return _prefix_match(text, pattern)
+    # Any other argument, a path say, also meets a value its text starts with as written.
+    # There ``;`` and ``&`` can be part of the value, so a value of several commands meets
+    # only that way.
+    return text.startswith(pattern) or _prefix_match(text, pattern, one_command=True)
 
 
 def _arg_text(tool_input: Mapping[str, Any], key: str) -> str | None:
@@ -203,17 +273,21 @@ def trigger_matches(
 ) -> bool:
     """Whether a call known by the trusted *names*, with *tool_input*, meets *trigger*."""
     tool_input = tool_input or {}
-    if trigger.is_shell:
-        if not _shell_names().intersection(names):
+    shell_names = _shell_names()
+    shell_call = bool(shell_names.intersection(names))
+    # A shell call carries one of the shell names, so each of them means any shell call.
+    if trigger.tool in shell_names:
+        if not shell_call:
             return False
-        command = _arg_text(tool_input, "command")
-        return command is not None and _text_match(trigger.match, command, trigger.pattern)
-    if trigger.tool not in names:
+    elif trigger.tool not in names:
         return False
-    if not trigger.arg:
+    key = "command" if trigger.is_shell else trigger.arg
+    if not key:
         return True
-    text = _arg_text(tool_input, trigger.arg)
-    return text is not None and _text_match(trigger.match, text, trigger.pattern)
+    text = _arg_text(tool_input, key)
+    # A shell call's command is a shell line, whatever name the trigger gives the tool.
+    shell_line = shell_call and key == "command"
+    return text is not None and _text_match(trigger.match, text, trigger.pattern, shell_line)
 
 
 @dataclass(frozen=True)

@@ -23,7 +23,8 @@ Four mechanisms clean up processes. They are complementary — not redundant.
 3. ``_expire_idle()`` — **periodic** (every ~5 min).
    Kills sessions idle for >``timeout_secs`` (default 60 min) via
    ``reset()`` → ``provider.shutdown()`` → SIGKILL process tree.
-   Protected keys: ``_PERSISTENT_KEYS`` (``_bg`` and ``_hb``).
+   Protected keys: ``_idle_kept_keys`` (``_hb``, and ``_bg`` on a backend whose
+   one-liners run on it).
    Also expires on a second, clock-independent axis: the session's owning
    dashboard slot is gone (``_owner_is_gone``). A ``dashboard:`` key is
    slot-owned by construction; a key of any other shape counts as slot-owned
@@ -54,7 +55,7 @@ manager's own state on the instance, and a patch of the member on the class or
 on an instance reaches every caller.
 
 Instance fields written: ``_cleanup``, ``_idle_compaction_probe``, ``_idle_hold``,
-``_injection_probe``, ``_subagent_probe``.
+``_idle_holds``, ``_injection_probe``, ``_rss_job_relief``, ``_subagent_probe``.
 
 Instance fields read: none.
 """
@@ -81,6 +82,7 @@ from kiro_crew.session_parts.policy import (
     _CHANNEL_PREFIX,
     _PERSISTENT_KEYS,
     _STUCK_TURN_REPORT_SECS,
+    BACKGROUND_KEY,
 )
 from kiro_crew.session_parts.provider_probes import (
     _provider_background_launch,
@@ -116,6 +118,19 @@ logger = logging.getLogger("kiro_crew.session")
 def runtime_reconciler(self: SessionManager) -> Any:
     """The retained runtime reconciler, or ``None`` before the first cleanup tick."""
     return self._cleanup_state_boundary().runtime_reconciler
+
+
+def _idle_kept_keys(bg_has_shared_runtime: bool) -> frozenset[str]:
+    """The persistent sessions the idle sweep never ends.
+
+    ``_bg`` is not one of them on a backend with the shared background runtime: it
+    starts on first use there and no person waits on it. On any other backend every
+    one-liner runs on it, through a handle that holds the session object itself
+    (``_ProviderBgSession``), and a person can wait on one.
+    """
+    if bg_has_shared_runtime:
+        return _PERSISTENT_KEYS - {BACKGROUND_KEY}
+    return _PERSISTENT_KEYS
 
 
 def _cleanup_deps(self: SessionManager) -> CleanupDeps:
@@ -170,6 +185,7 @@ def _cleanup_deps(self: SessionManager) -> CleanupDeps:
         provider_has_active_turn=lambda provider: _provider_has_active_turn(provider),
         emit_counter=lambda event, dimensions: emit_counter(event, dimensions),
         get_persistent_keys=lambda: _PERSISTENT_KEYS,
+        idle_kept_keys=lambda: _idle_kept_keys(self._bg_backend_supports_runtime()),
         provider_background_launch=lambda provider: _provider_background_launch(provider),
         get_channel_prefix=lambda: _CHANNEL_PREFIX,
         get_stuck_turn_report_secs=lambda: _STUCK_TURN_REPORT_SECS,
@@ -182,6 +198,8 @@ def _cleanup_deps(self: SessionManager) -> CleanupDeps:
         has_pending_injection=lambda key: self._has_pending_injection(key),
         # And again: the dashboard installs the idle hold.
         idle_held_keys=lambda: self._idle_held_keys(),
+        # And again: the dashboard installs the background-job relief.
+        rss_job_relief=lambda key, rss, limit, pid: self._rss_job_relief_for(key, rss, limit, pid),
     )
 
 
@@ -276,27 +294,79 @@ def _has_pending_injection(self: SessionManager, key: str) -> bool:
     return bool(probe(key))
 
 
-def set_idle_hold(self: SessionManager, fn: "Callable[[], Iterable[str]] | None") -> None:
-    """Install the "which session keys must the idle clock not expire right now?" source.
+def set_idle_hold(
+    self: SessionManager,
+    fn: "Callable[[], Iterable[str]] | None",
+    *,
+    name: str = "kas_workflows",
+) -> None:
+    """Install one "which session keys must the idle clock not expire right now?" source.
 
-    The idle sweep adds what it names to ``session.idle_exempt_keys`` for that
+    The idle sweep adds what they name to ``session.idle_exempt_keys`` for that
     sweep only, and asks again just before each idle reset; nothing is written to
-    the config. It holds the idle axis alone, as the list does: a held session
-    whose slot has closed is still reaped as orphaned, and the RSS recycle never
-    asks. The dashboard installs it for chats whose Kiro Workflows run is working
-    or waiting on a person in the chat's own process. Synchronous and must not
-    raise: a raising source stops that sweep, which then expires nothing. ``None``
-    uninstalls it.
+    the config. ``remove_if_unclaimed`` (the pre-warm limit and eviction) keeps a
+    key one names too. A ``soft`` rotation (``session_compaction_rotation.rotate``)
+    is the third reader: it restarts nothing while one names the key. If one names it
+    before the rotation commits, ``native`` compacts instead; if later, the rotation
+    answers ``busy``. Nothing else asks: a held session whose slot has closed is
+    still reaped as orphaned, and the RSS recycle never asks. Each source has a
+    *name*, and the hold is the union of every installed source: the dashboard
+    installs one for chats whose Kiro Workflows run is working or waiting on a
+    person in the chat's own process (``kas_workflows``) and one for chats with a
+    background job running (``background_jobs``), and installing one never drops
+    the other. Synchronous and must not raise: a raising source stops that sweep,
+    which then expires nothing. ``None`` uninstalls the source of that *name*.
     """
-    self._idle_hold = fn
+    holds = self.__dict__.get("_idle_holds")
+    if not isinstance(holds, dict):
+        holds = {}
+        self._idle_holds = holds
+    if fn is None:
+        holds.pop(name, None)
+    else:
+        holds[name] = fn
+    self._idle_hold = _union_hold(holds) if holds else None
+
+
+def _union_hold(holds: "dict[str, Callable[[], Iterable[str]]]") -> "Callable[[], Iterable[str]]":
+    def held() -> set[str]:
+        keys: set[str] = set()
+        for source in list(holds.values()):
+            keys.update(source())
+        return keys
+
+    return held
 
 
 def _idle_held_keys(self: SessionManager) -> frozenset[str]:
-    """The keys the installed idle hold names, folded onto the live sessions; none without one."""
+    """The keys the installed idle holds name, folded onto the live sessions; none without one."""
     hold = getattr(self, "_idle_hold", None)
     if hold is None:
         return frozenset()
     return frozenset(self._fold_key(key) for key in hold())
+
+
+def set_rss_job_relief(
+    self: SessionManager, fn: "Callable[[str, int, int, int], bool] | None"
+) -> None:
+    """Install what the RSS recycle asks before it recycles a session over its ceiling.
+
+    Called with the session key, the measured tree RSS, the limit (MB) and the
+    pid of the engine process the tree was measured from. True
+    means the source freed memory another way (it stopped one of the session's
+    background jobs), so this tick leaves the session running; the next tick
+    measures again. The dashboard installs it for chats with background jobs
+    (``dashboard.background_tasks``). Synchronous and must not raise. ``None``
+    uninstalls it, and the recycle then runs as before.
+    """
+    self._rss_job_relief = fn
+
+
+def _rss_job_relief_for(self: SessionManager, key: str, rss: int, limit: int, pid: int = 0) -> bool:
+    fn = getattr(self, "_rss_job_relief", None)
+    if fn is None:
+        return False
+    return bool(fn(key, rss, limit, pid))
 
 
 def set_idle_compaction_probe(

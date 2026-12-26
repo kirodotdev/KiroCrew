@@ -39,7 +39,7 @@
         "title": {}
       }
     },
-    "agent_version": "0.113.0",
+    "agent_version": "0.115.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -213,7 +213,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      15153,
+      11,
       1000000
     ],
     "usage_cost": null
@@ -282,10 +282,46 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      15172,
+      12,
       1000000
     ],
     "usage_cost": null
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow-once",
+            "label": "Yes"
+          },
+          {
+            "id": "reject",
+            "label": "No"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "command": "sleep 8; echo SLEPT",
+          "description": "probe"
+        },
+        "shell_classified": true,
+        "title": "sleep 8; echo SLEPT",
+        "tool_call_id": "toolu_stub_002_0",
+        "tool_input": "{\n  \"command\": \"sleep 8; echo SLEPT\",\n  \"description\": \"probe\"\n}",
+        "tool_kind": "execute"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow-once",
+      "once": "allow-once",
+      "reject": "reject"
+    }
   },
   {
     "action": "skip",
@@ -301,7 +337,8 @@
         "task_type": "local_bash",
         "tool_use_id": "toolu_stub_002_0",
         "type": "system",
-        "uuid": "probe-msg-1"
+        "uuid": "probe-msg-1",
+        "written_at": "2026-12-18T18:36:48.667Z"
       },
       "sessionId": "claude-session-1"
     },
@@ -321,7 +358,8 @@
         "task_id": "probe-task-1",
         "tool_use_id": "toolu_stub_002_0",
         "type": "system",
-        "uuid": "probe-msg-2"
+        "uuid": "probe-msg-2",
+        "written_at": "2026-12-18T18:36:53.672Z"
       },
       "sessionId": "claude-session-1"
     },
@@ -359,10 +397,10 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      15172,
+      12,
       1000000
     ],
-    "usage_cost": 0.065472
+    "usage_cost": 0.00015999999999999999
   },
   {
     "action": "update",
@@ -370,7 +408,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      15230,
+      11,
       1000000
     ],
     "usage_cost": null
@@ -380,7 +418,7 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_stub_003",
+        "message_id": "msg_stub_004",
         "text": "STUB-OK"
       }
     ],
@@ -397,7 +435,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      15249,
+      12,
       1000000
     ],
     "usage_cost": null
@@ -408,17 +446,17 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      15249,
+      12,
       1000000
     ],
-    "usage_cost": 0.126788
+    "usage_cost": 0.00031999999999999997
   },
   {
     "frame": "response",
     "id": 3,
     "prompt_tokens": [
-      30381,
-      40,
+      20,
+      4,
       0,
       0
     ],

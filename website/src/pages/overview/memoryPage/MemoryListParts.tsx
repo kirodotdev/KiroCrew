@@ -8,7 +8,7 @@ import InfoTip from '../../../components/InfoTip'
 import TruncatedText from '../../../components/TruncatedText'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, ArrowDownUp, Check, ChevronDown, Folder, History, Mail, MoreHorizontal, Plus, Search, Sparkles, X } from 'lucide-react'
-import { Btn, IconButton, Input, PanelSectionHeader, Slider } from '../../../components/ui'
+import { Badge, Btn, IconButton, Input, PanelSectionHeader, Slider } from '../../../components/ui'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
 import { compareText, fmtDateTimeNumeric, fmtNumber, fmtDate } from '../../../i18n/format'
 import type { MemoryRecord, MemoryRecordFacetGroup, MemoryRecordFacets, MemoryRecordFilters, MemoryRecordSort } from '../../../types/memoryEditing'
@@ -448,8 +448,8 @@ const RecordRowContent = memo(function RecordRowContent({ row, sort, meaning = f
     <DropdownMenuTrigger asChild><IconButton aria-label={t('memoryPage.record_actions')} className={`flex h-11 w-11 items-center justify-center ${phone ? '-my-3 -mr-2 ml-auto' : 'self-start sm:h-8 sm:w-8'}`}><MoreHorizontal className="lucide-inline" aria-hidden="true" /></IconButton></DropdownMenuTrigger>
     <DropdownMenuContent align="end">
       <DropdownMenuItem onSelect={onOpen}>{t('memoryV2.view_details')}</DropdownMenuItem>
-      <DropdownMenuItem disabled={!row.revision} onSelect={onEdit}>{t('memoryV2.edit_action')}</DropdownMenuItem>
-      <DropdownMenuItem disabled={!row.revision} onSelect={onForget}>{t('memoryV2.forget')}</DropdownMenuItem>
+      <DropdownMenuItem disabled={!row.revision || row.removed} onSelect={onEdit}>{t('memoryV2.edit_action')}</DropdownMenuItem>
+      <DropdownMenuItem disabled={!row.revision || row.removed} onSelect={onForget}>{t('memoryV2.forget')}</DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>
   return <>
@@ -463,6 +463,7 @@ const RecordRowContent = memo(function RecordRowContent({ row, sort, meaning = f
       {!!row.metadata?.email_addresses?.length && <p className="flex flex-wrap gap-x-3 text-[13px] leading-5 text-muted">{row.metadata.email_addresses.slice(0, 3).map(email => <span key={email} className="inline-flex min-w-0 items-start gap-1 break-all"><Mail className="lucide-inline shrink-0" aria-hidden="true" />{email}</span>)}</p>}
       <RecordMeta row={row} sort={sort} chip={chip} meaning={meaning} end={phone ? menu : undefined} />
       {row.key && <TruncatedText full={row.key} className="block font-mono text-[11px] text-muted" />}
+      {row.removed && <Badge variant="warn">{t('memoryEditing.removed_record')}</Badge>}
       {pending > 0 && <Btn className="mt-1 min-h-11" onClick={onOpen}><History className="lucide-inline" />{t('memoryEditing.review_proposals', { count: fmtNumber(pending) })}</Btn>}
     </div>
     {!phone && menu}

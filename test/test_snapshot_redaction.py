@@ -7,15 +7,25 @@ separate copy an off-host sender consumes; the destination belongs to the AWS Co
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import json
+import random
 import tarfile
+from array import array
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 import pytest
 from redaction_structured_cases import github_classic
 
+from conftest import requires_symlinks
+from kiro_crew import security
 from kiro_crew import snapshot as snap
 from kiro_crew import snapshot_redact
+from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.platform import build_default_context
+from kiro_crew.platform.context import scoped_context
 
 # A checksummed GitHub token: an AWS key ID is an Identifier and stays visible.
 _TOKEN = github_classic(seed=11)
@@ -185,6 +195,235 @@ class TestRedactionFailureRefusesRatherThanLeaking:
         broken.write_bytes(b"not a tarball")
         with pytest.raises(snap.RedactionFailed):
             _prepare(broken, workdir)
+
+
+class TestTheProductsOwnKnowledgeLibraryCanLeave:
+    """The library is made by its own class, so a table or trigger it gains is judged here."""
+
+    LIBRARY = "workspace/knowledge/knowledge.db"
+    WRITERS = "SELECT entity_id, audience FROM entity_text_writers"
+
+    @pytest.fixture
+    def library(self, tmp_path, opened):
+        """Opens the library at a path, or the live one, and closes it after the test."""
+        from kiro_crew.knowledge.store import KnowledgeStore
+
+        def _open(path: Path = tmp_path / "live.db"):
+            return opened(KnowledgeStore(str(path)))
+
+        return _open
+
+    @pytest.fixture
+    def staged(self, tmp_path, library):
+        """Copies the live library, with a token in it, as a snapshot does."""
+
+        def _stage(rel: str = self.LIBRARY, *, script: str = "") -> Path:
+            store = library()
+            store.ensure_fts_index_current()
+            store.add_item("東京都", f"key {_TOKEN} here", "note")
+            store.db.execute("UPDATE items SET embedding_sig = ?", (f"sig {_TOKEN}",))
+            store.db.execute(
+                "INSERT INTO entities (id, name, entity_type, description, created_at, "
+                "updated_at) VALUES ('e1', 'n', 'x', ?, 'now', 'now')",
+                (f"about {_TOKEN}",),
+            )
+            store.db.execute("INSERT INTO entity_text_writers VALUES ('e1', 'bot:one')")
+            store.db.executescript(script)
+            staged = tmp_path / "stage" / rel
+            staged.parent.mkdir(parents=True)
+            with closing(snap.sqlite3.connect(str(staged))) as copy:
+                store.db.backup(copy)
+            return staged
+
+        return _stage
+
+    @staticmethod
+    def _schema(db: Path) -> list[tuple]:
+        with closing(snap.sqlite3.connect(str(db))) as conn:
+            return conn.execute(
+                "SELECT type, name, sql FROM sqlite_schema ORDER BY name"
+            ).fetchall()
+
+    def test_it_is_redacted_and_opens_as_a_whole_library(self, tmp_path, library, staged):
+        db = staged()
+        schema = self._schema(db)
+
+        snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+
+        assert _TOKEN.encode() not in db.read_bytes()
+        assert self._schema(db) == schema, "nothing is taken out of the copy"
+        store = library(db)
+        assert store.db.execute("SELECT count(*) FROM items").fetchone()[0] == 1
+        assert [tuple(row) for row in store.db.execute(self.WRITERS)] == [("e1", "bot:one")]
+
+    def test_a_cjk_word_inside_a_run_is_still_found(self, tmp_path, library, staged):
+        db = staged()
+        assert len(library().search_items_fts("東京")) == 1
+
+        snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+
+        assert len(library(db).search_items_fts("東京")) == 1
+
+    def test_the_same_library_under_the_operators_own_path_refuses(self, tmp_path, staged):
+        staged("workspace/mine/knowledge.db")
+        with pytest.raises(snapshot_redact.OpaqueFilesPresent):
+            snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+
+    @pytest.mark.parametrize(
+        "changed",
+        [
+            "CREATE TRIGGER clobber AFTER UPDATE ON items BEGIN UPDATE notes SET n = 'x'; END",
+            "CREATE TRIGGER clobber AFTER UPDATE ON vector_generation BEGIN DELETE FROM notes; END",
+            "DROP TRIGGER vector_gen_items_upd; CREATE TRIGGER vector_gen_items_upd "
+            "AFTER UPDATE ON items BEGIN UPDATE notes SET n = 'x'; END",
+            "ALTER TABLE vector_generation ADD COLUMN mine",
+            "ALTER TABLE entity_text_writers ADD COLUMN mine",
+            "ALTER TABLE entity_text_writers ADD COLUMN mine AS (entity_id || audience)",
+            "CREATE INDEX mine ON entity_text_writers (entity_id || audience)",
+            "CREATE TRIGGER mine AFTER INSERT ON entity_text_writers BEGIN SELECT 1; END",
+            "CREATE TABLE mine (k TEXT PRIMARY KEY) WITHOUT ROWID",
+        ],
+    )
+    def test_anything_the_library_did_not_make_there_refuses(self, tmp_path, staged, changed):
+        staged(script=f"CREATE TABLE notes (n); {changed};")
+        with pytest.raises(snapshot_redact.PayloadDatabaseUnprovable):
+            snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+
+    @pytest.mark.parametrize(
+        "value", [f"bot:{_TOKEN}", _TOKEN.encode(), b"plain bytes", "bot\x00one"]
+    )
+    def test_a_writer_that_is_not_clean_text_refuses(self, tmp_path, library, staged, value):
+        store = library()
+        store.db.execute("INSERT INTO entity_text_writers VALUES ('e2', ?)", (value,))
+        store.db.commit()
+        staged()
+        with pytest.raises(snapshot_redact.PayloadDatabaseUnprovable):
+            snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+
+    def test_a_token_a_trigger_copies_into_the_writers_refuses(self, tmp_path, staged):
+        """The table is read again after the rows that feed it were rewritten."""
+        staged(
+            script="CREATE TRIGGER keep AFTER UPDATE OF content ON items BEGIN "
+            "INSERT INTO entity_text_writers VALUES ('e3', OLD.content); END;"
+        )
+        with pytest.raises(snapshot_redact.PayloadDatabaseUnprovable):
+            snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+
+    @pytest.mark.parametrize("version", [1, 7])
+    def test_another_index_of_that_name_keeps_its_version(self, tmp_path, version):
+        db = tmp_path / "stage" / self.LIBRARY
+        db.parent.mkdir(parents=True)
+        with closing(snap.sqlite3.connect(str(db))) as conn:
+            conn.executescript(
+                "CREATE VIRTUAL TABLE items_fts USING fts5(title); "
+                f"PRAGMA user_version = {version};"
+            )
+
+        snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+
+        with closing(snap.sqlite3.connect(str(db))) as conn:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == version
+
+    def test_the_index_of_a_newer_version_refuses_and_says_so(self, tmp_path, staged):
+        staged(script="PRAGMA user_version = 99;")
+
+        with pytest.raises(snapshot_redact.PayloadDatabaseUnprovable) as refused:
+            snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+
+        assert "written by a newer Kiro Crew" in str(refused.value.details)
+
+
+class TestBytecodeCachesDoNotStopTheCopy:
+    CACHE = "skills/x/scripts/__pycache__/run.cpython-312.pyc"
+    SCRIPT = {"skills/x/scripts/run.py": b"print(1)\n"}
+    BYTECODE = b"\xcb\r\r\n\x00\x00"
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "run.cpython-312.pyc",
+            "run.cpython-313t.pyc",
+            "run.pypy310.pyc",
+            "run.cpython-312.opt-2.pyc",
+            "run.cpython-312-pytest-8.3.2.pyc",
+            "run.cpython-312-pytest-9.0.0rc1.pyc",
+            "sync.jobs.cpython-312.pyc",
+        ],
+    )
+    def test_a_cache_beside_its_script_is_left_out_and_named(self, tmp_path, workdir, name):
+        cache = f"skills/x/scripts/__pycache__/{name}"
+        script = "skills/x/scripts/sync.jobs.py"
+        source = _bundle_with(tmp_path, {**self.SCRIPT, script: b"", cache: self.BYTECODE})
+
+        copy, _report = snap.redacted_bundle_copy(source, workdir)
+
+        names = _member_names(copy)
+        assert any(n.endswith("scripts/run.py") for n in names)
+        assert not any(n.endswith(".pyc") for n in names)
+        assert json.loads(_read_member(copy, "MANIFEST.json"))["redaction"]["dropped"] == [
+            "Python cache files (1)"
+        ]
+        assert any(n.endswith(".pyc") for n in _member_names(source)), "only the copy changes"
+
+    def test_the_report_counts_the_caches_and_not_their_folder(self, tmp_path, workdir):
+        folder = "skills/x/scripts/__pycache__"
+        files = {
+            **self.SCRIPT,
+            self.CACHE: self.BYTECODE,
+            f"{folder}/run.cpython-313.pyc": self.BYTECODE,
+            f"{folder}/notes.txt": b"mine\n",
+        }
+
+        copy, report = snap.redacted_bundle_copy(_bundle_with(tmp_path, files), workdir)
+
+        assert any(n.endswith("__pycache__/notes.txt") for n in _member_names(copy))
+        assert report.dropped == ["Python cache files (2)"]
+
+    @pytest.mark.parametrize(
+        "files",
+        [
+            {CACHE: BYTECODE},
+            {**SCRIPT, "skills/x/scripts/run.pyc": BYTECODE},
+            {**SCRIPT, "skills/x/scripts/__pycache__/run.bin": BYTECODE},
+            {**SCRIPT, "skills/x/scripts/__pycache__/other.cpython-312.pyc": BYTECODE},
+            {**SCRIPT, "skills/x/scripts/__pycache__/deep/run.cpython-312.pyc": BYTECODE},
+            {**SCRIPT, "skills/x/scripts/__pycache__/run.notes.pyc": BYTECODE},
+            {**SCRIPT, "skills/x/scripts/__pycache__/run.cpython-.pyc": BYTECODE},
+            {**SCRIPT, "skills/x/scripts/__pycache__/run.cpython-312.saved.pyc": BYTECODE},
+            {**SCRIPT, "skills/x/scripts/__pycache__/run.old.cpython-312.pyc": BYTECODE},
+        ],
+        ids=[
+            "no-script",
+            "outside-the-folder",
+            "another-file",
+            "another-script",
+            "deeper",
+            "no-python-tag",
+            "no-version-in-the-tag",
+            "more-after-the-tag",
+            "the-script-of-another-name",
+        ],
+    )
+    def test_what_python_would_not_write_again_still_refuses(self, tmp_path, workdir, files):
+        with pytest.raises(snap.RedactionFailed):
+            snap.redacted_bundle_copy(_bundle_with(tmp_path, files), workdir)
+
+    @requires_symlinks
+    @pytest.mark.parametrize("linked", ["cache", "script"])
+    def test_a_link_is_not_taken_for_a_cache_or_its_script(self, tmp_path, linked):
+        folder = tmp_path / "stage" / "skills"
+        (folder / "__pycache__").mkdir(parents=True)
+        for name, path, content in (
+            ("cache", folder / "__pycache__" / "run.cpython-312.pyc", self.BYTECODE),
+            ("script", folder / "run.py", b"print(1)"),
+        ):
+            target = tmp_path / "elsewhere" if name == linked else path
+            target.write_bytes(content)
+            if target != path:
+                path.symlink_to(target)
+
+        with pytest.raises(snapshot_redact.OpaqueFilesPresent):
+            snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
 
 
 class TestTheOptOut:
@@ -867,6 +1106,174 @@ class TestAWideEncodedCredentialCannotRideOutUnscanned:
         conn.close()
         with pytest.raises(snapshot_redact.PayloadDatabaseUnprovable):
             snapshot_redact.redact_bundle_for_egress(stage)
+
+    @pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
+    @pytest.mark.parametrize("before, after", [(1, 0), (2, 1), (3, 0), (0, 1), (5, 5)])
+    @pytest.mark.parametrize("held", ["file", "bytes", "text"])
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "{key}",
+            "key {key}",
+            "password=\u043f\u0430\u0440\u043e\u043b\u044c\u0434\u043b\u044f\u0432\u0441\u0435\u0445",
+        ],
+    )
+    def test_it_is_found_at_every_offset(self, tmp_path, encoding, before, after, held, text):
+        raw = b"\x01" * before + text.format(key=self.KEY).encode(encoding) + b"\x02" * after
+        stage = self._stage(tmp_path)
+        if held == "file":
+            (stage / "workspace" / "notes.md").write_bytes(raw)
+        else:
+            with closing(snap.sqlite3.connect(str(stage / "memory.db"))) as conn:
+                conn.execute("CREATE TABLE t (v)")
+                value = raw if held == "bytes" else raw.decode("utf-8")
+                conn.execute("INSERT INTO t VALUES (?)", (value,))
+                conn.commit()
+
+        refused = snapshot_redact.OpaqueFilesPresent, snapshot_redact.PayloadDatabaseUnprovable
+        with pytest.raises(refused):
+            snapshot_redact.redact_bundle_for_egress(stage)
+
+    @pytest.mark.parametrize("before", ["", "\u0436" * 1_100_000], ids=["short", "long"])
+    def test_an_apps_copy_asks_the_policy_about_every_wide_text(
+        self, tmp_path, monkeypatch, before
+    ):
+        """A companion may know shapes that hold no ASCII."""
+        shape = "\u0442\u0430\u0439\u043d\u0430"
+        monkeypatch.setattr(
+            "kiro_crew.apps.app_redaction.redacted_for_app",
+            lambda text: text.replace(shape, "[masked]"),
+        )
+        stage = self._stage(tmp_path)
+        with closing(snap.sqlite3.connect(str(stage / "memory.db"))) as conn:
+            conn.execute("CREATE TABLE t (v)")
+            conn.execute("INSERT INTO t VALUES (?)", ((before + shape).encode("utf-16-le"),))
+            conn.commit()
+
+        with (
+            snapshot_redact.for_app_policy(),
+            pytest.raises(snapshot_redact.PayloadDatabaseUnprovable),
+        ):
+            snapshot_redact.redact_bundle_for_egress(stage)
+
+    @pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
+    @pytest.mark.parametrize("held", ["file", "bytes"])
+    def test_a_companions_label_is_found_behind_one_byte(self, tmp_path, encoding, held):
+        """Four characters in a row that read as ASCII take a reading to its policy too."""
+
+        class Policy:
+            def redact(self, text: str) -> str:
+                return security.redact(text).replace("example-label=1", "[masked]")
+
+        raw = b"\x01" + "example-label=1".encode(encoding)
+        stage = self._stage(tmp_path)
+        if held == "file":
+            (stage / "workspace" / "notes.md").write_bytes(raw)
+        else:
+            with closing(snap.sqlite3.connect(str(stage / "memory.db"))) as conn:
+                conn.execute("CREATE TABLE t (v)")
+                conn.execute("INSERT INTO t VALUES (?)", (raw,))
+                conn.commit()
+
+        (stage / "MANIFEST.json").write_text("{}", encoding="utf-8")
+        base = build_default_context(KiroCrewConfig())
+        unprovable = pytest.raises(snapshot_redact.PayloadDatabaseUnprovable)
+        with (
+            scoped_context(dataclasses.replace(base, credentials=Policy())),
+            snapshot_redact.for_app_policy(),
+            unprovable if held == "bytes" else nullcontext(),
+        ):
+            report = snapshot_redact.redact_bundle_for_egress(stage)
+        if held == "file":
+            assert report.left_out.names == ["workspace/notes.md"]
+            assert not (stage / "workspace" / "notes.md").exists()
+
+    def test_a_file_is_read_as_it_is(self, tmp_path):
+        """One letter here has the byte 0D, which a text read turns into another letter."""
+        key = next(
+            key for key in (github_classic(seed=seed) for seed in range(60)) if "H" in key[4:]
+        )
+        stage = self._stage(tmp_path)
+        text = f"key {key.replace('H', chr(0x210D))}"
+        (stage / "workspace" / "notes.md").write_bytes(text.encode("utf-16-le"))
+
+        with pytest.raises(snapshot_redact.OpaqueFilesPresent):
+            snapshot_redact.redact_bundle_for_egress(stage)
+
+    @pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
+    @pytest.mark.parametrize("held", ["file", "bytes", "generated"])
+    @pytest.mark.parametrize("shifted", [False, True], ids=["whole", "shifted"])
+    def test_full_width_letters_are_found_too(self, tmp_path, encoding, held, shifted):
+        """The scanners read a text in NFKC, so the reader may not ask for plain ASCII."""
+        wide = "".join(chr(ord(char) + 0xFEE0) for char in self.KEY)
+        raw = b"\x01" * shifted + wide.encode(encoding)
+        stage = self._stage(tmp_path)
+        if held == "file":
+            (stage / "workspace" / "notes.md").write_bytes(raw)
+        else:
+            with closing(snap.sqlite3.connect(str(stage / "memory.db"))) as conn:
+                if held == "bytes":
+                    conn.execute("CREATE TABLE t (v)")
+                else:
+                    conn.execute(f"CREATE TABLE t (n, v AS (CAST(x'{raw.hex()}' AS BLOB)))")
+                conn.execute("INSERT INTO t VALUES (?)", (raw if held == "bytes" else 1,))
+                conn.commit()
+
+        refused = snapshot_redact.OpaqueFilesPresent, snapshot_redact.PayloadDatabaseUnprovable
+        with pytest.raises(refused):
+            snapshot_redact.redact_bundle_for_egress(stage)
+
+    def test_it_finds_whatever_a_read_of_the_whole_value_finds(self):
+        """The reads at an offset add to that read. They never stand in for it."""
+        rng = random.Random(7)
+        invisible = "\u200b\u2060\ufeff"
+
+        def written(char: str) -> str:
+            wide = chr(ord(char) + 0xFEE0) if rng.random() < odds else char
+            return wide + (rng.choice(invisible) if rng.random() < odds / 2 else "")
+
+        found = 0
+        for _ in range(400):
+            odds = rng.choice([0, 0.5, 1])
+            text = rng.choice(["", "\u6f22 ", "key "]) + "".join(map(written, self.KEY))
+            encoding = rng.choice(["utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
+            raw = text.encode(encoding) + rng.choice([b"", b"", "\u6f22".encode(encoding), b"\x02"])
+            whole = []
+            for each in ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"):
+                with contextlib.suppress(UnicodeDecodeError):
+                    whole.append(raw.decode(each))
+            if any(snapshot_redact._scrub(one)[1] for one in whole):
+                found += 1
+                assert snapshot_redact._carries_wide_encoded_credential(raw), (encoding, text)
+        assert found > 100
+
+    @pytest.mark.parametrize("cast", ["BLOB", "TEXT"])
+    def test_a_generated_column_that_holds_it_refuses(self, tmp_path, cast):
+        stage = self._stage(tmp_path)
+        with closing(snap.sqlite3.connect(str(stage / "memory.db"))) as conn:
+            conn.execute(
+                "CREATE TABLE t (v TEXT, "
+                f"made AS (CAST(char(1) || replace(v, '.', char(0)) AS {cast})))"
+            )
+            conn.execute("INSERT INTO t (v) VALUES (?)", (".".join(self.KEY) + ".",))
+            conn.commit()
+
+        with pytest.raises(snapshot_redact.PayloadDatabaseUnprovable):
+            snapshot_redact.redact_bundle_for_egress(stage)
+
+    def test_embeddings_and_wide_text_without_a_credential_still_leave(self, tmp_path):
+        vectors = array("f", (index / 7 - 50 for index in range(1024))).tobytes()
+        values = [vectors, b"\x01" + "an ordinary note".encode("utf-16-le"), "a\x00b\x00c\x00" * 9]
+        stage = self._stage(tmp_path)
+        with closing(snap.sqlite3.connect(str(stage / "memory.db"))) as conn:
+            conn.execute("CREATE TABLE t (v)")
+            conn.executemany("INSERT INTO t VALUES (?)", [(value,) for value in values])
+            conn.commit()
+
+        snapshot_redact.redact_bundle_for_egress(stage)
+
+        with closing(snap.sqlite3.connect(str(stage / "memory.db"))) as conn:
+            assert [row[0] for row in conn.execute("SELECT v FROM t ORDER BY rowid")] == values
 
     def test_a_plain_ascii_credential_in_a_column_is_still_redacted(self, tmp_path):
         """The discrimination half for the column path: refuse only what cannot be rewritten."""

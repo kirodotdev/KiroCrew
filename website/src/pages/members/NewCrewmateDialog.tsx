@@ -54,6 +54,7 @@
  * nothing while closed, and the form state below is reset on every open so a
  * dismissed draft does not reappear.
  */
+import { sliceCodePoints } from '../../utils/codePoints'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, Pencil } from 'lucide-react'
@@ -274,7 +275,7 @@ const CREATE_REASON_MAX = 200
 /** The server's reason as one short line, or `''` when it gave none. */
 function createFailureReason(reason: string | undefined): string {
   const line = (reason ?? '').replace(/\s+/g, ' ').trim()
-  return line.length > CREATE_REASON_MAX ? `${line.slice(0, CREATE_REASON_MAX - 1)}…` : line
+  return line.length > CREATE_REASON_MAX ? `${sliceCodePoints(line, 0, CREATE_REASON_MAX - 1)}…` : line
 }
 
 /** What the page needs to open the new crewmate's chat and seed its greeting. */

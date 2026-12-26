@@ -206,7 +206,7 @@ const CodePartEditor = memo(function CodePartEditor({ part, index, onEdit, focus
   }
 
   return (
-    <div className="code-block rounded-xl border border-border bg-bg-elevated overflow-hidden" data-testid="edit-code-part">
+    <div dir="ltr" className="code-block rounded-xl border border-border bg-bg-elevated overflow-hidden" data-testid="edit-code-part">
       <div className="flex items-center gap-1.5 px-3 py-1 border-b border-border">
         <span className="text-muted text-[13px] font-mono">{part.lang || i18nT('components.codeBlock.code_label')}</span>
         <button

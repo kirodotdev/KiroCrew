@@ -61,7 +61,7 @@ from kiro_crew.security import (
 )
 from kiro_crew.sqlite_uri import read_only_uri
 from kiro_crew.user_json import strip_json_comments as _strip_json5_comments
-from kiro_crew.user_json import strip_utf8_bom
+from kiro_crew.user_json import strip_utf8_bom, wide_text_codec
 from kiro_crew.yaml_safe import NoAliasSafeLoader
 
 
@@ -484,14 +484,53 @@ def _read_text(
     category: str,
     *,
     max_bytes: int = _MAX_FILE_BYTES,
+    wide: bool = False,
 ) -> str | None:
+    """*path*'s text, read as UTF-8; with *wide*, None for a file a wide reading refuses.
+
+    A memory or instruction file saved as UTF-16 (PowerShell 5.1's ``>``, Notepad's
+    "Unicode") read as UTF-8 keeps a NUL beside every character, so the credential
+    gates that read the text next match nothing in it. With *wide*, such a file's
+    readings without NULs and as wide text are checked the way the gates check text,
+    and a file one of them refuses is reported (``credential_bearing_*``) and skipped.
+    """
     content = _read_bytes(path, anchor, scan, category)
     if content is None:
         return None
     if len(content) > max_bytes:
         scan.diagnostic(category, "file_too_large")
         return None
-    return content.decode("utf-8", errors="replace")
+    text = content.decode("utf-8", errors="replace")
+    if not wide or "\x00" not in text:
+        return text
+    # UTF-16/UTF-32 text holds a NUL beside each character, so it is read twice more:
+    # with its NULs removed (a UTF-8 part another writer appended stays readable
+    # there) and decoded as the wide text it is. Each reading is checked over what the
+    # gates read plus room for a key across their cut; one that holds a key or a link
+    # they refuse skips the file here, so no gate has to find it again. Otherwise the
+    # file imports as read before: a whole-file wide decode would garble a UTF-8 part.
+    readings = [text.replace("\x00", "")]
+    codec = wide_text_codec(content)
+    if codec is not None:
+        readings.append(content.decode(codec, errors="replace"))
+    for reading in readings:
+        window = reading[: _MAX_TEXT_CHARS + _CUT_ROOM]
+        cleaned, credential_warnings, url_warnings = redact_with_findings(window)
+        if cleaned != window or _refuses_text(window):
+            # Counted as ``_sanitize_text`` counts a UTF-8 file's findings, once.
+            scan.secret_count += len(credential_warnings) + len(url_warnings)
+            scan.diagnostic(category, _WIDE_REFUSAL.get(category, "credential_bearing_file"))
+            return None
+    return text
+
+
+#: How far past the gates' cut a wide reading is checked, so a key across it is read whole.
+_CUT_ROOM = 4096
+#: The skip reason each wide-read category reports, as its own gates do.
+_WIDE_REFUSAL = {
+    "memories": "credential_bearing_memory",
+    "instructions": "credential_bearing_instruction",
+}
 
 
 def _sanitize_text(text: str, scan: _Scan) -> str:
@@ -606,7 +645,7 @@ def _read_toml(path: Path, anchor: Path, scan: _Scan) -> dict[str, Any]:
         scan.diagnostic("settings", "toml_parser_unavailable", unsupported=True)
         return {}
     try:
-        result = _toml.loads(content.decode("utf-8", errors="strict"))
+        result = _toml.loads(strip_utf8_bom(content.decode("utf-8", errors="strict")))
     except ValueError:
         scan.diagnostic("settings", "invalid_config", failed=True)
         return {}
@@ -778,7 +817,11 @@ def _column0_activation_declared(text: str) -> bool:
     text = strip_utf8_bom(text)
     if not text.startswith("---"):
         return False
-    for line in text.splitlines()[1:]:
+    # Lines as the loader reads them: its text-mode read folds CR and CRLF to LF,
+    # and its closer regex breaks at LF alone. ``str.splitlines`` also breaks at
+    # \v, \f, \x1c-\x1e, \x85 and U+2028/9, so a ``\v---`` line closed this
+    # screen early while the loader read the ``always`` key after it.
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")[1:]:
         if line.startswith("---"):
             break
         if ":" not in line or line[:1].isspace():

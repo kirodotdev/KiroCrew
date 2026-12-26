@@ -32,12 +32,13 @@
  * if the effect regresses, tests and production break together.
  */
 import { useEffect, useRef } from 'react'
+import { createSelector } from '@reduxjs/toolkit'
 import { shallowEqual } from 'react-redux'
-import { useAppSelector, useAppStore } from '../store'
+import { useAppSelector, useAppStore, type RootState } from '../store'
 // Shared with the tab-title attention count rather than kept file-local: two
 // attention surfaces that spell this rule separately can drift apart, and the
 // backend states it once for all of them.
-import { isSilencedNote } from '../store/notificationsSlice'
+import { isSilencedNote, noteShown, smartNotificationOn } from '../store/notificationsSlice'
 import type { Notification } from '../types'
 // A note's `body` is MARKDOWN by contract -- the detail panel renders it as
 // markdown and producers write `**name** -- description`, `_italics_`,
@@ -54,19 +55,30 @@ import { isWindowAway } from './windowAway'
 import { nativeNotificationPermitted, postNativeNotification } from '../lib/nativeNotify'
 import { i18nT } from '../i18n/t'
 import { quietsWorkerNote } from './quietWorkerChats'
+import { crewApiAppOf } from '../components/notifications/crewApiNote'
 
 /** An unread note this hook may toast. A quiet replacement is left out: it is
- *  a keyed note moving along its lifecycle, which lands in the bell unannounced. */
-const announcesToOs = (n: Notification): boolean => !n.acked && !isSilencedNote(n) && !n.quiet
+ *  a keyed note moving along its lifecycle, which lands in the bell unannounced.
+ *  So is a note the gateway held while Smart notification was on: listed again once
+ *  the setting is off, it is history, not news. */
+const announcesToOs = (n: Notification): boolean => !n.acked && !isSilencedNote(n) && !n.quiet && n.inbox !== 'held'
+
+// Memoized on the items array rather than filtered in the selector body: the
+// root calls this hook, so the selector runs on every store notification and
+// an inline body walks every note each time, stream traffic included. The
+// filter now re-runs only when the slice itself changes reference.
+export const selectAnnouncingNotes = createSelector(
+  (s: RootState) => s.notifications.items,
+  items => items.filter(announcesToOs),
+)
 
 export function useNativeNotification(botName: string, avatar: string) {
   // The notes that may toast, kept whole so the effect can read the unseen
   // note it announces. shallowEqual returns the previous array while every
-  // note is the same object, so the effect runs only when one of them changes.
-  const announcingNotes = useAppSelector(
-    (s) => s.notifications.items.filter(announcesToOs),
-    shallowEqual,
-  )
+  // note is the same object, so the effect runs only when one of them changes
+  // — the memo above leaves identity alone only while the slice is untouched,
+  // and an unrelated write to it (an ack elsewhere) still yields an equal list.
+  const announcingNotes = useAppSelector(selectAnnouncingNotes, shallowEqual)
   // Read off the store when a note arrives, not subscribed: the root calls
   // this hook, and the slot list changes on every websocket frame.
   const store = useAppStore()
@@ -83,7 +95,10 @@ export function useNativeNotification(botName: string, avatar: string) {
     // seen: the worker's row can leave the slot list later, and a note judged
     // again then would toast as new.
     const slots = store.getState().dashboard.slots
-    const unseen = announcingNotes.filter((note) => !seen.current.has(note.ts))
+    // A note the bell does not list while Smart notification is on is seen here all the
+    // same, so turning the setting off never announces it as new.
+    const smart = smartNotificationOn()
+    const unseen = announcingNotes.filter((note) => !seen.current.has(note.ts) && noteShown(note, smart))
       .filter((note) => !quietsWorkerNote(slots, note))
     seen.current = new Set(announcingNotes.map((note) => note.ts))
     if (unseen.length > 0) {
@@ -95,13 +110,19 @@ export function useNativeNotification(botName: string, avatar: string) {
       // attention, and must not depend on where the window is.
       if (nativeNotificationPermitted() && isWindowAway()) {
         const delta = unseen.length
-        const title = latestNotif?.title || botName
+        // A Crew API app's note is titled with the app's name, so its own title
+        // cannot pose as Kiro Crew under the bot's avatar; its title leads the body.
+        const fromApp = latestNotif ? crewApiAppOf(latestNotif) : ''
+        const title = fromApp
+          ? i18nT('components.notifications.notificationCard.from_app', { name: fromApp })
+          : latestNotif?.title || botName
         // stripMd only on the note's own markdown body; the generic fallback
         // and the title are plain text already (the feed renders the title
         // verbatim, never as markdown).
         const noteBody = latestNotif?.body ? stripMd(latestNotif.body) : ''
+        const text = fromApp ? [latestNotif?.title, noteBody].filter(Boolean).join('\n') : noteBody
         const body =
-          noteBody || i18nT('hooks.useNativeNotification.new_notifications', { count: delta })
+          text || i18nT('hooks.useNativeNotification.new_notifications', { count: delta })
         // Best-effort: Android Chrome throws "Illegal constructor" for a
         // page-context Notification even with permission granted; the helper
         // swallows it and the in-app notification center still shows the event.
