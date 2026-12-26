@@ -241,6 +241,22 @@ async def wait_for_reconnect(orch: Any) -> None:
         logger.debug("Slack reconnect failed while a message waited for it", exc_info=True)
 
 
+async def client_after_reconnect(orch: Any, user_id: str = "") -> Any:
+    """The gateway's Slack client once no reconnect runs, or ``None`` when there is none.
+
+    For a send after a wait. A client read before that wait may be retired, and the
+    reconnect that retired it may have been refused the workspace it posts to. A
+    reconnect also forgets which shared users Slack confirmed, so before a check of
+    *user_id*, or a turn for them, pass it: they are asked about again.
+    """
+    await wait_for_reconnect(orch)
+    if user_id:
+        from kiro_crew.slack.shared_access import prime_shared_user
+
+        await prime_shared_user(user_id, orch)
+    return getattr(orch, "slack", None)
+
+
 def pin_boot_workspace(orch: GatewayOrchestrator) -> asyncio.Task[None] | None:
     """Pin the workspace of the Web API client boot published, if it published one.
 
