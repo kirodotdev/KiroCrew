@@ -78,6 +78,8 @@ export interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
   timestamp: number
+  ts?: string           // the stored row's own stamp; an edit is addressed by this exact string
+  meta?: { mid?: string }
   screenshot?: string   // base64, if attached
   backfill?: boolean    // true for messages backfilled from dashboard (don't trigger waiting state)
 }

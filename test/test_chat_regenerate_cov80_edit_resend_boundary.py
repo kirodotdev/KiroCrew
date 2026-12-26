@@ -98,6 +98,28 @@ async def test_edit_resend_commit_adopts_the_prepared_pending_and_retires_cards(
 
 
 @pytest.mark.asyncio
+async def test_edit_resend_answer_names_the_row_a_second_edit_can_use(state) -> None:
+    """No frame carries the edited row, so the answer is how a client learns its identity."""
+    slot = state.get_or_create_slot("s1")
+    first = slot.append("user", "first")
+    slot.append("assistant", "answer")
+
+    with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=AsyncMock()):
+        async with _client(state) as client:
+            url = "/api/chat/slots/s1/edit-resend"
+            resp = await client.post(url, json={"ts": first["ts"], "content": "edited"})
+            answer = await resp.json()
+            row = slot.messages[-1]
+            assert answer == {"ok": True, "ts": row["ts"], "mid": row["meta"]["mid"]}
+            await async_wait_until(lambda: not slot.running)
+
+            resp = await client.post(url, json={"ts": answer["ts"], "content": "edited again"})
+            assert resp.status == 200
+
+    assert [m["content"] for m in slot.messages] == ["edited again"]
+
+
+@pytest.mark.asyncio
 async def test_edit_resend_commit_advances_the_lifetime_message_counter(state) -> None:
     """The commit advances ``total_messages``; the prospective ``append`` bumps only the copy.
 

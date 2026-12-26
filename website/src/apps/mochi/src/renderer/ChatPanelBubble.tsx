@@ -463,7 +463,8 @@ export const Bubble = React.memo<{ message: ChatMessage; onOption?: (text: strin
       )}
     </div>
   )
-}, (prev, next) => prev.message.id === next.message.id && prev.message.content === next.message.content && prev.animate === next.animate)
+  // Edit appears once the row's server stamp arrives, with nothing else changed.
+}, (prev, next) => prev.message.id === next.message.id && prev.message.content === next.message.content && prev.animate === next.animate && !prev.onEdit === !next.onEdit)
 
 function relativeTime(ts: number): string {
   // The active locale is already a BCP-47 tag, which is what Intl wants. The

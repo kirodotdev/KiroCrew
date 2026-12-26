@@ -202,7 +202,8 @@ class TestDrainedRow:
         assert "sendIds" not in (rows[-1].get("meta") or {})
 
     @pytest.mark.asyncio
-    async def test_merged_row_names_every_send_id(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("second", ["s-bbb-2", None])
+    async def test_merged_row_names_every_send_id(self, tmp_path, monkeypatch, second):
         """With `merge_queued_messages` on, several queued sends fold into one row.
         That row stands for all of them, so it has to name all of them: `sendIds`
         lists each in queue order, and `sendId` is still present (the union's
@@ -217,7 +218,7 @@ class TestDrainedRow:
         from kiro_crew.dashboard.chat_delivery import queue_for_next_turn
 
         queue_for_next_turn(state, slot, "first", directive_user_origin=True, send_id="s-aaa-1")
-        queue_for_next_turn(state, slot, "second", directive_user_origin=True, send_id="s-bbb-2")
+        queue_for_next_turn(state, slot, "second", directive_user_origin=True, send_id=second)
         # A third entry from an old client carries no id and must not poison the list.
         queue_for_next_turn(state, slot, "third", directive_user_origin=True, send_id=None)
 
@@ -229,7 +230,7 @@ class TestDrainedRow:
         rows = _user_rows(slot)
         assert rows
         meta = rows[-1].get("meta") or {}
-        assert meta.get("sendIds") == ["s-aaa-1", "s-bbb-2"]
+        assert meta.get("sendIds") == ["s-aaa-1", *filter(None, [second])]
         assert meta.get("sendId") in ("s-aaa-1", "s-bbb-2")
         assert "3 queued messages merged" in rows[-1].get("content", "")
 

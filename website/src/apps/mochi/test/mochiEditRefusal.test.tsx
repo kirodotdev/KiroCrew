@@ -13,11 +13,12 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18nT } from '../../../i18n/t'
 
+// The server's row shape: `ts`, an ISO string, and no `timestamp`.
 const rows = [
-  { role: 'user', content: 'first question', timestamp: 1000 },
-  { role: 'assistant', content: 'first answer', timestamp: 1001 },
-  { role: 'user', content: 'second question', timestamp: 2000 },
-  { role: 'assistant', content: 'second answer', timestamp: 2001 },
+  { role: 'user', content: 'first question', ts: '2026-12-01T10:00:00.000001+00:00' },
+  { role: 'assistant', content: 'first answer', ts: '2026-12-01T10:00:01.000001+00:00' },
+  { role: 'user', content: 'second question', ts: '2026-12-01T10:01:00.000001+00:00' },
+  { role: 'assistant', content: 'second answer', ts: '2026-12-01T10:01:01.000001+00:00' },
 ]
 
 type EditResult = { ok: boolean; refused?: boolean; code?: string; message?: string }
@@ -88,7 +89,7 @@ describe('mochi ChatPanel edit refused by the gateway', () => {
     })
     await act(async () => {})
 
-    expect(editResend).toHaveBeenCalledWith('first question, edited', '1000')
+    expect(editResend).toHaveBeenCalledWith('first question, edited', rows[0].ts)
     expect(sendMessage).not.toHaveBeenCalled()
     expect(getChatHistory).toHaveBeenCalledTimes(1)
     expect(bubbles(container)).toContain('first question')
@@ -97,6 +98,20 @@ describe('mochi ChatPanel edit refused by the gateway', () => {
     expect(box.value).toBe('first question, edited')
     expect(container.textContent).toContain(i18nT('apps.mochi.chat.edit_unavailable'))
     expect(container.textContent).not.toContain('fork')
+  })
+
+  it('keeps the transcript and the draft on a refusal with no reason', async () => {
+    editResend.mockResolvedValue({ ok: false, refused: true })
+    const { container } = render(<ChatPanel />)
+    const box = await startEdit(container, 'first question, edited')
+    await act(async () => {
+      fireEvent.keyDown(box, { key: 'Enter' })
+    })
+
+    expect(sendMessage).not.toHaveBeenCalled()
+    expect(bubbles(container)).toContain('second answer')
+    expect(box.value).toBe('first question, edited')
+    expect(screen.queryByText(i18nT('pages.chatPage.send_failed'))).not.toBeNull()
   })
 
   it('does not let another message be picked while the edit is pending', async () => {
@@ -132,8 +147,11 @@ describe('mochi ChatPanel edit refused by the gateway', () => {
     })
 
     expect(editResend.mock.calls[0][0]).toContain('/up/a.txt')
-    expect(container.textContent).toContain('b.txt')
-    expect(container.textContent).not.toContain('a.txt')
+    // The sent file is named by the edited message, no longer by the composer.
+    expect(bubbles(container)).toContain('/up/a.txt')
+    const outside = container.textContent?.replace(bubbles(container), '')
+    expect(outside).toContain('b.txt')
+    expect(outside).not.toContain('a.txt')
   })
 
   it('hides Cancel while the edit is pending, so it cannot look cancelled', async () => {

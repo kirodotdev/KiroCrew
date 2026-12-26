@@ -48,11 +48,13 @@ function emit(channel: string, ...args: unknown[]): void {
 
 /** Chat history handed back by `getChatHistory`; set per test before render. */
 let history: unknown[] = []
+/** A stored row's stamp as the server sends it; a row carries no `timestamp`. */
+const TS = '2023-11-14T22:13:20.000001+00:00'
 /** Initial backend reachability, so the offline banner can be exercised. */
 let backendOnline = true
 
 const sendMessage = vi.fn(async () => undefined)
-const editResend = vi.fn(async () => ({ ok: true }))
+const editResend = vi.fn(async (): Promise<{ ok: boolean; ts?: string; mid?: string }> => ({ ok: true }))
 const newSession = vi.fn(async () => undefined)
 const respondApproval = vi.fn(async () => undefined as unknown)
 const stopGeneration = vi.fn(async () => undefined)
@@ -596,7 +598,7 @@ describe('ChatPanel slash commands', () => {
   })
 
   it('/clear empties the transcript without sending anything', async () => {
-    history = [{ role: 'user', content: 'earlier turn', timestamp: 1700000000000 }]
+    history = [{ role: 'user', content: 'earlier turn', ts: TS }]
     await renderPanel()
     await screen.findByText('earlier turn')
     await userEvent.type(composer(), '/clear')
@@ -608,7 +610,7 @@ describe('ChatPanel slash commands', () => {
   })
 
   it('restores cleared messages from the load-earlier button', async () => {
-    history = [{ role: 'user', content: 'earlier turn', timestamp: 1700000000000 }]
+    history = [{ role: 'user', content: 'earlier turn', ts: TS }]
     await renderPanel()
     await screen.findByText('earlier turn')
     await userEvent.type(composer(), '/clear')
@@ -619,13 +621,17 @@ describe('ChatPanel slash commands', () => {
   })
 
   it('/new starts a fresh session and reports both ends of it', async () => {
+    history = [{ role: 'user', content: 'old slot', ts: TS }]
     await renderPanel()
+    await screen.findByRole('button', { name: 'Edit & resend' })
     await userEvent.type(composer(), '/new')
     await userEvent.click(screen.getByRole('button', { name: 'Send' }))
     expect(await screen.findByText('Starting fresh session…')).toBeInTheDocument()
     expect(await screen.findByText('New session started — context is fresh!')).toBeInTheDocument()
     expect(newSession).toHaveBeenCalledTimes(1)
     expect(sendMessage).not.toHaveBeenCalled()
+    expect(screen.getByText('old slot')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit & resend' })).not.toBeInTheDocument()
   })
 
   it('/new surfaces a failure instead of claiming success', async () => {
@@ -751,7 +757,7 @@ describe('ChatPanel context menu', () => {
   })
 
   it('confirms before a full reset', async () => {
-    history = [{ role: 'user', content: 'old turn', timestamp: 1700000000000 }]
+    history = [{ role: 'user', content: 'old turn', ts: TS }]
     const { container } = await renderPanel()
     await screen.findByText('old turn')
     const menu = await openMenu(container)
@@ -765,7 +771,7 @@ describe('ChatPanel context menu', () => {
 
 describe('ChatPanel edit and resend', () => {
   it('loads the message back into the composer and resends it to the edit route', async () => {
-    history = [{ role: 'user', content: 'typo here', timestamp: 1700000000000, meta: { mid: 'mid-1' } }]
+    history = [{ role: 'user', content: 'typo here', ts: TS, meta: { mid: 'mid-1' } }]
     await renderPanel()
     await screen.findByText('typo here')
     await userEvent.click(screen.getByRole('button', { name: 'Edit & resend' }))
@@ -775,13 +781,53 @@ describe('ChatPanel edit and resend', () => {
     await userEvent.clear(composer())
     await userEvent.type(composer(), 'fixed')
     await userEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(editResend).toHaveBeenCalledWith('fixed', '1700000000000', 'mid-1'))
+    await waitFor(() => expect(editResend).toHaveBeenCalledWith('fixed', TS, 'mid-1'))
     // The edited turn and everything after it is dropped locally.
     await waitFor(() => expect(screen.queryByText('typo here')).not.toBeInTheDocument())
   })
 
+  it('edits a message sent since the panel opened, and then the edited one again', async () => {
+    // The row in history merged two sends, so it never shows an Edit of its own.
+    history = [{ role: 'user', content: 'merged', ts: '2023-11-14T22:13:18+00:00', meta: { sendIds: ['s-1', 's-2'] } }]
+    await renderPanel()
+    const press = (name: string) => userEvent.click(screen.getByRole('button', { name }))
+    emit('onChatMessage', { id: 'msg-1', role: 'user', content: 'first wording', timestamp: 1700000000000 })
+    await screen.findByText('first wording')
+    // The stored row is not known yet, so there is nothing an edit could name.
+    expect(screen.queryByRole('button', { name: 'Edit & resend' })).not.toBeInTheDocument()
+    // It waited behind this reply, revised meanwhile: stored below it, and an edit keeps the reply.
+    emit('onChatMessage', { id: 'a-0', role: 'assistant', content: 'earlier reply', ts: '2023-11-14T22:13:19+00:00' })
+    emit('onChatMessage', { _stamp: 'msg-1', content: 'just sent', ts: TS, mid: 'mid-1' })
+    emit('onChatMessage', { id: 'a-1', role: 'assistant', content: 'old reply', timestamp: 1700000001000 })
+
+    editResend.mockResolvedValueOnce({ ok: true, ts: 'ts-2', mid: 'mid-2' })
+    await press('Edit & resend')
+    await userEvent.type(composer(), ' twice')
+    await press('Send')
+    await screen.findByText('just sent twice')
+    expect(editResend).toHaveBeenLastCalledWith('just sent twice', TS, 'mid-1')
+    expect(screen.queryByText('old reply')).not.toBeInTheDocument()
+    expect(screen.getByText('earlier reply')).toBeInTheDocument()
+
+    await press('Edit & resend')
+    await press('Send')
+    await waitFor(() => expect(editResend).toHaveBeenLastCalledWith('just sent twice', 'ts-2', 'mid-2'))
+    expect(sendMessage).not.toHaveBeenCalled()
+  })
+
+  it('keeps the messages sent while history loads, each drawn once', async () => {
+    let answer: (rows: unknown[]) => void = () => {}
+    history = new Promise((resolve) => { answer = resolve }) as unknown as unknown[]
+    await renderPanel()
+    for (const id of ['stored', 'on its way']) emit('onChatMessage', { id, role: 'user', content: id, timestamp: 1 })
+    await act(async () => answer([{ role: 'user', content: 'stored', ts: TS, meta: { sendId: 'stored' } }]))
+    emit('onChatMessage', { _stamp: 'on its way', content: 'on its way', ts: '2023-11-14T22:13:21+00:00' })
+    expect(screen.getAllByText(/^(stored|on its way)$/).map((el) => el.textContent)).toEqual(['stored', 'on its way'])
+    expect(screen.getAllByRole('button', { name: 'Edit & resend' })).toHaveLength(2)
+  })
+
   it('falls back to a plain send when the edit route refuses', async () => {
-    history = [{ role: 'user', content: 'original', timestamp: 1700000000000 }]
+    history = [{ role: 'user', content: 'original', ts: TS }]
     await renderPanel()
     await screen.findByText('original')
     editResend.mockResolvedValueOnce({ ok: false })
@@ -797,9 +843,9 @@ describe('ChatPanel edit and resend', () => {
     // duplicate a turn the gateway already ran. The authoritative transcript is
     // rebuilt from the gateway on the next mount either way.
     history = [
-      { role: 'user', content: 'keep me', timestamp: 1699999999000 },
-      { role: 'assistant', content: 'earlier reply', timestamp: 1699999999500 },
-      { role: 'user', content: 'original', timestamp: 1700000000000 },
+      { role: 'user', content: 'keep me', ts: '2023-11-14T22:13:18.000001+00:00' },
+      { role: 'assistant', content: 'earlier reply', ts: '2023-11-14T22:13:19.000001+00:00' },
+      { role: 'user', content: 'original', ts: TS },
     ]
     await renderPanel()
     await screen.findByText('original')
@@ -823,7 +869,7 @@ describe('ChatPanel edit and resend', () => {
     // side-effecting turn a SECOND time. A transport error carries no
     // `slotRefusalReason`, so the composer must stay CLEARED (unlike a definite
     // refusal, which restores it — the prior test).
-    history = [{ role: 'user', content: 'original', timestamp: 1700000000000 }]
+    history = [{ role: 'user', content: 'original', ts: TS }]
     await renderPanel()
     await screen.findByText('original')
     editResend.mockResolvedValueOnce({ ok: false })
@@ -842,7 +888,7 @@ describe('ChatPanel edit and resend', () => {
     // refusal — nothing was sent — so the draft MUST be restored. The earlier
     // `slotRefusalReason(err) !== undefined` guard wrongly dropped it because the
     // reason is undefined; `isDefiniteRefusal` is true regardless of the reason.
-    history = [{ role: 'user', content: 'original', timestamp: 1700000000000 }]
+    history = [{ role: 'user', content: 'original', ts: TS }]
     await renderPanel()
     await screen.findByText('original')
     editResend.mockResolvedValueOnce({ ok: false })
@@ -856,7 +902,7 @@ describe('ChatPanel edit and resend', () => {
   })
 
   it('cancels edit mode and empties the composer', async () => {
-    history = [{ role: 'user', content: 'never mind', timestamp: 1700000000000 }]
+    history = [{ role: 'user', content: 'never mind', ts: TS }]
     await renderPanel()
     await screen.findByText('never mind')
     await userEvent.click(screen.getByRole('button', { name: 'Edit & resend' }))
@@ -1008,8 +1054,8 @@ describe('ChatPanel bubbles', () => {
 
   it('draws nothing for a message whose only content is markup', async () => {
     history = [
-      { role: 'assistant', content: '<br>', timestamp: 1700000000000 },
-      { role: 'assistant', content: 'real answer', timestamp: 1700000001000 },
+      { role: 'assistant', content: '<br>', ts: TS },
+      { role: 'assistant', content: 'real answer', ts: '2023-11-14T22:13:21.000001+00:00' },
     ]
     await renderPanel()
     await screen.findByText('real answer')
@@ -1316,7 +1362,7 @@ describe('ChatPanel drop and paste', () => {
 describe('ChatPanel copy to clipboard', () => {
   it('copies the reply markdown and confirms it on the button', async () => {
     const user = userEvent.setup()
-    history = [{ role: 'assistant', content: 'the answer', timestamp: 1700000000000 }]
+    history = [{ role: 'assistant', content: 'the answer', ts: TS }]
     await renderPanel()
     await user.click(await screen.findByRole('button', { name: 'Copy markdown' }))
     expect(await navigator.clipboard.readText()).toBe('the answer')

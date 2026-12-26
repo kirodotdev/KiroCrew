@@ -43,6 +43,8 @@ window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
       { status: 200, headers: { 'Content-Type': 'application/json' } },
     ))
   }
+  // ?scene=mochi-history: a stored row in the server's shape, whose `ts` gives the time under it.
+  if (location.search.includes('mochi-history') && url.endsWith('/api/chat/slots/mochi')) return Promise.resolve(Response.json({ messages: [{ role: 'user', content: 'Summarize my open tasks', ts: new Date(Date.now() - 300_000).toISOString() }] }))
   return realFetch(input, init)
 }) as typeof window.fetch
 // ChatPanel is imported lazily so the fetch stub is installed before any of
