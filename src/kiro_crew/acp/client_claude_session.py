@@ -1399,8 +1399,9 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     of the native tools it keeps (``SessionProjection.builtin_tools``).
 
     A ``spawn_run`` sub-agent (session key ``subagent:<id>``) gets ``strictMcpConfig``
-    too, for the same reason, and so does every session on a Bot's conductor agent or a
-    conductor (a Bot's own chat, a conductor's chat), which run only Crew's servers.
+    too, for the same reason, and so does every session on a Bot's conductor agent, a
+    conductor or ``kirocrew-worker`` (a Bot's own chat, a conductor's chat, a conductor's
+    worker), which run only Crew's servers.
     A sub-agent run (``_subagent_run``) that mounts more than the read built-ins gets
     ``disallowedTools`` naming the ones it has no use for
     (:data:`_CLAUDE_SUBAGENT_WITHHELD`).
@@ -1605,11 +1606,13 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         # including ones the spec leaves out.
         options["strictMcpConfig"] = True
     from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
+    from kiro_crew.worker_guidance import WORKER_AGENT
 
-    if getattr(self, "_agent", None) in (MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES):
-        # A Bot's own chat and a conductor run only Crew's servers, their spec's and
-        # the ones mounted for this session, which the wire array already carries.
-        # By agent alone: a warm-pool child of a conductor starts with no session key.
+    crew_only = (MATE_CONDUCTOR_AGENT, WORKER_AGENT, *INSTALLER_MERGED_TEMPLATES)
+    if getattr(self, "_agent", None) in crew_only:
+        # A Bot's own chat, a conductor and a conductor's worker run only Crew's
+        # servers, their spec's and the ones mounted for this session, which the wire
+        # array already carries. By agent alone: a warm-pool child has no session key.
         options["strictMcpConfig"] = True
     if getattr(self, "_claude_held_mcp", False):
         # The held ``mcp__<server>`` asks name only the servers Crew sends: a

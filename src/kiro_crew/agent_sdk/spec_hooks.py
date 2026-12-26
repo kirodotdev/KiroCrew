@@ -1141,6 +1141,7 @@ def crew_fired_spec_hooks(
     governance_app: str | None = None,
     kas_checkout: str | None = None,
     kas_folder: str | None = None,
+    names_per_tool_exclusions: bool = False,
 ) -> tuple[list[ScriptHook], list[str], int]:
     """The active agent spec's hooks as script hooks, the keys nothing carries, and
     how many ``confirm: true`` hooks are skipped.
@@ -1165,6 +1166,7 @@ def crew_fired_spec_hooks(
     *governance_session_key* and *governance_app* are the session and app the KAS
     projection judged a ``trustedAgents`` allow for, so the notice judges it alike.
     *kas_checkout* / *kas_folder* are :func:`kas_hook_checkout` / :func:`kas_session_folder`.
+    *names_per_tool_exclusions* is passed on to ``spec_keys_without_carrier``.
     """
     # circular import: the ACP layer imports the config loader, which sits below
     # this module; resolved at call time like the other driver seams here.
@@ -1184,6 +1186,7 @@ def crew_fired_spec_hooks(
         oauth_features=oauth_features,
         session_key=governance_session_key,
         governance_app=governance_app,
+        names_per_tool_exclusions=names_per_tool_exclusions,
     )
     # Copies, so the cached conversion keeps no origin: the same hooks can come
     # from a user-level spec in one session and a project spec in another.
@@ -1646,6 +1649,7 @@ async def turn_spec_hooks(
                 session_key=session_key,
                 kas_checkout=kas_hook_checkout(provider) if project_hooks else None,
                 kas_folder=kas_session_folder(provider),
+                names_per_tool_exclusions=names_per_tool_exclusions_of(provider),
             )
         )
     except HookFilesUnreadable as exc:
@@ -1669,6 +1673,13 @@ async def turn_spec_hooks(
     except Exception:  # noqa: BLE001 - a hook-file read must never fail the turn
         logger.debug("user hook files could not be merged for this turn", exc_info=True)
     return TurnSpecHooks(hooks, work_dir, False, True, tuple(lost))
+
+
+def names_per_tool_exclusions_of(provider: object) -> bool:
+    """Whether *provider*'s backend applies only a whole-server ``excludedTools`` entry."""
+    from kiro_crew.providers.mirrors.strands import BACKENDS_NAMING_UNAPPLIED_EXCLUSIONS
+
+    return capabilities_of(provider).backend in BACKENDS_NAMING_UNAPPLIED_EXCLUSIONS
 
 
 async def _observer_turn_spec_hooks(provider: object, agent_id: str) -> TurnSpecHooks:

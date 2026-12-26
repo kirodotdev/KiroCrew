@@ -10,7 +10,9 @@ array in project mode, so the strands launch writes the whole array to its
 Measured end to end in ``test/fixtures/acp_frames/strands/mcp-stdio-mount-live.jsonl``.
 
 Per-tool restrictions are honoured by withholding the narrowed server whole, the
-conservative choice goose, deepseek and copilot make.
+conservative choice goose, deepseek and copilot make. An ``excludedTools`` entry is
+applied only when it withholds a server whole; the session-start notice names each
+other one (:func:`unapplied_excluded_tools`).
 """
 
 from __future__ import annotations
@@ -32,7 +34,48 @@ from kiro_crew.providers.mirrors.base import (
 )
 from kiro_crew.providers.mirrors.opencode import place_single_binary_array
 
-__all__ = ["StrandsMirror", "strands_projection"]
+__all__ = [
+    "BACKENDS_NAMING_UNAPPLIED_EXCLUSIONS",
+    "StrandsMirror",
+    "strands_projection",
+    "unapplied_excluded_tools",
+]
+
+#: The backends whose session-start notice names :func:`unapplied_excluded_tools`.
+BACKENDS_NAMING_UNAPPLIED_EXCLUSIONS = frozenset({ACP_BACKEND_STRANDS})
+
+#: ``excludedTools`` entries that withhold every MCP server (``default_crew_servers``).
+#: ``*`` withholds every server too, but is still named: the built-ins it covers stay on.
+_EVERY_SERVER = frozenset({"@*", "@mcp"})
+
+
+def unapplied_excluded_tools(spec: object) -> list[str]:
+    """The *spec*'s ``excludedTools`` entries a strands session does not apply, as written.
+
+    The array leaves out a server an entry withholds whole (``@<server>``,
+    ``@<server>/*``, ``@*``, ``@mcp``: ``default_crew_servers.withheld_whole``); the
+    CLI gets no other entry, so a per-tool entry (``@srv/tool``), a built-in's name and
+    ``@builtin`` keep those tools on. Notice only: nothing is refused here.
+    """
+    excluded = spec.get("excludedTools") if isinstance(spec, dict) else None
+    if not isinstance(excluded, list):
+        return []
+    out: list[str] = []
+    for entry in excluded:
+        if not isinstance(entry, str) or not entry.strip() or entry in _EVERY_SERVER:
+            continue
+        server = entry[1:].removesuffix("/*") if entry.startswith("@") else ""
+        # ``withheld_whole`` looks a server name up literally, so ``@git*`` withholds none,
+        # and ``@builtin`` names the built-ins, which no array entry carries.
+        if (
+            server
+            and server != "builtin"
+            and "/" not in server
+            and not any(c in server for c in "*?[")
+        ):
+            continue
+        out.append(entry)
+    return list(dict.fromkeys(out))
 
 
 def strands_projection(

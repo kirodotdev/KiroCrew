@@ -837,6 +837,13 @@ server there, then start a new chat. KAS checks this regardless of the agent's
 `includeMcpJson` setting. Claude Code sessions whose existing `strictMcpConfig`
 excludes the project file still start; otherwise they receive the same refusal.
 No approval card is offered for an unusable name.
+A Claude Code session on `kirocrew-worker` (a conductor's dispatched worker) runs with
+`strictMcpConfig`, like a conductor's and a Bot's own chat. The agent name decides, not the
+session key, because a warm-pool child starts with none. Such a worker mounts only the
+servers Kiro Crew sends in its session array (Crew's own, the worker spec's and the ones
+mounted for that session); servers from the user's `~/.claude.json`, the work folder's
+`.mcp.json` and plugins are not loaded. A chat a person opens on another agent keeps the
+adapter's default.
 A launch that cannot be fingerprinted stays held. A project MCP
 file that the credential-gated settings reader refuses is still read for its server
 names (`read_server_entries`). A failed folder check or agent-spec check uses the
@@ -9917,6 +9924,10 @@ imported function-locally to avoid the `kiro_crew.dashboard` package cycle.
 - **Ref callbacks** for highlight.js output (DOMPurify-sanitized)
 - **React text children** instead of `esc()` + `sanitize()` HTML strings
 - **No regex URL linkification in HTML strings** — use React elements via `.split()`
+
+### Approvals after a cancel
+
+After Kiro Crew sends `session/cancel`, any backend may still send `session/request_permission`. While that turn stays cancelled, such a request is answered `cancelled`, audited as `approval_cancel` / `rejected_on_cancel` with metadata `cause: asked_after_cancel` (`disposed_session.answer_late_permission`), and never shown on a card; a session on a shared runtime does the same in its handle's dispatcher (`answer_late_permission_on_handle`). Requests still open when the cancel goes out are answered `cancelled` and audited as before, and a request in the next turn is shown as normal.
 
 ### How approvals work explainer (Settings -> Security)
 

@@ -12,7 +12,9 @@ loop asks this module about each prompt error and each approval request:
   turn once with a plain message.
 * :func:`answer_late_permission` answers ``cancelled`` to an approval request that
   arrives after Crew sent ``session/cancel``: the harness holds its turn open on that
-  answer, so the cancel cannot finish while a person is still being asked.
+  answer, so the cancel cannot finish while a person is still being asked. This one
+  applies to every backend, not only the members of the set: an approval the person
+  cannot see must not be put to them, nor approved, once they stopped the turn.
 
 Only the exact texts a harness writes when it disposes a backend count. Any other error
 on the same code is an ordinary turn failure (a model error, a refused tool), and
@@ -21,23 +23,28 @@ reading it as a disposed backend would replace a healthy process.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING
 
+from kiro_crew.acp.client_timeouts import _SEL_AUDIT_TIMEOUT_SECONDS
 from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.acp.types import OUTCOME_CANCELLED, STOP_REASON_CANCELLED, JsonRpcMessage
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_STRANDS,
     ACP_BACKENDS_RELOAD_DISPOSED_SESSION,
 )
+from kiro_crew.executors import subprocess_executor
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import AcpClient
+    from kiro_crew.acp.session_handle import AcpSessionHandle
 
 __all__ = [
     "DISPOSED_SESSION_DETAILS",
     "DISPOSED_SESSION_TEXT",
     "answer_late_permission",
+    "answer_late_permission_on_handle",
     "is_disposed_session_error",
     "settle_disposed_error",
 ]
@@ -126,6 +133,46 @@ async def answer_late_permission(client: AcpClient, msg: JsonRpcMessage) -> bool
     await client._audit_cancelled_approvals([msg.id], cause="asked_after_cancel")
     try:
         await client._send_response(msg.id, {"outcome": {"outcome": OUTCOME_CANCELLED}})
+    except Exception:
+        logger.debug("answering an approval asked after the cancel failed", exc_info=True)
+    return True
+
+
+async def answer_late_permission_on_handle(handle: AcpSessionHandle, msg: JsonRpcMessage) -> bool:
+    """:func:`answer_late_permission` for a session on a shared runtime.
+
+    The same answer and the same audit row, written through the handle's runtime. ``True``
+    when the request was answered here and must not reach a person.
+    """
+    if not handle._cancelled or msg.id is None:
+        return False
+    request_id = msg.id
+    agent = getattr(handle, "_crew_agent", None) or "kirocrew"
+
+    def _audit() -> None:
+        from kiro_crew import sel
+
+        sel.sel().log_tool_invocation(
+            session_key=handle._session_key or "",
+            agent=agent,
+            source="acp",
+            tool_name="approval_cancel",
+            tool_kind="permission",
+            outcome="rejected_on_cancel",
+            request_id=request_id,
+            metadata={"backend": handle._runtime.acp_backend, "cause": "asked_after_cancel"},
+        )
+
+    # Off the loop and bounded, as ``AcpClient._audit_cancelled_approvals`` writes.
+    try:
+        await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(subprocess_executor(), _audit),
+            timeout=_SEL_AUDIT_TIMEOUT_SECONDS,
+        )
+    except Exception:
+        logger.warning("SEL audit of an approval asked after the cancel failed", exc_info=True)
+    try:
+        await handle._runtime.send_response(msg.id, {"outcome": {"outcome": OUTCOME_CANCELLED}})
     except Exception:
         logger.debug("answering an approval asked after the cancel failed", exc_info=True)
     return True

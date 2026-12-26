@@ -680,18 +680,16 @@ async def _prompt_loop(
                 if staged is not None:
                     staged.commit()
             # A harness that disposed this session's backend (see disposed_session):
-            # a cancelled turn ends as cancelled, any other raises, and an approval
-            # asked after the cancel is answered here rather than put to a person.
-            if self.backend in ACP_BACKENDS_RELOAD_DISPOSED_SESSION:
-                if action == "error" and (
-                    ended := disposed_session.settle_disposed_error(self, msg)
-                ):
+            # a cancelled turn ends as cancelled, any other raises. On every
+            # backend an approval asked after the cancel is answered here.
+            if action == "error" and self.backend in ACP_BACKENDS_RELOAD_DISPOSED_SESSION:
+                if ended := disposed_session.settle_disposed_error(self, msg):
                     action, msg = "complete", ended
-                elif action == "permission" and await disposed_session.answer_late_permission(
-                    self, msg
-                ):
-                    self.last_prompt_stats.event_count -= 1
-                    continue
+            elif action == "permission" and await disposed_session.answer_late_permission(
+                self, msg
+            ):
+                self.last_prompt_stats.event_count -= 1
+                continue
             # Single yield chokepoint: everything downstream (dispatch,
             # chat runner, a human answering an approval card) runs while
             # this generator is suspended here, so the whole gap is

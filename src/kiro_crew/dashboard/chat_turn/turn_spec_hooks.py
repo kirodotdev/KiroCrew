@@ -27,6 +27,7 @@ from kiro_crew.agent_sdk.spec_hooks import (
     kas_project_hooks_state,
     kas_session_folder,
     merge_user_hook_files,
+    names_per_tool_exclusions_of,
     observer_spec_hooks,
     overlong_spec_hook_commands,
     post_tool_matchers_no_builtin_meets,
@@ -339,6 +340,8 @@ async def _prepare_spec_hooks(
                 # The session and app the KAS projection judged `trustedAgents` for.
                 governance_session_key=provider_session_key(client),
                 governance_app=app if isinstance(app, str) else None,
+                # Strands withholds a server only whole (``mirrors.strands``).
+                names_per_tool_exclusions=names_per_tool_exclusions_of(client),
                 kas_checkout=kas_hook_checkout(client),
                 kas_folder=kas_session_folder(client),
                 **by_session,

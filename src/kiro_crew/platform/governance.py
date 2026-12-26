@@ -1413,6 +1413,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.platform.governance_parts.archetypes import (  # noqa: F401
         _MODES,
+        _ONE_CHAR_CLASS,
         Decision,
         ScopedMap,
         ScopedRuleset,
@@ -1420,6 +1421,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _compose_controls,
         _compose_posture,
         _dedup,
+        _names_bracket_folder,
         _refuse_unmatchable_host_entries,
         _reject_unknown_keys,
         _str_tuple,
@@ -1530,6 +1532,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _Marker,
         _match_command,
         _match_denied_command,
+        _match_denied_host,
         _match_denied_path,
         _match_exact,
         _match_host,
