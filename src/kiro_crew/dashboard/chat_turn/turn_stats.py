@@ -1313,31 +1313,38 @@ def _check_context_threshold(turn: _ChatTurn) -> None:
         turn.state.sessions.check_context_usage(turn.session_key, turn.client)
 
 
+def _cut_turn_left_its_context(turn: _ChatTurn) -> bool:
+    """Whether the turn left before its own check and its session is still the key's.
+
+    False when nothing is left to compact (the session was reset, replaced or closed),
+    when the gateway is stopping, and when a message is already queued: the turn that runs
+    it checks at its own end, and a recovery must not wait behind a summary.
+    """
+    if turn._context_checked or not turn._acquired or turn.slot.is_closing:
+        return False
+    if turn.needs_session_reset or turn.needs_conversation_discard or turn.slot._queue:
+        return False
+    if _gateway_shutdown_requested(turn.state):
+        return False
+    return turn.state.sessions.get_provider(turn.session_key) is turn.client
+
+
 async def _check_context_of_a_cut_turn(turn: _ChatTurn) -> None:
     """The threshold check of a turn that ended before :func:`_turn_context_usage`.
 
     An error, a stall or a cancel leaves the turn body early, and the context it filled
     stays in the session. Called with the permit still held, as the ordinary check is,
-    so the compaction runs ahead of the next message. Skipped when nothing is left to
-    compact (the session was reset, replaced or closed, or its process died), and when
-    a message is already queued: the turn that runs it checks at its own end, and a
-    recovery must not wait behind a summary. An error in here is logged and swallowed.
+    so the compaction runs ahead of the next message. Skipped when the session's process
+    died. An error in here is logged and swallowed.
     """
     try:
-        if turn._context_checked or not turn._acquired:
+        if not _cut_turn_left_its_context(turn):
             return
-        # Asked first: the wait can let the chat close, change session or gain a message.
         if await turn.state.sessions.is_provider_alive(turn.session_key) is not True:
             return
-        if turn.slot.is_closing:
-            return
-        if turn.needs_session_reset or turn.needs_conversation_discard or turn.slot._queue:
-            return
-        if _gateway_shutdown_requested(turn.state):
-            return
-        if turn.state.sessions.get_provider(turn.session_key) is not turn.client:
-            return
-        _check_context_threshold(turn)
+        # Read again: the chat can close, change session or gain a message meanwhile.
+        if _cut_turn_left_its_context(turn):
+            _check_context_threshold(turn)
     except Exception:
         logger.warning("Context check after a cut turn failed", exc_info=True)
 

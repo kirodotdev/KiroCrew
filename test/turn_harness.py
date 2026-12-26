@@ -644,6 +644,7 @@ _SESSION_ANSWERS: dict[str, Any] = {
     "fresh_start_unclaimed": False,
     "get_pid": None,
     "is_mirror_paused": False,
+    "is_provider_alive": True,
     "is_slack_paused": False,
     "mapped_sid": "",
     "mark_agent_spawn_context_owed": None,
