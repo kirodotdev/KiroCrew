@@ -948,11 +948,15 @@ def test_a_turn_the_new_unit_runs_while_the_carry_folds_is_in_the_carry(monkeypa
     read_states = projection.carried_fold_states
 
     def _read_then_u2_runs_a_turn(slot: str, newest: str, *args, **kwargs):
-        states = read_states(slot, newest, *args, **kwargs)
-        emit.on_turn_started("u2", 1)
-        emit.on_turn_completed("u2", 1, stop_reason="cancelled", model="model-b", provider="p-b")
-        assert_drained()
-        return states
+        # After the read, whether it returned or handed its missing folds to the prime.
+        try:
+            return read_states(slot, newest, *args, **kwargs)
+        finally:
+            emit.on_turn_started("u2", 1)
+            emit.on_turn_completed(
+                "u2", 1, stop_reason="cancelled", model="model-b", provider="p-b"
+            )
+            assert_drained()
 
     monkeypatch.setattr(projection, "carried_fold_states", _read_then_u2_runs_a_turn)
     folds[0]()
@@ -1041,8 +1045,8 @@ def test_a_carry_whose_slot_moved_on_before_it_folded_stands_down(monkeypatch):
         assert_drained()
 
     _assert_only_u3_carries_the_slot()
-    # u2 folds nothing; u3's first carry reads its states, then again after its budgeted prime.
-    assert set(folded) == {"u3"}, folded
+    # u2 folds nothing; u3 reads its states once: its prime keeps what that read finished.
+    assert folded == ["u3"], folded
 
 
 @pytest.mark.usefixtures("carrying")
@@ -1068,15 +1072,17 @@ def test_a_carry_whose_slot_moved_on_while_it_folded_writes_nothing(monkeypatch)
     read_states = projection.carried_fold_states
 
     def _read_then_the_slot_moves_on(slot: str, newest: str, *args, **kwargs):
-        states = read_states(slot, newest, *args, **kwargs)
-        if newest == "u2":
-            _open_next("u3", "u2")
-            session_ledger.record_update(SLOT, session_id="u3", event="reviewed")
-            assert_drained()
-            assert len(folds) == 2
-            folds[1]()
-            assert_drained()
-        return states
+        # After the read, whether it returned or handed its missing folds to the prime.
+        try:
+            return read_states(slot, newest, *args, **kwargs)
+        finally:
+            if newest == "u2":
+                _open_next("u3", "u2")
+                session_ledger.record_update(SLOT, session_id="u3", event="reviewed")
+                assert_drained()
+                assert len(folds) == 2
+                folds[1]()
+                assert_drained()
 
     monkeypatch.setattr(projection, "carried_fold_states", _read_then_the_slot_moves_on)
     folds[0]()
@@ -1341,9 +1347,11 @@ def test_a_turn_the_older_unit_ends_while_the_carry_folds_is_not_lost(monkeypatc
             assert_drained()
 
     def _read_then_u1s_turn_ends(slot: str, newest: str, *args, **kwargs):
-        states = read_states(slot, newest, *args, **kwargs)
-        _end_u1s_turn()
-        return states
+        # After the read, whether it returned or handed its missing folds to the prime.
+        try:
+            return read_states(slot, newest, *args, **kwargs)
+        finally:
+            _end_u1s_turn()
 
     monkeypatch.setattr(projection, "carried_fold_states", _read_then_u1s_turn_ends)
     folds[0]()
@@ -1633,12 +1641,14 @@ def test_an_entry_an_older_unit_gains_while_the_carry_folds_folds_the_carry_agai
     recorded: list[bool] = []
 
     def _read_then_u1_records(slot: str, newest: str, *args, **kwargs):
-        states = read_states(slot, newest, *args, **kwargs)
-        if not recorded:
-            recorded.append(True)
-            session_ledger.record_update(SLOT, session_id="u1", event="late")
-            assert_drained()
-        return states
+        # After the read, whether it returned or handed its missing folds to the prime.
+        try:
+            return read_states(slot, newest, *args, **kwargs)
+        finally:
+            if not recorded:
+                recorded.append(True)
+                session_ledger.record_update(SLOT, session_id="u1", event="late")
+                assert_drained()
 
     monkeypatch.setattr(projection, "carried_fold_states", _read_then_u1_records)
     folds[0]()
@@ -1673,10 +1683,12 @@ def test_a_carry_whose_older_unit_keeps_changing_stands_down(monkeypatch):
     read_states = projection.carried_fold_states
 
     def _read_then_u1_records(slot: str, newest: str, *args, **kwargs):
-        states = read_states(slot, newest, *args, **kwargs)
-        session_ledger.record_update(SLOT, session_id="u1", event=f"late-{len(folds)}")
-        assert_drained()
-        return states
+        # After the read, whether it returned or handed its missing folds to the prime.
+        try:
+            return read_states(slot, newest, *args, **kwargs)
+        finally:
+            session_ledger.record_update(SLOT, session_id="u1", event=f"late-{len(folds)}")
+            assert_drained()
 
     monkeypatch.setattr(projection, "carried_fold_states", _read_then_u1_records)
     ran = 0

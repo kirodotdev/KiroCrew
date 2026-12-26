@@ -1229,7 +1229,8 @@ def _fold_held(session_id: str, slot: str) -> "tuple[Any, ...] | None":
     try:
         states = projection.carried_fold_states(slot, session_id, tuple(lists), units=lists)
     except projection.SlotFoldNotReady as exc:
-        states, primed = _prime_lacking_folds(session_id, slot, exc.args[1], lists)
+        done = exc.args[2] if len(exc.args) > 2 else {}
+        states, primed = _prime_lacking_folds(session_id, slot, exc.args[1], lists, done)
         if states is None:
             return None
     if states is None:
@@ -1549,12 +1550,17 @@ def _decline_primes(cells: "Iterable[tuple[str, str, str]]") -> None:
 
 
 def _prime_lacking_folds(
-    session_id: str, slot: str, names: "tuple[str, ...]", lists: "dict[str, tuple[str, ...]]"
+    session_id: str,
+    slot: str,
+    names: "tuple[str, ...]",
+    lists: "dict[str, tuple[str, ...]]",
+    done: "dict[str, Checkpoint] | None" = None,
 ) -> "tuple[dict[str, Checkpoint] | None, tuple[tuple[str, str, str], ...]]":
     """Fold *names*, which have no warm cell, savepoint or previous carry, and read the states again.
 
     Only those folds, over the exact lists the carry asked for, so the cells it leaves are the
-    ones the second read finds. It is the one read from the first record the carry makes, once per
+    ones the second read finds. *done* are the folds the first read already finished
+    (``SlotFoldNotReady.args[2]``): they are used as they are and not read again. It is the one read from the first record the carry makes, once per
     slot and process: the carry written next holds the state, and later carries continue from it.
     A slot over ``session.crew_log_carry_prime_max_units``, a fold a prime already tried without
     giving the carry a state, and folds past the time cap are logged and left; the older units
@@ -1603,9 +1609,10 @@ def _prime_lacking_folds(
     try:
         # What the prime returned is used as it is: the warm cache may have dropped a state over
         # its ceiling, and the carry does not need a cache hit for what it just computed.
-        rest = tuple(name for name in lists if name not in results)
+        finished = {**(done or {}), **results}
+        rest = tuple(name for name in lists if name not in finished)
         states = projection.carried_fold_states(slot, session_id, rest, units=lists) if rest else {}
-        return (None if states is None else {**states, **results}), tuple(primed)
+        return (None if states is None else {**states, **finished}), tuple(primed)
     except projection.SlotFoldNotReady as exc:
         # Tried AND still missing: a fold the prime finished, or never reached, is not declined.
         _decline_primes(cell for cell in tried if cell[2] in exc.args[1])

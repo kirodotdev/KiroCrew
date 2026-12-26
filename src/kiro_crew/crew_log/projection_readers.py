@@ -360,7 +360,9 @@ def carried_fold_states(
         # Never streamed from the first record: a carry runs for every unit a slot opens, and a
         # slot that has run under thousands of them would read all of them each time. The caller
         # carries nothing and has ONLY these primed, once, in the background (``slot_prime``).
-        raise SlotFoldNotReady(slot, tuple(sorted(unready)))
+        # ``args[2]`` hands back the folds this read did finish, so a caller that primes the
+        # others does not read these again.
+        raise SlotFoldNotReady(slot, tuple(sorted(unready)), dict(states))
     return states
 
 
