@@ -373,11 +373,18 @@ def _user_prompt_dir(scope: str, project_dir: Path | None) -> Path | None:
 
 def _plain_stem_ok(stem: str) -> bool:
     """True when *stem* is a plain path component that cannot leave its
-    directory — no traversal, no separator, no dotfile.
+    directory — no traversal, no separator, no dotfile. On Windows a drive
+    spec such as ``Q:work`` is refused too: it has no separator, yet joining
+    it onto a path names a directory on another drive.
 
     Shared by the pending-skill slug check and the prompt-name check: both need
     exactly this predicate, and two spellings of it would drift.
     """
+    if os.name == "nt":
+        import ntpath
+
+        if ntpath.splitdrive(stem)[0]:
+            return False
     return (
         bool(stem)
         and stem not in (".", "..")
