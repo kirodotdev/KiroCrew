@@ -18620,7 +18620,7 @@
         "feature_observe_mode": "Isolierung des Beobachtungsmodus",
         "feature_observe_mode_description": "Zeichnet in geteilten Kanälen nur Nachrichten von dir und zugelassenen Personen auf.",
         "feature_os_sandbox": "Sandbox auf Betriebssystemebene",
-        "feature_os_sandbox_description": "Verbirgt unter Linux und macOS deine Ordner mit Zugangsdaten vor den Programmen, die Agents ausführen.",
+        "feature_os_sandbox_description": "Verbirgt unter Linux und macOS deine Anmeldedaten-Dateien für Docker, GPG, gcloud und Azure vor den Programmen, die Agents ausführen; die Standard-Stufe kann deine Anmeldedaten-Dateien für AWS, SSH, kube und GitHub CLI lesbar lassen, die strenge Stufe verbirgt sie.",
         "feature_sel_audit": "SEL-Auditprotokollierung",
         "feature_sel_audit_description": "Führt ein manipulationssicheres Protokoll der Sicherheitsereignisse und maskiert Zugangsdaten, bevor es Ereignisse weiterleitet.",
         "feature_sensitive_paths": "Blockieren sensibler Pfade",

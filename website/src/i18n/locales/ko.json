@@ -18153,7 +18153,7 @@
         "feature_observe_mode": "관찰 모드 격리",
         "feature_observe_mode_description": "공유 채널에서는 본인과 허용된 사람의 메시지만 기록합니다.",
         "feature_os_sandbox": "OS 수준 샌드박스",
-        "feature_os_sandbox_description": "Linux와 macOS에서 에이전트가 실행하는 프로그램으로부터 자격 증명 폴더를 숨깁니다.",
+        "feature_os_sandbox_description": "Linux와 macOS에서 에이전트가 실행하는 프로그램으로부터 Docker·GPG·gcloud·Azure 자격 증명 파일을 숨깁니다. 표준 수준은 AWS·SSH·kube·GitHub CLI 자격 증명 파일을 해당 프로그램이 읽을 수 있는 상태로 둘 수 있으며, 엄격 수준은 숨깁니다.",
         "feature_sel_audit": "SEL 감사 로깅",
         "feature_sel_audit_description": "변조를 감지할 수 있는 보안 이벤트 로그를 남기고, 이벤트를 전달하기 전에 자격 증명을 가립니다.",
         "feature_sensitive_paths": "민감 경로 차단",
