@@ -9272,8 +9272,67 @@ gets none. The frame carries no pixels and no window text beyond the app name.
 
 **The panel** (`website/src/pages/desktop-agent/`) shows one of four faces
 (`useIslandView`): the orb it rests as, the input row, a run's one-row face and the
-opened run, on a transparent window that takes the size of what it shows. The
-document paints nothing from its first frame: on the panel's own path a script in
+opened run, on a transparent window that takes the size of what it shows.
+
+**Hiding the panel.** The person takes it off the screen in three ways, each only
+while nothing is live: its own button (`HideButton`, a small cross named `Hide Ask Kiro
+Crew`), Escape while the panel has the keyboard, and the menu bar's item, which reads
+`Hide Ask Kiro Crew` while the panel is on screen with nothing live
+("The menu bar item", below). An orb at rest has not got the keys and hears no
+Escape, so the pointer needs a way of its own. `faceRuling` says which faces have the
+button (`hide`): the orb at rest, every form of the input row, and a run that did not
+get done, whose face stays until it is opened. A live run has none, since its Stop has
+that place, and neither has a card, which waits for its answer, an ending that goes by
+itself, or the opened run, which closes to one of the others. At rest it stands in the
+slot, where a run has its Stop, and shows while the pointer is over the panel or the
+panel has the keyboard (`useOrbReveal` with `anyFocus`); else it is `sr-only`, after the
+orb in the order, so Tab and a screen reader reach it. An older app whose window keeps its
+center (no `pinsPanelOrigin`) has none at rest: the face would grow both ways there and
+bring it under a pointer that rests on the ghost. The face grows right for it, from
+36 to 70 pt, inside room the window took first, like any other change of size, so the
+ghost never moves. On the other faces it ends the first row in a group of its own, always in view. The click that
+activates the panel, while another app has the keys, does nothing on the page but on this
+button: a person may click only to get to the panel, and Send, a choice or Allow under the
+pointer would act. macOS hands the window that click (`acceptFirstMouse`), and
+`panel-window.js` stops its press (`before-mouse-event`), one each time the panel gets the
+keys by a click, heard without them or within 200 ms after them; keys the shell gave itself
+(`show`) stop none. Both the contents and the window tell of the keys, since either can stay
+silent on macOS, and no event is trusted to come: once a press was stopped every later one
+goes on, until the keys are seen to go, so the panel always answers a second click. The page hears where that
+press went down and came up (`desktop-agent:first-click`). It marks the press as input on the
+panel, or the takeover check would pause a run for it, and presses the button if both places
+are on it (`useFirstClick`), on the still copy too while that covers a face that waits. An older page hears nothing and an older app sends nothing,
+so there such a click only activates the panel. While a recording the shortcut sent is still
+written down its request goes by itself, so the panel counts as live to the shell, has no
+button (`sendsHeard`) and stays at an Escape, and a Stop from the menu bar takes the send back.
+What it does and one way back stand in one line (`DesktopAgentHide.tsx`): `Hide.`, or `Stop and
+hide.` while the panel listens or reads aloud, then `Open it again with` the shortcut the app
+holds now, else `Open it again from the menu bar.` while its icon is shown, else no second
+sentence. The app's config answer says both (`registered`, `menuBarIcon`): the stored shortcut
+may be another program's, and the icon can be turned off. The page reads it as the panel shows
+and again as the pointer or the focus comes onto the button, and names no way back until that
+read answers. The line is the
+button's accessible description, and the face's last row once the pointer or a keyboard's
+focus was on the button for 500 ms (`HIDE_TIP_MS`). It is a row and not a tooltip: a bubble
+of the page is cut at the small window's edge, and macOS shows a native one only for the
+active app, which Kiro Crew is not while the panel rests over another. It is no wider than
+its face, so the button stays under the pointer. At rest it widens the face to 240 CSS pixels
+at most, and never past the display's right edge at the page's zoom, where the shell would
+move the window left. Beside the voice's stop, and beside any two other
+buttons (New or Send, and the switch; a failed voice's two ways out), a hairline sets the button apart, so it stands in a
+group of its own.
+The button
+and the Escape that hides are one act (`useDesktopAgentPanel.ts` `hidePanel`): listening,
+or a start of it still out, ends as Stop listening ends it, the field keeps its draft and
+the window hides. The button also stops a reply read with no session open, which Escape
+leaves playing (`closePanel`). They differ in a hands-free session too: there two Escapes end the listening
+and a third hides, since a key can be a stray one, while one press on the button does
+both, since a click on it is meant. A hidden panel comes back only by a summons (the
+shortcut, the menu bar's Ask, the Ask link): no wake, unlock, display change, reload of
+its document, gateway restart or settings change shows it, and there is no timer that
+hides the orb (`desktop-agent-hide.test.js`, `DesktopAgentPage.hide.test.tsx`).
+
+The document paints nothing from its first frame: on the panel's own path a script in
 `index.html`'s head marks `<html>` (`data-desktop-agent-island`) before the body
 exists, and a head style outside every cascade layer clears the page's and the body's
 background and its ambient wash for that mark. Marked only when the page mounted, the
@@ -9354,9 +9413,9 @@ in 180 ms (`desktopAgentMotion.ts` `useSummonEntrance`), while the surface takes
 face's size. The move is on the ghost's spot alone, which nothing measures, so the
 window is never told a scaled size; under reduced motion it stands still. A summons
 (the shortcut, the tray's Ask) shows the typing face: the ghost, the field, Send once there are words, and the input switch,
-plus New once there is a last chat to leave; in voice mode it shows a listening face
+plus New while the field is empty and there is a last chat to leave; in voice mode it shows a listening face
 ([The hands-free voice session](#the-hands-free-voice-session)). The typing face is
-236 pt wide, and the first time its words pass the field's width it takes the widest
+272 pt wide, and the first time its words pass the field's width it takes the widest
 face, 340 pt, and then scrolls; its left edge stays, so the text never slides. The
 field's width is read after each layout, with what shares its row (Send comes with
 the first word), so words typed, pasted, heard or given back by a refused send all
@@ -9366,7 +9425,7 @@ face holds nothing
 but an empty field (no words, no listening, no notice, no grant card waiting on the
 person, as after Open System Settings takes the keys), it folds to the orb, with no
 timer: the panel rests as the orb (`RestOrb`, named `Ask Kiro Crew`), the idle ghost
-alone in a 36 pt circle, until Escape or a summons, and a press, Space or Enter on it
+alone in a 36 pt circle, until the person hides it (above) or a summons, and a press, Space or Enter on it
 opens typing, never the microphone. The field takes the keys with no scroll
 (`preventScroll`), and so does every control the keys are carried to; the surface and
 the page around it clip and never scroll (`overflow: clip`), so no focus and no
@@ -9483,11 +9542,11 @@ others (`KeptRow`), on every face but the orb at rest, and change none of them. 
 every face. A live run has its Stop. A microphone that is on, or a reply being read
 aloud, has a stop of its own (`VoiceStop`: two buttons, so a press begun on one never does the other's, as Pause and Resume are: Stop reading while a reply is read, then Stop
 listening), never the run's. Kept words show `Not sent` and their Send. And a row holds
-two buttons at most, the orb counted where it is one, but for three rows that hold
+two buttons at most, the orb counted where it is one, but for two rows that hold
 three: a paused run's (Stop, Resume and the orb), the opened run's head row while it is
-live (Stop, Pause or Resume, and the orb) and the request's (Send while the field holds
-words, New once a run left steps or a reply, and the switch or, in its place, the
-voice's stop).
+live (Stop, Pause or Resume, and the orb). The request's holds Send while the field holds
+words, else New once a run left steps or a reply, and the switch or, in its place, the
+voice's stop. With the button that hides the panel no row holds more than three.
 
 The voice's stop stands in a live run's own row: both stops keep their whole word, the
 level bars stand between the two while they fit, a hover reveals nothing,
@@ -10055,7 +10114,13 @@ or not done one stays unread after its face is gone, until a summons, a new run 
 that comes while the opened run shows its steps and reply is read as it comes, and so is
 one under a card's own face once that face gives way to the opened run.
 The tray's Ask shows the panel and, with nothing live, acts as the shortcut does;
-during a run the tray's own Stop is the stop.
+during a run the tray's own Stop is the stop. While the panel is on screen with nothing
+live the same item reads `Hide Ask Kiro Crew`, with no chord beside it, and hides the
+window, whose `hide` ends the listening as every hide does (below). The menu is built
+again as the panel comes on screen or leaves it (`index.js` `noteOnScreen`), and not at a
+change that leaves it there. Hide takes its turn behind the panel's calls that already
+arrived (`ipc.js` `inTurn`) and reads `live` then, so a run whose live report still waits
+at the gate, or that started under an open menu, keeps its panel.
 
 **When the panel goes away.** When the panel's document goes away during a run (its
 renderer died, it closed, or its main frame navigated), or the app quits, the
@@ -10396,9 +10461,14 @@ opens, else one capture, and the error goes as that capture is asked for), so th
 reason's "try again" has its control; and Type instead, which switches to typing.
 With no speech model downloaded another try fails the same way, so `Open settings`
 (`components.voiceDisabledModal.open_settings`, `openVoiceSettings`: Settings > Voice in the
-main window) stands in Retry's place for that cause alone, and the line says the same way out
-(`model_not_downloaded_open_settings`). The cause is the stream's code, kept beside the error
-(`useVoiceInput`'s `errorCode`, `voiceModelMissing`), never its words, which stay in the
+main window) stands in Retry's place, and the line says the same way out
+(`model_not_downloaded_open_settings`). It stands there too when a registered speech provider
+cannot run now, such as with no sign-in: the line is then that provider's own reason and what to
+sign in to (stt-streaming.md, "A provider that cannot run now"). When the panel knows it before
+it listens, the same words are a status line over the button to Settings > Voice, which is then
+`Open settings` (`voiceRefused`). A check that failed is no reason of the provider's: the line is
+an `ErrorNotice` with the page's own words (`unavailable_no_reason`). The cause is the stream's code, kept beside the error
+(`useVoiceInput`'s `errorCode`, `voiceNeedsSettings`), never its words, which stay in the
 language it failed in. Under an
 ended run the same reason is the error line, with the same button under it (`VoiceWayOut`).
 Retry's keys go to Stop listening once the listening face shows (`useFocusCarry`,

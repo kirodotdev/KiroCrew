@@ -31,7 +31,7 @@ test('one generated function per available spec operation', () => {
   for (const op of ops) {
     assert.equal(op['x-crew-status'], 'available');
     const id = op.operationId ?? '';
-    assert.match(id, /^(list|get|create|update|delete|decide|revoke|cancel|resume|run|search|rotate)[A-Z][A-Za-z]+$/);
+    assert.match(id, /^(list|get|create|update|delete|decide|revoke|cancel|resume|run|search|rotate|close|reopen)[A-Z][A-Za-z]+$/);
     assert.equal(typeof (sdk as Record<string, unknown>)[id], 'function', `no function for ${id}`);
   }
 });
@@ -137,6 +137,26 @@ test('streamResponse asks for a stream once and yields each event', async () => 
   assert.equal(seen[0]!.headers.get('accept'), 'text/event-stream');
   assert.equal(seen[0]!.headers.get('authorization'), 'Bearer tok-1');
   assert.equal(((await seen[0]!.json()) as { stream: boolean }).stream, true);
+});
+
+test('a chat closes and reopens', async () => {
+  const id = 'chat_' + '0'.repeat(32);
+  const { seen, fetch } = fake((request) => {
+    if (request.url.endsWith('/close')) {
+      return json(200, {
+        object: 'chat.closed', id, already_closed: false, closed_workers: ['chat_w'], failed_workers: [],
+      });
+    }
+    return json(200, { object: 'chat.reopened', id, already_open: false });
+  });
+  const { client } = createCrew({ baseUrl: 'http://crew.test', fetch });
+  const closed = unwrap(await sdk.closeChat({ client, path: { chat_id: id } }));
+  assert.deepEqual(closed.closed_workers, ['chat_w']);
+  assert.equal(unwrap(await sdk.reopenChat({ client, path: { chat_id: id } })).already_open, false);
+  assert.deepEqual(
+    seen.map((r) => `${r.method} ${new URL(r.url).pathname}${new URL(r.url).search}`),
+    [`POST /v1/crew/chats/${id}/close`, `POST /v1/crew/chats/${id}/reopen`],
+  );
 });
 
 test('streamChat sends the escaped path and cursor and yields before the end', { timeout: 30_000 }, async () => {

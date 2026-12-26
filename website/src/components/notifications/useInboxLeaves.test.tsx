@@ -59,7 +59,7 @@ describe('useInboxLeaves: Open chat goes where the chat is drawn', () => {
     const { result } = setup()
     const note = { kind: 'agent', title: 'Done', body: '', ts: '2', slot: 'chat-gone' } as Notification
     await act(async () => { await result.current.leaves.onOpenChat('chat-gone', note) })
-    expect(resume).toHaveBeenCalledWith(expect.objectContaining({ key: 'chat-gone' }))
+    expect(resume).toHaveBeenCalledWith({ key: 'dashboard:chat-gone', slot: 'chat-gone', title: '' })
     expect(result.current.location.pathname).toBe('/chat')
   })
 

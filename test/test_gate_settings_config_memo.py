@@ -9,6 +9,7 @@ are counted by the file that called ``KiroCrewConfig.load``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from collections.abc import Iterator
@@ -159,7 +160,8 @@ def _read_event() -> SimpleNamespace:
 async def test_a_warm_spawn_rebuilds_no_config_in_the_gate(data_home, rebuilds, tmp_path):
     run_dir = tmp_path / "made-up-run-dir"
     run_dir.mkdir()
-    _warm(data_home, subagent_cwd_allowed_roots=[str(tmp_path)])
+    # In a thread: a load on the loop writes no upgrade.
+    await asyncio.to_thread(_warm, data_home, subagent_cwd_allowed_roots=[str(tmp_path)])
     manager = _spawn_manager()
     await _spawn_once(manager, 0, cwd=str(run_dir))
     rebuilds.callers.clear()

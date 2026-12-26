@@ -10,16 +10,16 @@ List the user's chats, metadata only.
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner and apps |
+| Status | Available now: owner, apps and teammates |
 | Tier | Public |
 | Stability | preview |
-| Callers the API defines | The owner, with the owner's own sign-in. An app, with a credential that holds the scope `chats:list`. |
+| Callers the API defines | The owner, with the owner's own sign-in. A teammate the owner let into this Kiro Crew, with the sign-in they use for the dashboard. An app, with a credential that holds the scope `chats:list`. |
 
 Not served yet:
 
 - Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
 
-The user's live dashboard chats as metadata: never a message, a preview, an option, a tool's label or input, a path or a file, and no change to any chat. Amendments, 2026-12-06, proposed: (1) An app lists the user's live chats on this Kiro Crew, as metadata only, with the scope chats:list. (2) Never listed: an incognito or temporary chat, a chat another app owns, a chat a messaging channel started, and the short-lived chat a POST /v1/responses or POST /v1/chat/completions turn runs in. Workflow result tabs that reuse a closed chat's transcript are never listed. On a Kiro Crew where Shared Crew runs, only the chats whose recorded creator is the person who approved the grant. (3) A chat's title is written from its first messages and can repeat a path, a name or an identifier from them: rows carry titles only while the grant's chat_titles is on, which it is unless the owner turned it off when approving. (4) Newest first by default, by created_at, then id. (5) One weak ETag covers the whole list the caller may see, after every filter; If-None-Match with it is 304. (6) A chat id is the same for every caller and grant. (7) This gateway lists its own chats alone: instances holds this Kiro Crew, whose id is the one GET /v1/crew/info answers, and instance takes only that id. (8) A grant approved before the scope's terms were kept lists no chat. The machine owner lists the same rows, with titles. A paused grant is 403 grant_paused and a revoked one 401 token_revoked, as on every route that serves an app. Amendment, 2026-12-08, proposed: (9) The list is paged with after, a chat id, and limit, 1 to 100 with no default; without limit a page runs to the end of the list, so a request with neither gets the whole list. A page starts past the place where this gateway last served the after chat, else past its place in the list, so a chat that closes mid-read does not end the read; any other after is 400 invalid_request, and after a gateway restart the read starts again. The one ETag covers every page.
+The user's live dashboard chats as metadata: never a message, a preview, an option, a tool's label or input, a path or a file, and no change to any chat. Amendments, 2026-12-06, proposed: (1) An app lists the user's live chats on this Kiro Crew, as metadata only, with the scope chats:list. (2) Never listed: an incognito or temporary chat, a chat another app owns, a chat a messaging channel started, and the short-lived chat a POST /v1/responses or POST /v1/chat/completions turn runs in. Workflow result tabs that reuse a closed chat's transcript are never listed. On a Kiro Crew where Shared Crew runs, only the chats whose recorded creator is the person who approved the grant. (3) A chat's title is written from its first messages and can repeat a path, a name or an identifier from them: rows carry titles only while the grant's chat_titles is on, which it is unless the owner turned it off when approving. (4) Newest first by default, by created_at, then id. (5) One weak ETag covers the whole list the caller may see, after every filter; If-None-Match with it is 304. (6) A chat id is the same for every caller and grant. (7) This gateway lists its own chats alone: instances holds this Kiro Crew, whose id is the one GET /v1/crew/info answers, and instance takes only that id. (8) A grant approved before the scope's terms were kept lists no chat. The machine owner lists the same rows, with titles. A paused grant is 403 grant_paused and a revoked one 401 token_revoked, as on every route that serves an app. Amendment, 2026-12-08, proposed: (9) The list is paged with after, a chat id, and limit, 1 to 100 with no default; without limit a page runs to the end of the list, so a request with neither gets the whole list. A page starts past the place where this gateway last served the after chat, else past its place in the list, so a chat that closes mid-read does not end the read; any other after is 400 invalid_request, and after a gateway restart the read starts again. The one ETag covers every page. Amendment, 2026-12-23, accepted on 2026-12-25: (10) A Shared Crew teammate is listed the live chats of every person, with titles, except the chats of (2) that are never listed. Each title is redacted, whatever the owner's setting. A title that may have been cut before it was saved is null for them: one of 80 characters or more, or one that holds an ellipsis character or a redaction placeholder. What the machine owner and an app are listed does not change.
 
 Query parameters:
 
@@ -66,7 +66,7 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests. |
-| 403 | `insufficient_scope`, `grant_paused`, `owner_only` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 403: insufficient_scope, grant_paused, owner_only. owner_only is a caller that is not a verified app credential and not the machine owner: a person the owner let into a Shared Crew, or any other dashboard caller. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 403 | `insufficient_scope`, `grant_paused`, `owner_only` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 403: insufficient_scope, grant_paused, owner_only. owner_only is a caller that is not a verified app credential, not the machine owner and not a Shared Crew teammate (a person the owner let into this Kiro Crew). Carries X-Crew-Quota-* on delegated-credential requests. |
 | 404 | `instance_not_found` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 404: instance_not_found, an instance value that names no Kiro Crew of this list. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 500 | `internal_error` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |
@@ -106,10 +106,10 @@ Response body fields (`application/json`), [ChatSummary](schemas.md#chatsummary)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it. |
+| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it. |
 | `object` | `chat` | yes |  |
 | `instance` | string | yes | The Kiro Crew the chat runs on, as GET /v1/crew/info names it, an id from the list's instances. |
-| `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet. |
+| `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved. |
 | `model` | string or null | yes | The agent or Bot that runs the chat, as an id GET /v1/models lists to the owner; never the LLM. Null when the chat runs an agent that list does not hold. |
 | `parent_id` | string or null | yes | The id of the listed chat that opened this one; null for a top-level chat or a parent this list does not show. |
 | `conductor` | boolean | yes | True on a Crew Mode conductor. |
@@ -182,10 +182,10 @@ Response body fields (`application/json`), [ChatSummary](schemas.md#chatsummary)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it. |
+| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it. |
 | `object` | `chat` | yes |  |
 | `instance` | string | yes | The Kiro Crew the chat runs on, as GET /v1/crew/info names it, an id from the list's instances. |
-| `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet. |
+| `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved. |
 | `model` | string or null | yes | The agent or Bot that runs the chat, as an id GET /v1/models lists to the owner; never the LLM. Null when the chat runs an agent that list does not hold. |
 | `parent_id` | string or null | yes | The id of the listed chat that opened this one; null for a top-level chat or a parent this list does not show. |
 | `conductor` | boolean | yes | True on a Crew Mode conductor. |
@@ -217,12 +217,12 @@ Read one chat's messages and tool calls, paged.
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and teammates |
 | Tier | Public |
 | Stability | preview |
-| Callers the API defines | The owner, with the owner's own sign-in. |
+| Callers the API defines | The owner, with the owner's own sign-in. A teammate the owner let into this Kiro Crew, with the sign-in they use for the dashboard. |
 
-Amendment, 2026-12-15, proposed; items (1), (3) and (6) amended 2026-12-16, proposed; item (7) added 2026-12-17, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, and its tool calls as mcp_call items, oldest first in asc and newest first in desc, the default. No scope serves it to an app yet. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, is 404 not_found, the same answer as an id nobody made. (3) While a turn runs, its own rows are left out: the answer lists the rows up to and including the last one the chat held when the turn opened, its prompt as a rule, and the reader reads again after chat.turn.completed for the rest. When those rows cannot be told apart (a run holds the chat's linked cron session, a turn started or ended during the read, or the row the turn opened at is not in the transcript) the answer is 409 chat_busy with Retry-After: 5. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed as messages: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow. (6) A tool call is one mcp_call item at the place of its first row, whatever number of rows the call wrote in its turn. server_label is the MCP server that served the tool, or builtin for the agent's own tools; name is the tool's name, or its title when the agent sent none; arguments and output are the full texts the dashboard shows the owner, redacted as it redacts them. An approval is listed on its call: a refused call carries the refusal in error, and a refusal that names no call is an mcp_call of its own. A finished approval is not an mcp_approval_request item: that item's id is the instance-wide apr_ id, and the transcript keeps no link from a finished prompt to it (#53284). (7) Every item carries crew.ts, the ts of its row as the dashboard's chat rows carry it, copied unchanged, or null when the row has none; a tool call's is the ts of the row that opened it. An mcp_call also carries crew.tool_call_id, the call's meta.tool_call_id, or null when it names none. Only this route gives these fields; the chat stream does not. Amendment, 2026-12-17, proposed: (8) The machine owner's own dashboard session gets every text redacted as the dashboard redacts it for the owner, so the texts follow the owner's credential-redaction setting; every other caller, the owner's credential sent in Authorization included, gets them redacted in full, whatever the setting.
+Amendment, 2026-12-15, proposed; items (1), (3) and (6) amended 2026-12-16, proposed; item (7) added 2026-12-17, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, and its tool calls as mcp_call items, oldest first in asc and newest first in desc, the default. No scope serves it to an app yet. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, is 404 not_found, the same answer as an id nobody made. (3) While a turn runs, its own rows are left out: the answer lists the rows up to and including the last one the chat held when the turn opened, its prompt as a rule, and the reader reads again after chat.turn.completed for the rest. When those rows cannot be told apart (a run holds the chat's linked cron session, a turn started or ended during the read, or the row the turn opened at is not in the transcript) the answer is 409 chat_busy with Retry-After: 5. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed as messages: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow. (6) A tool call is one mcp_call item at the place of its first row, whatever number of rows the call wrote in its turn. server_label is the MCP server that served the tool, or builtin for the agent's own tools; name is the tool's name, or its title when the agent sent none; arguments and output are the full texts the dashboard shows the owner, redacted as it redacts them. An approval is listed on its call: a refused call carries the refusal in error, and a refusal that names no call is an mcp_call of its own. A finished approval is not an mcp_approval_request item: that item's id is the instance-wide apr_ id, and the transcript keeps no link from a finished prompt to it (#53284). (7) Every item carries crew.ts, the ts of its row as the dashboard's chat rows carry it, copied unchanged, or null when the row has none; a tool call's is the ts of the row that opened it. An mcp_call also carries crew.tool_call_id, the call's meta.tool_call_id, or null when it names none. Only this route gives these fields; the chat stream does not. Amendment, 2026-12-17, proposed: (8) The machine owner's own dashboard session gets every text redacted as the dashboard redacts it for the owner, so the texts follow the owner's credential-redaction setting; every other caller, the owner's credential sent in Authorization included, gets them redacted in full, whatever the setting. Amendment, 2026-12-23, accepted on 2026-12-25: (9) A Shared Crew teammate reads the items of any chat GET /v1/crew/chats lists to them. Each saved row is redacted on its own, whatever the owner's setting. Of the crew fields of an mcp_call they get tool_call_id and ts; the fields that carry what the engine said of the call are null. A teammate is given no tool arguments or output: on every mcp_call they read arguments is empty and output is null, which does not mean that the call had none. Its name is the tool's recorded name, or tool when none was recorded, never the title of the call, and a refused call has the error refused with no reason, because the title of a shell call is its command. So a teammate reads which tool was called and whether the call was refused, not its arguments, command or refusal reason; the dashboard shows them more. Any other text of an mcp_call that holds the gateway's cut mark, tool_call_id included, is given as that mark alone. The chat's stream is not served to them: while a turn runs they read the items again for its reply once it has ended.
 
 Path parameters:
 
@@ -270,7 +270,7 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests. |
-| 403 | `owner_only` | 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. |
+| 403 | `owner_only` | 403: owner_only, a caller that is neither the machine owner nor a Shared Crew teammate (a person the owner let into this Kiro Crew): an app credential, or any other dashboard caller. |
 | 404 | `not_found`, `model_not_found`, `idempotency_result_gone` | 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests. |
 | 409 | `chat_busy` | 409: chat_busy (amendment, 2026-12-15, proposed; changed 2026-12-16), the rows of the running turn cannot be told apart: a run holds the chat's linked cron session, a turn started or ended during the read, or the row the running turn opened at is not in the transcript. Read again after chat.turn.completed, or after Retry-After seconds. |
 | 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
@@ -334,6 +334,118 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 410 |  | response_ended: response_id is not the chat's running turn. It ended, or a regenerate reran the turn under a new id. Open the stream without response_id, or read the chat's items. |
 | 429 |  | concurrency_limit with limit: chat_streams and Retry-After: 1: the machine owner already holds 64 open chat streams. Not counted among the event streams. |
 | 503 | `instance_unavailable` | 503: instance_unavailable. For embed-credential endpoints: no quota headers. |
+
+## POST /v1/crew/chats/{chat_id}/close
+
+Close one of the user's chats.
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner only |
+| Tier | Public |
+| Stability | preview |
+| Callers the API defines | The owner, with the owner's own sign-in. |
+
+Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner closes an open chat the way the dashboard's close button does. The conversation moves to the chat history. Nothing is deleted, and this API has no route that deletes a chat. (2) A turn that runs in the chat is cancelled, and its stream ends with response.incomplete and status cancelled. A cron job's run in the job's chat belongs to the scheduler and goes on: its stream ends with response.incomplete and status incomplete. (3) Closing a chat that manages workers, a Crew Mode conductor or a Bot's own chat, also closes the workers it still manages: closed_workers names them, and failed_workers those that stayed open. (4) Closing a closed chat is 200 with already_closed true. (5) The chat id stays the same for a reopen, also after a gateway restart: keep it, since no route lists the closed chats. (6) A chat that was never saved, such as one opened in the dashboard and never used, leaves no history: once closed, its id is 404 not_found. (7) 503 instance_unavailable: the close did not finish, and the message says whether the chat is still open; or the id was not found while not every saved chat could be read, and nothing changed. The request has no body.
+
+Path parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `chat_id` | string | yes | A chat id GET /v1/crew/chats lists to the machine owner. |
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+
+Response `200`: Success.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [ChatClosed](schemas.md#chatclosed):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `chat.closed` | yes |  |
+| `id` | string | yes | The chat's id. It stays the same while the chat is closed and once it is reopened. |
+| `already_closed` | boolean | yes | True when the chat was closed before this request, which then changed nothing. |
+| `closed_workers` | array of string | yes | The ids of the workers that closed with the chat. A worker the chat list does not show closes too and is not named. |
+| `failed_workers` | array of string | yes | The ids of the workers that could not be closed. Each is still open; close it by its own id. |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 403 | `owner_only` | 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. |
+| 404 | `not_found`, `model_not_found`, `idempotency_result_gone` | 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests. |
+| 409 | `chat_busy` | 409: chat_busy, another request is closing or replacing the chat. A chat is closed only once its history is saved; until then a second close gets this answer. Read the list, or try again after Retry-After seconds. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 500 | `internal_error` | 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 503 | `instance_unavailable` | 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests. |
+
+## POST /v1/crew/chats/{chat_id}/reopen
+
+Open one of the user's closed chats again.
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner only |
+| Tier | Public |
+| Stability | preview |
+| Callers the API defines | The owner, with the owner's own sign-in. |
+
+Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner opens a closed chat again with its history, as the dashboard does from its older sessions. (2) The chat id is the one it had before the close. (3) Reopening an open chat is 200 with already_open true. (4) When the history is gone, the id is 404 not_found, the same answer as an id nobody made; no empty chat is made. (5) Workers that closed with a chat stay closed: each is reopened by its own id. (6) 503 instance_unavailable: the saved chat could not be read or opened, or the id was not found while not every saved chat could be read. A closed chat stays closed. The request has no body.
+
+Path parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `chat_id` | string | yes | The id GET /v1/crew/chats gave the chat while it was open. |
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+
+Response `200`: Success.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [ChatReopened](schemas.md#chatreopened):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `chat.reopened` | yes |  |
+| `id` | string | yes | The chat's id, the one it had before it was closed. |
+| `already_open` | boolean | yes | True when the chat was open before this request, which then changed nothing. |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 403 | `owner_only` | 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. |
+| 404 | `not_found`, `model_not_found`, `idempotency_result_gone` | 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests. |
+| 409 | `chat_busy`, `chat_not_reopenable` | 409: chat_busy, the chat is being closed, reopened or deleted by another request; try again after Retry-After seconds. chat_not_reopenable, the dashboard refuses to open it, such as a Bot's chat whose Bot is gone; a retry gets the same answer. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 500 | `internal_error` | 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 503 | `instance_unavailable` | 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests. |
 
 ## POST /v1/crew/chats/{chat_id}/messages
 

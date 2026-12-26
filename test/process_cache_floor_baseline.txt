@@ -89,8 +89,6 @@ apps/teardown.py::_SLOT_CLOSE_UNDO_HOOKS
 apps/user_session_reach.py::_verdicts
 apps/worker_auto_approve.py::_held
 apps/worker_slots.py::_limits
-artifacts.py::_default_folder_store
-artifacts.py::_default_store
 artifacts.py::_root_locks
 atomic_write.py::_READ_DEGRADE_SEEN
 atomic_write.py::_default_mode
@@ -204,7 +202,6 @@ crew_log/slot_prime.py::_state
 crew_log/work_relay_feed.py::_thread
 crew_pause.py::_loaded_from
 crewmate_harness_notice.py::_TASK
-crewmate_prune_migration.py::_removed_cache
 crewmate_worktree.py::_LOCKS
 cron_script.py::_BRACE_OFF_SHELLS
 cron_script.py::_POSIX_STRICT_CACHE
@@ -327,7 +324,6 @@ dashboard/members_roster_goals.py::_state_ref
 dashboard/memory_breakdown.py::_confirmed_daemon
 dashboard/origin.py::_refusal_log_last
 dashboard/redaction_audience.py::_frames
-dashboard/refresh_tokens.py::_state_singleton
 dashboard/remote_dispatch_headroom.py::_login_cache
 dashboard/revocation_gen.py::_gen
 dashboard/revocation_gen.py::_written
@@ -376,7 +372,6 @@ dashboard/tailnet.py::_whois_cache
 dashboard/tailnet_live_allowlist.py::_SNAPSHOT
 dashboard/tailnet_proxy_proof.py::_daemon_uid_cache
 dashboard/terminal_commands.py::_probe_gate
-dashboard/token_auth_tokens.py::_revoked_store_singleton
 dashboard/token_secret.py::_EPHEMERAL_SECRET
 dashboard/token_secret.py::_SECRET
 dashboard/warm_task_brief.py::_skips_logged
@@ -532,10 +527,6 @@ metrics/crew_log_export.py::_install_ms
 metrics/crew_log_export.py::_last_values
 metrics/crew_log_health.py::_lost_seen
 metrics/crew_log_health.py::_lost_total
-metrics/inventory_gauges.py::_cache
-metrics/inventory_gauges.py::_lesson_store
-metrics/inventory_gauges.py::_probe_failures
-metrics/inventory_gauges.py::_skills_loader
 metrics/kiro_export.py::_session
 metrics/mcp_gateway_gauges.py::_pool
 metrics/notice.py::_notice_thread
@@ -716,7 +707,6 @@ slack/code_channels/status.py::_approvals
 slack/code_channels/status.py::_held
 slack/code_channels/status.py::_slack_provider
 slack/code_channels/status.py::_status_locks
-slack/code_channels/store.py::_STORE
 slack/code_channels/surface.py::_slack_provider
 slack/code_channels/surface.py::_stopped_at
 slack/code_channels/surface.py::_turn_started_at
@@ -742,7 +732,6 @@ slack/code_channels/wrapup.py::_requests
 slack/conductor_thread.py::_told
 slack/enterprise.py::_revalidation_hold
 slack/events_home_tab.py::_home_tab_collect_sem
-slack/events_home_tab.py::_skills_loader
 slack/events_slash.py::SLASH_REGISTRY
 slack/interactions.py::_resume_locks
 slack/interactions_context.py::VIEW_REGISTRY

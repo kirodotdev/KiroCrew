@@ -411,6 +411,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # which reads nothing an agent can reach and grants nothing.
         "power.low_battery_pct",
         "session.autocompact_pct",
+        # Background compaction only decides how a long chat's history is shortened;
+        # it spends credits but grants nothing.
+        "session.background_compaction",
         "session.compact_wait_secs",
         "session.compaction_method",
         # Idle compaction only decides whether an idle chat is summarised before

@@ -1315,6 +1315,14 @@ rewritten on every claude-agent-acp seed and release) is sealed that way; sealed
 file it made an unrelated spawn refuse whenever a seed write landed between the pass and
 the pin.
 
+**Earlier versions of `config.json` are hidden, not sealed.** `config-history`
+(`config/config_history.py`) holds whole copies of the file, secrets the owner has since removed
+included, and no in-sandbox loader reads one. So the directory is a hidden leaf in every tier
+(`_CREW_HIDDEN_LEAVES`), created before the first spawn so the mask has a target
+(`_CREW_PRECREATE_HIDDEN_DIR_LEAVES`), and on the file tools' secret floor
+(`security.paths_lists`). A file set aside goes there too, and nowhere else: none is put beside
+`config.json`, which a sandbox can read. The folder must be this account's own, no link. `kirocrew config restore` refuses inside a sandbox.
+
 **The keystone config files are sealed by content, whole-file.** The seal on the four
 runtime-keystone files (`config.json`, `config.local.json`, `denied_commands.json`,
 `computer_use.json`) is a Linux per-FILE bind, and the kernel detaches a file bind whose

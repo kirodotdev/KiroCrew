@@ -5020,6 +5020,16 @@
       "your_role": "あなたの役割",
       "translucent_panels_short_desc": "上部のバーとメッセージ欄を曇りガラスのようにして、下の内容を透けて見せます。"
     },
+    "pageIntro": {
+      "schedule_title": "はじめての方へ：スケジュールとは",
+      "schedule_body": "スケジュールは、決まった時刻にタスクを実行して結果を報告します。このウィンドウを閉じていても動きます。例：平日の毎朝 8:45 に、プルリクエストの概要を報告します。",
+      "schedule_body_while_running": "スケジュールは、Crew の実行中に、決まった時刻にタスクを実行して結果を報告します。例：平日の毎朝 8:45 に、プルリクエストの概要を報告します。",
+      "schedule_example_prompt": "平日の毎朝 8:45 に、オープン中のプルリクエストの概要を報告してください",
+      "set_up_in_chat": "チャットで設定する",
+      "turn_off": "ページガイドをオフにする",
+      "close": "このガイドを閉じる",
+      "save_failed": "選択を保存できませんでした。次回開いたときに、ページガイドをもう一度閉じてください。"
+    },
     "pastedChip": {
       "collapse_paste": "ペーストを折りたたむ",
       "expand_paste": "ペーストを展開",
@@ -9080,6 +9090,7 @@
         "staged": "{{name}} の App Store 版はダウンロードと検証が完了しています。次に {{productName}} を再起動したときに、{{name}} は App Store 版に切り替わります。",
         "keeps_builtin_until": "それまではビルトインアプリのままです。",
         "keeps_builtin": "ビルトインアプリのままです。",
+        "unavailable_until": "App Store 版がインストールされるまで、このアプリは利用できず、予定された処理も実行されません。",
         "installed_needs_newer_host": "インストール済みの {{name}} には新しい {{productName}} が必要です。{{productName}} を更新してください。データは変更されていません。"
       },
       "grants_reconsent_composer_actions": "入力欄ボタン：入力欄の + メニューにこれらのボタンを追加できます。クリックするとアプリのテキストが下書きに挿入されます。アプリは下書きを見ることも送信することもできません。",
@@ -13123,9 +13134,6 @@
         "pod_host_sign_in_desc_summary": "Dev Fleet のテストマシンは、独自のサインインがない限り、あなたとしてサインインします。そのチャットはあなたのプランに計上されます。",
         "visual_refresh": "ビジュアルリフレッシュ",
         "visual_refresh_desc": "作成中のダッシュボードの新しい見た目です。まだ何も変わりません。",
-        "background_compaction": "長い Kiro Agent チャットを前もって要約",
-        "background_compaction_desc": "{{productName}} が長いチャットの要約を前もって書くため、履歴を短くするためにチャットが止まることが減ります。スケジュールされたジョブは対象外です。",
-        "background_compaction_cost": "要約ごとにチャットのモデルへのリクエストが 1 回増え、クレジットを消費します。",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "「設定 > リモートクルー」の「Crew を追加」に、Kiro が管理するリモートマシンを加えます。その会社用サインインを使っている間は、このコンピューターのエージェントとチャットできません。",
         "app_browser_sdk": "アプリのブラウザーアクセス",
@@ -13148,7 +13156,7 @@
         "crew_reply_status": "返信の下にワーカーの状態",
         "crew_reply_status_desc": "conductor の最新の返信の下に、ワーカーの状況を 1 行で表示します。クリックするとワーカーが開きます。",
         "first_run_cards": "新しいチャットに 3 枚のスタートカード",
-        "first_run_cards_desc": "カードをクリックすると、そのテキストがすぐに送信されます。",
+        "first_run_cards_desc": "カードをクリックすると、そのテキストがすぐに送信されます。ページの用途を説明するページガイドも表示します。",
         "crew_api_data": "Crew API 経由のアーティファクト",
         "crew_api_data_desc": "対象: アーティファクト一覧、アーティファクトのバージョン一覧、そのコメント。ページを読み込めない場合はオフにしてください。",
         "kas_subagents_permissions": "サブエージェントが承認なしで実行できるのは、そのチャットが承認なしで実行できることだけです。シェルが事前承認されていても、denyByDefault リストは適用されます。",
@@ -17045,7 +17053,11 @@
         "default_session_folder_none": "なし（フォルダーなし）",
         "default_session_folder_deleted": "削除されたフォルダー",
         "default_session_folder_save_failed": "既定のフォルダーを保存できませんでした。もう一度お試しください。",
-        "default_session_folder_load_failed": "サイドバーのフォルダーを読み込めなかったため、ここには表示されていません。"
+        "default_session_folder_load_failed": "サイドバーのフォルダーを読み込めなかったため、ここには表示されていません。",
+        "background_compaction": "長いチャットをバックグラウンドで圧縮",
+        "background_compaction_desc": "{{productName}} が長いチャットの要約を前もって書くため、履歴を短くするためにチャットが止まることが減ります。スケジュールされたジョブは対象外です。",
+        "background_compaction_cost": "要約ごとにチャットのモデルへのリクエストが 1 回増え、クレジットを消費します。",
+        "failed_to_save_background_compaction": "バックグラウンド圧縮を保存できませんでした"
       },
       "computerUsePanel": {
         "more_title": "その他",
@@ -19041,6 +19053,7 @@
       },
       "sttSettings": {
         "language_auto": "言語を自動検出",
+        "language_auto_provider": "自動",
         "allow_microphone_access_to_show_device_names": "デバイス名を表示するためにマイクへのアクセスを許可",
         "aws_credentials_profile_for_transcribe_blank_def": "Transcribe の AWS 認証情報プロファイル（空白 = デフォルトチェーン）",
         "aws_profile_transcribe": "AWS プロファイル（Transcribe）",
@@ -23178,6 +23191,11 @@
       "pause": "一時停止",
       "resume": "再開",
       "stop": "停止",
+      "hide": "「{{productName}} に質問」を隠す",
+      "hide_only": "隠します。",
+      "stop_and_hide": "停止して隠します。",
+      "reopen_shortcut": "{{shortcut}} でもう一度開けます。",
+      "reopen_menu_bar": "メニューバーからもう一度開けます。",
       "new": "新規",
       "send": "送信",
       "state_failed": "{{productName}} に接続できません",

@@ -926,14 +926,21 @@ async def test_a_message_gone_after_its_first_save_is_not_accepted(crew, monkeyp
             path.unlink()
         else:
             del crew.state._slots[slot.key]
+        # Only the last save has the short deadline.
+        monkeypatch.setattr(send, "STORE_WAIT_SECS", 0.5)  # flake-ok: no save ever holds it
         await waits(*args)
 
+    # The route's two saves are the chat's only queue writers.
+    monkeypatch.setattr(chat_delivery, "start_queue_persist", lambda *_args: None)
     monkeypatch.setattr(send, "_until_known", _until_known)
     monkeypatch.setattr(send, "OPEN_WAIT_SECS", 0)
-    monkeypatch.setattr(send, "STORE_WAIT_SECS", 0.5)  # flake-ok: no save ever holds it
+    monkeypatch.setattr(send, "STORE_WAIT_SECS", default_timeout())
     refused = await crew.post(chat, status=404 if how == "closed" else 503, headers=KEY)
     code = "not_found" if how == "closed" else "instance_unavailable"
     assert refused["error"]["code"] == code
+    # The refusal can come while its last save still runs in its thread, and the retry
+    # reads the file: it is asked once the chat owes the file no queue change.
+    await async_wait_until(lambda: not slot.queue_persist_pending)
     unsure = await crew.post(chat, status=404, headers=KEY)
     assert unsure["error"]["code"] == "idempotency_result_gone"
     if how == "closed":

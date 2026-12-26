@@ -38,7 +38,7 @@ from kiro_crew.config import KiroCrewConfig
 from kiro_crew.constants import TOOL_APPROVAL_TIMEOUT
 from kiro_crew.dashboard.approval_opener import OpenerMarks, opened_key, opener_in, opener_of
 from kiro_crew.dashboard.deny_override import call_is_agents_own
-from kiro_crew.dashboard.state import _mark_permission_resolved
+from kiro_crew.dashboard.state import APPROVAL_ANSWERED_RECOVERY_PREFIX, _mark_permission_resolved
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.platform.governance import CU_MCP_SERVER
 from kiro_crew.trust_patterns import extract_bash_command
@@ -59,6 +59,9 @@ LATE_ANSWER_TTL_SECS = 3600.0
 
 #: How many late answers one chat keeps. Past it the oldest goes, and its call asks again.
 LATE_ANSWERS_MAX = 64
+
+#: The most of a call's own text the prompt about its answer repeats.
+ANSWER_INPUT_MAX = 2000
 
 #: Shell arguments that only describe the command. The model words them anew each time
 #: it makes the call, and they change nothing about what runs.
@@ -175,6 +178,82 @@ def call_key(event: Any) -> str:
     return hashlib.sha256(named.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+def agents_call_key(event: Any, client: Any) -> str:
+    """:func:`call_key` for a call of *client*'s own agent, or ``""``.
+
+    A sub-agent's call inside *client*'s session has none, nor has one from an engine that
+    does not mark those: its answer would go to the wrong agent.
+    """
+    if not call_is_agents_own(event):
+        return ""
+    if getattr(event, "is_shell", False) and is_claude_backend_name(
+        capabilities_of(client).backend
+    ):
+        # Its shell stays in the folder the last command moved to, which no request names:
+        # the same command made again can run in another folder than the card's.
+        return ""
+    return call_key(event)
+
+
+def call_text(event: Any, title: str, shown: str, redact: Callable[[str], str]) -> str:
+    """How the agent is told which call an answer is for: its *title*, then its input as
+    the card has it (*shown*), both redacted.
+
+    The card of an AWS access call shows the account and role the host found, which are the
+    person's to read, so that call is named by the arguments the agent gave, by *redact*.
+    A title past :data:`ANSWER_INPUT_MAX` is cut and says so; an input past it is left out.
+    """
+    from kiro_crew.aws_vend import state as aws_state
+
+    if aws_state.is_access_call(event):
+        shown = redact(json.dumps(aws_state.call_arguments(event) or {}, ensure_ascii=False))
+    left_out = len(title) - ANSWER_INPUT_MAX
+    if left_out > 0:
+        title = f"{title[:ANSWER_INPUT_MAX]}… [+{left_out} characters not shown]"
+    if not shown or shown == title or len(shown) > ANSWER_INPUT_MAX:
+        return title
+    return f"{title}\n{shown}"
+
+
+def answer_text(
+    named: str,
+    allowed: bool,
+    *,
+    written: str = "",
+    expired: bool = False,
+    by_person: bool = True,
+) -> str:
+    """What the agent is told about the answer to the call *named*. *written* is what the
+    person typed with a no, redacted; *expired* says nobody answered. *by_person* is False
+    for a yes to something else that allows the call too, such as a mode turned on."""
+    if allowed:
+        said = (
+            "The person approved the call that was waiting for approval:"
+            if by_person
+            else "The call that was waiting for approval is allowed now:"
+        )
+        return (
+            f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
+            f"{said}\n{named}\n\n"
+            "It has not run. If you have not made it again since, make the same call now, "
+            "with exactly the same arguments, then finish the work that waited for it. If "
+            "it already ran, do not run it again."
+        )
+    if expired:
+        return (
+            f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
+            f"Nobody answered the call that was waiting for approval:\n{named}\n\n"
+            "Its card is closed and it did not run. Do not make it again. Finish what you "
+            "can without it, and name this step in your answer."
+        )
+    why = f"\nThey wrote: {written}\n" if written else " "
+    return (
+        f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
+        f"The person rejected the call that was waiting for approval:\n{named}\n\n"
+        f"It did not run.{why}Do not make it again."
+    )
+
+
 def _mcp_calls(event: Any, raw: Mapping[str, Any]) -> list[tuple[str, str]]:
     """The ``(server, tool)`` of *event*, once for each place that names an MCP tool.
 
@@ -268,13 +347,8 @@ def deferral_key(slot: Any, turn: Any, event: Any, rule: str = "") -> str:
     """
     if not outlives_wait(slot, turn, event):
         return ""
-    if getattr(event, "is_shell", False) and is_claude_backend_name(
-        capabilities_of(getattr(turn, "client", None)).backend
-    ):
-        # Its shell stays in the folder the last command moved to, which no request names:
-        # the same command made again can run in another folder than the card's.
-        return ""
-    key = opened_key(opener_of(slot, turn) or "", call_key(event))
+    call = agents_call_key(event, getattr(turn, "client", None))
+    key = opened_key(opener_of(slot, turn) or "", call)
     if key and rule:
         key = f"{key}:{rule}"
     yeses = getattr(turn, "_call_yeses", None)

@@ -5204,6 +5204,16 @@
       "your_role": "Tu rol",
       "translucent_panels_short_desc": "Deja que el contenido se vea a través de la barra superior y el cuadro de mensaje, como vidrio esmerilado."
     },
+    "pageIntro": {
+      "schedule_title": "¿Es tu primera vez aquí? Qué es una programación",
+      "schedule_body": "Una programación ejecuta una tarea a las horas que elijas y te informa del resultado, aunque esta ventana esté cerrada. Ejemplo: un resumen de tus pull requests cada día laborable a las 8:45.",
+      "schedule_body_while_running": "Una programación ejecuta una tarea a las horas que elijas y te informa del resultado mientras Crew está en marcha. Ejemplo: un resumen de tus pull requests cada día laborable a las 8:45.",
+      "schedule_example_prompt": "Cada día laborable a las 8:45, hazme un resumen de mis pull requests abiertas",
+      "set_up_in_chat": "Crear una en el chat",
+      "turn_off": "Desactivar las guías de página",
+      "close": "Cerrar esta guía",
+      "save_failed": "No se pudo guardar tu elección. Cierra la guía de página otra vez en tu próxima visita."
+    },
     "pastedChip": {
       "collapse_paste": "Contraer el texto pegado",
       "expand_paste": "Expandir el texto pegado",
@@ -9428,6 +9438,7 @@
         "staged": "La versión de la App Store de {{name}} ya está descargada y verificada. {{name}} cambia a ella la próxima vez que {{productName}} se reinicie.",
         "keeps_builtin_until": "Hasta entonces sigue siendo una app integrada.",
         "keeps_builtin": "Sigue siendo una app integrada.",
+        "unavailable_until": "Hasta que se instale su versión de la App Store, esta app no está disponible y no se ejecuta ninguna de sus tareas programadas.",
         "installed_needs_newer_host": "La versión instalada de {{name}} necesita un {{productName}} más reciente. Actualiza {{productName}}; tus datos no cambian."
       },
       "grants_reconsent_composer_actions": "Botones del editor: permite que la app añada estos botones al menú + del editor. Un clic inserta el texto de la app en tu borrador; la app no puede ver el borrador ni enviarlo.",
@@ -13807,9 +13818,6 @@
         "pod_host_sign_in_desc_summary": "Las máquinas de prueba de Dev Fleet inician sesión como tú, salvo que tengan su propio inicio de sesión. Sus chats cuentan para tu plan.",
         "visual_refresh": "Renovación visual",
         "visual_refresh_desc": "Un nuevo aspecto del panel, aún en desarrollo. Todavía no cambia nada.",
-        "background_compaction": "Resumir por adelantado los chats largos de Kiro Agent",
-        "background_compaction_desc": "{{productName}} escribe por adelantado un resumen de un chat largo, así el chat se detiene menos veces para acortar su historial. Las tareas programadas no se incluyen.",
-        "background_compaction_cost": "Cada resumen es una solicitud extra al modelo del chat y consume créditos.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Añade máquinas remotas gestionadas por Kiro a Añadir Crew en Configuración > Crew remoto. Mientras uses su inicio de sesión de empresa, no puedes chatear con el agente en este equipo.",
         "app_browser_sdk": "Acceso de apps al navegador",
@@ -13832,7 +13840,7 @@
         "crew_reply_status": "Estado de los trabajadores bajo la respuesta",
         "crew_reply_status_desc": "Una línea bajo la última respuesta de un conductor dice qué hacen sus trabajadores. Haz clic para abrir Trabajadores.",
         "first_run_cards": "Tres tarjetas de inicio en un chat nuevo",
-        "first_run_cards_desc": "Un clic en una tarjeta envía su texto al instante.",
+        "first_run_cards_desc": "Un clic en una tarjeta envía su texto al instante. También muestra guías de página, que dicen para qué sirve una página.",
         "crew_api_data": "Artefactos mediante la Crew API",
         "crew_api_data_desc": "Incluye: la lista de artefactos, la lista de versiones de un artefacto y sus comentarios. Desactívalo si una de estas páginas no carga.",
         "kas_subagents_permissions": "Un subagente ejecuta sin aprobación solo lo que su chat ejecuta sin aprobación. Una lista denyByDefault sigue aplicándose aunque la shell esté aprobada de antemano.",
@@ -17949,7 +17957,11 @@
         "default_session_folder_none": "Ninguna (sin carpeta)",
         "default_session_folder_deleted": "Carpeta eliminada",
         "default_session_folder_save_failed": "No se pudo guardar la carpeta predeterminada. Inténtalo de nuevo.",
-        "default_session_folder_load_failed": "No se pudieron cargar tus carpetas de la barra lateral, así que no aparecen aquí."
+        "default_session_folder_load_failed": "No se pudieron cargar tus carpetas de la barra lateral, así que no aparecen aquí.",
+        "background_compaction": "Compactar los chats largos en segundo plano",
+        "background_compaction_desc": "{{productName}} escribe por adelantado un resumen de un chat largo, así el chat se detiene menos veces para acortar su historial. Las tareas programadas no se incluyen.",
+        "background_compaction_cost": "Cada resumen es una solicitud extra al modelo del chat y consume créditos.",
+        "failed_to_save_background_compaction": "No se pudo guardar la compactación en segundo plano"
       },
       "computerUsePanel": {
         "more_title": "Más",
@@ -19987,6 +19999,7 @@
       },
       "sttSettings": {
         "language_auto": "Detectar el idioma automáticamente",
+        "language_auto_provider": "Automático",
         "allow_microphone_access_to_show_device_names": "Permite el acceso al micrófono para ver los nombres de los dispositivos",
         "aws_credentials_profile_for_transcribe_blank_def": "Perfil de credenciales de AWS para Transcribe (vacío = cadena predeterminada)",
         "aws_profile_transcribe": "Perfil de AWS (Transcribe)",
@@ -24250,6 +24263,11 @@
       "pause": "Pausar",
       "resume": "Reanudar",
       "stop": "Detener",
+      "hide": "Ocultar «Pregúntale a {{productName}}»",
+      "hide_only": "Ocultar.",
+      "stop_and_hide": "Detener y ocultar.",
+      "reopen_shortcut": "Ábrelo de nuevo con {{shortcut}}.",
+      "reopen_menu_bar": "Ábrelo de nuevo desde la barra de menús.",
       "new": "Nuevo",
       "send": "Enviar",
       "state_failed": "No se pudo conectar con {{productName}}",

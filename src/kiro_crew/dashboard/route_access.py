@@ -875,14 +875,15 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/bots"): RouteAccess("crew_api.bots.create", PREVIEW),
     # The user's dashboard chats as metadata (crew_api_chats): a verified app credential
     # whose grant holds the chat list scope, or the owner gate and then the machine owner
-    # alone. Reads only. Contract test: test_crew_api_chats.py.
+    # or a Shared Crew teammate (crew_api_teammate). Reads only.
+    # Contract tests: test_crew_api_chats.py, test_crew_api_teammate_chats.py.
     ("GET", crew_api_chat_names.PATH): RouteAccess("crew_api.chats.list", PREVIEW),
     # Creates one through the dashboard's own create (crew_api_chat_create): the owner
     # gate and then the machine owner alone; no app.
     # Contract test: test_crew_api_chat_create.py.
     ("POST", crew_api_chat_names.PATH): RouteAccess("crew_api.chats.create", PREVIEW),
     # One listed chat's finished turns as output items (crew_api_chat_items): the owner
-    # gate and then the machine owner alone; no app. Reads only.
+    # gate and then the machine owner or a teammate; no app. Reads only.
     # Contract test: test_crew_api_chat_items.py.
     ("GET", crew_api_chat_names.ITEMS_PATH): RouteAccess("crew_api.chats.items.list", PREVIEW),
     # One change to one of those chats: its title or its language model
@@ -901,6 +902,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", crew_api_chat_names.MESSAGES_PATH): RouteAccess(
         "crew_api.chats.messages.create", PREVIEW
     ),
+    # Close one of those chats, with the workers it manages, and open a closed one again
+    # (crew_api_chat_close), through the dashboard's own close and reopen: the machine
+    # owner only, never an app credential. Contract test: test_crew_api_chat_close.py.
+    ("POST", crew_api_chat_names.CLOSE_PATH): RouteAccess("crew_api.chats.close", PREVIEW),
+    ("POST", crew_api_chat_names.REOPEN_PATH): RouteAccess("crew_api.chats.reopen", PREVIEW),
     # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
     # checks as the Bot list: a verified app credential reads a Bot of its grant, the
     # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.

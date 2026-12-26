@@ -447,6 +447,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _OPEN_COMMAND_DESKTOP_ENV_KEYS,
         MAX_AGENT_TOOLS_REVOKE,
         _announce_app_state,
+        _announce_app_state_to,
         _app_state_last_seq,
         _end_turned_off_app_views,
         _next_app_state_seq,

@@ -97,6 +97,7 @@ from kiro_crew.portability_archive import (
     REBUILDABLE_DIRS,
     _chat_stem,
     _entry_is_link,
+    _is_damaged_segment,
     _is_link_entry,
     _is_memory_member,
     _is_rotation_header,
@@ -731,7 +732,13 @@ def _merge_sessions(
                                 if companion_fd is None:
                                     continue
                                 if companion.parts[0] == ARCHIVE_DIR_NAME:
-                                    if not _is_rotation_header(_read_first_line_fd(companion_fd)):
+                                    first = _read_first_line_fd(companion_fd)
+                                    if not _is_rotation_header(first):
+                                        if _is_damaged_segment(first):
+                                            summary["items"].append(
+                                                f"sessions/{companion.as_posix()} "
+                                                "(skipped: its header is damaged)"
+                                            )
                                         continue
                                 install(member, companion_fd)
                         # The transcript is the existing-chat marker; publish it last.
@@ -1409,6 +1416,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: the unsplit module's public names, and TYPE_CHECKING.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.history_files import damaged_segment_header  # noqa: F401
     from kiro_crew.portability_archive import (  # noqa: F401
         _DASHBOARD_STEM_PREFIX,
         _DRIVE_PREFIX,

@@ -5204,6 +5204,16 @@
       "your_role": "Sua função",
       "translucent_panels_short_desc": "Deixe o conteúdo aparecer através da barra superior e da caixa de mensagem, como vidro fosco."
     },
+    "pageIntro": {
+      "schedule_title": "Primeira vez aqui? O que é um agendamento",
+      "schedule_body": "Um agendamento executa uma tarefa em horários definidos e informa o resultado, mesmo com esta janela fechada. Exemplo: um resumo dos seus pull requests em cada dia útil às 8:45.",
+      "schedule_body_while_running": "Um agendamento executa uma tarefa em horários definidos e informa o resultado enquanto o Crew está em execução. Exemplo: um resumo dos seus pull requests em cada dia útil às 8:45.",
+      "schedule_example_prompt": "Em cada dia útil às 8:45, me dê um resumo dos meus pull requests abertos",
+      "set_up_in_chat": "Criar um no chat",
+      "turn_off": "Desativar os guias de página",
+      "close": "Fechar este guia",
+      "save_failed": "Não foi possível salvar sua escolha. Feche o guia da página de novo na próxima visita."
+    },
     "pastedChip": {
       "collapse_paste": "Recolher texto colado",
       "expand_paste": "Expandir texto colado",
@@ -9428,6 +9438,7 @@
         "staged": "A versão da App Store de {{name}} já foi baixada e verificada. {{name}} troca para ela na próxima vez que o {{productName}} reiniciar.",
         "keeps_builtin_until": "Até lá, ele continua sendo um app integrado.",
         "keeps_builtin": "Ele continua sendo um app integrado.",
+        "unavailable_until": "Até a versão da App Store ser instalada, este app não está disponível e nenhuma das suas tarefas agendadas é executada.",
         "installed_needs_newer_host": "A versão instalada de {{name}} precisa de um {{productName}} mais recente. Atualize o {{productName}}; seus dados não mudam."
       },
       "grants_reconsent_composer_actions": "Botões do editor: permite que o app adicione estes botões ao menu + do editor. Um clique insere o texto do app no seu rascunho; o app não pode ver o rascunho nem enviá-lo.",
@@ -13807,9 +13818,6 @@
         "pod_host_sign_in_desc_summary": "Máquinas de teste do Dev Fleet entram como você, a menos que tenham login próprio. Os chats delas contam no seu plano.",
         "visual_refresh": "Renovação visual",
         "visual_refresh_desc": "Um novo visual do painel, ainda em desenvolvimento. Nada mudou ainda.",
-        "background_compaction": "Resumir com antecedência conversas longas do Kiro Agent",
-        "background_compaction_desc": "O {{productName}} escreve com antecedência um resumo de uma conversa longa, para que ela pare menos vezes para encurtar o histórico. Tarefas agendadas não são incluídas.",
-        "background_compaction_cost": "Cada resumo é uma solicitação extra ao modelo da conversa e consome créditos.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Adiciona máquinas remotas gerenciadas pelo Kiro a Adicionar Crew em Configurações > Crew remota. Enquanto você usa o login corporativo delas, não pode conversar com o agente neste computador.",
         "app_browser_sdk": "Acesso de apps ao navegador",
@@ -13832,7 +13840,7 @@
         "crew_reply_status": "Status dos trabalhadores sob a resposta",
         "crew_reply_status_desc": "Uma linha sob a resposta mais recente de um conductor diz o que os trabalhadores estão fazendo. Clique para abrir Trabalhadores.",
         "first_run_cards": "Três cartões iniciais em um novo chat",
-        "first_run_cards_desc": "Um clique em um cartão envia o texto dele na hora.",
+        "first_run_cards_desc": "Um clique em um cartão envia o texto dele na hora. Também mostra guias de página, que dizem para que serve uma página.",
         "crew_api_data": "Artefatos pela Crew API",
         "crew_api_data_desc": "Inclui: a lista de artefatos, a lista de versões de um artefato e seus comentários. Desligue se uma dessas páginas não carregar.",
         "kas_subagents_permissions": "Um subagente executa sem aprovação só o que o chat dele executa sem aprovação. Uma lista denyByDefault continua valendo mesmo quando o shell está pré-aprovado.",
@@ -17949,7 +17957,11 @@
         "default_session_folder_none": "Nenhuma (sem pasta)",
         "default_session_folder_deleted": "Pasta excluída",
         "default_session_folder_save_failed": "Não foi possível salvar a pasta padrão. Tente novamente.",
-        "default_session_folder_load_failed": "Não foi possível carregar suas pastas da barra lateral, então elas não aparecem aqui."
+        "default_session_folder_load_failed": "Não foi possível carregar suas pastas da barra lateral, então elas não aparecem aqui.",
+        "background_compaction": "Compactar conversas longas em segundo plano",
+        "background_compaction_desc": "O {{productName}} escreve com antecedência um resumo de uma conversa longa, para que ela pare menos vezes para encurtar o histórico. Tarefas agendadas não são incluídas.",
+        "background_compaction_cost": "Cada resumo é uma solicitação extra ao modelo da conversa e consome créditos.",
+        "failed_to_save_background_compaction": "Falha ao salvar a compactação em segundo plano"
       },
       "computerUsePanel": {
         "more_title": "Mais",
@@ -19987,6 +19999,7 @@
       },
       "sttSettings": {
         "language_auto": "Detectar o idioma automaticamente",
+        "language_auto_provider": "Automático",
         "allow_microphone_access_to_show_device_names": "Permita o acesso ao microfone para exibir os nomes dos dispositivos",
         "aws_credentials_profile_for_transcribe_blank_def": "Perfil de credenciais AWS para o Transcribe (em branco = cadeia padrão)",
         "aws_profile_transcribe": "Perfil AWS (Transcribe)",
@@ -24250,6 +24263,11 @@
       "pause": "Pausar",
       "resume": "Retomar",
       "stop": "Parar",
+      "hide": "Ocultar “Pergunte ao {{productName}}”",
+      "hide_only": "Ocultar.",
+      "stop_and_hide": "Parar e ocultar.",
+      "reopen_shortcut": "Abra de novo com {{shortcut}}.",
+      "reopen_menu_bar": "Abra de novo pela barra de menus.",
       "new": "Novo",
       "send": "Enviar",
       "state_failed": "Não foi possível conectar ao {{productName}}",

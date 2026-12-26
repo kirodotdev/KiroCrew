@@ -6309,6 +6309,16 @@
     "openFileChips": {
       "open_file": "Dosyayı aç"
     },
+    "pageIntro": {
+      "schedule_title": "Burada yeni misiniz? Zamanlama nedir",
+      "schedule_body": "Zamanlama, bir görevi belirlenen saatlerde çalıştırır ve bu pencere kapalıyken bile sonucu size bildirir. Örnek: her iş günü 8:45'te pull request'lerinizin özeti.",
+      "schedule_body_while_running": "Zamanlama, Crew çalıştığı sürece bir görevi belirlenen saatlerde çalıştırır ve sonucu size bildirir. Örnek: her iş günü 8:45'te pull request'lerinizin özeti.",
+      "schedule_example_prompt": "Her iş günü 8:45'te açık pull request'lerimin özetini ver",
+      "set_up_in_chat": "Sohbette bir tane ayarlayın",
+      "turn_off": "Sayfa kılavuzlarını kapat",
+      "close": "Bu kılavuzu kapat",
+      "save_failed": "Seçiminiz kaydedilemedi. Bir sonraki ziyaretinizde sayfa kılavuzunu yeniden kapatın."
+    },
     "pastedChip": {
       "collapse_paste": "Yapıştırılanı daralt",
       "collapse_pasted_lines_one": "Yapıştırılan {{count}} satırı daralt",
@@ -9798,6 +9808,7 @@
         "host": "{{name}} için App Store sürümüne geçiş beklemede: bu sürüm daha yeni bir {{productName}} sürümü gerektiriyor. Geçişi tamamlamak için {{productName}} uygulamasını güncelleyin.",
         "installed_needs_newer_host": "{{name}} için yüklü sürüm daha yeni bir {{productName}} sürümü gerektiriyor. {{productName}} uygulamasını güncelleyin; verileriniz değişmedi.",
         "keeps_builtin": "Yerleşik uygulama olarak kalır.",
+        "unavailable_until": "App Store sürümü yüklenene kadar bu uygulama kullanılamaz ve zamanlanmış işlerinin hiçbiri çalışmaz.",
         "keeps_builtin_until": "O zamana kadar yerleşik uygulama olarak kalır.",
         "local": "{{name}}, App Store sürümünü bu bilgisayarda hazırlayamadı: disk dolu veya bir ayar dosyası okunamadı. {{productName}} otomatik olarak yeniden dener.",
         "network": "{{name}}, App Store sürümünü henüz indiremedi. {{productName}} otomatik olarak yeniden dener; bu bilgisayarın ağ bağlantısını denetleyin.",
@@ -14057,7 +14068,7 @@
         "crew_reply_status": "Yanıtın altında işçi durumu",
         "crew_reply_status_desc": "Bir şefin son yanıtının altındaki tek satır, çalışanlarının ne yaptığını söyler. Çalışanlar panelini açmak için satıra tıklayın.",
         "first_run_cards": "Yeni sohbette üç başlangıç kartı",
-        "first_run_cards_desc": "Bir karta tıklamak metnini hemen gönderir.",
+        "first_run_cards_desc": "Bir karta tıklamak metnini hemen gönderir. Ayrıca bir sayfanın ne işe yaradığını söyleyen sayfa kılavuzlarını gösterir.",
         "crew_api_data": "Crew API üzerinden yapıtlar",
         "crew_api_data_desc": "Kapsam: yapıt listesi, bir yapıtın sürüm listesi ve yorumları. Bu sayfalardan biri yüklenmezse bunu kapat.",
         "decisions": "Kararlar",
@@ -14305,9 +14316,6 @@
         "visual_refresh_desc": "Pano için hazırlanmakta olan yeni bir görünüm. Henüz hiçbir şeyin stili değişmedi.",
         "widgets": "Telefon widget'ları",
         "widgets_desc": "Bot'lar, Panolarıyla birlikte ana ekran widget'ları kaydedebilir. Kiro Mobile uygulaması bunları henüz gösteremiyor.",
-        "background_compaction": "Uzun Kiro Agent sohbetlerini önceden özetle",
-        "background_compaction_desc": "{{productName}} uzun bir sohbetin özetini önceden yazar, böylece sohbet geçmişini kısaltmak için daha az durur. Zamanlanmış işler dahil değildir.",
-        "background_compaction_cost": "Her özet, sohbetin modeline bir istek daha gönderir ve kredi harcar.",
         "bot_messaging": "Bot mesajlaşma",
         "bot_messaging_desc": "Bot'larının ve insanların konuştuğu kanallar ve doğrudan mesajlar. Açıp kapattıktan sonra {{productName}}'u yeniden başlat.",
         "automations": "Otomasyonlar sekmesi",
@@ -19161,7 +19169,11 @@
         "which_model_new_sessions_start_with_pick_a_model_tip": "Ajanı bir model sabitlemediğinde yeni oturumların hangi modelle başlayacağını belirler. Ajan başına modeli Özelleştir → Botlar altında ayarlayın veya yalnızca o oturumda geçersiz kılmak için oturum içinde bir model seçin. Kendi modeli yapılandırılmış ajanlar bu ayarı yok sayar. “Varsayılan”, ajan yapılandırmasındaki modeli, hiçbiri yapılandırılmamışsa sistem varsayılanını kullanır. Bu ayarı değiştirmek, zaten açık olan oturumları etkilemez.",
         "which_part_of_a_subagent_s_stream_to_keep_when_i": "Bir alt ajanın tamamlanma olayı üst oturuma eklenirken akışının hangi bölümünün tutulacağını belirler. Baş, başlangıcı korur (varsayılan). Son, nihai özeti korur. Her ikisi, iki uçtan birer dilim alır ve aralarına bir işaret koyar.",
         "widget_density": "Pencere öğesi yoğunluğu",
-        "your_role": "Rolünüz"
+        "your_role": "Rolünüz",
+        "background_compaction": "Uzun sohbetleri arka planda sıkıştır",
+        "background_compaction_desc": "{{productName}} uzun bir sohbetin özetini önceden yazar, böylece sohbet geçmişini kısaltmak için daha az durur. Zamanlanmış işler dahil değildir.",
+        "background_compaction_cost": "Her özet, sohbetin modeline bir istek daha gönderir ve kredi harcar.",
+        "failed_to_save_background_compaction": "Arka plan sıkıştırması kaydedilemedi"
       },
       "computerUsePanel": {
         "also_capture_the_target_window_and_pass_its_file": "Hedef pencerenin görüntüsünü de alır ve dosya yolunu ajana verir. Ajan önce pencerenin denetimlerini okur. Parola alanı içeren pencerenin görüntüsü hiçbir zaman alınmaz.",
@@ -21619,6 +21631,7 @@
         "input_device_used_to_capture_your_voice": "Sesinizi yakalamak için kullanılan giriş aygıtı",
         "language": "Dil",
         "language_auto": "Dili otomatik algıla",
+        "language_auto_provider": "Otomatik",
         "language_option": "{{name}} ({{code}})",
         "language_overridden_by_mixed": "Karışık diller açıkken bu dil yalnızca sesli mesajlar için ve Akış kapalıyken dikte için kullanılır.",
         "larger_models_are_more_accurate_but_slower_to_ru": "Modeller gerektiğinde indirilir. Birini seçip Şimdi indir'e tıklayın; masaüstü uygulaması diğer tüm çalışma zamanı bağımlılıklarını zaten içerir.",
@@ -23714,6 +23727,11 @@
       "pause": "Duraklat",
       "resume": "Sürdür",
       "stop": "Durdur",
+      "hide": "“{{productName}} uygulamasına sorun” öğesini gizle",
+      "hide_only": "Gizle.",
+      "stop_and_hide": "Durdur ve gizle.",
+      "reopen_shortcut": "{{shortcut}} ile yeniden açın.",
+      "reopen_menu_bar": "Menü çubuğundan yeniden açın.",
       "new": "Yeni",
       "send": "Gönder",
       "state_failed": "{{productName}} uygulamasına ulaşılamadı",
