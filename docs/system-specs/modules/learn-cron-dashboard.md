@@ -6058,7 +6058,7 @@ target: it goes to the caller's own thread. Body: `kind` (`choose`, `go`, `value
 `answers` (1 to 4 of `{id, label ≤ 24, send ≤ 600, recommended?}`, at most one
 recommended, `later` reserved), `later_send`, and `body_html` (≤ 128 KiB, checked by
 `dashboard_frame.validate_page`, off the event loop, since a page at the cap can take half
-a second; the dedupe and the write stay under the store's lock). The text limits count characters (code points, after
+a second; the dedupe and the write stay under the store's lock), and `chart` (below). The text limits count characters (code points, after
 the redaction below), so a Chinese line has the same room as an English one, and a field
 one past its limit gets `400 invalid_card` with `<field> is <n> characters; the limit is
 <limit>. Shorten it and put the detail in this chat.`, never a cut. A label alone counts
@@ -6075,7 +6075,18 @@ character references decoded); a page whose decoded form still holds a credentia
 private link is refused with `400 invalid_card`, since a secret that appears only once
 decoded cannot be cut out of the source. There is no limit on how many cards a chat or the gateway holds
 (expected real use is up to about 100 open cards); the file limit under Persistence bounds
-their total size. An optional 32-hex `card_id` makes a retried open idempotent. The card is written to disk
+their total size. `chart` is optional facts the dashboard draws (`decision_card_chart.validate_chart`,
+`website/src/decisionCards/CardChart.tsx`), one of: `checks`, 1 to 12 rows of `{name, state, note?}`
+with `state` `ok` or `bad`; `scale`, `{unit?, limit, to?, values}` with 1 to 12 `values`, where `limit`
+is the upper limit now and `to` the new one; `timeline`, 1 to 4 rows of `{name, from, to, move_to?}`
+as `HH:MM` in the person's local time, where a `to` earlier than its `from` is the next day. A name is
+at most 24 display units, a note 60, a unit 8, each at most four characters a unit with its combining marks counted, and a number at most 999999. A fault (an unknown field
+included) refuses the whole open with `400 invalid_card`, naming the field and what to send instead, so
+no card opens without the picture its Bot asked for. The Bot sends no colour and no position: what is
+over the limit and what clashes is worked out from the numbers. A clash is named once, at the time the
+overlap starts, and values on two sides of the limit whose pills would touch stand on two rows. A name is never cut: it wraps, only where a word ends, and a job's bar stands level with the middle of its name. In a card with under 250 px inside its chart's frame, a check's note
+and a job's bar go under their name. A card opened without a `chart` holds
+no such field. An optional 32-hex `card_id` makes a retried open idempotent. The card is written to disk
 before the Bot is told it is open, and no list, page or answer sees it until that write
 succeeds: a write that fails takes the card back and answers `503 checkpoint_failed`.
 A withdrawal that cannot be saved is undone the same way, and the open cards are sent
@@ -6108,15 +6119,21 @@ the page by both); an answer names the open too (`decision.open_id`), and one na
 open the card no longer has is refused `404 decision_card_not_found`. The page is
 returned as stored (`html`, redacted at open), which the dashboard draws from a short allow-list
 (`decisionCards/CardPageText.tsx`): paragraphs and line breaks, bold and italic, lists,
-headings as bold lines, `code` as inline code, `pre` as a code block, and a link as
-its text and address, not clickable. The page is parsed by `DOMParser`, whose document has no
+headings as bold lines (an `h4` of at most 24 units with a digit as one big number), `code` as inline
+code, `pre` as a code block (one `- ` line and one `+ ` line as the text now and after), and a link as
+its text and address, not clickable. A list is always drawn plain: only a `checks` chart draws passed
+or failed, each with its own sign and a word for a screen reader. The evidence is on the card as it
+opens, so the tab reads the page of every listed card ahead. Evidence that would hide about four lines
+or more is folded at the end of a part, behind "Show all" (`decisionCards/cardFold.ts`); on a screen too
+low for that it is folded to fit, so the answers and Send stay in view. Unfolded evidence that still scrolls has a round
+arrow over its lower edge, drawn only once the card has finished growing (`data-growing`, `tray/stretchFace.ts`). The page is parsed by `DOMParser`, whose document has no
 browsing context, and every node of it is drawn by type with one default: any node that
 is not a text node or an allow-listed element (another element, a comment, a processing
 instruction, a doctype, CDATA), wherever it sits, shows as its serialized source, so nothing in
 it mounts, runs or loads and the card makes no request. The chat's own renderer is not
 used. An open whose `body_html` holds an `<mcwidget>` tag is also `400 invalid_card`, and so is one that holds any element off that allow-list (`PAGE_ELEMENTS`), a comment, a declaration, a processing instruction, a control character or a character reference the parser cannot decode (a number past the interpreter's digit limit): off the list is where a browser and the stdlib parser the credential check uses read a page apart (foreign content, where a comment ends, a table moving text out of place, a NUL dropped), so text split for the check could be joined on screen. The default above still draws such a node of a card stored before the rule. Both are the owner's
 dashboard only (`is_owner_dashboard_request`, so a Shared Crew teammate passes);
-app tokens get `403 app_token_forbidden`. The list never carries the page or the session
+app tokens get `403 app_token_forbidden`. The list carries a card's `chart`, never its page or the session
 key. It holds every open card, also one whose Bot's tab is not open in the gateway (after
 a restart a tab comes back only when someone opens it); the answer opens the tab first
 with `POST /api/members/{slug}/thread`, since an answer for a thread the gateway does not
@@ -6420,7 +6437,12 @@ negative margin), so at either end of the scroll the end card shows whole, with 
 border ring and a shadow the scroll box does not cut; a fade shows only at an end that has
 cards scrolled past it, covers that 8 px and runs over the next 28. The fades stay while a
 card is open, opening, switching or closing: they are a mask on a box reaching past the row
-(`rowFade`), and a card lifted over the row is drawn whole through them while the cards under it stay faded. A row that scrolls is as
+(`rowFade`), and a card lifted over the row is drawn whole through them while the cards under it stay faded. The box
+reaches as far past the row as the open card does where a side panel leaves the tray little room; a card the row
+slides in or out there shows past the row's end only as far as its own edge is in the row, never beside the tray. While a card
+is open, opening or closing, or folds away with the tray, the tray marks the page (`data-decision-card-open`): the sessions sidebar
+steps down from z 60 to 42, over the scrim (z 41), which does not dim it, and under the tray's room
+(z 43), so the card covers it. At any other time the tray stands at z 41 under the sidebar. A row that scrolls is as
 wide as a whole number of cards plus one 28 px fade, so at its scroll end the last card sits
 one card gap (10 px) from the end controls, and the card the left end cuts stays inside the
 fade. On a phone (520 px or narrower) the row takes the whole room instead, because its open
@@ -6463,6 +6485,10 @@ the one beside slides the whole row through the cards between, each drawn as its
 at 0.94, and the new card starts from its place in that row. Those cards' open faces are
 mounted while a card is open within three places of them, and each starts unseen (opacity 0,
 `TrayCard`) until the row draws it, so no card shows its open face's words over its small one.
+Every card's open face is drawn ahead of the press (`warmFaces`): 500 ms after the tray came to rest,
+one card at an idle moment, unseen and inert, never while a card stands open; a pointer that comes over
+a card first mounts that same face at once. The press then only shows it.
+A face that stood open is dropped as it closes and drawn anew, so nothing stays picked or unfolded.
 The open face is laid out at the open width from
 the first frame and only scales, so nothing moves when the motion ends. The card has one
 title node in every state, which moves and grows between the small title's place and the
@@ -6674,7 +6700,7 @@ same id stays, and a refused press puts back only a card it took out. A refused 
 its card back only while the held list is still the one the press edited: a newer list
 from the gateway is the truth and already holds the card if it is still open. A refused
 answer stops the card leaving: it comes back to rest in the row.
-A card with a page has a Show details disclosure, closed at first: it reads the page from
+An open card shows its evidence at once, a long one folded behind Show all: it reads the page from
 `GET /api/decision-cards/{card_id}/frame` (`html`) and draws it with the card's own
 allow-list renderer (see Reading). The tray's lines sit above it, each in an opaque box: a
 `404 decision_card_not_found` (withdrawn or expired) and a `409` for a card already being

@@ -171,7 +171,8 @@ export default function OverlayDrawer({ open, width, dragging, slideX, slideRef,
                 ? { width: { duration: DUR, ease: EASE } }
                 : settle
           }
-          className={`shrink-0 pb-2 ${clips ? 'relative z-[60] overflow-visible' : 'overflow-hidden'} ${className || ''}`}
+          // Lower only while a decision card is open over the page (`DecisionTray` marks the page).
+          className={`shrink-0 pb-2 ${clips ? 'relative z-[60] in-data-[decision-card-open]:z-[42] overflow-visible' : 'overflow-hidden'} ${className || ''}`}
         >
           {clips ? (
             /* Fixed pixel width so the width collapse never reflows the

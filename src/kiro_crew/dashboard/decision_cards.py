@@ -14,7 +14,9 @@ A card holds:
   after). ``GET /api/decision-cards/{id}/frame`` returns it as stored, redacted at
   open, and the dashboard draws it from a short allow-list of elements
   (``website/src/decisionCards/CardPageText.tsx``), showing anything else as its
-  source text, so nothing in it mounts, runs or loads. No button inside it can send.
+  source text, so nothing in it mounts, runs or loads. No button inside it can send;
+* optionally, a ``chart``: facts the dashboard draws as rows of checks, a scale or a
+  timeline (:mod:`kiro_crew.dashboard.decision_card_chart`).
 
 Answering is a send into the card's own thread. The browser posts
 ``POST /api/chat`` with ``origin: "decision_card"`` and the card and answer ids only;
@@ -72,7 +74,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.dashboard import signed_json_store
+from kiro_crew.dashboard import decision_card_chart, signed_json_store
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     DECISION_CARD_ID_META_KEY,
     DECISION_CARD_OPEN_META_KEY,
@@ -357,6 +359,16 @@ def _send_text(value: Any, field: str) -> str:
     return _clean(value, field, CARD_MAX_CHARS, required=True, newlines=True)
 
 
+#: Proposal: room for a script that puts up to three marks on a letter (Thai, Hindi), at full width.
+CHART_CHARS_PER_UNIT = 4
+
+
+def _clean_chart_text(value: Any, field: str, limit: int, required: bool) -> str:
+    text = _clean(value, field, limit, required=required, units=True)
+    # A combining mark has no width, so width alone would let a short name carry millions of them.
+    return _clean(text, field, limit * CHART_CHARS_PER_UNIT, required=required)
+
+
 def validate_open(body: Any) -> dict[str, Any]:
     """The card fields of an open request, checked and normalized. Raises ``CardError``."""
     from kiro_crew import dashboard_frame
@@ -464,6 +476,12 @@ def validate_open(body: Any) -> dict[str, Any]:
                 "Take it out of the page, and write characters as plain text, not as "
                 "character references.",
             )
+    chart = body.get("chart")
+    if chart is not None:
+        try:
+            chart = decision_card_chart.validate_chart(chart, _clean_chart_text)
+        except decision_card_chart.ChartError as exc:
+            raise CardError(400, "invalid_card", str(exc)) from None
     return {
         "kind": kind,
         "look": look,
@@ -472,6 +490,7 @@ def validate_open(body: Any) -> dict[str, Any]:
         "answers": answers,
         "later_send": _send_text(later, "later_send") if later is not None else "",
         "body_html": _redact(body_html) if body_html else "",
+        **({"chart": chart} if chart is not None else {}),
     }
 
 

@@ -109,6 +109,15 @@ describe('OverlayDrawer morph clip', () => {
     expect(el.getAttribute('data-animate-clip')).toBe('inset(0px 0px 0px 0px round 12px)')
   })
 
+  it('stands where it does on main, and lower only while a decision card is open', () => {
+    // Every class but the one conditional on the tray's mark is main's own, morphing or not.
+    const outer = mount().container.firstElementChild!
+    const own = [...outer.classList].filter(c => !c.startsWith('in-data-[decision-card-open]:'))
+    expect(own).toEqual(['shrink-0', 'pb-2', 'relative', 'z-[60]', 'overflow-visible'])
+    expect(outer).toHaveClass('in-data-[decision-card-open]:z-[42]')
+    expect(document.documentElement.getAttributeNames().filter(n => n.startsWith('data-'))).not.toContain('data-decision-card-open')
+  })
+
   it('collapses back onto the button rect', () => {
     reduceMotion = false
     const { container } = mount()

@@ -9,7 +9,8 @@
  * takes the open width, and the visible title is set on the heading as it wraps at that
  * width (`settleTitle`).
  */
-import { OPEN_MAX_H, OPEN_MAX_VH, OPEN_TOP_ROOM, OPEN_W, PHONE_GAP_SHARE, PHONE_OPEN_SHARE, RIDER, TRAY_CAP, TRAY_PAD, TRAY_SIDE } from './constants'
+import { FRONT_W, GAP, OPEN_MAX_H, OPEN_MAX_VH, OPEN_TOP_ROOM, OPEN_W, PHONE_GAP_SHARE, PHONE_OPEN_SHARE, RIDER, SMALL_W, TRAY_CAP, TRAY_PAD, TRAY_SIDE } from './constants'
+import { overlayBottom } from '../../pages/chat/browserLiveClearance'
 
 /** What the page shows now, as `readPage` reads it. */
 export interface PageRead {
@@ -27,6 +28,9 @@ export interface PageRead {
   viewH: number
   /** The open face's own height, when there is one. */
   faceH: number
+  /** Whether that face shows all its evidence, and where the chat's title row and pinned prompt end over the page. */
+  all?: boolean
+  titleBottom?: number | null
   /** Whether the page is a phone's (`NARROW_MAX`), and the window's width. */
   narrow: boolean
   viewW: number
@@ -42,13 +46,17 @@ export interface OpenGeometry {
   /** The widest the tray may be, and the widest card it holds. */
   trayMax: number
   most: number
-  /** The open card's width and height, and the room above the row. */
+  /** The open card's width and height, the most a card that opens may take, and the most one
+   *  showing all its evidence may: up to the chat's title. */
   W: number
   H: number
   room: number
+  roomAll: number
   /** The pinned tray's offset bounds, from its centred place, inside the area. */
   pinLo: number
   pinHi: number
+  /** How far past the row's end, at most, the open card reaches where the page leaves the tray little room. */
+  past: number
   /** Whether the tray is already as wide as it may be. */
   full: boolean
   /** On a phone, the open card's left edge: centred on the screen. */
@@ -75,6 +83,8 @@ export function readPage(tray: HTMLElement, narrow: boolean, face?: HTMLElement 
     mainTop: main?.getBoundingClientRect().top ?? 0,
     viewH: window.innerHeight,
     faceH: face?.offsetHeight ?? 0,
+    all: face?.dataset.all === '',
+    titleBottom: overlayBottom(),
     narrow,
     viewW: window.innerWidth,
   }
@@ -96,17 +106,25 @@ export function openGeometry(page: PageRead, opened: Opened | null): OpenGeometr
   const now = page.narrow ? phoneRow(page.viewW).card : Math.min(OPEN_W, inner)
   const W = page.narrow ? now : !opened || opened.narrow !== page.narrow ? Math.min(now, most) : Math.min(opened.W, most)
   const top = page.mainTop + OPEN_TOP_ROOM + RIDER.openSize
-  const room = Math.max(160, Math.min(OPEN_MAX_H, page.viewH * OPEN_MAX_VH, page.trayBottom - TRAY_PAD.bottom - top))
+  // Showing all its evidence it takes the air above too: only the avatar on its top edge stands under the title.
+  // A pinned prompt opened out over the page leaves less, folded or not.
+  const topAll = Math.max(page.mainTop, page.titleBottom ?? 0) + OPEN_TOP_ROOM - RIDER.openTop
+  const clear = page.trayBottom - TRAY_PAD.bottom - topAll
+  const room = Math.max(160, Math.min(OPEN_MAX_H, page.viewH * OPEN_MAX_VH, page.trayBottom - TRAY_PAD.bottom - top, clear))
+  const roomAll = Math.max(room, clear)
   // The tray's place with no pin, and the offsets that keep it inside the area.
   const natural = page.trayLeft - page.pin
   return {
     trayMax,
     most,
     W,
-    H: Math.min(page.faceH, room),
+    H: Math.min(page.faceH, page.all ? roomAll : room),
     room,
+    roomAll,
     pinLo: page.areaLeft + TRAY_SIDE - natural,
     pinHi: page.areaRight - TRAY_SIDE - page.trayWidth - natural,
+    // The row has what the count (`FRONT_W`) and the end controls (48 with their gaps) leave, less the part of a card it does not start.
+    past: Math.max(0, Math.ceil(W - (most - FRONT_W - 48 - SMALL_W - GAP))),
     full: page.trayWidth >= trayMax - 1,
     phoneLeft: (page.viewW - W) / 2,
   }

@@ -51,6 +51,7 @@ vi.mock('./flightLayer', () => ({
 }))
 
 import DecisionTray from './DecisionTray'
+import DecisionTrayMount from './DecisionTrayMount'
 import { applyDecisionCardsFrame, type DecisionCard } from '../../api/decisionCards'
 import { PREVIEW_DECISION_CARDS } from '../../utils/previewFlags'
 import { store } from '../../store'
@@ -312,6 +313,75 @@ describe('DecisionTray', () => {
     // The two groups never part: the row does not wrap, the answers group does not shrink.
     expect(row.className).not.toMatch(/\bflex-wrap\b/)
     expect(group.className).toMatch(/\bflex-none\b/)
+  })
+
+  describe('its mark on the page, which lowers the sessions sidebar under an open card', () => {
+    const marked = () => document.documentElement.hasAttribute('data-decision-card-open')
+    beforeEach(() => { flags.add(PREVIEW_DECISION_CARDS); listing([card(), second()]) })
+
+    it('is there from the open to the end of the close, across a switch, and at no other time', async () => {
+      mount()
+      const area = await screen.findByTestId('decision-tray-area')
+      await screen.findByRole('button', { name: 'Which page?' })
+      expect(marked()).toBe(false)
+      expect(area).toHaveClass('z-[41]')
+      await openCard()
+      expect(marked()).toBe(true)
+      expect(area).not.toHaveClass('z-[41]')
+      await openCard('Second card')
+      expect(marked()).toBe(true)
+      fireEvent.keyDown(document, { key: 'Escape' })
+      await waitFor(() => expect(marked()).toBe(false))
+      expect(area).toHaveClass('z-[41]')
+    })
+
+    it('stays while the tray folds away with a card open, until the copy of that card has gone', async () => {
+      motion.reduced = false
+      mount()
+      await openCard()
+      const copies = () => document.querySelectorAll('[data-tray-face-out]').length
+      fireEvent.click(screen.getByTestId('decision-tray-minimize'))
+      expect(copies()).toBeGreaterThan(0)
+      expect(marked()).toBe(true)
+      await waitFor(() => expect(copies()).toBe(0), { timeout: 3000 })
+      await waitFor(() => expect(marked()).toBe(false))
+    })
+
+    it('goes with the tray when it unmounts under an open card', async () => {
+      const { unmount } = mount()
+      await openCard()
+      expect(marked()).toBe(true)
+      unmount()
+      expect(marked()).toBe(false)
+    })
+
+    it('goes when the preview is switched off under an open card', async () => {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const page = () => <Provider store={store}><QueryClientProvider client={qc}><MemoryRouter><DecisionTrayMount /></MemoryRouter></QueryClientProvider></Provider>
+      const { rerender } = render(page())
+      await openCard()
+      expect(marked()).toBe(true)
+      flags.clear()
+      rerender(page())
+      expect(marked()).toBe(false)
+    })
+
+    it('goes when Ask in chat leaves for another page', async () => {
+      mount()
+      const article = await openCard()
+      expect(marked()).toBe(true)
+      fireEvent.click(within(article).getByRole('button', { name: 'Ask in chat' }))
+      await waitFor(() => expect(screen.getByTestId('where')).not.toHaveTextContent('/schedule'))
+      await waitFor(() => expect(marked()).toBe(false))
+    })
+
+    it('goes once the last open card is answered', async () => {
+      mount()
+      const article = await openCard()
+      expect(marked()).toBe(true)
+      fireEvent.click(within(article).getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(marked()).toBe(false), { timeout: LEFT + 2000 })
+    })
   })
 
   it('closes the open card on Escape and gives its place back', async () => {
@@ -836,7 +906,7 @@ describe('DecisionTray', () => {
     expect((post.mock.calls[1][1] as { decision: { card_id: string } }).decision.card_id).toBe('c'.repeat(32))
   })
 
-  it('opens the Bot\'s page inside the card, closed at first, and renders no element its markup, script or widget block names', async () => {
+  it('opens the Bot\'s page on the card as it opens, read ahead of it once, and renders no element its markup, script or widget block names', async () => {
     flags.add(PREVIEW_DECISION_CARDS)
     listing([card({ has_body: true })])
     get.mockImplementation((url: string) => Promise.resolve(new Response(JSON.stringify(
@@ -845,21 +915,36 @@ describe('DecisionTray', () => {
         : body([card({ has_body: true })], 1),
     ))))
     mount()
+    // Read as the card arrives, so it opens at its full height.
+    await waitFor(() => expect(get.mock.calls.some(c => (c[0] as string).includes('/frame'))).toBe(true))
+    await act(async () => { await new Promise(done => setTimeout(done, 0)) })
     const article = await openCard()
-    const toggle = within(article).getByRole('button', { name: 'Show details' })
-    expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByTestId('decision-card-page')).toBeNull()
-    fireEvent.click(toggle)
-    const page = await screen.findByTestId('decision-card-page')
-    expect(await within(page).findByText(/Plan/)).toBeInTheDocument()
+    const page = within(article).getByTestId('decision-card-page')
+    expect(within(page).getByText(/Plan/)).toBeInTheDocument()
     expect(page.querySelector('script, iframe, img, [onerror]')).toBeNull()
     expect(page.textContent).toContain('window.__pwned = 3')
     expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined()
-    expect(within(article).getByRole('button', { name: 'Hide details' })).toHaveAttribute('aria-expanded', 'true')
+    // Short: nothing is folded, so there is nothing to unfold.
+    expect(within(article).queryByRole('button', { name: 'Show all' })).toBeNull()
     // The page asked for is this open's: one the Bot opened again under the id is another.
     expect(get.mock.calls.map(c => c[0]).filter((u: string) => u.includes('/frame'))).toEqual([
       `/api/decision-cards/${'a'.repeat(32)}/frame?open=open-1`,
     ])
+  })
+
+  it('draws a card\'s picture with no page to read, and says so when it cannot draw one', async () => {
+    flags.add(PREVIEW_DECISION_CARDS)
+    listing([
+      card({ chart: { type: 'checks', rows: [{ name: 'License scan', state: 'bad', note: 'no file' }] } }),
+      second({ chart: { type: 'later-kind' } as never }),
+    ])
+    mount()
+    const article = await openCard()
+    expect(within(article).getByText('License scan').textContent).toContain('Failed')
+    expect(get.mock.calls.some(c => (c[0] as string).includes('/frame'))).toBe(false)
+    const other = await openCard('Second card')
+    expect(within(other).getByText("Reload the page to see this card's checks and numbers.")).toBeInTheDocument()
+    expect(within(other).queryByText(/details could not be loaded/)).toBeNull()
   })
 
   // One function applies every list update (`applyDecisionCards`): the newest
@@ -1082,6 +1167,54 @@ describe('DecisionTray', () => {
       Object.defineProperty(HTMLElement.prototype, 'offsetHeight', oh)
       localStorage.removeItem('kirocrew.decisionTray.minimized')
     }
+  })
+
+  describe('an open face drawn ahead of the press', () => {
+    /** The faces in the tray, shown or drawn ahead unseen. */
+    const drawn = () => [...document.querySelectorAll('[data-testid=decision-tray] .origin-bottom-left')]
+
+    it('goes with its card, answered or withdrawn', async () => {
+      flags.add(PREVIEW_DECISION_CARDS)
+      listing([card(), second({ answers: [{ id: 'x', label: 'Go now', send: 'Go' }] })], 1)
+      const { qc } = mount()
+      await waitFor(() => expect(drawn()).toHaveLength(2), { timeout: 5000 })
+      expect(screen.queryAllByTestId('decision-card-open')).toHaveLength(0)
+      await act(async () => { applyDecisionCardsFrame(qc, body([card()], 2)) })
+      await waitFor(() => expect(screen.queryByText('Go now')).toBeNull(), { timeout: 5000 })
+      const article = await openCard()
+      listing([], 3)
+      fireEvent.click(within(article).getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(screen.queryByText('Use A')).toBeNull(), { timeout: 5000 })
+      expect(drawn()).toEqual([])
+    })
+
+    it('names the answers by its own question once a card before it left the row', async () => {
+      flags.add(PREVIEW_DECISION_CARDS)
+      const three = [card(), second(), second({ card_id: 'f'.repeat(32), title: 'Third card' })]
+      listing(three, 1)
+      const { qc } = mount()
+      await waitFor(() => expect(drawn()).toHaveLength(3), { timeout: 5000 })
+      await act(async () => { applyDecisionCardsFrame(qc, body(three.slice(1), 2)) })
+      await waitFor(() => expect(screen.getAllByTestId('decision-card-slot')).toHaveLength(2), { timeout: WITHDRAW_MS * 10 })
+      fireEvent.click(screen.getByRole('button', { name: 'Third card' }))
+      const group = within(await screen.findByTestId('decision-card-open')).getByRole('radiogroup')
+      expect(group).toHaveAccessibleName('Third card')
+      const ids = [...document.querySelectorAll('[data-testid=decision-tray] h3')].map(e => e.id)
+      expect(new Set(ids).size).toBe(ids.length)
+    })
+
+    it('comes one card at a time, with ten cards waiting', async () => {
+      flags.add(PREVIEW_DECISION_CARDS)
+      listing(Array.from({ length: 10 }, (_, i) => card({ card_id: String(i).repeat(32), title: `Card ${i}` })))
+      mount()
+      await screen.findByRole('button', { name: 'Card 9' })
+      const seen: number[] = []
+      const mo = new MutationObserver(() => { seen.push(drawn().length) })
+      mo.observe(screen.getByTestId('decision-tray'), { childList: true, subtree: true })
+      await waitFor(() => expect(drawn()).toHaveLength(10), { timeout: 8000 })
+      mo.disconnect()
+      expect([...new Set(seen)]).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+    }, 15_000)
   })
 
   describe('a card leaving without an answer from here', () => {

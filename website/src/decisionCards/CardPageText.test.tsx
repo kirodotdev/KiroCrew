@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ReactNode } from 'react'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import source from './CardPageText.tsx?raw'
-import { CardPageText } from './CardPageText'
+import { CardPageText as Page } from './CardPageText'
+
+const LABELS = { before: 'Now', after: 'After' }
+const CardPageText = ({ html, chart }: { html: string; chart?: ReactNode }) => <Page html={html} labels={LABELS} chart={chart} />
 
 // Every construct the shared chat renderer turns into a frame, a script, media or
 // a request, plus what the allow-list keeps.
@@ -33,7 +37,7 @@ function isSubsequence(want: string, got: string): boolean {
   return at === want.length
 }
 
-const ALLOWED = new Set(['P', 'BR', 'STRONG', 'EM', 'UL', 'OL', 'LI', 'CODE', 'PRE', 'SPAN'])
+const ALLOWED = new Set(['P', 'BR', 'STRONG', 'EM', 'UL', 'OL', 'LI', 'CODE', 'PRE', 'SPAN', 'DIV'])
 
 afterEach(() => {
   cleanup()
@@ -41,6 +45,16 @@ afterEach(() => {
 })
 
 describe('CardPageText', () => {
+  it.each([
+    ['<p>Ran at 21:10 on main.</p><p>Checked Dec 3, 22:40.</p>', ['text-text', 'text-muted']],
+    ['<p>昨天也没过。</p><p>12 月 3 日 22:40 查的。</p>\n', ['text-text', 'text-muted']],
+    ['<p>Both failed yesterday.</p><p>Nothing else changed.</p>', ['text-text', 'text-text']],
+    ['<p>One.</p><p>The run that started at 22:40 stopped half-way and left files.</p>', ['text-text', 'text-text']],
+  ])('mutes only the line that says when it was checked: %s', (html, want) => {
+    const { container } = render(<CardPageText html={html} />)
+    expect([...container.querySelectorAll('p')].map(p => p.className.split(' ').at(-1))).toEqual(want)
+  })
+
   it('draws the allow-list, shows everything else as source text, and asks for nothing', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise<Response>(() => {}))
     const { container } = render(<div data-testid="page"><CardPageText html={BODY} /></div>)
@@ -132,6 +146,89 @@ describe('CardPageText', () => {
   it.each(SAMPLES.map((body, i) => [i, body]))('loses no character of sample %i but the allow-listed tags', (_i, body) => {
     const { container } = render(<div><CardPageText html={String(body)} /></div>)
     expect(isSubsequence(String(body).replace(ALLOWED_TAG, ''), container.textContent ?? '')).toBe(true)
+  })
+
+  it('never reads passed or failed from bold or italic: a list is always a plain list', () => {
+    const { container } = render(<div><CardPageText html="<ul><li><strong>License scan</strong>: failed</li><li><em>Unit tests</em> passed</li></ul>" /></div>)
+    const list = container.querySelector('ul')!
+    expect(list.className).toContain('list-disc')
+    expect(list.querySelector('svg, [data-check], [class*="danger"], [class*="ok"]')).toBeNull()
+    expect(list.innerHTML).toBe('<li><strong>License scan</strong>: failed</li><li><em>Unit tests</em> passed</li>')
+  })
+
+  it.each([
+    ['<h4>3 / 14</h4>', true],
+    ['<h4>180 → 410 ms</h4>', true],
+    ['<h4>1.8 GB</h4>', true],
+    ['<h4>What changed</h4>', false],
+    ['<h4>12 of the 40 servers were slower</h4>', false],
+    ['<h4>有十二台服务器比昨天慢了 3 倍</h4>', false],
+    ['<h3>3 / 14</h3>', false],
+  ])('draws %s as the big number: %s', (html, big) => {
+    const { container } = render(<div><CardPageText html={html} /></div>)
+    expect(container.querySelector('[data-number]') !== null).toBe(big)
+    expect(container.querySelector('p > strong') !== null).toBe(!big)
+  })
+
+  const marked = (c: HTMLElement) => [...c.querySelectorAll('[data-changed]')].map(e => e.textContent)
+  it.each([
+    ['Buyers can return within 14 days.', 'Buyers can return within 30 days.', ['14', '30']],
+    ['买家可以在 14 天内退款。', '买家可以在 30 天内退款。', ['14', '30']],
+    ['timeout = 1.5', 'timeout = 1.75', ['1.5', '1.75']],
+    ['Send it', 'Send it now', [' now']],
+    ['सीमा दस है', 'सीमा बीस है', ['दस', 'बीस']],
+  ])('draws a one-line change as before and after: %s', (a, b, diff) => {
+    const { container } = render(<div><CardPageText html={`<pre>- ${a}\n+ ${b}</pre>`} /></div>)
+    expect(container.textContent).toBe(`Now${a}After${b}`)
+    expect(marked(container)).toEqual(diff)
+    // A sentence is in the card's own type in every language; only `<code>` asks for code type.
+    expect(container.querySelector('.font-mono')).toBeNull()
+  })
+
+  it.each(['<pre><code>- limit = 10\n+ limit = 50</code></pre>', '<pre>\n<code>- limit = 10\n+ limit = 50</code>\n</pre>'])('draws a changed line of code in code type: %j', html => {
+    const { container } = render(<div><CardPageText html={html} /></div>)
+    expect(marked(container)).toEqual(['10', '50'])
+    expect(container.querySelectorAll('.font-mono')).toHaveLength(2)
+  })
+
+  it.each([
+    ['a changed line of code', "<pre><code>- LIKE 'A  B%'\n+ LIKE 'A  C%'</code></pre>", ["LIKE 'A  B%'", "LIKE 'A  C%'"]],
+    ['a changed sentence', "<pre>- LIKE 'A  B%'\n+ LIKE 'A  C%'</pre>", ["LIKE 'A  B%'", "LIKE 'A  C%'"]],
+    ['a code block', "<pre>LIKE 'A  B%'</pre>", ["LIKE 'A  B%'"]],
+    ['code in a sentence', "<p>Run <code>LIKE 'A  B%'</code></p>", ["LIKE 'A  B%'"]],
+    ['code in a list', "<ul><li><code>LIKE 'A  B%'</code></li></ul>", ["LIKE 'A  B%'"]],
+    ['code in the big number', '<h4><code>1  2</code></h4>', ['1  2']],
+    ['source shown as text', "<div><code>LIKE 'A  B%'</code></div>", ["<div><code>LIKE 'A  B%'</code></div>"]],
+  ])('keeps the spaces inside code, and wraps a long line: %s', (_, html, texts) => {
+    const { container } = render(<div><CardPageText html={html} /></div>)
+    expect([...container.querySelectorAll('.whitespace-pre-wrap')].map(e => e.textContent)).toEqual(texts)
+  })
+
+  it('reads a page-long run of spaces after a changed line in one pass', () => {
+    const { container } = render(<div><CardPageText html={`<pre>- a\n+ b${' '.repeat(120_000)}x</pre>`} /></div>)
+    expect(container.querySelector('[data-changed]')).not.toBeNull()
+    // A pattern that also skips the space before the end tries it from every start: ten seconds here.
+    expect(source).not.toMatch(/\\s[*+]\$/)
+  })
+
+  it.each(['- a\n- b\n+ c', '- a', 'x\n+ b', '- a\n+ b\nmore', '- a <b>b</b>\n+ c', '-5\n+5'])('leaves any other code block as it is: %j', text => {
+    const { container } = render(<div><CardPageText html={`<pre>${text}</pre>`} /></div>)
+    expect(container.querySelector('pre')?.textContent).toBe(text.replace(/<\/?b>/g, ''))
+  })
+
+  it('stands the picture under an opening big number and its caption, else first', () => {
+    const order = (html: string) => {
+      const { container } = render(<div><CardPageText html={html} chart={<i key="c">PIC</i>} /></div>)
+      return container.textContent
+    }
+    expect(order('<h4>1.8 GB</h4><p>cap</p><p>rest</p>')).toBe('1.8 GBcapPICrest')
+    // Written one tag to a line, as a person or a model does: the new lines change nothing.
+    expect(order('<h4>1.8 GB</h4>\n<p>cap</p>\n<p>rest</p>')).toBe('1.8 GB\ncapPIC\nrest')
+    expect(order('<h4>1.8 GB</h4>\n<ul><li>x</li></ul>')).toBe('1.8 GBPIC\nx')
+    expect(order('<h4>1.8 GB</h4>words<p>rest</p>')).toBe('1.8 GBPICwordsrest')
+    expect(order('<h4>1.8 GB</h4><ul><li>x</li></ul>')).toBe('1.8 GBPICx')
+    expect(order('<h4>Plan</h4><p>rest</p>')).toBe('PICPlanrest')
+    expect(order('')).toBe('PIC')
   })
 
   it('imports nothing but React: no renderer, highlighter, KaTeX, diagram or media code', () => {

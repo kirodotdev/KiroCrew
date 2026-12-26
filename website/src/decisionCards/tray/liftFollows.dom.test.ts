@@ -102,3 +102,90 @@ describe('the shadow over the row follows an open card at rest', () => {
     expect(shadowBox(wrap, card)).toEqual(boxOf(card))
   })
 })
+
+describe('an open card whose evidence unfolds or folds grows and shrinks on the row\'s clock', () => {
+  const bottom = (card: HTMLElement) => parseFloat(card.style.top) + parseFloat(card.style.height)
+  /** One card open at 300 px, and its boxes frame by frame. */
+  const opened = (narrow: boolean, reduced = false) => {
+    const r = row(['a', 'b', 'c'], narrow), d = new RowMotion(), host = { ...r.host, reduced }
+    d.go(host, { id: 'b', W: 420, H: 300 })
+    vi.advanceTimersByTime(1000)
+    const card = (r.parts.get('b') as CardParts).card
+    const frames = (n: number) => Array.from({ length: n }, () => {
+      vi.advanceTimersToNextFrame()
+      expect(shadowBox(r.wrap, card)).toEqual(boxOf(card))
+      return { h: parseFloat(card.style.height), bottom: bottom(card) }
+    })
+    return { ...r, d, host, card, frames }
+  }
+  const grow = (o: ReturnType<typeof opened>, h: number) => { o.face.h = h; return o.d.stretch(o.host, 'b', h, 0) }
+
+  it.each([[false], [true]])('moves its top edge over several frames with its bottom edge and shadow in place (phone: %s)', narrow => {
+    const o = opened(narrow), foot = bottom(o.card)
+    grow(o, 600)
+    const f = o.frames(20), mids = f.filter(x => x.h > 301 && x.h < 599)
+    expect(mids.length).toBeGreaterThan(7)
+    expect(f.every((x, i) => !i || x.h >= f[i - 1].h)).toBe(true)
+    f.forEach(x => expect(Math.abs(x.bottom - foot)).toBeLessThan(0.05))
+    expect(f[19].h).toBe(600)
+    expect(o.d.busy).toBe(false)
+  })
+
+  it('goes back from where it is when pressed again half-way', () => {
+    const o = opened(false)
+    grow(o, 600)
+    const mid = o.frames(5)[4].h
+    expect(mid).toBeGreaterThan(350)
+    expect(mid).toBeLessThan(590)
+    grow(o, 300)
+    const f = o.frames(20)
+    expect(Math.abs(f[0].h - mid)).toBeLessThan(45)
+    expect(f[19].h).toBe(300)
+  })
+
+  it('waits for a card still opening to land, then grows from its opened height', () => {
+    const r = row(['a', 'b', 'c'], false), d = new RowMotion(), card = (r.parts.get('b') as CardParts).card
+    d.go(r.host, { id: 'b', W: 420, H: 300 })
+    vi.advanceTimersByTime(100)
+    r.face.h = 600
+    d.stretch(r.host, 'b', 600, 0)
+    const h = Array.from({ length: 40 }, () => { vi.advanceTimersToNextFrame(); return parseFloat(card.style.height) })
+    expect(Math.max(...h.slice(1).map((x, i) => x - h[i]))).toBeLessThan(75)
+    expect(h.filter(x => x > 301 && x < 599).length).toBeGreaterThan(7)
+    expect(h[39]).toBe(600)
+  })
+
+  it('marks the evidence as growing in every frame until the one after the card stands at its full height, also while it waits to land', () => {
+    const r = row(['a', 'b', 'c'], false), d = new RowMotion(), { card, large } = r.parts.get('b') as CardParts
+    const evidence = document.createElement('div')
+    evidence.dataset.cardEvidence = ''
+    evidence.append(document.createElement('div'))
+    large?.append(evidence)
+    d.go(r.host, { id: 'b', W: 420, H: 300 })
+    vi.advanceTimersByTime(100)
+    r.face.h = 600
+    d.stretch(r.host, 'b', 600, 0)
+    const f = Array.from({ length: 40 }, () => { vi.advanceTimersToNextFrame(); return [parseFloat(card.style.height), evidence.hasAttribute('data-growing')] })
+    const full = f.findIndex(([h]) => h === 600)
+    expect(full).toBeGreaterThan(20)
+    // The frame it is full in still counts: what is left to scroll is measured after that frame.
+    expect(f.map(([, growing]) => growing)).toEqual(f.map((_, i) => i <= full))
+  })
+
+  it('is there at once with reduced motion', () => {
+    const o = opened(false, true)
+    grow(o, 600)
+    expect(o.card.style.height).toBe('600px')
+    expect(shadowBox(o.wrap, o.card)).toEqual(boxOf(o.card))
+  })
+
+  it('lets go of the card when another motion takes it, and tells who waits', async () => {
+    const o = opened(false), m = grow(o, 600)
+    o.frames(5)
+    o.d.go(o.host, null)
+    await m.finished
+    vi.advanceTimersByTime(1000)
+    expect(o.card.style.height).toBe('')
+    expect((o.parts.get('b') as CardParts).large?.style.minHeight).toBe('')
+  })
+})
