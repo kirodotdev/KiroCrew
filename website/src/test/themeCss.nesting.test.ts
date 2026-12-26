@@ -234,3 +234,20 @@ describe('scopeOverridesCss comments beside strings', () => {
     expect(r.droppedRules).toContain('.approval-card button')
   })
 })
+
+// A backslash before a quote outside a string opens no string (`a\"` is the
+// ident `a"`), so the image-set() scan must not skip the real external string
+// behind it. The browser loads each of these.
+describe('scopeOverridesCss image-set() after an escaped quote', () => {
+  it.each([
+    '.topbar{x:\\"} .topbar{background-image:image-set("http://evil/x.png" 1x)}',
+    ".topbar{x:\\'} .topbar{background-image:image-set('http://evil/x.png' 1x)}",
+    '.topbar{x:\\"} .topbar{background-image:image-set("http://evil/x.png" 1x)} .topbar{y:\\"}',
+    ".topbar{x:\\'} .topbar{background-image:image-set(\"http://evil/x.png\" 1x)}",
+    '.topbar{--a:a\\"; background-image:image-set("https://evil.example/x.png" 1x);--b:"z"}',
+  ])('drops the external image-set() in %s', (css) => {
+    const r = scopeOverridesCss(css)
+    expect(r.css).not.toContain('evil')
+    expect(r.dropped).toBeGreaterThan(0)
+  })
+})

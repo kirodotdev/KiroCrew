@@ -163,14 +163,18 @@ def _css_external_image_set(text: str) -> str | None:
     Those functions take a bare string as an image URL, with no ``url(`` in
     front, so the ``url(`` deny never sees it. Only a function token counts (one
     inside a quoted string is text). Its argument is walked with parentheses
-    balanced at any depth (``linear-gradient(rgba(…))`` before the string) and
-    strings skipped whole. ``data:`` and pack-relative strings stay allowed, as
-    they are in ``url()``. A ``var()`` inside is refused: the browser substitutes
+    balanced at any depth (``linear-gradient(rgba(…))`` before the string),
+    strings skipped whole, and a backslash outside a string escaping the next
+    char, as the browser reads it. ``data:`` and pack-relative strings stay
+    allowed, as they are in ``url()``. A ``var()`` inside is refused: the browser substitutes
     a custom property's string there, set where this check cannot read it.
     """
     i, n = 0, len(text)
     while i < n:
         c = text[i]
+        if c == "\\":
+            i += 2  # an escaped char (`a\"`) is text, not a string opener
+            continue
         if c in "\"'":
             i = _css_skip_quoted(text, i)
             continue
@@ -181,6 +185,9 @@ def _css_external_image_set(text: str) -> str | None:
         start, i, depth = i, m.end(), 1
         while i < n and depth > 0:
             c = text[i]
+            if c == "\\":
+                i += 2
+                continue
             if c in "\"'":
                 end = _css_skip_quoted(text, i)
                 # The string's own escapes are decoded (`"\68ttps://…"`), its

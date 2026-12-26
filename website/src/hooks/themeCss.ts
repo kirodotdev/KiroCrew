@@ -670,6 +670,10 @@ function _externalImageSet(text: string): boolean {
   let k = 0
   while (k < text.length) {
     const ch = text[k]
+    if (ch === '\\') {
+      k += 2 // an escaped char (`a\"`) is text, not a string opener
+      continue
+    }
     if (ch === '"' || ch === "'") {
       k = _skipQuoted(text, k)
       continue
@@ -685,6 +689,10 @@ function _externalImageSet(text: string): boolean {
     let depth = 1
     while (i < text.length && depth > 0) {
       const c = text[i]
+      if (c === '\\') {
+        i += 2
+        continue
+      }
       if (c === '"' || c === "'") {
         const end = _skipQuoted(text, i)
         // Decode the string's own escapes; its boundaries come from the raw text.

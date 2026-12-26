@@ -73,6 +73,24 @@ HOSTILE = {
         '.topbar{background-image:image-set("data:image/png;base64,AA" 1x,'
         ' "https://e.example/x.png" 2x)}'
     ),
+    # A backslash before a quote outside a string opens no string, so the
+    # external image-set() after it is still read.
+    "image-set-after-escaped-dquote": (
+        '.topbar{x:\\"} .topbar{background-image:image-set("http://evil/x.png" 1x)}'
+    ),
+    "image-set-after-escaped-squote": (
+        ".topbar{x:\\'} .topbar{background-image:image-set('http://evil/x.png' 1x)}"
+    ),
+    "image-set-between-escaped-dquotes": (
+        '.topbar{x:\\"} .topbar{background-image:image-set("http://evil/x.png" 1x)}'
+        ' .topbar{y:\\"}'
+    ),
+    "image-set-after-escaped-squote-dquoted-url": (
+        '.topbar{x:\\\'} .topbar{background-image:image-set("http://evil/x.png" 1x)}'
+    ),
+    "image-set-after-escaped-dquote-in-ident": (
+        '.topbar{--a:a\\"; background-image:image-set("https://evil.example/x.png" 1x);--b:"z"}'
+    ),
 }
 
 # Refused before this change too; they must stay refused.
