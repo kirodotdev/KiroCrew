@@ -253,17 +253,22 @@ class EventHolder:
         *,
         find: Optional[str] = None,
         before_page: Optional[Callable[[], Awaitable[None]]] = None,
+        until: Optional[Callable[[list[dict[str, Any]], Optional[str]], bool]] = None,
+        start: Optional[str] = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         """The server's ``events/list`` and whether it was read to its end: up to
-        :data:`LIST_PAGES_MAX` pages, or with *find* until an entry of that name is read
-        (up to :data:`FIND_PAGES_MAX`). *before_page* runs before each page after the
-        first (the caller's policy, asked again); it raises to stop."""
+        :data:`LIST_PAGES_MAX` pages, or with *find* until an entry of that name is read,
+        or with *until* until it says what was read is enough, given the cursor of the
+        next page (both up to :data:`FIND_PAGES_MAX`). *start* is a cursor this server
+        gave, to read on from. *before_page* runs before each page after the first (the
+        caller's policy, asked again); it raises to stop."""
         conn = self._conn
         if conn is None or not self._live.is_set():
             raise HolderPaused(bound_reason(self.trouble or "the holder has no live connection"))
         found: list[dict[str, Any]] = []
-        cursor: Optional[str] = None
-        for page in range(FIND_PAGES_MAX if find is not None else LIST_PAGES_MAX):
+        cursor: Optional[str] = start
+        searching = find is not None or until is not None
+        for page in range(FIND_PAGES_MAX if searching else LIST_PAGES_MAX):
             if page and before_page is not None:
                 await before_page()
             params: dict[str, Any] = {"_meta": CLIENT_META}
@@ -279,6 +284,8 @@ class EventHolder:
             if not valid_cursor(cursor):
                 return found, True
             if find is not None and any(e.get("name") == find for e in found):
+                return found, False
+            if until is not None and until(found, cursor):
                 return found, False
         return found, False
 
@@ -840,6 +847,21 @@ class EventHolders:
                     self._checks.setdefault(key, []).append(check)
                     holder.kick()
             return holder
+
+    async def attached(self, session_key: str, server: str) -> bool:
+        """Whether *server* is one of this session's servers here now (its stub can be
+        described), without starting anything."""
+        if self._servers is not None and server not in self._servers():
+            return False
+        if (session_key, server) in self._holders:
+            return True
+        try:
+            await self._fresh_spec(session_key, server)
+        except NotAttached as exc:
+            if exc.absent:
+                return False
+            raise  # It may exist (a describe refused, the daemon away): no answer.
+        return True
 
     def _calls_allow(self, key: tuple[str, str]) -> Callable[[], Awaitable[bool]]:
         async def ask() -> bool:

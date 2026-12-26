@@ -215,6 +215,11 @@ async def test_wrong_arguments_are_refused_by_the_server_on_the_first_poll(
 
             described = await source.describe(SESSION, "fake", EVENT)
             assert described["inputSchema"]["required"] == ["topic"]
+            listed = await source.sources(SESSION, {"fake", "not-this-sessions"})
+            assert listed == {
+                "servers": [{"server": "fake", "health": "ok", "events": [EVENT]}],
+                "next": None,
+            }
             assert (await source.rows(SESSION, ADDRESS))["rows"] == []
     finally:
         await _close(source)
@@ -721,6 +726,31 @@ async def test_each_hold_removes_its_own_check(tmp_path: Path) -> None:
     assert holders._checks[(SESSION, "fake")] == [first]
 
 
+@pytest.mark.asyncio
+async def test_a_stub_too_large_to_describe_is_no_answer_and_a_missing_one_is_a_no(
+    tmp_path: Path,
+) -> None:
+    from kiro_crew.mcp_gateway.event_holder import NotAttached
+
+    replies = {
+        "missing": {"type": "session-undescribed", "reason": "no stub", "absent": True},
+        "large": {"type": "session-undescribed", "reason": "the Register is past its bound"},
+    }
+
+    async def describe(path: Path, session_key: str, server: str) -> dict[str, Any]:
+        return replies[server]
+
+    holders = EventHolders(
+        lambda: tmp_path / "sock",
+        HolderSpecStore(tmp_path / "holders.json"),
+        McpSource(LocalEvents(tmp_path / "events.db", _Inbox())),
+        describe=describe,
+    )
+    assert await holders.attached(SESSION, "missing") is False
+    with pytest.raises(NotAttached):
+        await holders.attached(SESSION, "large")
+
+
 def test_the_daemon_says_when_no_stub_exists() -> None:
     from kiro_crew.mcp_gateway.daemon.session_describe import describe_session_reply
 
@@ -784,3 +814,45 @@ async def test_a_refused_description_never_falls_back_to_the_old_backend(tmp_pat
     with pytest.raises(NotAttached):
         await holders.ensure(SESSION, "fake", fresh=True)  # Refused: said, no old backend.
     assert await holders.ensure(SESSION, "fake", fresh=True) is held  # Absent stub only.
+
+
+@pytest.mark.asyncio
+async def test_a_listing_reads_on_until_its_caller_has_enough() -> None:
+    from kiro_crew.mcp_gateway.event_holder import FIND_PAGES_MAX, LIST_PAGES_MAX
+    from kiro_crew.mcp_gateway.resource_holder import HolderSpec
+
+    holder = EventHolder(HolderSpec(SESSION, CHANNEL, "fake", {}, {}), lambda: None, None)  # type: ignore[arg-type]
+    pages = [[{"name": f"e{n}"}] for n in range(FIND_PAGES_MAX + 5)]
+    asked: list[Any] = []
+
+    async def request(conn: Any, method: str, params: Any = None, **kw: Any) -> dict:
+        assert method == "events/list"
+        at = int(params.get("cursor") or 0)
+        asked.append(at)
+        more = {"nextCursor": str(at + 1)} if at + 1 < len(pages) else {}
+        return {"result": {"events": pages[at], **more}}
+
+    holder._conn = object()  # type: ignore[assignment]
+    holder._live.set()
+    holder._request = request  # type: ignore[method-assign]
+    cursors: list[str] = []
+
+    def seven(found: list[dict[str, Any]], cursor: str) -> bool:
+        cursors.append(cursor)
+        return len(found) == 7
+
+    listed, whole = await holder.list_events(until=seven)
+    assert len(listed) == 7 and whole is False and asked == list(range(7))
+    # Each answer names the cursor of the next page, so a caller can read on from it.
+    assert cursors == [str(n) for n in range(1, 8)]
+    asked.clear()
+    listed, whole = await holder.list_events(start="35")
+    assert [e["name"] for e in listed] == ["e35", "e36"] and whole is True
+    asked.clear()
+    # It never reads past the pages a lookup may read, and with no reason to read on
+    # the plain listing keeps its own bound.
+    listed, whole = await holder.list_events(until=lambda found, cursor: False)
+    assert len(listed) == FIND_PAGES_MAX and whole is False
+    asked.clear()
+    listed, whole = await holder.list_events()
+    assert len(listed) == LIST_PAGES_MAX and asked == list(range(LIST_PAGES_MAX))

@@ -23,7 +23,7 @@ class McpEventSubscriptionsConfig:
             "Event Subscriptions",
             "Let an agent subscribe its chat to the events (SEP-3415) of a local MCP "
             "server the gateway fronts: subscribe(server, event, arguments, text), "
-            "list(kind=event) and cancel. Kiro Crew then holds one gateway connection per session and "
+            "list(kind=sources), list(kind=event) and cancel. Kiro Crew then holds one gateway connection per session and "
             "server, and each event wakes the chat once, as an untrusted turn, also "
             "after a restart. Needs the chat wake inbox (channel_servers.wakes) set. "
             "Takes effect after a restart. Default False -- opt-in.",
