@@ -346,8 +346,8 @@ def _floor() -> FloorStatements:
     return FloorStatements((p.read_text(encoding="utf-8") for p in FLOOR_FILES), SRC_ROOT)
 
 
-def _is_reset(rel: str, name: str) -> bool:
-    return _floor().resets(rel, name)
+def _is_reset(rel: str, name: str, tree: ast.Module | None = None) -> bool:
+    return _floor().resets(rel, name, tree)
 
 
 @functools.lru_cache(maxsize=1)
@@ -364,7 +364,7 @@ def unreset() -> frozenset[str]:
         found.update(
             f"{rel}::{name}"
             for _, name in (*caches_in(source), *scalar_memos_in(source), *dict_fills_in(source))
-            if not _is_reset(rel, name)
+            if not _is_reset(rel, name, _parse(source))
         )
     return frozenset(found)
 

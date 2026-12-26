@@ -143,7 +143,8 @@ class FloorStatements:
         self._facades: dict[str, tuple[str, ...]] = {}
         #: Module -> the words of each floor statement that names it.
         self._units: dict[str, list[frozenset[str]]] = {}
-        self._functions: dict[str, dict[str, frozenset[str]]] = {}
+        self._functions: dict[str, dict[str, ast.AST]] = {}
+        self._rebound: dict[tuple[str, str], frozenset[str]] = {}
         for text in sources:
             self._read(text)
 
@@ -272,41 +273,44 @@ class FloorStatements:
         for module in modules:
             self._units.setdefault(module, []).append(frozen)
 
-    def _module_functions(self, rel: str) -> dict[str, frozenset[str]]:
-        """Each top-level function of *rel* -> the names it, or a module function it calls,
-        rebinds or clears."""
-        if rel in self._functions:
-            return self._functions[rel]
-        tree = ast.parse((self._src_root / rel).read_text(encoding="utf-8"))
-        funcs = {
-            n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-        }
-        own = {name: _rebinds(func) for name, func in funcs.items()}
-        calls = {
-            name: {
-                c.func.id
-                for c in ast.walk(func)
-                if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id in funcs
+    def _rebound_by(self, rel: str, function: str, tree: ast.Module | None) -> frozenset[str]:
+        """The names *rel*'s top-level *function*, or a module function it calls, rebinds or
+        clears. *tree* is *rel* already parsed, when the caller has it."""
+        key = (rel, function)
+        if key in self._rebound:
+            return self._rebound[key]
+        if rel not in self._functions:
+            if tree is None:
+                tree = ast.parse((self._src_root / rel).read_text(encoding="utf-8"))
+            self._functions[rel] = {
+                n.name: n
+                for n in tree.body
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
             }
-            for name, func in funcs.items()
-        }
-        self._functions[rel] = {
-            name: frozenset(own[name].union(*(own[c] for c in calls[name] if c != name)))
-            for name in funcs
-        }
-        return self._functions[rel]
+        funcs = self._functions[rel]
+        node = funcs.get(function)
+        found: set[str] = set()
+        if node is not None:
+            found |= _rebinds(node)
+            for call in ast.walk(node):
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Name):
+                    callee = funcs.get(call.func.id)
+                    if callee is not None and callee is not node:
+                        found |= _rebinds(callee)
+        self._rebound[key] = frozenset(found)
+        return self._rebound[key]
 
-    def resets(self, rel: str, name: str) -> bool:
-        """Whether one floor statement names *rel*'s module and its cache *name*."""
-        module = module_of(rel)
-        for words in self._units.get(module, ()):
-            if name in words:
-                return True
-            functions = self._module_functions(rel)
-            if any(
-                name in functions.get(word[len(_CALLED) :], ())
-                for word in words
-                if word.startswith(_CALLED)
-            ):
-                return True
-        return False
+    def resets(self, rel: str, name: str, tree: ast.Module | None = None) -> bool:
+        """Whether one floor statement names *rel*'s module and its cache *name*.
+
+        *tree*, *rel* already parsed, saves a second parse when a reset helper is read.
+        """
+        units = self._units.get(module_of(rel), ())
+        if any(name in words for words in units):
+            return True
+        return any(
+            name in self._rebound_by(rel, word[len(_CALLED) :], tree)
+            for words in units
+            for word in words
+            if word.startswith(_CALLED)
+        )
