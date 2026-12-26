@@ -1155,7 +1155,7 @@ def test_the_spill_cleanup_takes_old_copied_folders_only(home, tmp_path):
     old = spill_dir / "browser-copy-00000000-doc"
     fresh = spill_dir / "browser-copy-11111111-doc"
     for folder in (old, fresh):
-        folder.mkdir(parents=True)
+        (folder / "sub").mkdir(parents=True)
         (folder / "notes.md").write_text("n", encoding="utf-8")
     target = tmp_path / "keep"
     target.mkdir()
