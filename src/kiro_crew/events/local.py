@@ -23,6 +23,7 @@ from typing import Any
 from kiro_crew.events.api import (
     DATA_VERSION,
     HEALTH_OK,
+    HEALTH_PAUSED,
     HEALTH_RETRYING,
     HEALTHS,
     NOTE_MAX,
@@ -404,9 +405,14 @@ class LocalEvents:
             raise error
         with self._db() as db:
             db.execute(
-                """UPDATE subscription SET pending=NULL, cursor=?, last_match=?, health=?,
-                     reason='' WHERE id=? AND pending=?""",
-                (event["id"], self._clock(), HEALTH_OK, id, pending),
+                # A newer state stays: a holder pause (``held``) or the day's spent wakes.
+                """UPDATE subscription SET pending=NULL, cursor=?, last_match=?,
+                     health=CASE WHEN health=? OR json_extract(state, '$.held')
+                       THEN health ELSE ? END,
+                     reason=CASE WHEN health=? OR json_extract(state, '$.held')
+                       THEN reason ELSE '' END
+                   WHERE id=? AND pending=?""",
+                (event["id"], self._clock(), HEALTH_PAUSED, HEALTH_OK, HEALTH_PAUSED, id, pending),
             )
         return delivery_id
 

@@ -284,6 +284,12 @@ async def _body(request: web.Request) -> Optional[dict[str, Any]]:
 async def api_resource_subscribe(request: web.Request) -> web.Response:
     """POST /api/resource-subscriptions — subscribe the calling session (§4.9.3)."""
     operation = "resource_subscribe"
+    turn = None
+    if getattr(request.app["state"], "_resource_events", None) is not None:
+        from kiro_crew.dashboard.resource_event_sink import calling_turn
+
+        # The calling tab and turn, before anything is awaited (Event service only).
+        turn = calling_turn(request.app["state"], request.headers.get("X-Session-Key", ""))
     sk, refusal = await _caller(request, operation)
     if refusal is not None:
         return refusal
@@ -328,12 +334,22 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
         )
     from kiro_crew.mcp_gateway.resource_subscriptions import SubscribeRefused
 
+    binding = None
+    if getattr(request.app["state"], "_resource_events", None) is not None:
+        from kiro_crew.dashboard import resource_event_sink
+
+        # Through the Event service: where its updates go, before any can be released.
+        binding = await resource_event_sink.bind(request.app["state"], sk, server, uri, turn)
     try:
         reply = await service.subscribe(sk, server, uri, instruction=instruction)
     except SubscribeRefused as exc:
+        if binding is not None:
+            resource_event_sink.unbind(request.app["state"], sk, server, uri, binding)
         _audit(sk, operation, "denied", f"server={server} refused={exc.code}")
         return _refused(exc.code, str(exc))
     if "error" in reply:
+        if binding is not None:
+            resource_event_sink.unbind(request.app["state"], sk, server, uri, binding)
         _audit(sk, operation, "denied", f"server={server} refused={REFUSED_SERVER_REFUSED}")
         return web.json_response(
             {
@@ -345,11 +361,11 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
         )
     meta = service.subscription(sk, server, uri)
     _audit(sk, operation, "allowed", f"server={server} id={meta.id if meta else ''}")
-    if meta is not None and getattr(request.app["state"], "_resource_events", None) is not None:
-        from kiro_crew.dashboard.resource_event_sink import hold_row
-
-        # Through the Event service: the row, with the grant of the turn that subscribed.
-        await hold_row(request.app["state"], sk, server, uri, meta.id, meta.instruction)
+    if meta is not None and binding is not None:
+        # The row, with the grant of the turn that subscribed, while its binding is current.
+        await resource_event_sink.hold_row(
+            request.app["state"], sk, server, uri, meta.id, meta.instruction, binding
+        )
     return web.json_response(
         {
             "ok": True,
