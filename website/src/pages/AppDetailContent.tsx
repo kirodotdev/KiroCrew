@@ -18,17 +18,18 @@ import { findReport } from '../utils/errorReport'
 import AppDetailBotGrants from './AppDetailBotGrants'
 import AppDetailUnattendedTools from './AppDetailUnattendedTools'
 import AppDetailOwnerCeilings from './AppDetailOwnerCeilings'
+import AppDetailOwnerActionGrants from './AppDetailOwnerActionGrants'
 import AppDetailBrowserSites from './AppDetailBrowserSites'
 import AppDetailLinks, { appRepoLinks } from './AppDetailLinks'
 import AppDetailTags from './AppDetailTags'
 import {
   AppDetailAgentTools, BrowserRecipesBox, BrowserVerbsBox, ChatLaunchBox, ChatSlotsBox,
   DesktopCapabilitiesBox, HarnessRequirementsBox, HiddenSessionsBox, KiroOperationsBox, UserSessionReachBox,
-  WebhookSourceBox, WorkerAutoApproveBox, knownBrowserVerbs, knownDesktopCapabilities, reachVerbs,
+  WebhookConnectionsBox, WebhookSourceBox, WorkerAutoApproveBox, knownBrowserVerbs, knownDesktopCapabilities, reachVerbs,
 } from './AppDetailGrantBoxes'
 
 type AppDetailContentApp = RegistryApp
-  & Pick<StagedGrantRows, 'agentToolsGrant' | 'browserGrant' | 'browserRecipesGrant' | 'kiroOperationsGrant' | 'harnessRequirementsGrant' | 'crewApiGrant'>
+  & Pick<StagedGrantRows, 'agentToolsGrant' | 'browserGrant' | 'browserRecipesGrant' | 'kiroOperationsGrant' | 'harnessRequirementsGrant' | 'crewApiGrant' | 'ownerActionsGrant'>
   & Partial<Pick<InstalledApp, 'installedAt' | 'source'>> & {
     manifest?: Pick<InstalledApp['manifest'], 'agents' | 'skills' | 'crons' | 'repo' | 'minKiroCrewVersion'> & {
       permissions?: InstalledApp['manifest']['permissions'] & { memory?: boolean | string }
@@ -318,6 +319,7 @@ export default function AppDetailContent({
               <HarnessRequirementsBox grant={app.harnessRequirementsGrant} />
               <BrowserRecipesBox grant={app.browserRecipesGrant} appName={app.name} enabled={app.enabled} onChanged={onGrantsChanged} />
               {app.manifest.permissions.webhookSource === true && <WebhookSourceBox source={app.name} />}
+              {app.manifest.permissions.webhookConnections === true && <WebhookConnectionsBox />}
               <div className="flex flex-wrap gap-3 text-[12px] text-muted mt-1">
                 {app.manifest.permissions.storage && <span className="flex items-center gap-1">{i18nT('pages.appDetailPage.storage_yes')}</span>}
                 {app.manifest.permissions.cron && <span className="flex items-center gap-1">{i18nT('pages.appDetailPage.cron_yes')}</span>}
@@ -328,7 +330,7 @@ export default function AppDetailContent({
           </Card>
         )}
 
-        {app.installed && <><AppDetailBotGrants appName={app.name} declared={app.manifest?.permissions?.bots} crewApi={app.manifest?.permissions?.crewApi} /><AppDetailBrowserSites appName={app.name} onChanged={onGrantsChanged} /><AppDetailOwnerCeilings appName={app.name} declared={app.manifest?.ownerCeilings} /><AppDetailUnattendedTools approved={app.crewApiGrant?.approved} /><AppDetailAgentTools appName={app.name} enabled={!!app.enabled} grant={app.agentToolsGrant} onChanged={onGrantsChanged} /></>}
+        {app.installed && <><AppDetailBotGrants appName={app.name} declared={app.manifest?.permissions?.bots} crewApi={app.manifest?.permissions?.crewApi} /><AppDetailBrowserSites appName={app.name} onChanged={onGrantsChanged} /><AppDetailOwnerCeilings appName={app.name} declared={app.manifest?.ownerCeilings} /><AppDetailUnattendedTools approved={app.crewApiGrant?.approved} /><AppDetailOwnerActionGrants appName={app.name} declared={!!app.ownerActionsGrant} /><AppDetailAgentTools appName={app.name} enabled={!!app.enabled} grant={app.agentToolsGrant} onChanged={onGrantsChanged} /></>}
 
         {mcpServers}
 

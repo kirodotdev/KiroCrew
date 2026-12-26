@@ -517,6 +517,11 @@ SUBAGENT_HEALTH_PROMPT_KIND = "subagent_health_prompt"
 #: (``injectKind: terminal_run``), never the person's bubble.
 TERMINAL_RUN_KIND = "terminal_run"
 
+#: A message on a webhook connection (``webhook_delivery``). A program's words framed
+#: by the gateway, so an ``inject`` row (``injectKind: webhook``) named by its
+#: ``webhookLabel``, never the person's bubble.
+WEBHOOK_MESSAGE_KIND = "webhook_message"
+
 #: ``source`` of the pending-context entry holding what that command printed
 #: (``terminal_run_output``).
 TERMINAL_RUN_SOURCE = "terminal-run"
@@ -549,6 +554,7 @@ GATEWAY_PROMPT_INJECT_KINDS = {
     SUBAGENT_HEALTH_PROMPT_KIND: "subagent_health",
     TERMINAL_RUN_KIND: "terminal_run",
     APPROVAL_ANSWERED_PROMPT_KIND: "approval_answered",
+    WEBHOOK_MESSAGE_KIND: "webhook",
 }
 
 #: Provenance banner wrapped around every app-originated message. Structural

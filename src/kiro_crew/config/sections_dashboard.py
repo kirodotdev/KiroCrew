@@ -161,10 +161,6 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: dashboard.handlers.automations answers GET /api/automations
     # (the read-only Automations tab of Customize) only while it is on.
     "automations",
-    # Has server behavior: kiro_crew.background_compaction_scope.preview_on turns on
-    # background compaction for KAS dashboard chats (not cron) and stops Crew's own
-    # threshold compaction on them.
-    "background_compaction",
     "bot_chat_app_tools",
     # Has server behavior: kiro_crew.channel_host.bot_messaging.preview_on gates bot
     # messaging whole: its server's start, its /v1/crew/bot-messaging routes and its tools.
@@ -205,7 +201,6 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # (channel_servers.servers) at gateway start only while it and mcp_events are on.
     "slack_v2",
     "visual_refresh",
-    "webhooks",
     # Has server behavior: kiro_crew.widgets_preview gates `widgets` on
     # dashboard_save (schema, tool and save route) and the guide agents read.
     "widgets",

@@ -35,6 +35,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.external_message_contract import is_out_of_memory
 from kiro_crew.frontmatter import SKILL_UPDATE, frontmatter_value
 from kiro_crew.history_consolidation_span import (
     _ConsolidationNotDispatched,
@@ -328,7 +329,7 @@ async def _run_skill_detection(
     marker = (generation, len(all_messages))
     if self._last_skillgen_marker.get(key) == marker:
         return
-    window = all_messages[-_SKILL_DETECTION_WINDOW:]
+    window = [m for m in all_messages[-_SKILL_DETECTION_WINDOW:] if not is_out_of_memory(m)]
     if _count_tool_call_messages(window) < self._auto_min_tool_calls:
         return
     if _session_touched_sensitive(window):

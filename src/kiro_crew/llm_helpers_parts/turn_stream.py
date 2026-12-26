@@ -71,7 +71,11 @@ from kiro_crew.llm_helpers_parts.model_fallback import (
     refused_model_notice,
     swap_refused_model,
 )
-from kiro_crew.llm_helpers_parts.tool_approval import ToolApprovalPolicy, _resolve_permission
+from kiro_crew.llm_helpers_parts.tool_approval import (
+    WAITING_FOR_APPROVAL,
+    ToolApprovalPolicy,
+    _resolve_permission,
+)
 from kiro_crew.llm_helpers_parts.turn_results import parse_llm_json
 from kiro_crew.llm_helpers_parts.turn_usage import (
     _TURN_BILLED_ATTR,
@@ -85,6 +89,7 @@ from kiro_crew.sel import sel as _sel
 
 if TYPE_CHECKING:
     from kiro_crew.hooks import HookManager
+    from kiro_crew.late_approvals import LateApprovals
     from kiro_crew.messaging.switch_notice import SwitchNotice
 
 logger = logging.getLogger("kiro_crew.llm_helpers")
@@ -130,6 +135,13 @@ def unfinished_turn_error(
     return error
 
 
+def _ended_well(event: LLMEvent) -> bool:
+    # Function-local for the same reason as in unfinished_turn_error.
+    from kiro_crew.agent_sdk.drivers.acp_vocab import classify_stop_reason
+
+    return classify_stop_reason(str(getattr(event, "stop_reason", "") or "")).is_success
+
+
 _UNFINGERPRINTED = itertools.count()
 
 
@@ -156,7 +168,7 @@ def _call_fingerprint(event: LLMEvent) -> str:
 
 
 def _without_retried_stalls(
-    decisions: list[tuple[str, bool, bool, str, bool, str, bool]],
+    decisions: list[tuple[str, bool, bool, str, bool, tuple[str, str], bool]],
 ) -> list[tuple[tuple[str, bool, bool, str, bool], bool]]:
     """The attempt's gate decisions minus each resolver stall a later identical
     call retried and got approved.
@@ -165,18 +177,26 @@ def _without_retried_stalls(
     tells the model to retry the same call. When that retry is approved the work
     happened, so reporting the stall would count a call the turn did not lose.
     One approval retires one stall. A stall with no approved identical call after
-    it is reported as before. Each kept decision comes paired with its last
+    it is reported as before. A call whose card was left open is no loss either once the
+    same call is approved, however often it was asked for meanwhile and whatever the agent
+    then said it is for: *same* is what its card's yes was for, the second of the entry's
+    marks (``deferred_approvals.agents_call_key``), as :func:`_call_fingerprint` is the
+    first. Each kept decision comes paired with its last
     field, whether the batch guard deferred it.
     """
     from kiro_crew.security import is_unverifiable_path_refusal
 
     stalls: set[int] = set()
     retries: set[int] = set()
-    for i, (_title, approved, blocked, reason, _hook, fingerprint, _) in enumerate(decisions):
+    for i, (_title, approved, blocked, reason, _hook, marks, _) in enumerate(decisions):
+        if not approved and reason == WAITING_FOR_APPROVAL:
+            if any(later[1] and later[5][1] == marks[1] for later in decisions[i + 1 :]):
+                stalls.add(i)
+            continue
         if approved or not blocked or not is_unverifiable_path_refusal(reason.lstrip()):
             continue
         for j in range(i + 1, len(decisions)):
-            if j not in retries and decisions[j][1] and decisions[j][5] == fingerprint:
+            if j not in retries and decisions[j][1] and decisions[j][5][0] == marks[0]:
                 stalls.add(i)
                 retries.add(j)
                 break
@@ -328,6 +348,7 @@ async def stream_and_collect(
     trust_reads: Callable[[], bool] | None = None,
     on_deny_hit: Callable[[str, str, bool], None] | None = None,
     agent_started: bool = False,
+    late: LateApprovals | None = None,
 ) -> str:
     """Stream a message through an LLM provider and collect the full response.
 
@@ -488,6 +509,10 @@ async def stream_and_collect(
             turn cannot be sent again, so no transient retry or fallback replays it;
             a timed-out continuation is still sent as a prompt. ``False`` (default)
             sends *message*.
+        late: The open approval cards of the caller's run. The turn then goes on while a
+            card is open, waits for the open ones at its end, and is told each answer as
+            a further prompt of the same turn. The caller closes it. ``None`` (default)
+            waits each card out where it is asked.
 
     Returns:
         The complete response text.
@@ -536,6 +561,9 @@ async def stream_and_collect(
     timed_out_sent = 0
     continued_text = ""
     continuation = ""
+    # The gate decisions of the prompts an open card's answer continued: reported with
+    # the turn's last ones, as a call made again after its yes was not lost.
+    decided_before: list[tuple[str, bool, bool, str, bool, tuple[str, str], bool]] = []
     # What a refusal hop in an earlier prompt of this turn (a timed-out one, or the one
     # *refused_text* comes from) cut with no answer after it yet: the continuation is
     # the same turn, so a reply that then ends ``refusal`` with no text keeps the
@@ -572,6 +600,8 @@ async def stream_and_collect(
         # Set when this prompt ended on a call's silence timer and the turn goes
         # on with the continuation: unlike a retry, what it did stands.
         continuing = False
+        # This prompt's completion, when the turn waits for its open cards after it.
+        waits_after: LLMEvent | None = None
         tool_call_count = 0
         # Consumption is committed on every exit EXCEPT a retry. A retry re-sends the
         # original message without the steer, so committing there would mark a steer
@@ -588,7 +618,7 @@ async def stream_and_collect(
         # Each entry also carries the request's fingerprint, read only to drop a
         # resolver stall its identical retry got through (``_without_retried_stalls``),
         # and whether the batch guard deferred it.
-        gate_this_attempt: list[tuple[str, bool, bool, str, bool, str, bool]] = []
+        gate_this_attempt: list[tuple[str, bool, bool, str, bool, tuple[str, str], bool]] = []
         # Tool calls that reached the gate, and tool calls that actually ran.
         # A tool auto-approved upstream never raises a permission request, so it
         # executes without a gate decision: correlating the two by
@@ -615,6 +645,10 @@ async def stream_and_collect(
                     # Past a completion the continuation follows: the rest of
                     # this prompt's stream is read to its end, never acted on.
                     continue
+                if late is not None:
+                    late.prompt_runs = event.kind != EVENT_COMPLETE
+                    if event.kind == EVENT_TOOL_RESULT:
+                        late.finished(event.tool_call_id or "")
                 if _undelivered_watch is not None:
                     # A dispatched worker's report the harness never delivered.
                     if event.kind == EVENT_TOOL_CALL:
@@ -721,6 +755,7 @@ async def stream_and_collect(
                             turn_withdrawal=turn_withdrawal,
                             deny_waivers=deny_waivers,
                             trust_reads=trust_reads,
+                            late=late,
                             on_decision=_note_decision,
                             **(
                                 {"spec_floor": spec_hooks.refusal}
@@ -730,6 +765,11 @@ async def stream_and_collect(
                         )
                     if on_tool_gate:
                         _mech, _why = _decision[-1][1:] if _decision else ("", "")
+                        _same = ""
+                        if late is not None:
+                            from kiro_crew.dashboard.deferred_approvals import agents_call_key
+
+                            _same = agents_call_key(event, provider)
                         gate_this_attempt.append(
                             (
                                 event.title or "",
@@ -737,7 +777,7 @@ async def stream_and_collect(
                                 _mech.startswith("always_deny"),
                                 _why,
                                 _mech == "spec_hook_refused",
-                                _call_fingerprint(event),
+                                (_call_fingerprint(event), _same),
                                 _mech == "batch_write_guard",
                             )
                         )
@@ -812,6 +852,10 @@ async def stream_and_collect(
                         continuation = follow_up
                         continuing = True
                         continue
+                    if late is not None and _ended_well(event) and late.waits():
+                        waits_after = event
+                        continuing = True
+                        continue
                     if on_complete:
                         try:
                             on_complete(event)
@@ -824,6 +868,16 @@ async def stream_and_collect(
                         raise unfinished
                     break
             settle_echo_hold()
+            if waits_after is not None and late is not None:
+                # Off during the wait: a turn a deadline ends there ends as any other.
+                continuing = False
+                continuation = await late.next_prompt() or ""
+                continuing = bool(continuation)
+                if not continuing and on_complete:
+                    try:
+                        on_complete(waits_after)
+                    except Exception:
+                        logger.debug("on_complete callback failed", exc_info=True)
             if continuing:
                 continued_text = _join_continued(continued_text, result_text)
                 refused_kept = refusal.kept
@@ -1070,8 +1124,16 @@ async def stream_and_collect(
             if not retrying and on_steer_consumed:
                 for consumed_text in consumed_this_attempt:
                     on_steer_consumed(consumed_text)
+            if late is not None and continuing:
+                decided_before += gate_this_attempt
+                gate_this_attempt = []
             if not retrying and on_tool_gate:
-                for gate_decision, deferred in _without_retried_stalls(gate_this_attempt):
+                decided = gate_this_attempt if continuing else decided_before + gate_this_attempt
+                answered = late is not None and not late.waits()
+                for gate_decision, deferred in _without_retried_stalls(decided):
+                    if answered and gate_decision[3] == WAITING_FOR_APPROVAL:
+                        # Its card is closed: refused as by any no or expiry, with no reason.
+                        gate_decision = (*gate_decision[:3], "", gate_decision[4])
                     try:
                         if deferred:
                             on_tool_gate(*gate_decision, deferred=True)

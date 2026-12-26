@@ -656,6 +656,27 @@ def test_the_graduated_background_jobs_switch_loads_and_is_ignored(cfg_home, cap
     assert "kas_background_jobs" not in written["dashboard"]["feature_previews"]
 
 
+@pytest.mark.parametrize("stored", [True, False])
+def test_the_old_background_compaction_preview_is_ignored(cfg_home, caplog, stored):
+    """Background compaction left Feature previews for ``session.background_compaction``,
+    which is on by default. A stored ``background_compaction`` preview switch, on or off,
+    loads with no warning, is not carried over, and the next save drops it."""
+    _write(
+        cfg_home,
+        {"dashboard": {"feature_previews": {"background_compaction": stored, "explore": True}}},
+    )
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.config"):
+        cfg = KiroCrewConfig.load()
+    assert cfg.degraded_sections == frozenset()
+    assert cfg.session.background_compaction is True
+    assert "background_compaction" not in cfg.dashboard.feature_previews
+    assert not [r for r in caplog.records if "background_compaction" in r.getMessage()]
+    cfg.save()
+    written = json.loads(cfg_home.read_text(encoding="utf-8"))
+    assert "background_compaction" not in written["dashboard"]["feature_previews"]
+    assert written["session"]["background_compaction"] is True
+
+
 @pytest.mark.asyncio
 async def test_a_settings_patch_drops_the_retired_cpu_cost_and_layout_switch(cfg_home):
     """The Settings PATCH edits the raw document, not through save()."""

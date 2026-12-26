@@ -248,15 +248,21 @@ def _archived_newest_first(
     vouched = rotated_row_count(log._dir, live.stem, live) is not None
     copies = 0
     rows: list[dict] = []
+    broken: OSError | None = None
     if not vouched:
-        kept, rows, deduped = reads.live_and_rotated(key)
-        copies = len(kept) - len(deduped)
-        vouched = rotated_row_count(log._dir, live.stem, live) is not None
+        try:
+            kept, rows, deduped = reads.live_and_rotated(key)
+            copies = len(kept) - len(deduped)
+            vouched = rotated_row_count(log._dir, live.stem, live) is not None
+        except OSError as exc:
+            # The full read gives nothing past one bad segment, so stream up to it.
+            # shortcut: live rows a crash left copied in a segment are given twice.
+            broken, vouched = exc, True
         if vouched:
             # The full read recorded the archive, once. From here it is streamed,
             # and its rows are let go rather than kept for a page that may not come.
             rows = []
-            reads._rotated_cache.pop(key, None)
+            getattr(reads, "_rotated_cache", {}).pop(key, None)
     if reads._file_stamp(live) != stamp:
         raise _ReadAgain
     if vouched:
@@ -266,6 +272,8 @@ def _archived_newest_first(
             yield from segment_rows_newest_first(
                 path, skip, whole=all_recorded, recorded=recorded.get(path.name, 0)
             )
+        if broken is not None:
+            raise broken
     else:
         if all_recorded:
             _check_archive(log, key, recorded, clear_gone)

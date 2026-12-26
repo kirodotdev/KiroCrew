@@ -41,8 +41,8 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_synthesis_recheck``, ``_synthesis_rechecks``,
 ``_tool_stall_exhausted_emitted``, ``_tool_stall_retries``, ``_transient_5xx_retries``,
 ``_transient_ladder_started``, ``_turn_agent_started``, ``_turn_channel_narrowed``,
-``_turn_channel_origin``, ``_turn_owner_sent``, ``_turn_retries``, ``_turn_row``,
-``_turn_run_from_channel``, ``_turn_steered``,
+``_turn_channel_origin``, ``_turn_out_of_memory``, ``_turn_owner_sent``, ``_turn_retries``,
+``_turn_row``, ``_turn_run_from_channel``, ``_turn_steered``,
 ``_turn_user_sent``, ``_run_automation_started``, ``_turn_wrote_text``,
 ``_wait_contested``, ``_wait_last_ping``,
 ``_wait_queue_seen``, ``_wait_state``, ``_wait_steer_baseline``, ``replays``.
@@ -463,6 +463,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # the turn, a declined or requeued steer included (narrowing is the direction
     # that cannot be wrong); the turn resets it at its end and at the next start.
     self._turn_channel_narrowed = False
+    # Whether a webhook message opened the running turn, so nothing of it may reach
+    # memory (`external_turns`). Set at the turn's start, reset beside
+    # `_turn_channel_narrowed`.
+    self._turn_out_of_memory = False
     # Whether an app's text, or under the Shared Crew preview a teammate's, was
     # steered into the turn this slot runs (`steer_into_running_turn`): it then stops
     # following the chat's mode (`deny_override.turn_follows_chat_mode`). So does one
@@ -476,6 +480,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # and its deny-rule refusals (`deny_override.turn_opens_in_chat_mode`); set at the
     # turn's start, cleared with `_turn_owner_sent` at every exit.
     self._turn_mode_opener = False
+    # The running turn itself, for a grant answer read outside its stream (an owner
+    # action an app's tool asks for: ``owner_actions.modes``); set at the turn's start
+    # and cleared with `_turn_owner_sent` at every exit.
+    self._running_turn = None
     # Whether a turn that did not follow the chat's mode ran here, or such text was
     # steered in, since the slot was made. Read only under the Shared Crew preview,
     # where a teammate may stand behind it (`deny_override.others_may_steer`). In

@@ -24,6 +24,7 @@ from test_cloud_host_pod_job import (  # noqa: F401 - the fixtures are used by n
 )
 
 from kiro_crew.cloud import host_pod_job as job_mod
+from kiro_crew.pod.config import PodConfig
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the host job runs on POSIX")
 
@@ -171,6 +172,43 @@ def test_a_first_bootstrap_that_failed_can_be_retried_and_downed(
             job_mod.stopping_bin(POD)
 
 
+def test_a_down_of_a_name_whose_start_never_came_needs_no_driver(
+    tmp_path, monkeypatch  # noqa: F811
+) -> None:
+    """The gateway keeps the name of an up whose answer it lost; the start may not have run."""
+    monkeypatch.setattr(job_mod, "ROOT", str(tmp_path / "hostroot"))
+    monkeypatch.setattr(job_mod, "installed_kirocrew", lambda: "")
+    monkeypatch.setenv(job_mod.BACKEND_ENV, "detached")
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+    # A read of the pod came first: its answer job leaves a folder of the name behind.
+    left = Path(job_mod.pod_dir(POD))
+    left.mkdir(parents=True)
+    (left / "answer.log").write_text("read\n", encoding="utf-8")
+    assert job_mod.down(POD) == {"outcome": job_mod.NOTHING_FOUND, "error": ""}
+    assert not left.exists()
+    # A pod may run, so the refusal stays: a worktree is there, or its place cannot be looked at.
+    trees = tmp_path / "hostroot" / "wt"
+    (trees / POD).mkdir(parents=True)
+    with pytest.raises(job_mod.JobError) as there:
+        job_mod.down(POD)
+    (trees / POD).rmdir()
+    trees.rmdir()
+    trees.write_text("no folder", encoding="utf-8")
+    with pytest.raises(job_mod.JobError) as unknown:
+        job_mod.down(POD)
+    trees.unlink()
+    # The pod's own pin is there: it may run although its folders are gone.
+    # It is where ``PodConfig.load`` puts it, which reads no ``KIROCREW_HOME`` for it.
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    pin = Path(job_mod.pin_file(POD))
+    assert pin == PodConfig.load().env_file(POD)
+    pin.parent.mkdir(parents=True, exist_ok=True)
+    pin.write_text("PORT=1\n", encoding="utf-8")
+    with pytest.raises(job_mod.JobError) as pinned:
+        job_mod.down(POD)
+    assert there.value.code == unknown.value.code == pinned.value.code == "not_installed"
+
+
 def test_start_marks_a_new_name_and_pod_up_clears_it(host, monkeypatch) -> None:  # noqa: F811
     from kiro_crew.cloud import host_pod_job_up as job_up
 
@@ -222,7 +260,7 @@ def test_a_rebuild_whose_bootstrap_fails_after_the_stop_needs_no_driver_to_down(
     _record_job(monkeypatch, [])
     host.on((str(chosen), "pod", "down"), (0, json.dumps({"outcome": "stopped"}), ""))
 
-    def _failed_install(*_a: object) -> str:
+    def _failed_install(*_a: object, **_k: object) -> str:
         shutil.rmtree(venv)
         raise job_mod.JobError("bootstrap_failed", "pip install failed")
 

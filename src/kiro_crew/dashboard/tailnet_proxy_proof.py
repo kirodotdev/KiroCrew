@@ -45,6 +45,7 @@ __all__ = [
     "PROOF_PLATFORM_UNPROVABLE",
     "loopback_client_is_daemon",
     "proof_support",
+    "proves_holder",
 ]
 
 #: Why :func:`loopback_client_is_daemon` cannot succeed on this host.
@@ -201,6 +202,17 @@ def loopback_client_is_daemon(peer: object, local: object) -> bool:
         return owner in _daemon_uids()
     except Exception:  # noqa: BLE001 - the module contract: nothing here raises
         return False
+
+
+def proves_holder() -> bool:
+    """Whether a successful proof names the process holding the socket.
+
+    macOS reads the holding pid and checks its executable. Linux reads only the
+    socket owner's uid, which any other process of that uid shares, such as a TCP
+    proxy that relays a client-written header. A decision that grants access, not
+    only attribution, needs the pid.
+    """
+    return sys.platform == "darwin"
 
 
 def _darwin_unsupported_daemon_running() -> bool:

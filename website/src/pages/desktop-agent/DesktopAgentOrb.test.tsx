@@ -74,7 +74,7 @@ afterEach(() => {
 describe('the orb: its name says what a press does', () => {
   it('at rest it is Ask Kiro Crew, and a press opens typing', () => {
     const open = vi.fn()
-    render(<RestOrb onOpen={open} />)
+    render(<RestOrb panel={panelFor({ live: false, run: 'idle' })} revealed={false} onOpen={open} />)
     const orb = screen.getByTestId('desktop-agent-orb')
     expect(orb).toHaveAccessibleName(i18nT('desktopAgent.ask'))
     expect(orb).not.toHaveAttribute('aria-expanded')
@@ -117,7 +117,7 @@ describe('the orb: its name says what a press does', () => {
   })
 
   it('the orb at rest opens typing, not a run: no chevron', () => {
-    render(<RestOrb onOpen={() => {}} />)
+    render(<RestOrb panel={panelFor({ live: false, run: 'idle' })} revealed={false} onOpen={() => {}} />)
     expect(screen.queryByTestId('desktop-agent-open-cue')).toBeNull()
   })
 })
@@ -301,7 +301,7 @@ describe('a run\'s row holds two action buttons, and a paused one three', () => 
   // Two at most, the orb counted. A paused face is the one with three: Stop
   // is in view for the whole run, so it stays beside Resume.
   it.each([
-    ['rest', () => <RestOrb onOpen={() => {}} />, 2],
+    ['rest', () => <RestOrb panel={panelFor({ live: false, run: 'idle' })} revealed={false} onOpen={() => {}} />, 2],
     ['working', () => <MarkAt caption="" />, 2],
     ['working, with a step', () => <MarkAt caption="Click in Notes" />, 2],
     ['working, revealed', () => <MarkAt caption="" revealed />, 2],
@@ -322,7 +322,7 @@ describe('a run\'s row holds two action buttons, and a paused one three', () => 
   it.each([
     ['not done', 'not-done', 'notdone'],
     ['done', 'done', 'done'],
-  ] as const)('an error at the end shows under a %s face in an ErrorNotice, never in its words, and adds no control', (_face, ending, slot) => {
+  ] as const)('an error at the end shows under a %s face in an ErrorNotice, never in its words, and adds no control of its own', (_face, ending, slot) => {
     const alert = 'That did not go through. Try again.'
     render(<MarkAt caption="" ending={ending} slot={slot} alert={alert} />)
     const line = screen.getByTestId('desktop-agent-ending-error')
@@ -332,7 +332,8 @@ describe('a run\'s row holds two action buttons, and a paused one three', () => 
     // As many lines as the reply over it.
     expect(within(line).getByText(alert)).toHaveClass('line-clamp-3')
     expect(screen.getByTestId('desktop-agent-chip')).not.toHaveTextContent(alert)
-    expect(tabStops()).toEqual(['desktop-agent-mark'])
+    // The error adds none: a not done face has its way to hide, after the orb.
+    expect(tabStops()).toEqual(ending === 'not-done' ? ['desktop-agent-mark', 'desktop-agent-hide'] : ['desktop-agent-mark'])
   })
 
   it('a live face shows no error line: the opened run holds the error', () => {

@@ -12,7 +12,7 @@
  * see `resolveSettingRef.test.ts` for the assertion that the entry exists, which
  * is what turns the Telemetry banner's reference into a deep link.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
@@ -32,6 +32,9 @@ vi.mock('../api/client', async importOriginal => {
     },
   }
 })
+
+const held = vi.hoisted(() => ({ on: false }))
+vi.mock('../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: () => held.on }))
 
 const beaconStatus = vi.mocked(api.beaconStatus)
 const collectionStatus = vi.mocked(api.collectionStatus)
@@ -381,5 +384,17 @@ describe('PrivacyPanel metric-recording switch', () => {
     await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'false'))
     // Only the row's own text is left as the description.
     expect(sw.getAttribute('aria-describedby') ?? '').not.toMatch(/record-metrics-(pin|egress)-note/)
+  })
+})
+
+describe('PrivacyPanel for a teammate', () => {
+  it('shows both switches off limits, with one notice', async () => {
+    held.on = true
+    const owner = vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(false)
+    onTestFinished(() => { held.on = false; owner.mockRestore() })
+    mount({ enabled: true })
+    await waitFor(() => expect(screen.getByRole('switch', { name: LABEL })).toBeChecked())
+    for (const control of screen.getAllByRole('switch')) expect(control).toHaveAttribute('aria-disabled', 'true')
+    expect(await screen.findAllByTestId('owner-only-notice')).toHaveLength(1)
   })
 })

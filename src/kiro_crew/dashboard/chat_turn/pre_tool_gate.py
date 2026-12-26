@@ -146,7 +146,8 @@ async def _steer_pre_tool_hook_notes(turn: _ChatTurn) -> None:
     attachment. A client that cannot take a steer shows nothing. Never raises.
 
     No note is steered on a sub-agent's call: the steer would reach this turn's own
-    session rather than the child that asked. The hooks themselves ran as before.
+    session rather than the child that asked. Nor is one steered into a session others
+    read, where a later reply could repeat it. The hooks themselves ran as before.
     """
     try:
         notes = turn._pre_tool_hook_notes
@@ -159,7 +160,10 @@ async def _steer_pre_tool_hook_notes(turn: _ChatTurn) -> None:
         return
     try:
         text, trimmed, cut = _hook_note_text(notes)
-        if not getattr(turn.client, "supports_refusal_steer", False):
+        if getattr(turn, "_shared_session", False) is True:
+            sent = False
+            feed = "PreToolUse hook note not shown to the model: other people read this chat"
+        elif not getattr(turn.client, "supports_refusal_steer", False):
             sent = False
             feed = "PreToolUse hook note not shown: this engine takes no mid-turn note"
         else:
@@ -230,8 +234,11 @@ async def _lesson_triggers_advise(turn: _ChatTurn, event: Any) -> None:
 
     A matching lesson is steered into the turn as advice and the call goes on; a
     trigger never refuses or allows. A lesson whose notice is not delivered is
-    unmarked, so a client that cannot take a steer does not use it up.
+    unmarked, so a client that cannot take a steer does not use it up. A session
+    others read is not checked: its prompt carries no lessons either.
     """
+    if getattr(turn, "_shared_session", False) is True:
+        return
     from kiro_crew import lesson_triggers as _lt
     from kiro_crew import lesson_triggers_runtime as _ltr
 

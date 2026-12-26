@@ -1347,6 +1347,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "session.idle_compaction"
   },
   {
+    "id": "chat.compact-long-chats-in-the-background",
+    "label": "Compact long chats in the background",
+    "labelKey": "pages.settings.chatPanel.background_compaction",
+    "description": "Each summary is one extra request on the chat's model, which uses credits.",
+    "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "advanced"
+    },
+    "configKey": "session.background_compaction"
+  },
+  {
     "id": "chat.compaction-method",
     "label": "Compaction Method",
     "labelKey": "pages.settings.chatPanel.compaction_method",
@@ -3249,23 +3263,10 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.summarize-long-kiro-agent-chats-ahead-of-time",
-    "label": "Summarize long Kiro Agent chats ahead of time",
-    "labelKey": "pages.developer.featurePreviewsTab.background_compaction",
-    "description": "Each summary is one extra request on the chat's model, which uses credits.",
-    "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.three-starter-cards-on-a-new-chat",
     "label": "Three starter cards on a new chat",
     "labelKey": "pages.developer.featurePreviewsTab.first_run_cards",
-    "hint": "A click on a card sends its text at once.",
+    "hint": "A click on a card sends its text at once. Also shows page guides, which say what a page is for.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3278,18 +3279,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Visual refresh",
     "labelKey": "pages.developer.featurePreviewsTab.visual_refresh",
     "hint": "An in-progress new look for the dashboard. Nothing is restyled yet.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
-    "id": "developer.webhooks",
-    "label": "Webhooks",
-    "labelKey": "pages.developer.featurePreviewsTab.webhooks",
-    "hint": "Inbound webhook tokens, registered contexts, and run history. The API works; the page is not finished.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -4833,5 +4822,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "select",
     "occurrence": 2
+  },
+  {
+    "id": "webhooks.accept-webhooks",
+    "label": "Accept webhooks",
+    "labelKey": "pages.settings.webhooksPanel.accept_webhooks",
+    "hint": "When off, every webhook is refused. Connections and tokens are kept.",
+    "tab": "webhooks",
+    "type": "toggle",
+    "occurrence": 1
   }
 ]

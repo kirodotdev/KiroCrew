@@ -878,14 +878,53 @@
     {
       "name": "aws-control",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-aws-control",
-      "commit": "0ff30308e7f3ab1fe82e39c9e001f914e945d4f4",
-      "version": "0.1.10",
-      "treeSha256": "f7df323cfee28d5799ab5746345078ca3b18bfefafae942a93774b89404b86e3",
-      "archiveSha256": "90902764eaf3f6d5953b0e8f93993e13b61025ad341b4c868df055b81877bd01",
+      "commit": "c888b25dd209fd2de66add270cfaff98f5f69313",
+      "version": "0.1.16",
+      "treeSha256": "e5a505daff5959c1d3ed45b9f1fc4b1517da946394157fbfff7737e81ab0e809",
+      "archiveSha256": "d2c4974cd29c3df7b1d0359f7a8b3aae76dc1c961d7b41a42c98d539e78ca041",
       "minAppSdkLevel": 68,
       "legacyNav": {
         "route": "/aws-control",
         "icon": "Cloud"
+      },
+      "disclosure": {
+        "permissions": {
+          "awsCli": [
+            "ce get-cost-and-usage",
+            "resourcegroupstaggingapi get-resources",
+            "s3 presign",
+            "s3api copy-object",
+            "s3api create-bucket",
+            "s3api delete-object",
+            "s3api delete-objects",
+            "s3api get-bucket-policy",
+            "s3api get-object",
+            "s3api head-bucket",
+            "s3api head-object",
+            "s3api list-object-versions",
+            "s3api list-objects-v2",
+            "s3api put-bucket-policy",
+            "s3api put-bucket-versioning",
+            "s3api put-object",
+            "sts get-caller-identity",
+            "configure get",
+            "--version"
+          ],
+          "hostData": [
+            "awsProfiles.read",
+            "awsProfiles.edit",
+            "artifacts.read",
+            "export.snapshot",
+            "export.sessions",
+            "export.sessions.attachments",
+            "export.conversations"
+          ],
+          "api": [
+            "/api/apps/aws-control",
+            "/api/apps/aws-control/*",
+            "=/api/aws/consent"
+          ]
+        }
       }
     },
     {

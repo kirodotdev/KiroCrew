@@ -912,6 +912,7 @@ class TestInlinePayloadNamesTheMintSurface:
             "slot_detail_field": (
                 "names the chat id GET /v1/crew/chats lists for one slot; returns the id"
             ),
+            "owner_chat_ids": "names those chat ids for the owner's slots; returns the ids",
         }
         misses = []
         for mod in seeds:

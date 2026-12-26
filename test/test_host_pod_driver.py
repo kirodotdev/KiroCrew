@@ -96,6 +96,9 @@ def _on_host(
         import host_pod_job as j
         j.ROOT = {str(host / "home" / "kirocrew-host-pods")!r}
         j.SYSTEMD_MARK = {str(host / "not-booted-with-systemd")!r}
+        # The runner a Linux host needs, on a Mac runner too (which reads ``launchd``):
+        # the fixture's patch of ``pod_runner`` does not reach this child process.
+        j.pod_runner = lambda: "systemd" if j.backend() == "systemd" else "detached"
         """)
         + (f"j.bootstrap_python = lambda: {python}\n" if python else "")
         + textwrap.dedent(body)

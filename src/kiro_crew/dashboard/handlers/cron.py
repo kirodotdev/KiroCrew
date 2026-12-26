@@ -162,11 +162,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.cron_runs import (  # noqa: F401
         _HISTORY_PAGE_MAX,
+        _audit_sandboxed_ack_denial,
+        _audit_store_unconfirmed,
         _cron_write,
+        _foreign_job_refusal,
         _history_page,
         _member_own_job_guard,
         _note_not_saved,
         _run_target_missing,
+        _sandboxed_caller,
+        _sandboxed_own_jobs,
+        _store_unconfirmed,
         api_cron_ack,
         api_cron_cancel,
         api_cron_history,
@@ -272,6 +278,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.dashboard.cron_timeout_field import (  # noqa: F401
         timeout_secs_from_body,
+    )
+    from kiro_crew.dashboard.external_turns import (  # noqa: F401
+        EXTERNAL_TURN_CODE,
+        external_turn_active,
+        external_turn_refusal,
     )
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         RouteGuard,

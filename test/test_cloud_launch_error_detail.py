@@ -61,6 +61,18 @@ class TestAWSErrorSplit:
         assert "iam:PassRole" in exc.summary and _ACCT not in exc.summary
         assert exc.detail.endswith(f"root cause: Instance: {reason}")
 
+    def test_a_deploy_an_event_deny_refused_names_the_deny(self):
+        reason = (
+            f"User: arn:aws:sts::{_ACCT}:assumed-role/r/s is not authorized to perform: "
+            "iam:PassRole on resource: x with an explicit deny in an identity-based policy"
+        )
+        exc = _deploy_error(
+            "aws: [ERROR]: Failed",
+            [{"resource": "Instance", "status": "CREATE_FAILED", "reason": reason}],
+        )
+        assert "a Deny statement refused `iam:PassRole`" in exc.summary
+        assert "grant `" not in exc.summary and _ACCT not in exc.summary
+
     def test_checked_splits_a_denial(self, monkeypatch):
         monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (255, "", _DENIAL))
         with pytest.raises(aws.AWSError) as caught:

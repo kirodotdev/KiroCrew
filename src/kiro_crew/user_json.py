@@ -89,6 +89,23 @@ def _unmarked_utf16(raw: bytes) -> bool:
     return nul in ([False, True, False, True], [True, False, True, False])
 
 
+def wide_text_codec(raw: bytes) -> str | None:
+    """The codec to decode *raw* with when it is UTF-16/UTF-32 text, else ``None``.
+
+    Named by its mark, or UTF-16 saved with no mark: text opens with two ASCII
+    characters and UTF-16 pairs each with a NUL, after it little-endian
+    (``utf-16-le``) and before it big-endian (``utf-16-be``). UTF-8 text holds no NUL
+    there. Read as UTF-8, wide text keeps a NUL beside every character, and no
+    credential pattern matches it.
+    """
+    for bom, family in _WIDE_BOMS:
+        if raw.startswith(bom):
+            return family.lower()
+    if _unmarked_utf16(raw):
+        return "utf-16-le" if raw[1] == 0 else "utf-16-be"
+    return None
+
+
 def strip_utf8_bom(text: str) -> str:
     """Drop ONE leading UTF-8 byte-order mark from decoded text, if present."""
     return text.removeprefix(_BOM_CHAR)

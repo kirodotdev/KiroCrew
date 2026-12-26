@@ -4094,7 +4094,7 @@ answer is not permission: a raised evaluation and a `Decision` without
 - **Transport shutdown is quiescent**: a client that fast-acks inbound work in background tasks cancels and awaits those tasks before closing their shared network session or returning from shutdown. `TeamsClient.close()` owns this ordering for Teams, `WeComClient.close()` for its turn tasks (which borrow the client's `aiohttp` session for the `response_url` fallback), `DiscordClient.close()` cancels and gathers `_handler_tasks` before closing its `ClientSession`, `LarkClient.close()` (Feishu) cancels its delivered turns and waits up to `_CLOSE_DRAIN_GRACE_S` for them before it shuts the executors replies are sent through (a reply already being sent is not cut by the cancel, since it is the turn's only one, and finishes if it completes within that grace), and `WhatsAppClient.close()` (the handle `registry.shutdown_tasks` closes on a gateway stop or a channel reload) cancels its `_handler_tasks` and waits up to `_DISCONNECT_DRAIN_GRACE_S` for them before it stops the SDK client (a reply already being sent is not cut by the cancel and finishes if it completes within that grace), then ends in `STATE_STOPPED`, which Settings reads as not connected and not failed, so a gateway teardown cannot leave a turn unwinding against an already-closed session, which surfaces to the user as a reply that silently stops mid-stream rather than as a shutdown.
 - **An at-least-once inbound callback is deduped before it drives a turn**: a protocol that documents redelivery (WeCom's `msgid`) needs a bounded suppression window, because a repeat costs a second provider round-trip and repeats every tool side effect. The window is consulted AFTER authorization so unauthorized traffic cannot evict genuine entries, and a frame with no id is never suppressed — no id is no evidence of a duplicate, and dropping it would lose a real message.
 - **A dropped outbound send is loud, never a return value**: `TeamsClient._post_activity` raises `TeamsSendError`. Every caller treats a return as proof of delivery — the renderer records the answer as sent, a proactive leg reports it delivered — so swallowing the failure is what makes the gateway claim a message the user never saw. Callers that genuinely tolerate failure (typing, an in-place edit, a command acknowledgement) catch it explicitly at their own call site, which is where the tolerance is a decision rather than a default.
-- **A self-authenticating external webhook is exempt from CSRF, method-scoped, and from nothing else**: the Bot Framework Connector sends no `Origin` and no `Referer`, and `check_origin` has no configuration that admits a no-Origin non-loopback POST, so without the exemption the route 403s before its own JWT gate can run. The exemption covers `POST` only, leaves `host_validation_middleware` untouched, and is sound precisely because the handler ignores cookies — the threat CSRF addresses does not exist on it. **The set holds exactly one path.** `/api/hooks/agent` shares the shape and has the separate token-auth bypass, but is NOT Origin-exempt: skipping the cookie gate and skipping the Origin check are two different grants, no reported failure named the second for that route, and a perimeter exemption is far harder to withdraw once a caller depends on it than to add later with its own cause. Adding a path to that set is a security review, not a copied line.
+- **A self-authenticating external webhook is exempt from CSRF, method-scoped, and from nothing else**: the Bot Framework Connector sends no `Origin` and no `Referer`, and `check_origin` has no configuration that admits a no-Origin non-loopback POST, so without the exemption the route 403s before its own JWT gate can run. The exemption covers `POST` only, leaves `host_validation_middleware` untouched, and is sound precisely because the handler ignores cookies — the threat CSRF addresses does not exist on it. **The set holds exactly one path.** `/api/hooks/agent` and `/api/hooks/send` share the shape and have the separate token-auth bypass, but are NOT Origin-exempt: skipping the cookie gate and skipping the Origin check are two different grants, no reported failure named the second for those routes, and a perimeter exemption is far harder to withdraw once a caller depends on it than to add later with its own cause. Adding a path to that set is a security review, not a copied line.
 - **Inbound token validation is never reordered behind body USE**: `on_activity` verifies the bearer token before the activity is acted on, and the replay-dedupe check runs AFTER the `serviceUrl` attestation so an unattested activity cannot consume a dedupe slot. The body IS read and JSON-parsed first, under a byte cap — that is what bounds it — so the guarantee is about dispatch, not about reading. A hardening step added ahead of the token check would make the perimeter the trust boundary instead of the signature.
 - **Channel identity is asserted POSITIVELY**: `activity.channelId` must equal `msteams`, never "not some other channel". An Azure Bot resource serves Web Chat (enabled by default) and can serve Direct Line off the SAME endpoint with the SAME credential, and on Direct Line the client composes the `from` object — so a negative test would hand a sender-chosen identity to `allowed_emails`, and would fail open on the next channel Microsoft adds.
 - **An approval widget carries a per-prompt nonce, minted from one place**: ACP request ids restart at 1 in every provider process, so a control left in a chat from a previous run names an id that is live again for a DIFFERENT tool. Slack, Discord, Telegram and Teams all mint through `messaging.renderer.new_approval_nonce`, compare through `messaging.renderer.nonce_eq` (the same module's bytes-safe constant-time compare, so a press carrying a non-ASCII character is a mismatch rather than a `TypeError` escaping before the caller's audit line), retire the nonce with the prompt, and fail CLOSED when none was armed. Three independent copies of that is how one ends up with a weaker token or none at all — which is the state Telegram shipped in. The session picker's nonce (`PickerRegistry.mint`) comes from the same function: a press on a stale list of sessions is the same hazard, so it is not a reason for a second generator.
@@ -4177,7 +4177,7 @@ Every channel settings read answers only the Crew's owner and admitted Shared Cr
 
 ## Channel settings writes
 
-Every channel connection write is the machine owner's: `PUT /api/<channel>/config` for the same ten channels, `POST /api/slack/reconnect`, the four Slack owner-claim routes, and linking WhatsApp or Weixin (`POST /api/channels/whatsapp/qr/start`, `/api/channels/whatsapp/unlink` and `/api/channels/weixin/qr/start`). Each handler asks `require_owner_for_dashboard_caller` before its direct-local check, so a dashboard session that is neither the owner nor a teammate gets 403 `owner_only` from a browser on the gateway's own machine too, and a teammate is refused the paths in `teammate_access.CHANNEL_CONNECTION_WRITES`. An app token or internal caller stays under the controls that already govern it, and every write still needs a direct-local request, as each section below says. Teams' inbound Bot Framework webhook (`POST /api/messaging/teams`) and the Feishu SDK install keep their own gates. `test/test_channel_settings_write_gate.py` walks the same route table for these writes.
+Every channel connection write is the machine owner's: `PUT /api/<channel>/config` for the same ten channels, `POST /api/slack/reconnect`, the four Slack owner-claim routes, and linking WhatsApp or Weixin (`POST /api/channels/whatsapp/qr/start`, `/api/channels/whatsapp/unlink` and `/api/channels/weixin/qr/start`). Each handler asks `require_owner_for_dashboard_caller` before its direct-local check, so a dashboard session that is neither the owner nor a teammate gets 403 `owner_only` from a browser on the gateway's own machine too, and a teammate is refused the `channels.connect` and `slack_access.write` rows of `teammate_rules.OWNER_RULES`. An app token or internal caller stays under the controls that already govern it, and every write still needs a direct-local request, as each section below says. Teams' inbound Bot Framework webhook (`POST /api/messaging/teams`) and the Feishu SDK install keep their own gates. `test/test_channel_settings_write_gate.py` walks the same route table for these writes.
 
 ## Slack settings API
 
@@ -6060,6 +6060,34 @@ then carries it (`mark_needs_reinjection`). A tab the owner moved to another age
 agent, and the channel refuses the guest on the live session. The owner's message goes in the
 same way there, because the guest's next turn can resume that session.
 
+**A group's tab.** The session of a Webex space, of a Feishu group and of the operator in a
+WhatsApp group (`is_shared_session_key`) answers into the group, and it keeps what the owner
+sends from the dashboard tab, so a later reply can tell it to every member. The tab's turn is
+therefore built as the channel builds a group turn: `minimal_context`, and without the folder
+and its guidance, the board, the persona and what a script hook prints
+(`turn_locals._shared_session`). Nothing of that kind joins the turn at a tool call either: no
+lesson's trigger is checked, a PreToolUse hook's note is not steered, and a hook that refuses a
+call still does, but the model is told only that a hook refused it. The owner reads the hook's
+name and words in the activity feed. The channel's own group turn puts in no output of the
+Hooks page either. Only that page's PreToolUse guard runs there, and the model is told its
+reason when it refuses a call, as on every channel turn. What the agent's own hooks print does
+go in there. Trust and YOLO work in the tab as in every other dashboard chat, the
+`[APPROVAL MODE]` note included. Claude Code runs such a session with its auto-memory off,
+whoever starts it ([claude-code-provider](claude-code-provider.md), "An incognito or temporary
+chat").
+
+What an engine loads by itself at every start stays. The group's first message from the channel
+already starts it that way, so the tab adds nothing: kiro-cli and KAS load the steering files in
+`~/.kiro/steering`, and Claude Code loads the operator's `~/.claude/CLAUDE.md`,
+`~/.claude/rules` and the hooks in their Claude settings. Crew keeps Claude Code's `user`
+settings source in such a session, since the operator's permission rules and the hooks that
+refuse a call come from it. What was put into that chat stays too: the project picked for the
+tab, a queued note, a `$skill` the owner types, the checklist, change-card results, and a
+declarative message rule, which the channel's own group turn applies too. A group on a Bot gets
+the Bot's identity, rules and guides, but not its saved preferences and projects, on the
+channel's own turns as well (`_agent_includes_cross_session_context`). A Discord thread and a
+Telegram forum topic are not in the set: their own turns carry the operator's context.
+
 Two further gates run in `receive`, both before a turn is dispatched:
 
 - **1:1 chats only.** Group traffic (`chattype` other than `single`) is refused
@@ -7860,7 +7888,8 @@ Keying the decision on who typed the current message leaks one turn later, becau
 the operator addressing the agent in that group injects their memory, lessons and
 skills into the shared session and ACP replays native history, so a member's own
 minimal-context turn can still be answered out of it. A group turn is therefore
-minimal for EVERYONE, the operator included. The cost is deliberate: the self-chat
+minimal for EVERYONE, the operator included, whether they write in the group or in its
+dashboard tab ("A group's tab" above). The cost is deliberate: the self-chat
 and DMs are where context-rich work belongs, and anything the agent says in a group
 is visible to the group regardless.
 
@@ -8424,7 +8453,8 @@ runs with `minimal_context=True` regardless of who sent it. The property that
 matters belongs to the CONVERSATION rather than to the sender — a group's key is
 the group, so one session serves every member, and an allow-listed sender
 addressing the agent in a group would otherwise inject their private context
-into a reply the whole group reads. The p2p session is where context-rich work
+into a reply the whole group reads. The same holds for the group's dashboard tab
+("A group's tab"). The p2p session is where context-rich work
 belongs. WhatsApp's extra `not is_operator` clause does not transfer: its
 transport is the operator's own account and can tell the operator from a peer,
 whereas Feishu has a bot identity and authorises against `allowed_open_ids`,
@@ -8467,7 +8497,10 @@ graceful degradation, and long-message chunking.
 4. **Wire dispatch** (`<channel>/transport_dispatch.py`): mirror
    `slack/transport_dispatch.py` — acquire the session (namespaced
    `session_key`), build context, construct the `Renderer` + `TurnDriver`, and
-   `await driver.run(message)`. Reuse the neutral `TurnDriver` unchanged.
+   `await driver.run(message)`. Reuse the neutral `TurnDriver` unchanged. A channel
+   whose group turns pass `minimal_context=True` also goes into
+   `_MINIMAL_GROUP_CHANNELS` (`messaging/dispatch_tools.py`), so the group's
+   dashboard tab leaves out the same.
 
 5. **Register + gate.** Add one `ChannelDescriptor` to `builtin_channel_descriptors()` in `kiro_crew/channels.py` — the single place that knows every channel — carrying `channel_type`, the `maybe_start_<channel>` boot factory, and the credential keys / `required_config` its readiness answer needs. `messaging/registry.py` owns the descriptor type and the boot/shutdown loops; it must not import a channel package (the `<channel> -> messaging` direction is pinned in `messaging/dispatch.py`), which is why the roster lives above both. `channel_type` is the ONE identity everywhere: governance member id, `MessagingTransport.channel_type`, session-key segment, config section name, dashboard badge prefix. Slack's descriptor carries `start=None` because its socket-client lifecycle is host-managed. Then route the channel's inbound events to your dispatch, and keep the channel's own `enabled` gate off until validated.
 

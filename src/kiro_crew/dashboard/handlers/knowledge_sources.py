@@ -76,6 +76,10 @@ from kiro_crew.knowledge.spend import (  # noqa: F401 -- the knowledge facade se
 from kiro_crew.knowledge.store import AUTO_REGISTRATION_RETIRED_PROP
 from kiro_crew.knowledge.url_fetch import url_fetch_refusal
 from kiro_crew.security import as_written_refusal, is_sensitive_path
+from kiro_crew.shared_crew.teammate_access import (
+    REQ_UNSCANNED_SOURCE_ONLY,
+    source_awaits_first_scan,
+)
 
 if TYPE_CHECKING:
     # Type-only: importing the module at runtime would load boto3 at gateway
@@ -1276,11 +1280,30 @@ async def delete_source(request: web.Request) -> web.Response:
         # BEGIN IMMEDIATE takes the write lock eagerly and the connection's
         # busy_timeout is 10s, so a concurrent ingestion writer could park this
         # call for that long -- never on the event loop.
-        await _audited_write(
-            partial(store.delete_source_cascade, source_id),
-            event="source.delete",
-            fields={"source_id": source_id},
-        )
+        if request.get(REQ_UNSCANNED_SOURCE_ONLY):
+            # A teammate takes back a source nobody confirmed. Asked again under the
+            # write lock, and the library's other unreferenced entities are kept.
+            def _take_back() -> bool:
+                # One worker take for both: a cancelled request drops no audit line.
+                deleted = store.delete_source_cascade(
+                    source_id,
+                    only_if=lambda _row: source_awaits_first_scan(store, source_id),
+                    prune="own",
+                )
+                if deleted:
+                    _sel_log("source.delete", source_id=source_id)
+                return deleted
+
+            if not await asyncio.to_thread(_take_back):
+                return web.json_response(
+                    {"error": "this source is in use now", "code": "source_changed"}, status=409
+                )
+        else:
+            await _audited_write(
+                partial(store.delete_source_cascade, source_id),
+                event="source.delete",
+                fields={"source_id": source_id},
+            )
     except Exception:
         logger.exception("delete_source failed: source_id=%s", source_id)
         return web.json_response({"error": "internal server error"}, status=500)
