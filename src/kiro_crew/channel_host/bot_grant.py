@@ -93,10 +93,11 @@ def facade_entry(server: str, bot: str, home: str) -> dict[str, Any]:
     }
 
 
-def facade_of(entry: Any) -> tuple[str, str] | None:
-    """``(server, bot)`` when MCP entry *entry* is a facade :func:`facade_entry` built,
-    as a client mounted it (a dict, or an array element with the same fields)."""
-    if not isinstance(entry, dict):
+def facade_of(entry: Any, home: str) -> tuple[str, str] | None:
+    """``(server, bot)`` when MCP entry *entry* is a facade :func:`facade_entry` built
+    for the gateway whose data home is *home*, as a client mounted it (a dict, or an
+    array element with the same fields and its ``env`` as name and value pairs)."""
+    if not isinstance(entry, dict) or _entry_env(entry).get("KIROCREW_HOME") != home:
         return None
     args = entry.get("args")
     if entry.get("command") != sys.executable or not isinstance(args, list):
@@ -106,6 +107,15 @@ def facade_of(entry: Any) -> tuple[str, str] | None:
         return None
     server, bot = args[5], args[7]
     return (server, bot) if isinstance(server, str) and isinstance(bot, str) else None
+
+
+def _entry_env(entry: dict[str, Any]) -> dict[str, Any]:
+    """An MCP entry's environment, from a map or from ``[{"name", "value"}]`` pairs."""
+    env = entry.get("env")
+    if isinstance(env, dict):
+        return env
+    pairs = env if isinstance(env, list) else []
+    return {p.get("name"): p.get("value") for p in pairs if isinstance(p, dict)}
 
 
 def grant_facades(specs: list[ServerSpec], home: str) -> dict[str, dict[str, dict[str, Any]]]:

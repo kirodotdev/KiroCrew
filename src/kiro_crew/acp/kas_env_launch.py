@@ -869,10 +869,12 @@ def is_crew_bridge_launch(element: Any) -> bool:
 
 
 def launched_from(entry: Any) -> dict[str, Any] | None:
-    """The ``command`` and ``args`` an entry that starts through the launcher runs, read
-    from the snapshot its reference names, or ``None`` for any other entry and for a
-    snapshot that is missing, not an owner-only regular file, or names another
-    reference. Blocking."""
+    """The ``command``, ``args`` and ``env`` an entry that starts through the launcher
+    runs, read from the snapshot its reference names, or ``None`` for any other entry.
+
+    The entry must be exactly what :func:`_shim_entry` writes for this gateway (the
+    launcher's executable, its arguments and nothing else, this data home), and the
+    snapshot an owner-only regular file for that same reference. Blocking."""
     from kiro_crew.config.loosening_provenance import read_regular_with_retry
 
     args = entry.get("args") if isinstance(entry, dict) else None
@@ -880,6 +882,16 @@ def launched_from(entry: Any) -> dict[str, Any] | None:
         return None
     ref = [_flag(args, f) for f in ("--session", "--agent", "--server", "--version")]
     if not all(ref):
+        return None
+    home = str(snapshot_dir().parent)
+    shim = _shim_entry({"env": {}}, ref[0], ref[1], ref[2], ref[3])
+    env = entry.get("env")
+    if (
+        entry.get("command") != shim["command"]
+        or args != shim["args"]
+        or not isinstance(env, dict)
+        or env.get("KIROCREW_HOME") != home
+    ):
         return None
     path = snapshot_dir() / snapshot_name(*ref)
     try:
@@ -895,7 +907,8 @@ def launched_from(entry: Any) -> dict[str, Any] | None:
         return None
     if [doc.get("session"), doc.get("agent"), doc.get("server"), doc.get("version")] != ref:
         return None
-    return {"command": doc.get("command"), "args": doc.get("args")}
+    launch_env = doc.get("env") if isinstance(doc.get("env"), dict) else {}
+    return {"command": doc.get("command"), "args": doc.get("args"), "env": {**env, **launch_env}}
 
 
 def batch_snapshot_names(custom_agents: Any) -> list[str]:

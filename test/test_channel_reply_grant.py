@@ -29,11 +29,20 @@ HOME = ("slack-momo", "momo", "C0HOME")
 MOUNTED = {"slack": ("slack-momo", "momo")}
 
 
+def _home() -> str:
+    from kiro_crew.config.paths import data_home
+
+    return str(data_home())
+
+
 def _element(alias: str = "slack", server: str = "slack-momo", bot: str = "momo") -> dict:
-    """The MCP array element a session-array client was sent for a facade."""
+    """The MCP array element a session-array client was sent for a facade: its env as
+    name and value pairs, as the array carries it."""
     from kiro_crew.channel_host import bot_grant
 
-    return {"name": alias, **bot_grant.facade_entry(server, bot, "/home"), "type": "stdio"}
+    entry = bot_grant.facade_entry(server, bot, _home())
+    pairs = [{"name": k, "value": v} for k, v in entry["env"].items()]
+    return {"name": alias, **entry, "env": pairs, "type": "stdio"}
 
 
 def _call(
@@ -114,11 +123,21 @@ def test_the_facades_are_read_from_the_asking_client() -> None:
 
     array = SimpleNamespace(_session_mcp_cache=[_element(), {"name": "x", "command": "y"}])
     assert reply_grant.mounted_facades(array) == MOUNTED
+    # Through a provider: its client's array, and the server list a KAS handle recorded
+    # once the session's array was final (where KAS hoists the servers).
+    provider = SimpleNamespace(_client=SimpleNamespace(_session_mcp_cache=[_element()]))
+    assert reply_grant.mounted_facades(provider) == MOUNTED
+    hoisted = SimpleNamespace(_handle=SimpleNamespace(_mcp_wire_servers=[_element()]))
+    assert reply_grant.mounted_facades(hoisted) == MOUNTED
+    # A facade of another gateway's data home is not this one's.
+    other = _element()
+    other["env"] = [{"name": "KIROCREW_HOME", "value": "/elsewhere"}]
+    assert reply_grant.mounted_facades(SimpleNamespace(_session_mcp_cache=[other])) == {}
     kas = SimpleNamespace(
         kas_registered_agents=[
             {
                 "id": "mate",
-                "mcpServers": {"slack": bot_grant.facade_entry("slack-momo", "momo", "/h")},
+                "mcpServers": {"slack": bot_grant.facade_entry("slack-momo", "momo", _home())},
             },
             {"id": "other", "mcpServers": {"slack": {"command": "own"}}},
         ],
@@ -131,15 +150,27 @@ def test_the_facades_are_read_from_the_asking_client() -> None:
     assert reply_grant.mounted_facades(object()) == {}
 
 
+def test_a_session_records_the_array_it_sent_for_the_reply_check() -> None:
+    from kiro_crew.acp import session_handle_mcp
+
+    handle = SimpleNamespace(_session_id="s-1")
+    session_handle_mcp.record_mcp_launches(handle, {}, [_element()])
+    assert handle._mcp_wire_servers == [_element()]
+    assert reply_grant.mounted_facades(SimpleNamespace(_handle=handle)) == MOUNTED
+    # A load re-declares the servers: the record follows it.
+    session_handle_mcp.record_mcp_launches(handle, {}, None)
+    assert reply_grant.mounted_facades(SimpleNamespace(_handle=handle)) == {}
+
+
 def test_a_kas_facade_started_through_the_launcher_is_read_from_its_snapshot() -> None:
     from kiro_crew.acp import kas_env_launch
     from kiro_crew.channel_host import bot_grant
 
-    facade = bot_grant.facade_entry("slack-momo", "momo", "/home")
+    facade = bot_grant.facade_entry("slack-momo", "momo", _home())
     shim = kas_env_launch.launch_through_shim(
         dict(facade), session_key="dashboard:momo", agent_id="mate", server="slack", env={}
     )
-    assert bot_grant.facade_of(shim) is None  # the launcher hides the arguments
+    assert bot_grant.facade_of(shim, _home()) is None  # the launcher hides the arguments
     kas = SimpleNamespace(
         kas_registered_agents=[{"id": "mate", "mcpServers": {"slack": shim}}],
         kas_projected_agent="mate",
@@ -150,6 +181,14 @@ def test_a_kas_facade_started_through_the_launcher_is_read_from_its_snapshot() -
     args = list(shim["args"])
     args[args.index("--server") + 1] = "other"
     kas.kas_registered_agents = [{"id": "mate", "mcpServers": {"slack": {**shim, "args": args}}}]
+    assert reply_grant.mounted_facades(kas) == {}
+    # Another executable that keeps the launcher's arguments is not the launcher.
+    wrapped = {**shim, "command": "/usr/bin/env"}
+    kas.kas_registered_agents = [{"id": "mate", "mcpServers": {"slack": wrapped}}]
+    assert reply_grant.mounted_facades(kas) == {}
+    # Nor is one with an argument more.
+    longer = {**shim, "args": [*shim["args"], "--extra"]}
+    kas.kas_registered_agents = [{"id": "mate", "mcpServers": {"slack": longer}}]
     assert reply_grant.mounted_facades(kas) == {}
 
 

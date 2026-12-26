@@ -1256,7 +1256,9 @@ def _mounting_the_facade(chat: Chat) -> Chat:
     and the operator's config names nothing to confirm."""
     from kiro_crew.channel_host import bot_grant
 
-    entry = bot_grant.facade_entry("slack-momo", "momo", "/home")
+    from kiro_crew.config.paths import data_home
+
+    entry = bot_grant.facade_entry("slack-momo", "momo", str(data_home()))
     chat.client._session_mcp_cache = [{"name": "slack", **entry, "type": "stdio"}]
     # The operator's hooks config, read whole, names no ``confirm_tools`` pattern.
     chat.state.context_builder.hooks._config = SimpleNamespace(

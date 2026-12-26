@@ -1000,8 +1000,11 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   (`reply_grant`). The host sets the mark, never the text or the model:
   `boot.deliver` passes `deliver_to_session(replies_to={(server, bot, conversation)})`
   for a plain message the running server of an entry that talks to the chat app
-  itself received from a sender the Bot's list admits (`boot.heard`,
-  `deliver.heard_message`: live, or read back after a restart). A reaction, a button
+  itself received and vouched for (the page's `vouched` proof) from a sender the Bot
+  listens to: one its `allow_senders` names, or anyone under `*` once the bot's own
+  routing took the conversation, a direct message included (`boot.heard`,
+  `deliver.heard_message`: live, or read back after a restart). Turn-wide Trust keeps
+  its narrower listed-channel rule for `*`. A reaction, a button
   press or any other event carries none. A turn holds one destination at most: a
   queue drain ends a merge run where the next entry's mark differs, one with none
   included (`slot_queue_repository.CHANNEL_REPLIES_KEY`, in memory only, so a restart
@@ -1011,10 +1014,13 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   started have none, so they ask as before. `tool_approval` asks `reply_grant.allows`
   after the deny tiers, governance and the hook gate passed the call, against the
   facade the ASKING client mounted under the alias the call names
-  (`reply_grant.mounted_facades`, read off the loop: the KAS entry the session runs
-  now, one KAS starts through Crew's launcher read from its launch snapshot
-  (`kas_env_launch.launched_from`), and the MCP array a session-array harness was sent; `bot_grant.facade_of` reads `(server, bot)` from
-  the entry's own arguments), so a server of the chat's own under that alias never
+  (`reply_grant.mounted_facades`, read off the loop: the final `mcpServers` array a
+  session's handle recorded once it was sent (`record_mcp_launches`, where KAS hoists
+  the servers), the KAS entry the session runs now, and the array a session-array
+  client was sent; an entry KAS starts through Crew's launcher counts only when it is
+  exactly the launcher entry Crew wrote and is read from its launch snapshot
+  (`kas_env_launch.launched_from`); `bot_grant.facade_of` reads `(server, bot)` from
+  the entry's own arguments and only for this gateway's data home), so a server of the chat's own under that alias never
   inherits it; pi's handoff gives none, so its replies ask. It then asks the
   operator's `confirm_tools` off the loop and runs the gate once more, uncounted, with
   governance failing closed: a refusal there is the call's and takes the refusal

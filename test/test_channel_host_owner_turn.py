@@ -608,24 +608,35 @@ async def test_a_listed_bot_s_message_not_proven_live_still_asks(
     assert _header(slot) == "[Channel message, untrusted]"
 
 
+_LISTED = (OWNER, OTHER)
 _REPLY_MARK = {
-    "live": ({}, OWNER, True),
+    "live": ({}, OWNER, _LISTED, True, True),
     # The decision covers a message the server itself received, read back after a
     # restart included.
-    "read back after a restart": ({"live": "false"}, OWNER, True),
-    "a reaction": ({"kind": "reaction"}, OWNER, False),
-    "a button press": ({"kind": "interactive"}, OWNER, False),
-    "someone the Bot does not list": ({}, "U0NOBODY9", False),
+    "read back after a restart": ({"live": "false"}, OWNER, _LISTED, True, True),
+    "a reaction": ({"kind": "reaction"}, OWNER, _LISTED, True, False),
+    "a button press": ({"kind": "interactive"}, OWNER, _LISTED, True, False),
+    "someone the Bot does not list": ({}, "U0NOBODY9", _LISTED, True, False),
+    # Under ``*`` the Bot listens to anyone its routing lets in, a direct message too.
+    "anyone under * in a direct message": ({}, "U0NOBODY9", (OWNER, "*"), True, True),
+    # A page the running server did not vouch for proves nothing, a replay included.
+    "a page no running server vouched for": ({"live": "false"}, OWNER, _LISTED, False, False),
 }
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("data", "sender", "marked"), _REPLY_MARK.values(), ids=_REPLY_MARK.keys())
+@pytest.mark.parametrize(
+    ("data", "sender", "allow", "vouched", "marked"),
+    _REPLY_MARK.values(),
+    ids=_REPLY_MARK.keys(),
+)
 async def test_a_heard_message_marks_where_its_text_reply_may_go(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     data: dict[str, str],
     sender: str,
+    allow: tuple[str, ...],
+    vouched: bool,
     marked: bool,
 ) -> None:
     seen: list[Any] = []
@@ -639,10 +650,12 @@ async def test_a_heard_message_marks_where_its_text_reply_may_go(
     state, client = _runner_state(tmp_path)
     slot = _granting(state, "trust")
     _set_stream(client, [_complete()])
+    event = _message(sender, **data)
+    event["vouched"] = lambda: vouched
     async with _host_delivery(
-        monkeypatch, tmp_path, state, slot, allow_senders=(OWNER, OTHER)
+        monkeypatch, tmp_path, state, slot, allow_senders=allow
     ) as host_deliver:
-        await host_deliver(_message(sender, **data))
+        await host_deliver(event)
         await _turn_ended(slot)
 
     assert seen == [frozenset({(SERVER, "momo", "D1")}) if marked else frozenset()]

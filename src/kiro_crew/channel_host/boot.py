@@ -623,10 +623,25 @@ async def _start_channel_host(
 
     def heard(server: str, bot: str, event: dict[str, Any]) -> bool:
         """Whether *event* is a plain message from someone *bot* listens to, that the
-        running server of an entry talking to the chat app itself received, live or
-        read back after a restart: the message the recorded decision lets the Bot
-        answer in text where it came from (``reply_grant``)."""
-        return server in real and heard_message(event, admits(server, bot, event))
+        running server of an entry talking to the chat app itself received and vouched
+        for (the page's ``vouched`` proof, as the events shim reads it), live or read
+        back after a restart: the message the recorded decision lets the Bot answer in
+        text where it came from (``reply_grant``).
+
+        Someone it listens to is a sender its ``allow_senders`` names, or anyone under
+        ``*``: the event already passed the bot's own conversation routing (``takes``),
+        a direct message included. Turn-wide Trust keeps the narrower listed-channel
+        rule (:func:`admits`)."""
+        named = listed.get((server, bot), frozenset())
+        vouched = event.get("vouched")
+        return (
+            server in real
+            and callable(vouched)
+            and vouched() is True
+            and heard_message(
+                event, lambda user_id: user_id != "*" and (user_id in named or "*" in named)
+            )
+        )
 
     #: Per shared server, the last direct message no bot of it took: logged once,
     #: however many of its bots were handed it.

@@ -48,19 +48,32 @@ Mark = tuple[str, str, str]
 def mounted_facades(client: Any) -> dict[str, tuple[str, str]]:
     """``{alias: (server, bot)}`` for each channel facade *client*'s session mounted.
 
-    Read from what the session was given, by the harness's own channel: the agent
-    entry a KAS session runs now (``AcpSessionHandle.kas_registered_agents``; an entry
-    KAS starts through Crew's launcher is read from its launch snapshot,
-    ``kas_env_launch.launched_from``), and the MCP array a session-array harness was
-    sent (``AcpClient._session_mcp_cache``, never resolved here). A harness that hands
-    neither (pi's handoff) mounts none here, so its replies ask. An entry that is not
-    a facade is left out. Blocking (a launch snapshot is read).
+    Read from what the session was sent, never from a spec read again: the final
+    ``mcpServers`` array a KAS session's handle recorded (``record_mcp_launches``:
+    where KAS hoists the servers), the agent entry the session runs now (its
+    ``kas_registered_agents``), and the array a session-array client was sent
+    (``AcpClient._session_mcp_cache``, never resolved here). An entry KAS starts
+    through Crew's launcher is read from its launch snapshot, and only when it is
+    exactly the launcher entry Crew wrote (``kas_env_launch.launched_from``). A
+    facade counts only for this gateway's data home (``bot_grant.facade_of``). A
+    harness that hands none of these (pi's handoff) mounts none here, so its
+    replies ask. Blocking (a launch snapshot is read).
     """
     from kiro_crew.acp.kas_agents import active_registered_entry
     from kiro_crew.acp.kas_env_launch import launched_from
     from kiro_crew.channel_host.bot_grant import facade_of
+    from kiro_crew.config.paths import data_home
 
-    out: dict[str, tuple[str, str]] = {}
+    home = str(data_home())
+    runtime = getattr(client, "_client", None)
+    named: list[tuple[Any, Any]] = []
+    for holder in (client, runtime):
+        for source in (
+            getattr(getattr(holder, "_handle", None), "_mcp_wire_servers", None),
+            getattr(holder, "_session_mcp_cache", None),
+        ):
+            for element in source if isinstance(source, list) else ():
+                named.append((element.get("name") if isinstance(element, dict) else None, element))
     entries = getattr(client, "kas_registered_agents", None)
     if isinstance(entries, list) and entries:
         agent = getattr(client, "kas_projected_agent", "")
@@ -69,14 +82,11 @@ def mounted_facades(client: Any) -> dict[str, tuple[str, str]]:
             entries, agent if isinstance(agent, str) else "", mode if isinstance(mode, str) else ""
         )
         servers = entry.get("mcpServers") if isinstance(entry, dict) else None
-        for alias, raw in servers.items() if isinstance(servers, dict) else ():
-            if isinstance(alias, str) and (facade := facade_of(launched_from(raw) or raw)):
-                out[alias] = facade
-    elements = getattr(client, "_session_mcp_cache", None)
-    for element in elements if isinstance(elements, list) else ():
-        name = element.get("name") if isinstance(element, dict) else None
-        if isinstance(name, str) and (facade := facade_of(element)):
-            out[name] = facade
+        named.extend(servers.items() if isinstance(servers, dict) else ())
+    out: dict[str, tuple[str, str]] = {}
+    for alias, raw in named:
+        if isinstance(alias, str) and (facade := facade_of(launched_from(raw) or raw, home)):
+            out[alias] = facade
     return out
 
 
