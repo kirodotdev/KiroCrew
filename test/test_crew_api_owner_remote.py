@@ -656,7 +656,7 @@ async def test_a_write_that_fails_is_not_audited_as_done(gateway, monkeypatch) -
     made = await _made(gateway)
     gateway.rows.log_api_access.reset_mock()
 
-    def full(_serialized: str) -> None:
+    def full(*_args: Any) -> None:
         raise OSError("no space left on device")
 
     monkeypatch.setattr(gateway.store, "_write", full)
@@ -1302,6 +1302,54 @@ async def test_a_grant_stopped_after_the_request_was_read_starts_no_turn(
     assert client.turn.entered == []
     assert client.app[STORE_KEY].live == {}
     made.assert_not_called()  # nor a conversation, which the instance streams announce
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("removable", [True, False])
+async def test_a_grant_stopped_while_its_conversation_was_made_leaves_none(
+    client, held, monkeypatch, removable
+) -> None:
+    kept = client.app[CONVERSATIONS_KEY]
+    create = kept.create
+    made: list[str] = []
+
+    def _created(*args, **kwargs):
+        record = create(*args, **kwargs)
+        made.append(record["id"])
+        held.stopped.add(CREDENTIAL.grant_id)
+        return record
+
+    monkeypatch.setattr(kept, "create", _created)
+    if not removable:
+        monkeypatch.setattr(kept, "delete", Mock(side_effect=OSError("the disk is full")))
+    response, body = await _ask_remote(client)
+    assert (response.status, body["error"]["code"]) == (401, "token_revoked")
+    assert client.turn.entered == []
+    (conversation_id,) = made
+    assert kept._path(conversation_id).exists() is not removable
+    assert not kept.is_busy(conversation_id)
+
+
+@pytest.mark.asyncio
+async def test_a_grant_stopped_before_a_later_turn_keeps_the_callers_conversation(
+    client, held, monkeypatch
+) -> None:
+    response, first = await _ask_remote(client)
+    assert response.status == 200, first
+    kept = client.app[CONVERSATIONS_KEY]
+    (record,) = kept._dir().glob("conv_*")
+    before = record.read_bytes()
+    audit = turn_tests.responses._audit
+
+    async def _audited(*args, **kwargs):
+        await audit(*args, **kwargs)
+        held.stopped.add(CREDENTIAL.grant_id)
+
+    monkeypatch.setattr(turn_tests.responses, "_audit", _audited)
+    later = {**turn_tests.ASK, "previous_response_id": first["id"]}
+    response, body = await _ask_remote(client, later)
+    assert (response.status, body["error"]["code"]) == (401, "token_revoked")
+    assert record.read_bytes() == before
 
 
 @pytest.mark.asyncio

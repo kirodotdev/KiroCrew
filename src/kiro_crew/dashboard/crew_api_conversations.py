@@ -65,7 +65,7 @@ import stat
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
@@ -230,6 +230,31 @@ def _checked(raw: Any, conversation_id: str) -> dict[str, Any]:
     ):
         raise ValueError("conversation record has a wrong value")
     return raw
+
+
+async def _waited_out(job: asyncio.Future[Any]) -> asyncio.CancelledError | None:
+    """Wait until *job* is done, through every cancel; the last one that came meanwhile."""
+    cancelled: asyncio.CancelledError | None = None
+    while not job.done():
+        try:
+            await asyncio.wait({job})
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    return cancelled
+
+
+async def whole(write: Awaitable[Any]) -> None:
+    """Await *write*, which a thread does: a cancel meanwhile is raised once it is done, so
+    what the caller then cleans up is all there."""
+    job = asyncio.ensure_future(write)
+    cancelled = await _waited_out(job)
+    if cancelled is not None:
+        if not job.cancelled() and (failed := job.exception()) is not None:
+            logger.warning(
+                "A Crew API write failed after its caller was cancelled: %s", type(failed).__name__
+            )
+        raise cancelled
+    job.result()
 
 
 @dataclass
@@ -590,6 +615,32 @@ class ConversationStore:
                         type(exc).__name__,
                     )
             return True
+
+    async def create_whole(self, conversation_id: str, caller: Caller) -> None:
+        """:meth:`create` the conversation a turn holds, off the loop. A cancel waits for
+        the write, so :meth:`discard_unused` finds what it left."""
+        await whole(asyncio.to_thread(self.create, {}, caller, conversation_id=conversation_id))
+
+    async def discard_unused(
+        self, conversation_id: str, caller: Caller, responses: ResponseStore
+    ) -> tuple[bool, asyncio.CancelledError | None]:
+        """:meth:`delete` a conversation that its turn made and holds, when that turn never
+        began: whether it is gone, and a cancel that came meanwhile, which the caller raises
+        once it has given the conversation up. Never raises itself."""
+        job = asyncio.ensure_future(
+            asyncio.to_thread(self.delete, conversation_id, caller, responses)
+        )
+        cancelled = await _waited_out(job)
+        try:
+            job.result()
+        except (Exception, asyncio.CancelledError) as exc:
+            logger.warning(
+                "Crew API conversation %s, whose turn never began, was not confirmed removed: %s",
+                conversation_id,
+                type(exc).__name__,
+            )
+            return False, cancelled
+        return True, cancelled
 
     def _drop_events(self, conversation_id: str) -> None:
         """Remove the event stream of a conversation whose record is gone. A stream
