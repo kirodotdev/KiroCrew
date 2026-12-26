@@ -82,6 +82,8 @@ VERBS: dict[str, tuple[re.Pattern[str], ...]] = {
     "probe": (REPO,),
     "key": (NAME, RUN_ID),
     "key_remove": (),
+    # What a delivery polls: the wait's public facts, never the pod's text.
+    "key_status": (NAME,),
 }
 #: The verbs that read one line of standard input (:data:`PACK`), and only they.
 STDIN_VERBS = ("key",)
@@ -165,7 +167,7 @@ JOB_FILES = (
 KEY_FILES = ("host_pod_job_key.py", "api_key_seal.py", "host_pod_key.py")
 ATTACHED_JOB_FILES = JOB_FILES[:-1] + KEY_FILES + JOB_FILES[-1:]
 #: The verbs only a job with :data:`KEY_FILES` has.
-KEY_VERBS = ("key", "key_remove")
+KEY_VERBS = ("key", "key_remove", "key_status")
 
 
 def job_digest(files: tuple[str, ...] = JOB_FILES) -> str:

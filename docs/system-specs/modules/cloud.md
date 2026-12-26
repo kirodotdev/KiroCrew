@@ -1834,9 +1834,9 @@ does a `logs` whose record says no `pod up` ran (`stopping_bin`), with no driver
 stop of the old pod is confirmed, so a failed install after that stop leaves nothing to
 stop. A job whose record says no `pod up` ran has no pod to stop, so a later `up` or `down` runs no driver at all, even one that is there (`stopping_bin` reads the record first); a record without the field, or with it true, keeps the refusal. A name with neither a record (`state.json`) nor a worktree on the host never got its `start` (or its folder was deleted by hand), so a `down` of it with no driver there answers `nothing_found` once its pin (`pin_file`) is absent too: the name goes back, and no stop is claimed; a place that cannot be read counts as one with something in it (`absent`). A `down` with no worktree still runs the guarded `pod down`, so a pod pinned to that removed path is stopped and any other is left alone. `start`, up to its launch, and `down` each hold the pod's name on the host (`name_lock`, `pod-<name>.lock`, which a `down` that ends removes; a lock file that cannot be opened is `lock_failed`, after which the gateway gives the name back): the gateway can lose a `start`'s answer while that `start` goes on, so a `down` waits for it and then stops what it launched, and a `start` beside a running `down` is refused `pod_busy`. Every script names the gateway's host record (`KCHP_OWNER`, the job id, from `host_pod_transport.owned_by`) and when the gateway built it (`KCHP_SENT`, milliseconds of its clock). Under the name's lock a `start` or `down` sent before the latest one of the same record seen there is refused `superseded` (`fence`, `pod-<name>.sent`, which outlives the pod's folder and goes with a clean), so a `start` the lane delivers after the `down` that gave its name back, or after a newer `start`, starts nothing. A pod a `start` wrote for one record (`state.json`'s `owner`) is refused `not_this_apps_pod` to every verb of another record (`check_owner`): two gateways, or two apps, on one account of one host share pod names. A `down` whose guarded stop is refused because the pod of that name is pinned to a checkout outside `~/kirocrew-host-pods/wt` (the owner's own) removes the job's worktree and folder and answers stopped (`PinnedElsewhere`): this job's first `pod up` was refused, so nothing of it runs, and the app gets its name back. A `down` ends within `DOWN_SECS` (540 s), its waits for both locks included, or answers `down_failed` with the name kept; the gateway waits longer (`host_pods_sdk.DOWN_WAIT_SECS`, 600 s), so no `down` removes files after the gateway gave up. A read (`answer`) never stops another read's job: a port one still holds answers `port_busy`, and the gateway draws another. Reads launch their jobs one at a time for a pod (`answers_lock`, `pod-<name>.answers.lock`, waited for 30 s, else `handout_failed`), and a `down` holds that lock while it stops every answer job the pod's folder records (a read's phase file or the job's record) and removes the folder. Each step of a `down` has what is left of `DOWN_SECS`: it removes the worktree and the folder with `/bin/rm -rf` and checks they are gone, runs `git worktree prune` and `update-ref -d refs/kchp/in/<name>`, and any of them that fails or is left undone is `down_failed` with the name kept. A `pod up` the job ended (its timeout, or a stop of the job) is killed before its own rollback runs, so the job stops the pod pinned to its worktree (`roll_back`, the guarded `pod down`) before it writes `failed`. The host's `kirocrew` is the first executable of the install locations the remote mint searches (`KIROCREW_CANDIDATES`, the same paths as `token_mint.REMOTE_BIN_CANDIDATES`), then `PATH`. `last_document` reads the documents the host's CLI prints, single-line and the indented `pod api` envelope alike. `handout` hands the pod's token over a forward (below). A `start` names an upstream other than the public repository by `sha256:<SHA-256 of its URL>` (`host_pod_scripts.upstream_ref`); the URL comes first on the receiver's stream, on a line the receiver keeps only when its SHA-256 is that one (`receive_upstream`), for a bundle and for a commit the host keeps alike, so no script or job argument carries a URL that may grant access by itself. `url` runs within `URL_SECS` (60), under the gateway's `URL_WAIT_SECS` (90), and `logs` within `ANSWER_WORK_SECS`. An `api` read whose path has a query gives it to the pod CLI on standard input (`pod api NAME GET - --path-stdin`), never in its arguments, and a host CLI without that option refuses the query. A bootstrapped `kirocrew` that lacks what `able` asks of an installed one is refused `driver_unsupported` before it boots a pod, and `answer NAME PORT SHA256 READ` hands the answer of a read whose text is the pod's own (`status`, `logs`, `api`: an API body, a log, a failure's reason) the same way, the read's own arguments (its line count, or its method and path with the query) coming over the forward after the secret (`read_request`), never in the script, one job per port (`answer_unit`, `kchp-NAME.answer-PORT`: the `.` is a name no pod's own or token job can have), computed only for the connection that proves the secret (`serve`, `answer_of`), so a script's output, which the built-in lane keeps in the account's command history, carries the phase alone; a failure whose detail quotes a command's output (`JobError.quoted`) prints its code only. Pods of one upstream share its clone, so every job fetches its commit into a ref of its own (`refs/kchp/in/<name>`, read back from there, never from `FETCH_HEAD`) and holds the clone's lock (`repo_lock`, an `flock` on `~/kirocrew-host-pods/repo.lock`, waited for until the phase's deadline) from its fetch through its checkout, and while it keeps a commit or removes a worktree; a rebuild stops its own pod first (`stop_own`, with the driver its up chose, inside the `fetching` phase and its deadline) and changes its worktree only once the pod reported stopped, and a first up stops no pod of that name; two ups started together on one host each run their own commit. After fetching a bundle the job keeps its commit at `refs/kchp/sent/<commit>` (`keep`); a commit counts as present when the clone holds it, read with `rev-list --missing=print` so a commit it lacks is never asked of the promisor (`has_commit`), and a `refs/kchp/sent/` ref contains it (`mode_present`, `for-each-ref --contains`; `start`'s probes and its wait for a pending base share one deadline, 90 s, and fail `timed_out` past it), as the gateway reads presence, so a rollback to an ancestor a bundle carried is checked out locally with no fetch. `start` takes `NAME COMMIT MODE PORT SIZE SHA256 REPO BASES BRANCH ASK` and decides in this order: `pod_busy` while the pod's own job runs or its unit still drains (`deactivating`); `already_running` (no job started, the pod left as it is, the state written `up` on `COMMIT`) when its `kirocrew pod status` says `up`, pinned to the job's worktree, and that worktree's `HEAD` is `COMMIT`, whatever the state says (a failed `up` of another commit leaves its phase while the pod it did not replace still serves); a `pod status`, or the `HEAD` of a serving pod's worktree, that cannot be read refuses the start (`status_failed`), since a job launched then would stop that pod; `present` (started with no bundle) when the host keeps `COMMIT`; `bases_better` naming the commits of `ASK` it keeps (the gateway's guesses, below) when the bundle was cut against none; `not_kept` for a `bundle` start of `SIZE` 0, which only asks (the gateway sends it for a bundle it cannot send, over `MAX_BUNDLE_BYTES` or on a lane with no forward, and refuses that up with `bundle_too_large` or `pod_send_unsupported` on this answer); then the commits of `BASES` (up to 8, or `-`): one another pod's live job is still receiving or fetching is waited for up to `PENDING_WAIT_SECS` (60 s), and `start` refuses `bases_gone` with the ones nothing brings and otherwise `bases_pending` with the ones still on their way; last, for a `github` start on a host that already has its clone, `not_upstream` naming the commit the upstream's `BRANCH` is at when the upstream refuses `COMMIT` by id (`host_pod_job_probe.upstream_lacks`, under the clone's lock, at most `UPSTREAM_ASK_SECS` (20 s) for the lock and each fetch; a lock still held, or an upstream that cannot be reached, asks nothing): the gateway's copy of the branch was out of date (a force-push), so it builds again with `upstream_tip=` that commit and sends a bundle cut against it (against the sent commits alone when the checkout lacks that commit). Its answer carries `outcome` (`already_running`, `rebuilding` with `previous_commit` when the pod was up on another commit (the commit the serving pod runs, whatever a failed attempt since wrote), or `starting`), before anything is rebuilt. A receiver or handout port another process holds on the host is refused `port_busy` before a job starts (and a job that still loses the race to bind it writes `failed` with `port_busy`, which `start` answers at once; any other `failed` before it listens is `job_not_started` naming its code, and the last read of the 30 s wait follows its last pause). A launch refused for certain (`job_not_started`) puts back the state the name had before that `start`; the gateway picks another port and tries again, at most three times. It prints one `KCHP-RESULT <json>` line, cut to 22,000 characters (logs lose their oldest lines). A read's answer crosses its forward instead: an API answer fails `answer_too_large` past 24,000 characters of its reply (`API_ANSWER_CHARS`), the answer job lives `ANSWER_WORK_SECS` (150 s) past its connection for the read to finish, and the gateway waits `host_pod_transport.ANSWER_REPLY_SECS` (180 s) for the reply after it connected |
 | `host_pod_job_env.py` | Shipped beside the job and imported by it, stdlib only: where each tool is, and the small reads the job's driver choice makes (`launcher_python`, the Python a `kirocrew` launcher runs; `linger_now`; `project_hash` and `read_mark`, a bootstrap's install mark). A script's `PATH` is the fixed non-login one (`~/.local/bin:/usr/local/bin:/usr/bin:/bin`), and a per-user version manager often puts a newer Python or Node.js on the login `PATH` alone, so the job also reads the user's login shell's `PATH` (`$SHELL -l -c`, standard input the null device, a session of its own, 10 s) and looks for each tool on both, the fixed one first (`which_all`): `kirocrew`, the bootstrap's Python, `git`, `npm` and Node.js (the first of `NODE_MIN`, the gateway's `MIN_NODE_VERSION` 22.12.0, or later, else the newest; its folder leads the `PATH` the job's children get). The preflight reads the login `PATH` afresh and keeps it in `~/kirocrew-host-pods/login-path.json`; every later verb reads that file and starts no shell, and a job hands it to the jobs it starts (`KCHP_LOGIN_PATH`). Every command the job runs keeps all of its standard output and only the newest `ERR_KEEP` (1 MiB) of its standard error (`run_bounded`) |
-| `host_pod_job_stop.py` | Shipped beside the job and imported by it: what a detached job leaves in its process group and how a stop and the job's own exit end it (`stop_group`, `left_over`, `end_own_group`, by the job's mark), the pod's answer-job lock and stop (`answers_lock`, `answer_units`), a `down`'s bounded removal (`remove`), and the stop of a pod a killed `pod up` started (`roll_back`). It takes the job module as its first argument |
+| `host_pod_job_stop.py` | Shipped beside the job and imported by it: what a detached job leaves in its process group and how a stop and the job's own exit end it (`stop_group`, `left_over`, `end_own_group`, by the job's mark), the pod's answer-job lock and stop (`answers_lock`, `answer_units`), a `down`'s bounded removal (`remove`), the stop of a pod a killed `pod up` started (`roll_back`), and the `down` verb's teardown (`down_pod`). It takes the job module as its first argument |
 | `host_pod_job_probe.py` | Shipped beside the job and imported by it: the `probe` verb, the attach preflight's one read of a host (platform, tools and where each came from, the runner and pod driver, egress, free disk). It takes the job module as its first argument and reads every helper from it at call time |
-| `host_pod_job_token.py` | Shipped beside the job and imported by it: `handout`, `answer` and `serve`, which hand the pod's token or a read's answer to the one connection that proves the secret, over the forward only (below). It takes the job module as its first argument and reads every helper from it at call time; the job module keeps `handout`, `answer` and `serve` as its verbs |
+| `host_pod_job_token.py` | Shipped beside the job and imported by it: `handout`, `answer` and `serve`, which hand the pod's token or a read's answer to the one connection that proves the secret, over the forward only (below), and `receive_upstream`, which takes the bundle stream that comes the other way. It takes the job module as its first argument and reads every helper from it at call time; the job module keeps `handout`, `answer` and `serve` as its verbs |
 | `host_pod_job_up.py` | Shipped beside the job and imported by it: the pod driver and its `pod up` (`able`, `choose_driver`, `bootstrap`, `up_pod`), the installed `kirocrew` when it has every option, verb and runner the job needs, else the sent checkout's own install, with the one fallback from an installed driver that fails for a missing option or runner, and on an attached host the wait for the pods' key first. It takes the job module as its first argument and reads every helper from it at call time; the job keeps a wrapper of each name |
 | `host_pod_transport.py` | `run_verb` (the script through the lane's `run`, the answer parsed; `HostPodError` for the job's own refusal, `TransportFailed` for none, which is also what an answer past `OUTPUT_KEPT` gets, `TransportTimedOut` past core's time), `open_forward` (a free `127.0.0.1` port picked by core, accepted only when the lane's forward reports that port and is alive), `open_browser_forward` (the forward `pod_open` hands a browser: a link relay, `host_pod_link_relay.LinkRelay`, listening at the pod's own port on `127.0.0.1` and `[::1]`, since the pod accepts its link's name `pod_link_origin` there alone, refused when either is taken here, in front of an `open_forward` on a free port, passing on only a connection whose first request head carries exactly one `Host` equal to the link's name and closing any other before a byte goes upstream, `BrowserForward`), `send_bundle` (over such a forward, 30 seconds to connect and the rest of the 240-second budget for the write, tried again until it passes), `fetch_token` (sends the one-time secret to the handout over such a forward and reads the token back, waiting `TOKEN_REPLY_SECS` (90) for it, past the host's `TOKEN_MINT_SECS` (60) for the mint; a mint the host refused comes back as a `{"ok": false, "code"}` line and raises `HostPodError` at once), `fetch_answer` (the same exchange for an `answer`: the secret, then the read's `{arg, path}`, then one JSON line of at most `ANSWER_BYTES` back), `close_forward` (never raises) and `bounded` |
 | `host_pod_link_relay.py` | `LinkRelay`: the listeners at the pod's own port (`listen`: `SO_REUSEADDR` on POSIX, so the next open binds the port again while connections it ended are in `TIME_WAIT`, `SO_EXCLUSIVEADDRUSE` where it exists, `IPV6_V6ONLY` on `[::1]`), each connection's first request head read within `HEAD_SECS` (10 s) and `HEAD_BYTES` (16 KiB), passed on to the lane's forward with every byte after it in both directions only when it carries exactly one `Host` (`request_host`) equal, ignoring case, to the link's name (on port 80 also without `:80`); a `GET` of the armed hand-over target (`hand_over`, `?kc_open=<random>`) is answered by the relay itself with a `303` to the pod's sign-in URL and goes nowhere upstream; `admitted_name` asks the pod once, before the relay is made, whether it serves the tagged name (an older pod's `403 Host header not allowed` gives the untagged one); any other is closed before a byte goes upstream. `close` ends the listeners and every connection it carries |
@@ -2031,18 +2031,21 @@ and a key is saved), the owner acknowledged the key sentence for that host
   driver's own Python (the installed launcher's, or the bootstrap venv's; it has
   `cryptography`) runs `host_pod_key.py receive`, which keeps the private half in
   `pods/NAME/key.private` (0600), and `status` answers `key_run` (32 hex) and `key_public`.
-  The gateway's delivery task (`host_pods_key.start_delivery`, reading `status` every 10 s,
-  restarted by an app's `status` that sees `key_wait`) checks the three again, seals
+  The gateway's delivery task (`host_pods_key.start_delivery`, reading the verb
+  `key_status` every 10 s, which answers the phase and those two and nothing of the pod's
+  error or log, restarted by an app's `status` that sees `key_wait`) checks the three again, seals
   `api_key_seal.pod_pack` (the pod key alone, no engine key, bound to that run, that pod and
   that public key) and sends it with the verb `key NAME RUN`, whose pack is the script's
   heredoc, the job's standard input, never an argument. Under the host-wide `key.lock` the
-  job refuses `key_not_waiting` unless this pod waits in that run; `host_pod_key.py open`
-  deletes the private half first, opens the pack, refuses `key_pack_refused` for another
+  job refuses `key_not_waiting` unless this pod waits in that run, its worker still runs
+  and the wait is within its deadline; `host_pod_key.py open`
+  deletes the private half first (and refuses `key_not_waiting` when it cannot), opens the pack, refuses `key_pack_refused` for another
   run, pod or key, and writes `POD_KIRO_API_KEY` into `<folder>/crew/.env` and
   `pods.sign_in: api_key` into `<folder>/crew/config.json` (0600, no symlink, the
   `KIROCREW_HOME` the pod CLI reads). A replay finds no private half. A wait nobody
   answers ends `key_wait_timed_out`; a host that is not attached `key_not_confined`; no
-  usable Python `key_python_unusable`: in each the pod goes up signed out. The key files
+  usable Python, or a helper that times out or cannot start, `key_python_unusable`: in each
+  the pod goes up signed out. The key files
   (`host_pod_job_key.py`, `api_key_seal.py`, `host_pod_key.py`) travel only in the attach
   lane's scripts (`SshPodTransport.job_files`), so a launched host's script is unchanged.
 - **Signed out otherwise.** `host` changes nothing in a pod boot's environment, and a pod
@@ -2076,37 +2079,57 @@ and a key is saved), the owner acknowledged the key sentence for that host
   not change) reads `key_delivered: true` with `pod_key_held_until_restart`, also when a
   rebuild that has not replaced it yet blanked its delivery history (`key_state`); a pod in
   phase `up` whose last boot recorded another sign-in reads signed out even while another
-  pod's delivery put the key back on the host), `sign_in_code`, `sign_in_note` and, when it
+  pod's delivery put the key back on the host; a pod in phase `up` whose boot recorded no
+  sign-in mode reads `key_delivered: true` with `pod_key_boot_unrecorded` when its wait
+  received the key, never the plain signed-in note), `sign_in_code`, `sign_in_note` and, when it
   did not arrive,
   `key_error` (`key_wait_timed_out`, `key_pack_refused`, ...). The host view's `attach` carries
   `key_acknowledged`, `key_delivered`, `key_remove_pending` and `key_remove_error`, so the
   owner's `GET /api/hosts/attached` list shows them too.
 - **Removal.** A pod sign-in change that leaves no key to send (a mode other than
-  `api_key`, the key removed) is never refused for the hosts: once saved,
-  `host_pods_key.after_sign_in_change` marks every attached host that may hold the key
-  `key_remove_pending` and runs the verb `key_remove` on them at once (the line goes, an
+  `api_key`, the key removed) is never refused for the hosts: once saved, and before
+  another choice can be saved, `host_pods_key.mark_for_removal` marks every attached host
+  that may hold the key `key_remove_pending`, and `remove_marked` runs the verb
+  `key_remove` on them at once (the line goes, an
   `api_key` mode goes back to `host`, every pod of the job records `SIGN_IN='none'` in
-  its env file before the key is deleted, so it boots again signed out, and every waiting
-  private half goes). A pod of the attached host's registry (`runtime_boot.ATTACHED_UNIT_PREFIX`)
+  its env file before the key is deleted, so it boots again signed out, every pod's earlier
+  delivery ends `key_removed`, so a key another pod receives later signs none of them in,
+  and every waiting private half goes; one that cannot be deleted fails the removal). A pod of the attached host's registry (`runtime_boot.ATTACHED_UNIT_PREFIX`)
   whose boot read `api_key` before that write and finds no key starts signed out too
   (`runtime_boot._boot_sign_in`), never with a key the service manager's environment carries. Removal also updates existing records in the detached CLI's former
   default registry inside the folder. If an older live pod's registry cannot be identified,
   removal stays pending until the operator stops that pod in its original registry. The answer names
-  them in `attached_hosts: {removed, pending}`. A host it cannot reach keeps the mark and
+  them in `attached_hosts: {removed, pending}`, with `unreadable` for a launch record that
+  could not be read. A host it cannot reach keeps the mark and
   its last error (`key_remove_error`); the removal runs first on its next pod verb or
   check. Both `up` and `restart` refuse `pod_key_remove_failed` while removal fails.
-  The sender records the possible holder before its final key read. If the gateway
-  stops between saving a withdrawal and marking the hosts, the saved mode requires
-  removal at the next contact. Switching back to key mode first persists those marks. A new key (`pod_sign_in.set_key`) withdraws the one it replaces the same way: the
-  hosts are marked before the save and the key is taken off them once it is saved, so the
-  next `up` delivers the new key and no pod boots with the old one. An actor that is not the
-  machine owner gets only the counts of `removed` and `pending`, never the ids, as those can
-  name other apps' hosts.
+  The sender records the possible holder before its final key read, and a digest of the
+  key it sends (`key_sent_fps`) before it sends it; every record write is synced to disk
+  first. A host owes the removal while its record holds the mark, while the saved mode is
+  not `api_key`, or while it may hold a key other than the one an `up` sends now, so a key
+  changed by any writer (the command line, `.env` by hand, a gateway stop between a save
+  and its marks) is taken off at the next contact. A mode that cannot be read (a config
+  file that does not parse, a discarded `pods` section) is no withdrawal: the removal
+  waits with `MODE_UNREADABLE_NOTE`. One lock per host orders its deliveries and removals,
+  and a removal that waited reads the record again and runs only while one is still owed,
+  so it never takes off a key delivered after its obligation was met. Switching back to key
+  mode and a new key (`pod_sign_in.set_key`) withdraw the key the hosts may hold: the hosts
+  are marked before the save, a refused save takes back the marks it made, and either is
+  refused `launch_record_unreadable` with nothing written while a launch record cannot be
+  read; the key is taken off them once it is saved, so the next `up` delivers the key
+  again and no pod boots with the old one. An actor that is not the machine owner gets
+  only the counts, never the ids, as those can name other apps' hosts.
   Every detach runs removal before anything else, and once more after it stopped the pods
   when the first one failed, because a build that still runs can hold the key's lock; when that fails too the answer says `key_left: true` and its
-  `left_behind` names `~/kirocrew-host-pods/crew/.env`. Deliveries, removals and a detach's
+  `left_behind` names `~/kirocrew-host-pods/crew/.env`, unless a clean took that folder,
+  which the record then says as a removal would. A removal whose outcome the record could
+  not keep answers `record_unreadable`. Deliveries, removals and a detach's
   `down` and clean go through the lane's own transport, like every other call to the host.
-  A pod already running keeps the key it booted with until it stops.
+  A pod already running keeps the key it booted with until it stops. One removal of a host
+  runs at a time (`host_pods_key.remove_on`); once a detach marked the host, only the
+  detach's own runs there, so no removal reaches the host after the detach drained it. A
+  preflight that finds a key in the host pods folder records `key_found`, so a withdrawal
+  and the detach take it off whichever attachment, under whichever address, left it.
 - **Never seen.** The key is in no script, ssh argument, job argument or file the job
   writes beyond those two, no audit row (`hosts.pod.key`, `hosts.pod.key_remove` name the
   job, the pod and the outcome), no log and no answer
@@ -2231,7 +2254,9 @@ instance while it is in transition."); `CreateInstances` takes no ports. So the 
 for a short window after the create, up to about a minute (10 to 40 seconds on a real
 machine). The engine tries the close about every 2 seconds from the accepted create (a 1 s
 sleep after each refused call, which takes about a second itself), at most 120 s (else the
-launch fails and its rollback deletes the instance), writes the measured window to the
+launch fails and its rollback deletes the instance), reads the rules back after each
+accepted close until none is left (an accepted change is not proof it took effect), writes the
+measured window, which ends at the accepted close and not at the read, to the
 launch's `lane_state` (`ports_open_secs`) and shows it on the provision step. The create time
 is a wall-clock timestamp so a reboot counts toward the window. Each worker uses a monotonic
 deadline for the time left. Without a saved wall-clock timestamp it still closes the ports
@@ -2246,7 +2271,8 @@ which Systems Manager copies onto the node). The pod transport is the EC2 lane's
 `sudo -u ec2-user -i`, Session Manager forwards) with a status period added
 (`LightsailPodTransport`).
 
-**Launch phases**, each with its deadline: preflight (credentials only:
+**Launch phases**, each with its deadline: preflight (the local Session Manager plugin,
+which every pod forward needs: `session_manager_plugin_missing`; credentials only:
 `iam.reachability_check(service_reads=False)`, since this policy grants no EC2 or
 CloudFormation read; the Region's zones, the `amazon_linux_2023` blueprint, the node
 role checked against the printed documents: `node_role_missing`, `node_role_mismatch`);
@@ -2263,20 +2289,30 @@ activation create refused the same way (`AccessDeniedException`, ...); a timed-o
 one does not, so the rollback still looks for it. A refused instance create
 (`AccessDeniedException`, `InvalidInputException`, ...) also counts as creating nothing once
 the instance is confirmed absent and its activation is deleted. A timed-out create does not. A deadline that passes is `phase_timed_out`; a size with no bundle
-is `size_not_offered`; a Region without Lightsail is `lightsail_not_offered`.
+is `size_not_offered`; a Region without Lightsail is `lightsail_not_offered` (such a Region
+has no Lightsail endpoint, so the Region list is then read from `us-east-1`). The install's
+Run Command wait counts the time each read takes, and a cancel stops it between reads.
 
 **A gateway restart.** The launch job hands the engine a `LaneState` over the job's
 `lane_state` (`launch_job_model.LaneState`; a `put` syncs the file and its directory before
 returning). Before creating an activation it checks that the instance name is free. If the name
 is occupied or the lookup fails, it creates nothing and clears the unverified name so rollback
-cannot delete that instance. The engine writes down the activation id, the create, the instance's ARN
-(`instance_arn`, read right after the create), the port window, then the proven node and its EC2
+cannot delete that instance. The engine writes down the AWS account the profile reaches
+(`account`), the activation id, the wall-clock start of the create (`create_started_at`,
+before the call), the instance's ARN (`instance_arn`, read after the first port-close try, so a slow read never delays the close, and read
+again for up to `CREATE_SETTLE_SECS` when the create's answer is lost; an instance whose
+`createdAt` is not within `CREATE_SLACK_SECS` of that start is another one and is refused),
+the port window, then the proven node and its EC2
 id BEFORE it deletes the activation, and `installed` at the end. `resume_provision` never
-creates; with no recorded activation id the launch stopped before its create, so an instance
+creates, and it takes the job's cancel as `provision` does; with no recorded activation id the launch stopped before its create, so an instance
 under the name is not this launch's: it raises "never created" before touching its ports or
-writing down its ARN, and the rollback keeps it. With a proven node it reads that node by id (`Key=InstanceIds`), waits for it to be
+writing down its ARN, and the rollback keeps it. An instance whose ARN differs from the
+recorded one is a replacement (`host_identity_mismatch`): its ports are not touched. With a proven node it reads that node by id (`Key=InstanceIds`), waits for it to be
 Online within the same bound, and goes on with the install, which the host starts only once
-(`lightsail_install.run_script` starts it only from `registering` or `prepared`). A proven
+(`lightsail_install.run_script` starts it only from `registering` or `prepared`, or from an
+`installing` whose unit is not running, after a host reboot; a wait that sees the unit end
+without a final state reports `failed: install stopped`). After `installed` is written down a
+resume sends no install and uploads no source. A proven
 node that is gone fails the launch (`host_node_gone`) and its rollback removes the instance.
 A restart after the create, the port close, the node coming online, the proof, the
 activation's deletion, during the install or after it ends in `done`
@@ -2287,7 +2323,8 @@ gateway that runs from a checkout ships its own source (`source.upload_source`, 
 key `lightsail/<node role id>:<managed node id>/<tag>/kirocrew-src.tar.gz`) once the node is
 proven, the host reads it with its node role's credentials (root's shared credentials, which
 the agent writes; the run user's would be the provider's own instance role), and the object is
-deleted when the install ends. The job records the key before uploading; a refused delete fails
+deleted when the install ends, every stored version and delete marker of its key too, so a
+bucket the owner put versioning on keeps no copy. The job records the key before uploading; a refused delete fails
 the step and leaves the key for removal to retry. A released gateway installs its own release tag from the public
 repository. So the host speaks the gateway's sign-in hand-over and `api_key` sign-in works on
 a development build as on a release. The user data only prepares the host (swap, packages, the
@@ -2299,21 +2336,31 @@ hour), `balanced*` to `2xlarge_3_0`, `power*` to `4xlarge_3_0`. The lane row off
 bundle once, under the first of its keys the owner allows, with `shapes` (`machine`, `vcpu`,
 `memory_gb`) beside it.
 
-**Removal** reads the instance. If one exists and the job has a proven EC2 instance id,
+**Removal** first checks that the profile still reaches the recorded `account` (or the
+account in `instance_arn`); another account removes nothing (`host_account_changed`). It then
+reads the instance. If one exists and the job has a proven EC2 instance id,
 its support code must match that id or removal stops without deleting anything. Without a
 proven id (a rollback before the identity phase), its ARN must match the recorded
-`instance_arn`; with neither recorded, the instance is kept and removal says so
-(`host_cleanup_failed`). Removal deletes
-an existing instance (`--force-delete-add-ons`), revokes its activation, deregisters its tagged nodes
-and retries any pending source delete. It confirms only after those deletes succeed and the
+`instance_arn`; without either, its `createdAt` must match `create_started_at`, and a create
+Lightsail does not list yet is looked for until `CREATE_SETTLE_SECS` after that start; with
+none recorded, the instance is kept and removal says so (`host_cleanup_failed`). An instance
+with an add-on the owner turned on (automatic snapshots) is kept too (`host_add_ons_kept`),
+because deleting it deletes those snapshots. Removal deletes
+an existing instance (`--force-delete-add-ons`), revokes its activation by the recorded
+`activation_id` (by name and launch tag only when no id was recorded), deregisters the
+recorded `node` and the nodes registered through that activation (never by tag), and retries
+any pending source delete. Each of those steps runs even when an earlier one failed. It
+confirms only after those deletes succeed and the
 instance, nodes and activation are absent. The
 lane makes no static IP, snapshot, key pair or add-on, and never stops an instance, so nothing
 of a removed host still bills. A host whose removal failed carries `may_remain` on its view:
 `lightsail_instance`, `region`, `managed_node` and `delete_by_hand` (the Lightsail console
-instance to delete, the Fleet Manager node to deregister), so the Forget confirm names what
+instance to delete, the Fleet Manager node to deregister, any activation or source object
+left, and what the launch recorded to match first), so the Forget confirm names what
 may still cost money. After a `host_identity_mismatch` the name belongs to an instance removal
 kept on purpose, so `delete_by_hand` says to keep it and lists what the launch recorded (the
-Lightsail resource id from `instance_arn`, the EC2 instance id, the managed node) to match
+Lightsail resource id from `instance_arn`, the EC2 instance id, the managed node, the
+activation, the source object; never the account id, which an app may not see) to match
 before deleting anything; `managed_node` falls back to the recorded `node`.
 
 **Security notes.**
@@ -2341,7 +2388,7 @@ three Run Commands (identity, install, the connect check) and no session, plus t
 `api_key` sign-in, plus one for each gateway restart during the install (the resumed install
 Run Command only waits for the running one). One `up` of a commit the upstream lacks is one Run Command and one session;
 one Open is two of each, and the open link's one session carries every request; each status
-read that reaches the host is one Run Command and one session, so one hour of a page polling a
+read that reaches the host is one Run Command and one session (one more Run Command each time the host's handout port is taken, `port_busy`), status reads of one pod that overlap share one read, so one hour of a page polling a
 running pod's status is one Run Command and one session per 600 s (six of each), and a read
 the status period answers uses neither (`test_host_pod_status_cache.py`). Any State Manager association in the owner's account that
 targets all managed nodes also runs on this host, and each run on a hybrid node is billed. The
@@ -2360,14 +2407,19 @@ for this account; one inline policy with the agent's calls and `s3:GetObject` on
 Both node documents use the saved launch profile and Region unless the CLI flags override them.
 Preflight accepts a single action, resource or service principal as a string or a one-item list. Lightsail
 scopes mutation by tag only; its reads, `ssm:CreateActivation`, `ssm:DeleteActivation` and
-`ssm:DescribeActivations` take no resource type. `DenyNodeTagging` stops the activation's
-tagging grant from marking a node as the lane's. `SsmOnManagedNodes` (Run Command, Session
+`ssm:DescribeActivations` take no resource type. `DenyNodeTagging` denies the activation's
+tagging grant on every resource `ssm:AddTagsToResource` takes otherwise (`SSM_TAGGABLE_ARNS`:
+Systems Manager's own, EC2 instances, ECS tasks), so it marks no node as the lane's. The node
+role sits at the root path, the one the printed policy reads; preflight says so when it
+cannot read the role, and its fix names the launch's `--profile`, `--region` and account.
+A statement's `Sid` is a label, so preflight ignores it when it compares the documents. `SsmOnManagedNodes` (Run Command, Session
 Manager and deregistration) requires `kirocrew:lane=aws_lightsail` beside
 `kirocrew:managed=true`, a tag only this lane's activations set (`SsmActivation` requires it),
 so another lane's hybrid nodes stay out. The launcher puts and deletes source objects
 only under `kirocrew-src-*/lightsail/` (`SourceObjects`), so it cannot replace another lane's
 archive, and opens a Session Manager data channel only on the caller's own session
-(`SsmOwnDataChannel`: `ssmmessages:OpenDataChannel` on `session/*` where
+(`SsmOwnDataChannel`: `ssmmessages:OpenDataChannel`, and `ssm:ResumeSession` for a forward
+whose connection dropped, on `session/*` where
 `ssm:resourceTag/aws:ssmmessages:session-id` is `${aws:userid}`). Both launcher policies carry the same
 `DenyStartSessionOutsideTheLane` (`iam.START_SESSION_TARGETS`), so an owner who attaches one,
 the other or both gets the same document fence.

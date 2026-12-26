@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import hmac
 import json
 import os
 import re
@@ -1292,72 +1291,8 @@ def receive(name: str, port: int, size: int, digest: str) -> str:
 
 def receive_upstream(name: str, port: int, size: int, digest: str, ref: str) -> tuple:
     """:func:`receive`, and with *ref* (:data:`REF_RE`) the stream starts with the upstream's
-    URL on a line of its own, whose SHA-256 *ref* names, before the bundle (none when *size*
-    is 0): ``(path or "", url)``. The URL is never in the script or the job's arguments."""
-    target = os.path.join(pod_dir(name), "in.bundle")
-    deadline = time.monotonic() + RECEIVE_SECS
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        try:
-            srv.bind(("127.0.0.1", port))
-        except OSError as exc:
-            raise JobError("port_busy", "%d: %s" % (port, exc.strerror or exc)) from None
-        srv.listen(4)
-        write_state(name, phase="receiving")
-        while time.monotonic() < deadline:
-            srv.settimeout(max(0.1, deadline - time.monotonic()))
-            try:
-                conn, _ = srv.accept()
-            except socket.timeout:
-                break
-            with conn:
-                conn.settimeout(60)
-                url = _upstream_line(conn, ref) if ref else ""
-                if ref and not url:
-                    continue
-                if (ref and not size) or take(conn, target, size, digest):
-                    conn.sendall(b"ok\n")
-                    return (target if size else "", url)
-        raise JobError("no_bundle", "no bundle arrived within %d seconds" % RECEIVE_SECS)
-    finally:
-        srv.close()
-
-
-def _upstream_line(conn: socket.socket, ref: str) -> str:
-    """The URL line a stream starts with when its SHA-256 is *ref*, else ``""``."""
-    got = b""
-    try:
-        while not got.endswith(b"\n") and len(got) <= 301:
-            chunk = conn.recv(1)
-            if not chunk:
-                return ""
-            got += chunk
-    except OSError:
-        return ""
-    url = got[:-1].decode("ascii", "replace")
-    proof = "sha256:" + hashlib.sha256(got[:-1]).hexdigest()
-    return url if hmac.compare_digest(proof, ref) and REPO_RE.match(url) else ""
-
-
-def take(conn: socket.socket, target: str, size: int, digest: str) -> bool:
-    hasher = hashlib.sha256()
-    got = 0
-    part = target + ".part"
-    try:
-        with open(part, "wb") as fh:
-            while got < size:
-                chunk = conn.recv(min(1 << 16, size - got))
-                if not chunk:
-                    return False
-                hasher.update(chunk)
-                fh.write(chunk)
-                got += len(chunk)
-    except OSError:
-        return False
-    if hasher.hexdigest() != digest:
-        return False
-    os.replace(part, target)  # rename-ok: runs on the Linux host, stdlib only
-    return True
+    URL on a line of its own (``host_pod_job_token.receive_upstream``)."""
+    return job_token.receive_upstream(sys.modules[__name__], name, port, size, digest, ref)
 
 
 #: The most of a bundle :func:`prerequisites` reads: its header ends at the first blank
@@ -1904,64 +1839,7 @@ def down(name: str) -> dict:
 
 
 def _down(name: str, deadline: float) -> dict:
-    check_owner(name)
-    # Recorded before anything stops: a ``start`` sent before this ``down`` and delivered
-    # after it is refused, even when this ``down`` fails later.
-    fence(name)
-    for each in (unit(name), token_unit(name)):
-        stop_job(each, name, if_active=True)
-        reset_job(each, name)
-    # The checkout-guarded stop runs even when the worktree is gone: the pod CLI then
-    # compares the pin with the path, so a pod still pinned to this job's (removed)
-    # checkout is stopped, not left running while its name is released. A job whose
-    # record says no ``pod up`` ran has no pod to stop (:func:`stopping_bin`).
-    result = {"outcome": "stopped"}
-    try:
-        bin_ = stopping_bin(name)
-    except JobError:
-        # No driver, and nothing of the name: its ``start`` never came (the connection failed
-        # first), or its folder was deleted by hand. The name goes, but no stop is claimed.
-        # The record stands for the folder, since a read of the pod makes one, and a
-        # ``start`` writes it before it launches. The pod's own pin (its env file) counts too.
-        if not nothing_of(name):
-            raise
-        bin_, result = "", {"outcome": NOTHING_FOUND}
-    stopping = min(300.0, _until(deadline, "down"))
-    if bin_:
-        try:
-            result = stop_own(bin_, name, stopping)
-        except PinnedElsewhere:
-            # The owner's own pod of that name: this job's first ``pod up`` was refused, so
-            # nothing of it runs. Its worktree and folder go, and that pod stays.
-            result = {"outcome": "stopped"}
-    git = job_env.which("git", ROOT) or "git"
-    tree = os.path.join(ROOT, "wt", name)
-    # Every step has what is left of the down's seconds, and each must be seen done: a
-    # down that left the worktree, the pod's ref or its folder keeps the name.
-    mod = sys.modules[__name__]
-    with repo_lock(deadline, "down"), answers_lock(name, deadline, "down"):
-        for each in job_stop.answer_units(mod, name):  # none starts while this is held
-            stop_job(each, name, if_active=True)
-        # Only a worktree of the job's own clones is removed (``job_env.worktree_clone``). It
-        # leaves its place in one step: a removal cut short then never leaves a folder there
-        # that a later verb cannot tell is the job's.
-        leaving = os.path.join(pod_dir(name), LEAVING_LEAF)
-        job_stop.remove(mod, leaving, deadline)
-        if os.path.isdir(tree) and job_env.worktree_clone(ROOT, tree):
-            try:
-                os.makedirs(pod_dir(name), exist_ok=True)
-                os.replace(tree, leaving)
-            except OSError as exc:
-                raise JobError("down_failed", "the worktree: %s" % exc.strerror) from None
-            job_stop.remove(mod, leaving, deadline)
-        for repo in job_env.clones(ROOT):
-            for argv in (["worktree", "prune"], ["update-ref", "-d", IN_REF + name]):
-                must([git, "-C", repo, *argv], "down_failed", timeout=_until(deadline, "down"))
-        job_stop.remove(mod, pod_dir(name), deadline)
-    for leaf in (LOCK_LEAF, job_stop.ANSWERS_LEAF):
-        with contextlib.suppress(OSError):  # still held: `file_lock` minds one that waits for it
-            os.remove(os.path.join(ROOT, leaf % name))
-    return {"outcome": result.get("outcome", ""), "error": result.get("error", "") or ""}
+    return job_stop.down_pod(sys.modules[__name__], name, deadline)
 
 
 # ── the pod's sign-in token and the reads' answers, over the forward only (``host_pod_job_token``) ──
@@ -2005,6 +1883,8 @@ def dispatch(verb: str, args: list) -> dict:
         check_owner(name)
     if verb == "key" and job_key is not None:
         return job_key.deliver(sys.modules[__name__], name, args[1])
+    if verb == "key_status" and job_key is not None:
+        return job_key.wait_status(sys.modules[__name__], name)
     if verb == "status":
         return status(name)
     if verb == "down":

@@ -52,6 +52,7 @@ def probe(j: Any, repo_url: str) -> dict:
     driver = j.choose_driver()
     python = j.bootstrap_python()
     found = {"git": git, "node": node, "npm": npm, "kirocrew": launcher, "python": python}
+    keys = getattr(j, "job_key", None)  # only the attach lane's job has the key files
     return {
         "tool_paths": {k: j.job_env.origin(v, j.ROOT) for k, v in found.items()},
         "platform": platform.system(),
@@ -72,6 +73,8 @@ def probe(j: Any, repo_url: str) -> dict:
         "desktop_session": driver.get("desktop_session", True),
         "egress": egress,
         "free_bytes": int(free),
+        # A key an earlier attachment of this folder left (``host_pod_job_key``).
+        "key_found": keys is not None and keys.folder_holds_key(j),
     }
 
 

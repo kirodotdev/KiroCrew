@@ -76,3 +76,21 @@ def test_after_an_identity_mismatch_the_owner_is_told_to_keep_the_instance(tmp_p
     assert "i-0a1b2c3d4e5f60718" in text and "mi-0aaaa" in text
     assert "000000000000" not in text
     assert names["managed_node"] == "mi-0aaaa"
+
+
+def test_a_failed_removal_names_the_recorded_activation_and_source_object(tmp_path) -> None:
+    job = _job(
+        tmp_path,
+        status=lj.DONE,
+        removal_requested_at=1000.0,
+        removal_failures=1,
+        removal_error="host_cleanup_failed: could not delete activation 0000000a-4b5a",
+        lane_state={
+            "activation_id": "0000000a-4b5a",
+            "source_key": "src/kc-abc123.tar.gz",
+            "account": "000000000000",
+        },
+    )
+    text = hosts.host_view(job)["may_remain"]["delete_by_hand"]
+    assert "delete the instance kc-abc123" in text and "000000000000" not in text
+    assert "activation 0000000a-4b5a" in text and "source object src/kc-abc123.tar.gz" in text

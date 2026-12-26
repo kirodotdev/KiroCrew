@@ -10,6 +10,15 @@ no private half; the ``key`` verb carries its pack on standard input and runs on
 the attach lane's files; the patterns on both sides agree; and the removal marks a host
 it cannot reach ``key_remove_pending`` with its last error, runs first on the next verb,
 and refuses an ``up`` while it fails.
+
+Also pinned, for the delivery's drain: a running pod whose boot recorded no sign-in mode
+reports only the host's delivery; a removal ends every pod's earlier delivery, so a key
+another pod receives later signs none of them in; a pack reaches no wait whose worker is
+gone or whose deadline passed; a private half that cannot be deleted refuses the pack and
+fails the removal; the delivery polls the narrow ``key_status``; a receive helper that
+cannot start lets the pod go up signed out; a removal never reaches a host a detach
+marked unless it is the detach's own, which waits for one under way; and a key a
+preflight finds in the folder is taken off by a withdrawal whichever attachment left it.
 """
 
 from __future__ import annotations
@@ -22,6 +31,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -35,10 +45,11 @@ from kiro_crew.cloud import api_key_seal as seal
 from kiro_crew.cloud import attach_engine as ae
 from kiro_crew.cloud import host_pod_scripts as hps
 from kiro_crew.cloud import launch_job as lj
+from kiro_crew.cloud import pod_key_seam
 from kiro_crew.cloud import ssh_pod_transport as st
 from kiro_crew.platform.interfaces_pods import PodRunResult, PodTransportError
 from kiro_crew.testing.synthetic_credentials import synth
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout, until_parked
 
 if sys.platform == "win32":
     pytest.skip("the attach lane is POSIX", allow_module_level=True)
@@ -47,6 +58,8 @@ from kiro_crew.cloud import host_pod_job as job_mod  # noqa: E402 - requires fcn
 from kiro_crew.cloud import host_pod_job_key as job_key  # noqa: E402 - requires fcntl
 
 KEY = "ksk_" + synth(40, seed=31)
+#: The pod sign-in seam itself, which the ``removal`` fixture replaces.
+_REAL_POD_SIGN_IN = pod_key_seam._pod_sign_in
 RUN = "0123456789abcdef0123456789abcdef"
 
 
@@ -356,6 +369,8 @@ def test_another_pod_can_receive_during_a_keyed_boot_but_removal_waits(
     # Take real independent flock descriptors; a conflict needs no polling in this test.
     lock = job_key._locked
     monkeypatch.setattr(job_key, "_locked", lambda job, *_, **kw: lock(job, 0, **kw))
+    # p2's waiting worker runs (a delivery takes a pack only for a live wait).
+    monkeypatch.setattr(host_job, "liveness", lambda name, state: (state, True))
     with job_key.up_sign_in(host_job, "p1") as mode:
         assert mode == job_key.SIGN_IN_FLAG_KEY
         assert job_key.deliver(host_job, "p2", RUN) == {"key": job_key.DELIVERED}
@@ -426,7 +441,7 @@ class _Lane:
         if not self.reachable:
             raise PodTransportError("host_unreachable: the host did not answer")
         answer = {"ok": True, "removed": True} if verb == "key_remove" else {"ok": True}
-        if verb == "status":
+        if verb in ("status", "key_status"):
             answer = dict(self.status)
         if verb == "down":
             self.building = self.stuck
@@ -704,7 +719,7 @@ def test_a_new_key_withdraws_the_one_it_replaces_from_every_holder(removal, monk
     choice = _saved_choice(monkeypatch, key_mode=True)
     sent: list = []
 
-    async def remove_on(state: Any, job: Any) -> str:
+    async def remove_on(state: Any, job: Any, **_kw: Any) -> str:
         sent.append(job.id)
         return ""
 
@@ -730,7 +745,7 @@ def test_a_refused_key_replacement_marks_no_host_for_removal(removal, monkeypatc
     async def refuse(args, caller, *, owner):
         return web.json_response({"code": "key_needs_owner", "error": "no"}, status=403)
 
-    async def remove_on(state: Any, job: Any) -> str:
+    async def remove_on(state: Any, job: Any, **_kw: Any) -> str:
         raise AssertionError("a refused change must not touch the hosts")
 
     monkeypatch.setattr(pod_sign_in, "save_choice", refuse)
@@ -856,6 +871,189 @@ def test_a_delivery_seals_only_for_a_wait_still_open(removal, monkeypatch, key_s
     monkeypatch.setattr(hpk, "_send", _send)
     _run(hpk._deliver(removal.state, removal.job.id, "p1"))
     assert len(seen) == sealed
+
+
+# ── the withdrawal's records ──
+
+
+def _keyed(removal: Any, monkeypatch: pytest.MonkeyPatch, key: str) -> dict:
+    """Pods sign in with *key* (``choice["key"]``, ``""`` for none) in mode ``api_key``."""
+    from kiro_crew.cloud import pod_key_seam
+
+    choice = {"key": key, "mode": "api_key"}
+    monkeypatch.setattr(
+        pod_key_seam, "_pod_sign_in", lambda: SimpleNamespace(saved_mode=lambda: choice["mode"])
+    )
+    monkeypatch.setattr(pod_key_seam, "pod_key_to_send", lambda: choice["key"])
+    monkeypatch.setattr(pod_key_seam, "has_pod_key_to_send", lambda: bool(choice["key"]))
+    job = removal.state.cloud_launch_store.get(removal.job.id)
+    job.attach.update(key_acknowledged=True, key_delivered=False)
+    removal.state.cloud_launch_store.save(job)
+    removal.lane.reachable = True
+    return choice
+
+
+def _deliver_key(removal: Any) -> None:
+    answer = {"key_run": RUN, "key_public": seal.new_receiver()[1]}
+    _run(hpk._send(removal.state, removal.job.id, "p1", removal.lane, answer))
+    assert removal.lane.verbs.count("key") == 1
+    removal.lane.verbs.clear()
+
+
+def _unreadable_record(removal: Any) -> None:
+    (removal.state.cloud_launch_store.root / "0123456789ab.json").write_text("{", "utf-8")
+
+
+def test_reenabling_key_mode_is_refused_while_a_launch_record_cannot_be_read(
+    removal, monkeypatch
+) -> None:
+    from kiro_crew.owner_actions import kinds_pods
+    from kiro_crew.owner_actions.model import Actor
+
+    choice = _saved_choice(monkeypatch, key_mode=False)
+    _unreadable_record(removal)
+    actor = Actor(via="page", host_owner=True)
+    status, body = _run(kinds_pods.set_mode(removal.state, {"mode": "api_key"}, actor))
+    assert (status, body["code"]) == (503, kinds_pods.RECORD_UNREADABLE)
+    assert choice["saves"] == 0 and not removal.lane.verbs
+    job = removal.state.cloud_launch_store.get(removal.job.id)
+    assert not job.attach.get("key_remove_pending")
+
+
+def test_a_withdrawal_names_the_launch_records_it_could_not_mark(removal, monkeypatch) -> None:
+    from kiro_crew.owner_actions import kinds_pods
+    from kiro_crew.owner_actions.model import Actor
+
+    _saved_choice(monkeypatch, key_mode=True)
+    _unreadable_record(removal)
+    actor = Actor(via="page", host_owner=True)
+    status, body = _run(kinds_pods.set_mode(removal.state, {"mode": "host"}, actor))
+    assert status == 200
+    assert body["attached_hosts"]["unreadable"] == ["0123456789ab"]
+
+
+def test_a_key_replaced_outside_the_dashboard_comes_off_at_the_next_contact(
+    removal, monkeypatch
+) -> None:
+    choice = _keyed(removal, monkeypatch, KEY)
+    _deliver_key(removal)
+    choice["key"] = "ksk_" + synth(40, seed=32)  # the command line, or .env by hand
+    job = removal.state.cloud_launch_store.get(removal.job.id)
+    assert _run(hpk.pending_first(removal.state, job)) == ""
+    assert removal.lane.verbs == ["key_remove"]
+    assert not hpk.may_hold_key(removal.state.cloud_launch_store.get(removal.job.id))
+
+
+def test_a_mode_switched_away_and_back_leaves_what_the_next_up_sends(removal, monkeypatch) -> None:
+    choice = _keyed(removal, monkeypatch, KEY)
+    _deliver_key(removal)
+    choice["mode"] = "host"
+    choice["mode"] = "api_key"  # both with no contact, e.g. from the command line
+    job = removal.state.cloud_launch_store.get(removal.job.id)
+    assert _run(hpk.pending_first(removal.state, job)) == ""
+    assert not removal.lane.verbs
+    assert hpk.carry(job).send is True
+
+
+def test_a_choice_saved_right_after_a_withdrawal_does_not_cancel_its_removal(
+    removal, monkeypatch
+) -> None:
+    from kiro_crew.owner_actions import kinds_pods
+    from kiro_crew.owner_actions.model import Actor
+
+    choice = _saved_choice(monkeypatch, key_mode=True)
+
+    class _ThenKeyModeAgain:
+        """The lock, and another request that turns key mode on the moment it goes."""
+
+        async def __aenter__(self) -> None:
+            return None
+
+        async def __aexit__(self, *_exc: Any) -> None:
+            choice["key_mode"] = True
+
+    monkeypatch.setattr(kinds_pods, "_CHANGE", _ThenKeyModeAgain())
+    actor = Actor(via="page", host_owner=True)
+    status, body = _run(kinds_pods.set_mode(removal.state, {"mode": "host"}, actor))
+    assert status == 200
+    assert body["attached_hosts"] == {"removed": [], "pending": [removal.job.id]}
+    assert removal.lane.verbs == ["key_remove"]
+
+
+def test_an_unreadable_config_is_not_a_withdrawal(removal, monkeypatch, tmp_path) -> None:
+    from kiro_crew.cloud import pod_key_seam
+
+    monkeypatch.setattr(pod_key_seam, "_pod_sign_in", _REAL_POD_SIGN_IN)
+    (tmp_path / "home" / "config.json").write_text("{not json", "utf-8")
+    removal.lane.reachable = True
+    assert _run(hpk.pending_first(removal.state, removal.job)) == hpk.MODE_UNREADABLE_NOTE
+    assert not removal.lane.verbs
+    assert hpk.may_hold_key(removal.state.cloud_launch_store.get(removal.job.id))
+
+
+def test_a_removal_decided_before_a_newer_delivery_leaves_that_key(removal, monkeypatch) -> None:
+    _keyed(removal, monkeypatch, KEY)
+    job = removal.state.cloud_launch_store.get(removal.job.id)
+    job.attach.update(key_delivered=True)
+    removal.state.cloud_launch_store.save(job)
+    marked = hpk.mark_for_removal
+
+    async def then_met(state: Any, **kw: Any) -> Any:
+        found = await marked(state, **kw)
+        # Meanwhile another removal met the obligation and the key was delivered again.
+        store = state.cloud_launch_store
+        fresh = store.get(removal.job.id)
+        fresh.attach.update(key_remove_pending=False, key_delivered=True)
+        store.save(fresh)
+        return found
+
+    monkeypatch.setattr(hpk, "mark_for_removal", then_met)
+    _run(hpk.remove_everywhere(removal.state))
+    assert "key_remove" not in removal.lane.verbs
+    assert removal.state.cloud_launch_store.get(removal.job.id).attach["key_delivered"] is True
+
+
+def test_a_removal_the_record_could_not_keep_is_not_reported_done(removal, monkeypatch) -> None:
+    removal.lane.reachable = True
+    path = removal.state.cloud_launch_store.root / f"{removal.job.id}.json"
+    run = removal.lane.run
+
+    def torn_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        path.write_text("{", "utf-8")
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(removal.lane, "run", torn_meanwhile)
+    assert _run(hpk.remove_on(removal.state, removal.job))
+    assert removal.lane.verbs == ["key_remove"]
+
+
+def test_a_clean_that_took_the_key_says_so_on_the_record(removal) -> None:
+    lane, store = removal.lane, removal.state.cloud_launch_store
+    lane.reachable = lane.building = lane.stuck = True
+    removal.job.app_pods = ["p1"]
+    store.save(removal.job)
+    _job, answer = _run(ha.detach(removal.state, removal.job, clean=True))
+    assert answer["cleaned"] is True and answer["key_left"] is False
+    facts = store.get(removal.job.id).attach
+    assert facts["key_remove_pending"] is False and facts["key_delivered"] is False
+
+
+def test_the_record_that_names_a_holder_is_on_disk_before_the_key_goes(
+    removal, monkeypatch
+) -> None:
+    _keyed(removal, monkeypatch, KEY)
+    store = removal.state.cloud_launch_store
+    save = store.save
+    holders: list[bool] = []
+
+    def watched(job: Any, *, durable: bool = False) -> None:
+        if job.attach.get("key_sent_at"):
+            holders.append(durable)
+        save(job, durable=durable)
+
+    monkeypatch.setattr(store, "save", watched)
+    _deliver_key(removal)
+    assert holders and all(holders)
 
 
 # ── an up of a pod that already runs ──
@@ -986,3 +1184,219 @@ def test_a_pod_that_booted_signed_out_is_not_signed_in_by_another_pods_key(
         assert hpk.status_sign_in(answer)["key_delivered"] is delivered
         view = hp._up_sign_in(None, None, name, carry, "already_running", answer)
         assert view["key_delivered"] is delivered
+
+
+# ── B1: a boot that recorded no sign-in mode ──
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_a_running_pod_whose_boot_recorded_no_mode_reports_only_the_delivery(saved) -> None:
+    from kiro_crew.apps import host_pods_sdk as hp
+
+    answer = {
+        "phase": "up",
+        "key_state": job_key.DELIVERED,
+        "key_saved": saved,
+        "pod": {"status": "up"},
+    }
+    seen = hpk.status_sign_in(answer)
+    assert seen["sign_in_code"] == hpk.KEY_BOOT_UNRECORDED
+    assert seen["key_delivered"] is True and seen["sign_in_note"] != hpk.KEY_DELIVERED_NOTE
+    carry = hpk.Carry(True, hpk.KEY_PENDING, hpk.KEY_PENDING_NOTE)
+    view = hp._up_sign_in(None, None, "pa", carry, "already_running", answer)
+    assert view["sign_in_code"] == hpk.KEY_BOOT_UNRECORDED
+
+
+# ── KDD3: a removal ends every pod's earlier delivery ──
+
+
+def test_a_later_delivery_to_another_pod_does_not_revive_a_withdrawn_one(host_job) -> None:
+    crew = job_key.crew_dir(host_job)
+    assert job_key.save_key(crew, KEY) == ""
+    host_job.write_state("pa", phase="provisioning", key_state=job_key.DELIVERED)
+    job_key.remove(host_job)
+    # Key sign-in came back and pod pb received the key on the same host.
+    assert job_key.save_key(crew, KEY) == ""
+    host_job.write_state("pb", key_state=job_key.DELIVERED)
+    with job_key.up_sign_in(host_job, "pa") as mode:
+        assert mode == job_key.SIGN_IN_FLAG_NONE
+    state = host_job.read_state("pa")
+    assert (state["key_state"], state["key_error"]) == (job_key.NOT_DELIVERED, "key_removed")
+    seen = hpk.status_sign_in({**state, "key_saved": True})
+    assert seen["key_delivered"] is False and seen["sign_in_note"] == hpk.KEY_WITHDRAWN_NOTE
+
+
+# ── KDD4: no pack for a wait whose worker is gone or whose deadline passed ──
+
+
+def _waiting(host_job: Any, name: str = "p1") -> Path:
+    host_job.write_state(name, phase="key_wait", key_run=RUN, key_python=sys.executable)
+    private = Path(host_job.pod_dir(name)) / job_key.PRIVATE_LEAF
+    private.write_bytes(b"x" * 32)
+    return private
+
+
+@pytest.mark.parametrize("why", ["worker_gone", "deadline_passed"])
+def test_a_terminated_wait_takes_no_pack(host_job, monkeypatch, why) -> None:
+    private = _waiting(host_job)
+    if why == "deadline_passed":
+        monkeypatch.setattr(host_job, "liveness", lambda name, state: (state, True))
+        late = time.time() - host_job.PHASE_SECS["key_wait"] - 60
+        host_job.write_state("p1", phase_at=late)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("A" * 80 + "\n"))
+    with pytest.raises(host_job.JobError) as refused:
+        job_key.deliver(host_job, "p1", RUN)
+    assert refused.value.code == job_key.NOT_WAITING and private.exists()
+
+
+# ── KDD5: a private half that cannot be deleted ──
+
+
+def _unlink_fails_for(monkeypatch: pytest.MonkeyPatch, leaf: str) -> None:
+    real = os.unlink
+
+    def unlink(path: Any, *args: Any, **kwargs: Any) -> None:
+        if os.path.basename(os.fspath(path)) == leaf:
+            raise PermissionError(13, "read-only", os.fspath(path))
+        real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+
+
+def test_a_private_half_that_cannot_be_deleted_refuses_the_pack(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    folder, crew = tmp_path / "pods" / "p1", tmp_path / "crew"
+    _, made = _in_process(monkeypatch, capsys, "receive", str(folder))
+    pack = seal.seal(
+        seal.pod_pack(KEY, "api_key", run=RUN, pod="p1", public=made["public"]), made["public"]
+    )
+    _unlink_fails_for(monkeypatch, job_key.PRIVATE_LEAF)
+    args = ("open", str(folder), "p1", RUN, str(crew))
+    assert _in_process(monkeypatch, capsys, *args, stdin=pack) == (
+        1,
+        {"ok": False, "code": job_key.NOT_WAITING},
+    )
+    assert not (crew / ".env").exists()
+
+
+def test_a_removal_that_cannot_delete_a_private_half_fails(host_job, monkeypatch) -> None:
+    _waiting(host_job)
+    _unlink_fails_for(monkeypatch, job_key.PRIVATE_LEAF)
+    with pytest.raises(host_job.JobError) as failed:
+        job_key.remove(host_job)
+    assert failed.value.code == job_key.SAVE_FAILED
+
+
+# ── KDD6: the delivery's narrow read ──
+
+
+def test_the_wait_read_carries_no_pod_text(host_job, monkeypatch) -> None:
+    monkeypatch.setattr(host_job, "liveness", lambda name, state: (state, True))
+    host_job.write_state(
+        "p1",
+        phase="key_wait",
+        key_run=RUN,
+        key_public="P" * 43,
+        error="the pod said something",
+        log_tail="a line of the pod's log",
+    )
+    answer = host_job.dispatch("key_status", ["p1"])
+    assert answer == {"phase": "key_wait", "key_state": "", "key_run": RUN, "key_public": "P" * 43}
+    assert "key_status p1" in hps.script("key_status", "p1", files=hps.ATTACHED_JOB_FILES)
+    with pytest.raises(hps.ScriptRefused):
+        hps.script("key_status", "p1")
+
+
+def test_the_delivery_polls_the_wait_read_not_status(monkeypatch) -> None:
+    from kiro_crew.cloud import host_pod_transport as tr
+
+    asked: list[str] = []
+
+    def run_verb(_transport: Any, verb: str, *args: str, **_kw: Any) -> dict:
+        asked.append(verb)
+        return {"phase": "key_wait", "key_state": "", "key_run": RUN, "key_public": "P" * 43}
+
+    monkeypatch.setattr(tr, "run_verb", run_verb)
+    answer = _run(hpk._waiting(object(), "p1"))
+    assert answer["key_run"] == RUN and asked == ["key_status"]
+
+
+# ── KDD7: a receive helper that cannot start ──
+
+
+def test_a_receive_helper_that_cannot_start_lets_the_pod_go_up_signed_out(
+    host_job, monkeypatch
+) -> None:
+    def stuck(*_args: Any, **_kwargs: Any) -> Any:
+        raise host_job.JobError("timed_out", "the helper took too long")
+
+    monkeypatch.setattr(host_job, "run", stuck)
+    host_job.write_state("p1", phase="provisioning")
+    job_key.wait(host_job, "p1", sys.executable)
+    state = host_job.read_state("p1")
+    assert (state["key_state"], state["key_error"]) == (
+        job_key.NOT_DELIVERED,
+        job_key.PYTHON_UNUSABLE,
+    )
+
+
+# ── KDD1: a withdrawal and a detach of one host ──
+
+
+def test_a_withdrawal_leaves_a_host_a_detach_marked_to_that_detach(removal) -> None:
+    removal.lane.reachable = True
+    store = removal.state.cloud_launch_store
+    store.update(removal.job.id, lambda job: setattr(job, "removal_requested_at", time.time()))
+    assert _run(hpk.remove_on(removal.state, removal.job)) == ""
+    assert "key_remove" not in removal.lane.verbs
+    assert _run(hpk.remove_on(removal.state, removal.job, detaching=True)) == ""
+    assert removal.lane.verbs == ["key_remove"]
+
+
+def test_the_detachs_removal_waits_for_one_under_way(removal) -> None:
+    removal.lane.reachable = True
+    state, job = removal.state, removal.job
+
+    async def go() -> None:
+        lock = hpk._key_lock(state, job.id)
+        await lock.acquire()  # a removal under way holds it
+        detach = asyncio.ensure_future(hpk.remove_on(state, job, detaching=True))
+        try:
+            await until_parked(lock)
+            assert "key_remove" not in removal.lane.verbs
+        finally:
+            lock.release()
+        assert await detach == ""
+
+    _run(go())
+    assert removal.lane.verbs == ["key_remove"]
+
+
+# ── KDD2: a key the folder holds, whoever left it ──
+
+
+def test_a_key_a_preflight_finds_is_taken_off_by_a_withdrawal(removal, host_job) -> None:
+    assert job_key.save_key(job_key.crew_dir(host_job), KEY) == ""
+    assert job_key.folder_holds_key(host_job) is True
+    assert ha.read_preflight({"key_found": True})["key_found"] is True
+    state, store = removal.state, removal.state.cloud_launch_store
+    job = removal.job
+    job.attach = {"user": "u", "hostname": "h.example.test", "install": "install-one"}
+    store.save(job)
+    assert not hpk.may_hold_key(store.get(job.id))
+    facts = ha.preflight_facts({"ok": True, "reached": True, "key_found": True})
+    assert facts["key_found"] is True and "key_found" not in facts["preflight"]
+    _run(ha.update_facts(state, job.id, facts))
+    removal.lane.reachable = True
+    assert _run(hpk.after_sign_in_change(state)) == {"removed": [job.id], "pending": []}
+    assert removal.lane.verbs == ["key_remove"]
+    assert not hpk.may_hold_key(store.get(job.id))
+
+
+def test_the_probe_names_a_key_in_the_folder(host_job, monkeypatch) -> None:
+    assert job_key.folder_holds_key(host_job) is False
+    assert job_key.save_key(job_key.crew_dir(host_job), KEY) == ""
+    assert job_key.folder_holds_key(host_job) is True
+    monkeypatch.delenv("KCHP_CONFINE")
+    assert job_key.folder_holds_key(host_job) is False

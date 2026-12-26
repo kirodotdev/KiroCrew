@@ -2,7 +2,7 @@
 
 One of the host job's files (``host_pod_scripts.JOB_FILES``), so it imports only the
 standard library. Its functions take the job module (``host_pod_job``) as ``j``, as
-``host_pod_job_probe`` does.
+``host_pod_job_probe`` does. :func:`down_pod` is the job's ``down``.
 
 A detached job leads a session and a process group of its own (``launch``), and every
 command it starts inherits :data:`MARK_ENV`, a value ``launch`` draws and keeps in the
@@ -16,6 +16,7 @@ the group has a member, but once the group is empty the id can go to another pro
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -214,12 +215,75 @@ def end_own_group(j: Any) -> None:
     j._signal_group(me, signal.SIGKILL)
 
 
+def down_pod(j: Any, name: str, deadline: float) -> dict:
+    """The job's ``down`` with the pod's name held: stop the pod's jobs and the pod, then
+    remove its worktree, ref and folder, each step seen done."""
+    j.check_owner(name)
+    # Recorded before anything stops: a ``start`` sent before this ``down`` and delivered
+    # after it is refused, even when this ``down`` fails later.
+    j.fence(name)
+    for each in (j.unit(name), j.token_unit(name)):
+        j.stop_job(each, name, if_active=True)
+        j.reset_job(each, name)
+    # The checkout-guarded stop runs even when the worktree is gone: the pod CLI then
+    # compares the pin with the path, so a pod still pinned to this job's (removed)
+    # checkout is stopped, not left running while its name is released. A job whose
+    # record says no ``pod up`` ran has no pod to stop (``j.stopping_bin``).
+    result = {"outcome": "stopped"}
+    try:
+        bin_ = j.stopping_bin(name)
+    except j.JobError:
+        # No driver, and nothing of the name: its ``start`` never came (the connection failed
+        # first), or its folder was deleted by hand. The name goes, but no stop is claimed.
+        # The record stands for the folder, since a read of the pod makes one, and a
+        # ``start`` writes it before it launches. The pod's own pin (its env file) counts too.
+        if not j.nothing_of(name):
+            raise
+        bin_, result = "", {"outcome": j.NOTHING_FOUND}
+    stopping = min(300.0, j._until(deadline, "down"))
+    if bin_:
+        try:
+            result = j.stop_own(bin_, name, stopping)
+        except j.PinnedElsewhere:
+            # The owner's own pod of that name: this job's first ``pod up`` was refused, so
+            # nothing of it runs. Its worktree and folder go, and that pod stays.
+            result = {"outcome": "stopped"}
+    git = j.job_env.which("git", j.ROOT) or "git"
+    tree = os.path.join(j.ROOT, "wt", name)
+    # Every step has what is left of the down's seconds, and each must be seen done: a
+    # down that left the worktree, the pod's ref or its folder keeps the name.
+    with j.repo_lock(deadline, "down"), j.answers_lock(name, deadline, "down"):
+        for each in answer_units(j, name):  # none starts while this is held
+            j.stop_job(each, name, if_active=True)
+        # Only a worktree of the job's own clones is removed (``j.job_env.worktree_clone``). It
+        # leaves its place in one step: a removal cut short then never leaves a folder there
+        # that a later verb cannot tell is the job's.
+        leaving = os.path.join(j.pod_dir(name), j.LEAVING_LEAF)
+        remove(j, leaving, deadline)
+        if os.path.isdir(tree) and j.job_env.worktree_clone(j.ROOT, tree):
+            try:
+                os.makedirs(j.pod_dir(name), exist_ok=True)
+                os.replace(tree, leaving)
+            except OSError as exc:
+                raise j.JobError("down_failed", "the worktree: %s" % exc.strerror) from None
+            remove(j, leaving, deadline)
+        for repo in j.job_env.clones(j.ROOT):
+            for argv in (["worktree", "prune"], ["update-ref", "-d", j.IN_REF + name]):
+                j.must([git, "-C", repo, *argv], "down_failed", timeout=j._until(deadline, "down"))
+        remove(j, j.pod_dir(name), deadline)
+    for leaf in (j.LOCK_LEAF, ANSWERS_LEAF):
+        with contextlib.suppress(OSError):  # still held: `file_lock` minds one that waits for it
+            os.remove(os.path.join(j.ROOT, leaf % name))
+    return {"outcome": result.get("outcome", ""), "error": result.get("error", "") or ""}
+
+
 __all__ = [
     "ANSWERS_LEAF",
     "MARK_ENV",
     "answers_lock",
     "answer_units",
     "carries",
+    "down_pod",
     "end_own_group",
     "left_over",
     "members",

@@ -16,8 +16,9 @@ restart resumes where it stopped:
 
 1. ``activation``: one activation, registration limit 1, expiring in an hour;
 2. ``create``: the instance, its user data handed over by file (``lightsail_userdata``);
-3. ``close ports``: every firewall rule replaced with none, tried about every 2 seconds;
-   the instance's ARN is written down first, so a rollback deletes only that instance;
+3. ``close ports``: every firewall rule replaced with none, tried about every 2 seconds
+   and read back until none is left; the instance's ARN is written down after the first
+   try, so a rollback deletes only that instance;
 4. ``running``, then ``online``: the node that registered through this activation;
 5. ``identity``: the node's own row names this launch's activation, the activation
    registered exactly one node, and the node's EC2 instance id (read on the node from the
@@ -37,7 +38,8 @@ from __future__ import annotations
 import logging
 import os
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from datetime import datetime
 from typing import Any, Callable, Iterator, Optional, TypeVar
 
 from kiro_crew.cloud import (
@@ -69,6 +71,9 @@ INSTALL_FAILED = "host_install_failed"
 PHASE_TIMED_OUT = "phase_timed_out"
 NODE_GONE = "host_node_gone"
 CLEANUP_FAILED = "host_cleanup_failed"
+ACCOUNT_CHANGED = "host_account_changed"
+ADD_ONS_KEPT = "host_add_ons_kept"
+PLUGIN_MISSING = "session_manager_plugin_missing"
 
 #: Phase deadlines, in seconds.
 PORTS_SECS = 120
@@ -89,6 +94,11 @@ POLL_SECS = 5
 ONLINE_POLL_SECS = 10
 #: How long the activation stays usable.
 ACTIVATION_MINUTES = 60
+#: How far an instance's own ``createdAt`` may sit from the start of this launch's create
+#: (the create call's timeout plus clock skew) and still be the instance that create made.
+CREATE_SLACK_SECS = 300
+#: How long after the start of a create whose answer was lost the instance is looked for.
+CREATE_SETTLE_SECS = 120
 #: The Lightsail service errors that mean the create call was refused, not accepted.
 _CREATE_REFUSED = frozenset(
     {
@@ -111,6 +121,31 @@ def _created_nothing(exc: _E) -> _E:
     except (AttributeError, TypeError):  # pragma: no cover - an exception without a dict
         pass
     return exc
+
+
+def _created_at(instance: dict[str, Any]) -> Optional[float]:
+    """The instance's ``createdAt`` in epoch seconds (the CLI prints a number or ISO 8601)."""
+    value = instance.get("createdAt")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _made_by_create(instance: dict[str, Any], started: Any) -> bool:
+    """Whether *instance* was created by the create that started at *started* (wall clock)."""
+    created = _created_at(instance)
+    if not isinstance(started, (int, float)) or not started or created is None:
+        return False
+    return started - CREATE_SLACK_SECS <= created <= started + CREATE_SLACK_SECS
+
+
+def _arn_account(arn: str) -> str:
+    """The account id an ARN names (``arn:aws:lightsail:<region>:<account>:...``)."""
+    parts = str(arn or "").split(":")
+    return parts[4] if len(parts) > 5 else ""
 
 
 def _in_transition(exc: AWSError) -> bool:
@@ -184,6 +219,7 @@ class LightsailLaunchEngine:
         ship_source: Optional[Callable[[], bool]] = None,
         upload: Optional[Callable[..., tuple[str, str]]] = None,
         delete: Optional[Callable[..., Any]] = None,
+        plugin_ready: Optional[Callable[[], bool]] = None,
     ) -> None:
         self._call = call
         self._run = run
@@ -195,6 +231,7 @@ class LightsailLaunchEngine:
         self._ship_source = ship_source or (lambda: source_mod.find_repo_root() is not None)
         self._upload = upload or source_mod.upload_source
         self._delete = delete or source_mod.delete_source
+        self._plugin_ready = plugin_ready or ssm.session_manager_plugin_installed
 
     # ── seams ──
 
@@ -205,9 +242,13 @@ class LightsailLaunchEngine:
 
         return aws.checked_json
 
-    def _command(self, node: str, script: str, profile: str, region: str, wait: int) -> Any:
+    def _command(
+        self, node: str, script: str, profile: str, region: str, wait: int, **kw: Any
+    ) -> Any:
         runner = self._run or ssm.run_command
-        return runner(node, script, profile, region, total_wait=wait, poll_secs=max(1.0, POLL_SECS))
+        return runner(
+            node, script, profile, region, total_wait=wait, poll_secs=max(1.0, POLL_SECS), **kw
+        )
 
     def _wait(self, what: str, secs: int, poll: int, probe: Callable[[], Any]) -> Any:
         deadline = self._clock() + secs
@@ -228,6 +269,10 @@ class LightsailLaunchEngine:
                 "this lane makes pod hosts for apps; launch it from an app",
                 nothing=True,
             )
+        if not self._plugin_ready():
+            # Every pod forward to the host needs it: a host this gateway cannot open bills.
+            text = ssm.session_manager_plugin_unavailable_message("then launch the host again")
+            raise _failure(PLUGIN_MISSING, text, nothing=True)
         from kiro_crew.cloud import iam
 
         reach = iam.reachability_check(profile, region, service_reads=False)
@@ -253,18 +298,29 @@ class LightsailLaunchEngine:
 
     def _check_node_role(self, account: str, profile: str, region: str, call: Call) -> None:
         name = iam_lightsail.NODE_ROLE_NAME
+        print_cmd = iam_lightsail.print_command(profile, region)
+        # The documents name an account: the command reads it through the launch's profile.
+        whose = f" (both name account {account})" if account else ""
         fix = (
-            f"create the role {name} from `kirocrew cloud iam-policy --lane aws_lightsail "
-            "--part node-trust` and its inline policy from `kirocrew cloud iam-policy --lane "
-            "aws_lightsail --part node-policy`, then retry"
+            f"create the role {name} at the root path (no --path) from `{print_cmd} --part "
+            f"node-trust` and its inline policy from `{print_cmd} --part node-policy`{whose}, "
+            "then retry"
         )
         try:
             role = call(
                 ["iam", "get-role", "--role-name", name], profile, region, action="iam:GetRole"
             )
         except AWSError as exc:
-            if service_error_code(exc.stderr or "") == "NoSuchEntity":
+            code = service_error_code(exc.stderr or "")
+            if code == "NoSuchEntity":
                 raise _failure(NODE_ROLE_MISSING, f"there is no role {name}: {fix}", nothing=True)
+            if code == "AccessDenied":
+                # The printed policy reads the role at the root path only.
+                text = (
+                    f"the role {name} could not be read ({exc}); the printed launcher policy "
+                    f"reads it at the root path only: {fix}"
+                )
+                raise _failure(NODE_ROLE_MISMATCH, text, nothing=True)
             raise _created_nothing(exc)
         try:
             names = call(
@@ -350,6 +406,9 @@ class LightsailLaunchEngine:
             zones = lightsail.available_zones(region, profile=profile, call=call)
             if not zones:
                 raise _failure(NOT_OFFERED_HERE, f"Lightsail offers no available zone in {region}")
+            # The account a removal must still reach: a profile re-pointed elsewhere would
+            # otherwise read this launch's instance as gone.
+            notes.put(account=self._account(profile, region))
         except AWSError as exc:
             raise _created_nothing(exc)
         try:
@@ -389,15 +448,21 @@ class LightsailLaunchEngine:
         notes.put(activation_id=activation.activation_id)
         self._check_cancel(cancelled)
         say(f"Creating the Lightsail host ({bundle.bundle_id})")
+        # Written before the create: an instance whose createdAt matches it is this launch's
+        # even when the create's answer, and so its ARN, never arrives.
+        notes.put(create_started_at=self._wall_clock())
         try:
             self._create(name, zones[0], bundle.bundle_id, activation, tag, profile, region)
         except AWSError as exc:
             if self._refused(exc) and not self._exists(name, profile, region):
                 self._delete_activation(activation.activation_id, profile, region)
                 raise _created_nothing(_scrubbed(exc, activation)) from None
+            # The answer may be lost on an accepted create: look for the instance a while,
+            # so the rollback deletes it by its ARN.
+            with suppress(AWSError):
+                self._record_instance(name, notes, profile, region, settle=CREATE_SETTLE_SECS)
             raise _scrubbed(exc, activation) from None
         notes.put(created_wall_at=self._wall_clock())
-        self._record_instance(name, notes, profile, region)
         self._close_ports(name, notes, profile, region, say)
         return self._finish(name, tag, notes, profile, region, say, cancelled)
 
@@ -409,6 +474,7 @@ class LightsailLaunchEngine:
         region: str,
         on_progress: Optional[Callable[[str], None]] = None,
         lane_state: Any = None,
+        cancelled: Optional[Callable[[], bool]] = None,
     ) -> str:
         """The node of the instance a launch stopped by a gateway restart had created.
 
@@ -427,18 +493,25 @@ class LightsailLaunchEngine:
             f"Kiro Crew restarted during this setup, and the Lightsail host {name} was "
             "never created."
         )
-        if not notes.get("activation_id") or not self._exists(name, profile, region):
+        instance = self._instance(name, profile, region) if notes.get("activation_id") else None
+        if instance is None:
             raise never
         if not notes.get("instance_arn"):
             # A restart between the create and its record: write the ARN down now, so a
             # rollback after this point can still delete the instance this launch made.
             self._record_instance(name, notes, profile, region)
+        elif str(instance.get("arn") or "") != notes.get("instance_arn"):
+            # Replaced while the gateway was down: neither its ports nor its ARN are ours.
+            raise _failure(
+                HOST_IDENTITY_MISMATCH, f"The name {name} now belongs to another instance."
+            )
         if notes.get("node"):
-            for activation_id in self._live_activations(name, profile, region):
+            acts = self._launch_activations(name, tag, notes.get("activation_id"), profile, region)
+            for activation_id in acts:
                 self._delete_activation(activation_id, profile, region)
         if not (notes.get("ports_open_secs") or notes.get("ports_closed")):
             self._close_ports(name, notes, profile, region, say)
-        return self._finish(name, tag, notes, profile, region, say, None)
+        return self._finish(name, tag, notes, profile, region, say, cancelled)
 
     def _create(
         self,
@@ -488,12 +561,23 @@ class LightsailLaunchEngine:
         elapsed = 0.0 if created is None else max(0.0, self._wall_clock() - created)
         deadline = started + max(0.0, PORTS_SECS - elapsed)
         while True:
+            # The close goes first: the inventory read that records the ARN and checks the
+            # rules may take up to the CLI's timeout, and only the accepted close ends the
+            # window.
+            closed_at: Optional[float] = None
             try:
                 lightsail.close_public_ports(name, profile=profile, region=region, call=call)
-                break
+                closed_at = self._clock()
             except AWSError as exc:
                 if not _in_transition(exc):
+                    self._record_instance(name, notes, profile, region)
                     raise
+            if closed_at is not None or not notes.get("instance_arn"):
+                # Lightsail answers once it accepted the change: the rules read back say
+                # whether it took effect.
+                got = self._record_instance(name, notes, profile, region)
+                if closed_at is not None and got is not None and not lightsail.port_infos(got):
+                    break
             if self._clock() >= deadline:
                 raise _failure(
                     PHASE_TIMED_OUT,
@@ -506,33 +590,59 @@ class LightsailLaunchEngine:
             text = "The host's public ports are closed. The time they were open is unknown."
             notes.put(ports_closed=True)
         else:
-            window = max(1, int(round(elapsed + self._clock() - started)))
+            ended = self._clock() if closed_at is None else closed_at
+            window = max(1, int(round(elapsed + ended - started)))
             text = PORTS_NOTE.format(secs=window)
             notes.put(ports_open_secs=window)
         notes.note(text)
         say(text)
 
-    def _record_instance(self, name: str, notes: Any, profile: str, region: str) -> None:
-        """Write down the ARN of the instance this launch created, right after the create:
-        the record that lets a rollback before the identity phase delete the instance."""
-        try:
-            instance = lightsail.get_instance(
-                name, profile=profile, region=region, call=self._aws()
+    def _record_instance(
+        self, name: str, notes: Any, profile: str, region: str, *, settle: float = 0
+    ) -> Optional[dict[str, Any]]:
+        """Read the instance and write down its ARN once: the record that lets a rollback
+        before the identity phase delete the instance this launch created.
+
+        Read again for *settle* seconds until it has one. ``None`` when the read failed or
+        found none. An instance whose createdAt is not this launch's create
+        (``create_started_at``) is another one and raises.
+        """
+        deadline = self._clock() + settle
+        while True:
+            instance = None
+            with suppress(AWSError):
+                instance = self._instance(name, profile, region)
+            arn = str((instance or {}).get("arn") or "")
+            if arn:
+                break
+            if self._clock() >= deadline:
+                return instance
+            self._sleep(POLL_SECS)
+        if notes.get("instance_arn"):
+            return instance
+        started = notes.get("create_started_at")
+        if started is not None and not _made_by_create(instance or {}, started):
+            raise _failure(
+                HOST_IDENTITY_MISMATCH,
+                f"The instance now named {name} was not created by this launch.",
             )
-        except AWSError:
-            return
-        arn = str((instance or {}).get("arn") or "")
-        if arn:
-            notes.put(instance_arn=arn)
+        notes.put(instance_arn=arn)
+        return instance
+
+    def _instance(self, name: str, profile: str, region: str) -> Optional[dict[str, Any]]:
+        return lightsail.get_instance(name, profile=profile, region=region, call=self._aws())
+
+    def _account(self, profile: str, region: str) -> str:
+        data = self._aws()(
+            ["sts", "get-caller-identity"], profile, region, action="sts:GetCallerIdentity"
+        )
+        return str(data.get("Account") or "") if isinstance(data, dict) else ""
 
     def _refused(self, exc: AWSError) -> bool:
         return service_error_code(exc.stderr or "") in _CREATE_REFUSED
 
     def _exists(self, name: str, profile: str, region: str) -> bool:
-        return (
-            lightsail.get_instance(name, profile=profile, region=region, call=self._aws())
-            is not None
-        )
+        return self._instance(name, profile, region) is not None
 
     def _delete_activation(self, activation_id: str, profile: str, region: str) -> None:
         if not ssm_hybrid.delete_activation(
@@ -540,7 +650,16 @@ class LightsailLaunchEngine:
         ):
             raise _failure(CLEANUP_FAILED, f"could not delete activation {activation_id}")
 
-    def _live_activations(self, name: str, profile: str, region: str) -> list[str]:
+    def _launch_activations(
+        self, name: str, tag: str, activation_id: Any, profile: str, region: str
+    ) -> list[str]:
+        """This launch's activation while it still exists: by its recorded id, or (when the
+        create's answer was lost) the one under the name that carries the launch's tag."""
+        if activation_id:
+            entry = ssm_hybrid.describe_activation(
+                str(activation_id), profile=profile, region=region, call=self._aws()
+            )
+            return [str(activation_id)] if entry else []
         data = self._aws()(
             [
                 "ssm",
@@ -555,7 +674,12 @@ class LightsailLaunchEngine:
         rows = data.get("ActivationList") if isinstance(data, dict) else None
         if not isinstance(rows, list):
             raise _failure(CLEANUP_FAILED, "could not read the list of activations")
-        return [str(row["ActivationId"]) for row in rows if row.get("DefaultInstanceName") == name]
+        mine = {"Key": iam_lightsail.LAUNCH_TAG_KEY, "Value": tag}
+        return [
+            str(row["ActivationId"])
+            for row in rows
+            if row.get("DefaultInstanceName") == name and mine in (row.get("Tags") or [])
+        ]
 
     @staticmethod
     def _check_cancel(cancelled: Optional[Callable[[], bool]]) -> None:
@@ -594,7 +718,9 @@ class LightsailLaunchEngine:
         else:
             node = self._prove_new_node(name, notes, profile, region, say)
         self._check_cancel(cancelled)
-        self._install(tag, node, notes, profile, region, say)
+        if not notes.get("installed"):
+            # A restart after the install was written down goes on to the health check.
+            self._install(tag, node, notes, profile, region, say, cancelled)
         return node
 
     def _node_online(self, node: str, profile: str, region: str) -> bool:
@@ -703,6 +829,7 @@ class LightsailLaunchEngine:
         profile: str,
         region: str,
         say: Callable[[str], None],
+        cancelled: Optional[Callable[[], bool]] = None,
     ) -> None:
         source = self._source(tag, node, notes, profile, region)
         say("Installing Kiro Crew on the host (about 10 minutes)")
@@ -713,12 +840,14 @@ class LightsailLaunchEngine:
                 profile,
                 region,
                 INSTALL_SECS + 120,
+                cancelled=cancelled,
             )
         finally:
             key = notes.get("source_key")
             if key:
                 self._delete_source(tag, key, profile, region)
                 notes.put(source_key="")
+        self._check_cancel(cancelled)
         state = lightsail_install.parse_state(getattr(got, "stdout", "") or "")
         if state != lightsail_install.STATE_DONE:
             raise _failure(
@@ -728,7 +857,7 @@ class LightsailLaunchEngine:
         notes.put(installed=True)
 
     def _delete_source(self, tag: str, key: str, profile: str, region: str) -> None:
-        result = self._delete(tag, profile, region, key=key)
+        result = self._delete(tag, profile, region, key=key, all_versions=True)
         if result.get("removed") is not True:
             raise _failure(
                 CLEANUP_FAILED, f"could not delete source object {key}: {result.get('error', '')}"
@@ -789,49 +918,59 @@ class LightsailLaunchEngine:
         source_key: str = "",
         ec2_id: str = "",
         instance_arn: str = "",
+        activation_id: str = "",
+        node: str = "",
+        account: str = "",
+        create_started_at: float = 0.0,
     ) -> bool:
         """Remove only this launch's resources, including any source object left after install.
 
         An instance is deleted only when the record proves it is this launch's: its EC2 id
-        (*ec2_id*, once the identity phase proved it) or else its ARN (*instance_arn*,
-        read right after the create). With neither, an instance under the name is kept and
-        the removal raises.
+        (*ec2_id*, once the identity phase proved it), else its ARN (*instance_arn*, read
+        right after the create), else a ``createdAt`` that matches the create's start
+        (*create_started_at*). With none, an instance under the name is kept and the removal
+        raises; one with an add-on turned on is kept too, so the add-on's data is not
+        deleted with it. The activation and nodes go by their recorded ids (*activation_id*,
+        *node*), and every step runs even when an earlier one raised. Nothing is removed
+        when the profile now reaches another account than the launch's (*account*).
         """
         call = self._aws()
         name = lightsail.instance_name(tag)
-        instance = lightsail.get_instance(name, profile=profile, region=region, call=call)
-        if instance is not None:
-            if not ec2_id and not instance_arn:
-                raise _failure(
-                    CLEANUP_FAILED,
-                    f"Nothing this launch wrote down identifies {name}, so it was kept; "
-                    "delete it in the Lightsail console if it is this launch's host.",
-                )
-            if not ec2_id and str(instance.get("arn") or "") != instance_arn:
-                raise _failure(
-                    HOST_IDENTITY_MISMATCH,
-                    f"The name {name} now belongs to another instance; nothing was removed.",
-                )
-            if ec2_id:
-                current_id = lightsail.ec2_instance_id(instance)
-                if not current_id:
-                    raise _failure(
-                        CLEANUP_FAILED,
-                        f"Could not verify the identity of {name}; nothing was removed.",
-                    )
-                if current_id != ec2_id:
-                    raise _failure(
-                        HOST_IDENTITY_MISMATCH,
-                        f"The name {name} now belongs to another instance; nothing was removed.",
-                    )
-            lightsail.delete_instance(name, profile=profile, region=region, call=call)
+        recorded = account or _arn_account(instance_arn)
+        if recorded and self._account(profile, region) != recorded:
+            raise _failure(
+                ACCOUNT_CHANGED,
+                f"The profile now reaches another AWS account than the one {name} was made "
+                "in; nothing was removed. Point the profile back at that account and retry.",
+            )
+        errors: list[AWSError] = []
+        try:
+            instance = self._instance(name, profile, region)
+            if instance is None and not (ec2_id or instance_arn) and create_started_at:
+                instance = self._late_instance(name, create_started_at, profile, region)
+            if instance is not None:
+                self._check_ours(name, instance, ec2_id, instance_arn, create_started_at)
+                lightsail.delete_instance(name, profile=profile, region=region, call=call)
+        except AWSError as exc:
+            errors.append(exc)
         # Revoke enrollment before listing nodes so no new registration can race cleanup.
-        for activation_id in self._live_activations(name, profile, region):
-            self._delete_activation(activation_id, profile, region)
-        for node in self._nodes(tag, profile, region):
-            ssm_hybrid.deregister_node(node, profile=profile, region=region, call=call)
-        if source_key:
-            self._delete_source(tag, source_key, profile, region)
+        try:
+            for act in self._launch_activations(name, tag, activation_id, profile, region):
+                self._delete_activation(act, profile, region)
+        except AWSError as exc:
+            errors.append(exc)
+        try:
+            for mi in self._launch_nodes(activation_id, node, profile, region):
+                ssm_hybrid.deregister_node(mi, profile=profile, region=region, call=call)
+        except AWSError as exc:
+            errors.append(exc)
+        try:
+            if source_key:
+                self._delete_source(tag, source_key, profile, region)
+        except AWSError as exc:
+            errors.append(exc)
+        if errors:
+            raise errors[0]
         try:
             self._wait(
                 "the host going away",
@@ -841,25 +980,79 @@ class LightsailLaunchEngine:
             )
         except AWSError:
             return False
-        return not self._nodes(tag, profile, region) and not self._live_activations(
-            name, profile, region
-        )
+        return not self._launch_nodes(
+            activation_id, node, profile, region
+        ) and not self._launch_activations(name, tag, activation_id, profile, region)
 
-    def _nodes(self, tag: str, profile: str, region: str) -> list[str]:
-        """Every managed node carrying this launch's tag, online or not."""
-        data = self._aws()(
-            [
-                "ssm",
-                "describe-instance-information",
-                "--filters",
-                f"Key=tag:{iam_lightsail.LAUNCH_TAG_KEY},Values={tag}",
-            ],
-            profile,
-            region,
-            action="ssm:DescribeInstanceInformation",
-        )
-        rows = (data.get("InstanceInformationList") or []) if isinstance(data, dict) else []
-        return [str(r["InstanceId"]) for r in rows if isinstance(r, dict) and r.get("InstanceId")]
+    def _late_instance(
+        self, name: str, started: float, profile: str, region: str
+    ) -> Optional[dict[str, Any]]:
+        """The instance a create that started at *started* may still be making: looked for
+        until :data:`CREATE_SETTLE_SECS` after it, so a pending create is not read as gone."""
+        while self._wall_clock() < started + CREATE_SETTLE_SECS:
+            self._sleep(POLL_SECS)
+            instance = self._instance(name, profile, region)
+            if instance is not None:
+                return instance
+        return None
+
+    @staticmethod
+    def _check_ours(
+        name: str, instance: dict[str, Any], ec2_id: str, instance_arn: str, started: float
+    ) -> None:
+        """Raise unless *instance* is the one this launch recorded, and may be deleted."""
+        other = f"The name {name} now belongs to another instance; nothing was removed."
+        if ec2_id:
+            current_id = lightsail.ec2_instance_id(instance)
+            if not current_id:
+                raise _failure(
+                    CLEANUP_FAILED, f"Could not verify the identity of {name}; nothing was removed."
+                )
+            if current_id != ec2_id:
+                raise _failure(HOST_IDENTITY_MISMATCH, other)
+        elif instance_arn:
+            if str(instance.get("arn") or "") != instance_arn:
+                raise _failure(HOST_IDENTITY_MISMATCH, other)
+        elif not started:
+            raise _failure(
+                CLEANUP_FAILED,
+                f"Nothing this launch wrote down identifies {name}, so it was kept; "
+                "delete it in the Lightsail console if it is this launch's host.",
+            )
+        elif not _made_by_create(instance, started):
+            raise _failure(HOST_IDENTITY_MISMATCH, other)
+        on = [
+            str(a.get("name") or "an add-on")
+            for a in instance.get("addOns") or []
+            if isinstance(a, dict) and a.get("status") == "Enabled"
+        ]
+        if on:
+            raise _failure(
+                ADD_ONS_KEPT,
+                f"{name} has {', '.join(on)} turned on, which this launch never did, so it was "
+                "kept: deleting it would delete that add-on's snapshots too. Keep what you need "
+                "(copy a snapshot to a manual one), then delete it in the Lightsail console.",
+            )
+
+    def _launch_nodes(self, activation_id: Any, node: Any, profile: str, region: str) -> list[str]:
+        """This launch's managed nodes still listed, online or not: the one it proved
+        (*node*) and any that registered through its activation. Never by tag, which an
+        owner can edit."""
+        found: set[str] = set()
+        for key, value in (("InstanceIds", node), ("ActivationIds", activation_id)):
+            if not value:
+                continue
+            data = self._aws()(
+                ["ssm", "describe-instance-information", "--filters", f"Key={key},Values={value}"],
+                profile,
+                region,
+                action="ssm:DescribeInstanceInformation",
+            )
+            rows = (data.get("InstanceInformationList") or []) if isinstance(data, dict) else []
+            found |= {
+                str(r["InstanceId"]) for r in rows if isinstance(r, dict) and r.get("InstanceId")
+            }
+        return sorted(found)
 
     def pod_transport(self, *, instance_id: str, tag: str, profile: str, region: str) -> Any:
         """Run Command and Session Manager forwards to the host's node (*instance_id*)."""

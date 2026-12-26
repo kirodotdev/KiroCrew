@@ -1123,11 +1123,23 @@ def _rollback_cancelled_stack(
     logger.warning("Rollback of %s did not confirm deletion", job.tag)
 
 
+#: What a lane's teardown may take from its ``LaneState``: each names this launch's own.
+_LANE_KEYS = (
+    "source_key",
+    "ec2_id",
+    "instance_arn",
+    "activation_id",
+    "node",
+    "account",
+    "create_started_at",
+)
+
+
 def _lane_kw(engine: "LaunchEngine", job: "LaunchJob") -> dict:
     """What a lane kept for its own teardown (``LaneState``), for an engine that takes it."""
     return {
         key: job.lane_state[key]
-        for key in ("source_key", "ec2_id", "instance_arn")
+        for key in _LANE_KEYS
         if job.lane_state.get(key) and _accepts_keyword(engine.teardown, key)
     }
 
@@ -1397,6 +1409,11 @@ def _run_launch(
                         on_progress=show_progress,
                         **keep,
                         **({"lane_state": notes} if _accepts_keyword(resume, "lane_state") else {}),
+                        **(
+                            {"cancelled": cancel.is_set}
+                            if _accepts_keyword(resume, "cancelled")
+                            else {}
+                        ),
                     )
                 else:
                     job.instance_id = engine.provision(

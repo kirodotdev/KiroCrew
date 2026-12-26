@@ -29,6 +29,17 @@ before anything else on its next pod verb or check (``up`` and ``restart`` are r
 ``pod_key_remove_failed`` while it fails). Every detach runs it too
 (``hosts_attach.detach``).
 
+A host owes the removal while its record holds the mark, while the saved mode is not
+``api_key``, or while it may hold a key other than the one an ``up`` sends now: each
+delivery records a digest of the key it sends (``key_sent_fps``) before it sends it, so a
+key replaced by any writer (the command line, ``.env`` edited by hand, a gateway stop
+between a save and its marks) is owed at the next contact. A host whose record holds only
+the key an ``up`` sends now owes nothing: a mode switched away and back with no contact in
+between leaves it as the next ``up`` would. One lock per host orders every removal and
+delivery (:func:`_key_lock`), and a removal that waited for it reads the record again and
+runs only while one is still owed, so a removal decided before a newer delivery never
+takes that key off.
+
 The key is never logged, written to a row or put in an answer; the rows
 (``hosts.pod.key``, ``hosts.pod.key_remove``) name the job, the pod and the outcome.
 Delivery tasks live on the gateway's ``DashboardState``; nothing here holds per-caller state.
@@ -37,6 +48,7 @@ Delivery tasks live on the gateway's ``DashboardState``; nothing here holds per-
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 import time
@@ -79,7 +91,17 @@ KEY_HELD_UNTIL_RESTART_NOTE = (
     "it and keeps using it until it restarts or stops; then it runs signed out."
 )
 
-#: Seconds between two ``status`` reads while the host job is not yet waiting.
+#: A running pod whose boot recorded no sign-in mode: only the host's delivery is known.
+KEY_BOOT_UNRECORDED = "pod_key_boot_unrecorded"
+KEY_BOOT_UNRECORDED_NOTE = (
+    "The Kiro API key saved for pods reached this machine for this pod, but its boot did "
+    "not record which sign-in it used. Restart the pod to boot it with the sign-in this "
+    "machine gives it now."
+)
+#: The host job's code for a delivery a removal of the key ended (``host_pod_job_key``).
+KEY_REMOVED_CODE = "key_removed"
+
+#: Seconds between two ``key_status`` reads while the host job is not yet waiting.
 POLL_SECS = 10.0
 #: The longest a delivery watches one ``up`` (the host job's own ``JOB_MAX_SECS``).
 DELIVER_SECS = 3600.0
@@ -101,6 +123,26 @@ class Carry(NamedTuple):
     send: bool
     code: str
     note: str
+
+
+def _key_lock(state: Any, job_id: str) -> Any:
+    """The lock that orders the key's deliveries and removals on host *job_id*."""
+    from kiro_crew.loop_lock import LoopBoundLock
+
+    table = getattr(state, "app_host_pod_key_locks", None)
+    if not isinstance(table, dict):
+        table = state.app_host_pod_key_locks = {}
+    return table.setdefault(job_id, LoopBoundLock())
+
+
+def _digest(job_id: str, key: str) -> str:
+    """What the record keeps of a key sent to host *job_id*: never the key itself."""
+    return hashlib.sha256(f"kirocrew-pod-key\0{job_id}\0{key}".encode()).hexdigest()
+
+
+def _sent(job: Any) -> list:
+    seen = _facts(job).get("key_sent_fps")
+    return [fp for fp in seen if isinstance(fp, str)] if isinstance(seen, list) else []
 
 
 def _facts(job: Any) -> dict:
@@ -154,10 +196,18 @@ def status_sign_in(answer: dict) -> dict:
     error = str(answer.get("key_error") or "")
     seen = answer.get("pod")
     pod = seen if isinstance(seen, dict) else {}
-    booted = str(pod.get("sign_in") or "") if answer.get("phase") == "up" else ""
+    running = answer.get("phase") == "up"
+    booted = str(pod.get("sign_in") or "") if running else ""
     # A running pod whose boot recorded the key holds it even when a rebuild that has not
     # replaced it yet blanked this pod's delivery history.
     delivered = state == "delivered" or booted == MODE_API_KEY
+    if delivered and running and not booted:
+        # Only an explicit ``api_key`` boot record says the pod uses the key.
+        return {
+            "key_delivered": True,
+            "sign_in_code": KEY_BOOT_UNRECORDED,
+            "sign_in_note": KEY_BOOT_UNRECORDED_NOTE,
+        }
     if delivered and answer.get("key_saved") is True and booted in ("", MODE_API_KEY):
         return {"key_delivered": True, "sign_in_code": "", "sign_in_note": KEY_DELIVERED_NOTE}
     if delivered and booted == MODE_API_KEY:
@@ -166,7 +216,8 @@ def status_sign_in(answer: dict) -> dict:
             "sign_in_code": KEY_HELD_UNTIL_RESTART,
             "sign_in_note": KEY_HELD_UNTIL_RESTART_NOTE,
         }
-    if delivered:
+    if delivered or error == KEY_REMOVED_CODE:
+        # A removal ends this pod's delivery on the host too (``host_pod_job_key.remove``).
         return {
             "key_delivered": False,
             "sign_in_code": KEY_NOT_CARRIED,
@@ -281,7 +332,9 @@ async def _waiting(transport: Any, name: str) -> dict:
     deadline = loop.time() + DELIVER_SECS
     while loop.time() < deadline:
         try:
-            answer = await asyncio.to_thread(tr.run_verb, transport, "status", name)
+            # Not ``status``: its answer carries the pod's error and log, and this script's
+            # output may be kept where others read it.
+            answer = await asyncio.to_thread(tr.run_verb, transport, "key_status", name)
         except Exception:  # noqa: BLE001 - an unanswered read is tried again
             answer = {"phase": "starting"}
         phase = answer.get("phase")
@@ -312,14 +365,31 @@ async def _send(state: Any, job_id: str, name: str, transport: Any, answer: dict
     (``key_not_waiting``: the first pack's outcome is already recorded under the key lock)
     and changes nothing; its row says ``denied`` with that code.
     """
+    run, public = str(answer.get("key_run") or ""), str(answer.get("key_public") or "")
+    if not (_RUN_RE.match(run) and _PUBLIC_RE.match(public)):
+        return
+    async with _key_lock(state, job_id):
+        await _send_locked(state, job_id, name, transport, run, public)
+
+
+def _stopped(job: Any) -> bool:
+    """Whether a delivery to *job* must stop: gone, going, or marked for the removal."""
+    return bool(
+        job is None
+        or job.removed_at
+        or job.removal_requested_at
+        or _facts(job).get("key_remove_pending")
+    )
+
+
+async def _send_locked(
+    state: Any, job_id: str, name: str, transport: Any, run: str, public: str
+) -> None:
     from kiro_crew.cloud import api_key_seal as seal
     from kiro_crew.cloud import host_pod_transport as tr
     from kiro_crew.cloud import pod_key_seam
 
-    run, public = str(answer.get("key_run") or ""), str(answer.get("key_public") or "")
     resources = f"job={job_id} pod={name}"
-    if not (_RUN_RE.match(run) and _PUBLIC_RE.match(public)):
-        return
     job = await _fresh(state, job_id)
     if job is None or job.removed_at or job.removal_requested_at:
         return
@@ -330,15 +400,16 @@ async def _send(state: Any, job_id: str, name: str, transport: Any, answer: dict
     # then either sees this host or wins the read below. The host serializes the
     # key verb with removal, which also closes this particular wait.
     job = await _note(state, job_id, {"key_sent_at": time.time()})
-    if (
-        job is None
-        or job.removed_at
-        or job.removal_requested_at
-        or _facts(job).get("key_remove_pending")
-    ):
+    if _stopped(job):
         return
     key = await asyncio.to_thread(pod_key_seam.pod_key_to_send)
     if not key:
+        return
+    # Which key may be on the host, before it can be: a removal compares it with the key
+    # an ``up`` sends then.
+    fp = _digest(job_id, key)
+    job = await _note(state, job_id, {"key_sent_fps": sorted({*_sent(job), fp})})
+    if _stopped(job):
         return
     try:
         pack = seal.seal(
@@ -367,9 +438,15 @@ async def _send(state: Any, job_id: str, name: str, transport: Any, answer: dict
 
 
 def may_hold_key(job: Any) -> bool:
+    """Whether *job*'s host may hold the pods' key: this record sent one, owes a removal,
+    or its last preflight found one in the folder (``key_found``), which an earlier
+    attachment of that folder under any address may have left."""
     facts = _facts(job)
     return bool(
-        facts.get("key_delivered") or facts.get("key_sent_at") or facts.get("key_remove_pending")
+        facts.get("key_delivered")
+        or facts.get("key_sent_at")
+        or facts.get("key_remove_pending")
+        or facts.get("key_found")
     )
 
 
@@ -384,36 +461,100 @@ def _shown_error(exc: BaseException) -> str:
     return (hs._redacted(text) or type(exc).__name__)[:_ERROR_CHARS]
 
 
-async def remove_on(state: Any, job: Any) -> str:
+def removed_facts() -> dict:
+    """What a host's record says once the key is off it."""
+    return {
+        "key_delivered": False,
+        "key_sent_at": 0,
+        "key_sent_fps": [],
+        "key_found": False,
+        "key_remove_pending": False,
+        "key_remove_error": "",
+        "key_remove_at": time.time(),
+    }
+
+
+def _owed(job: Any) -> bool | None:
+    """Whether attached host *job* owes the key's removal; ``None`` when the saved mode
+    cannot be read. Blocking."""
+    from kiro_crew.cloud import pod_key_seam
+
+    if not may_hold_key(job):
+        return False
+    if _facts(job).get("key_remove_pending"):
+        return True
+    mode = saved_key_mode()
+    if mode is None:
+        return None
+    if not mode:
+        return True
+    sent = _sent(job)
+    if not sent:
+        return False
+    key = pod_key_seam.pod_key_to_send()
+    # No key to compare is not a withdrawal here: an unread ``.env`` reads as none.
+    return bool(key) and any(fp != _digest(job.id, key) for fp in sent)
+
+
+async def _noted(state: Any, job_id: str, facts: dict) -> bool:
+    """Write *facts*; False when a record still stands that they could not reach."""
+    from kiro_crew.apps import hosts_sdk as hs
+
+    if await _note(state, job_id, facts) is not None:
+        return True
+    store = await hs._hc()._astore(state)
+    return job_id not in await asyncio.to_thread(store.unreadable_ids)
+
+
+#: A removal whose outcome the host's record could not keep.
+_NOT_RECORDED = "record_unreadable: the host's record could not keep the outcome"
+
+
+async def remove_on(state: Any, job: Any, *, detaching: bool = False, if_owed: bool = False) -> str:
     """Run ``key_remove`` on attached host *job*; ``""`` once gone, else the error, which
-    stays on the record with ``key_remove_pending``."""
+    stays on the record with ``key_remove_pending``. With *if_owed* the record is read
+    again under the host's key lock, and nothing runs, and no delivery stops, unless a
+    removal is still owed (:func:`_owed`); a mode that cannot be read answers
+    :data:`MODE_UNREADABLE_NOTE`.
+
+    One removal of a host runs at a time. Only *detaching* (the detach's own) runs on a
+    host that is being detached: another one that comes later finds the mark and leaves
+    the key to that detach, and one already under way ends before the detach's starts, so
+    no removal reaches the host after the detach drained it.
+    """
+    if not if_owed:
+        stop_deliveries(state, job.id)
+    async with _key_lock(state, job.id):
+        if not detaching:
+            fresh = await _fresh(state, job.id)
+            if fresh is None or fresh.removed_at or fresh.removal_requested_at:
+                return ""
+            if if_owed:
+                owed = await asyncio.to_thread(_owed, fresh)
+                if owed is None:
+                    return MODE_UNREADABLE_NOTE
+                if not owed:
+                    return ""
+                job = fresh
+                stop_deliveries(state, job.id)
+        return await _remove_now(state, job)
+
+
+async def _remove_now(state: Any, job: Any) -> str:
     from kiro_crew.cloud import host_pod_transport as tr
 
-    stop_deliveries(state, job.id)
     try:
         transport = await asyncio.to_thread(_transport, job)
         await asyncio.to_thread(tr.run_verb, transport, "key_remove", total_wait=KEY_VERB_SECS)
     except Exception as exc:  # noqa: BLE001 - a removal that failed is kept to run again
         error = _shown_error(exc)
-        await _note(
-            state,
-            job.id,
-            {"key_remove_pending": True, "key_remove_error": error, "key_remove_at": time.time()},
-        )
+        facts = {"key_remove_pending": True, "key_remove_error": error}
+        await _note(state, job.id, {**facts, "key_remove_at": time.time()})
         _audit(job, "hosts.pod.key_remove", "failure", f"job={job.id}", error.split(":")[0])
         return error
-    await _note(
-        state,
-        job.id,
-        {
-            "key_delivered": False,
-            "key_sent_at": 0,
-            "key_remove_pending": False,
-            "key_remove_error": "",
-            "key_remove_at": time.time(),
-        },
-    )
     _audit(job, "hosts.pod.key_remove", "allowed", f"job={job.id}")
+    if not await _noted(state, job.id, removed_facts()):
+        return _NOT_RECORDED
     return ""
 
 
@@ -421,18 +562,23 @@ async def pending_first(state: Any, job: Any) -> str:
     """Run *job*'s pending removal before anything else; ``""`` when none is left."""
     if not may_hold_key(job):
         return ""
-    # The saved choice survives a gateway stop between committing it and marking hosts.
-    if not _facts(job).get("key_remove_pending"):
-        mode = await asyncio.to_thread(saved_key_mode)
-        if mode is None:
-            return MODE_UNREADABLE_NOTE
-        if mode:
-            return ""
-    return await remove_on(state, job)
+    return await remove_on(state, job, if_owed=True)
 
 
-async def mark_for_removal(state: Any) -> list:
-    """Persist the obligation before remote I/O or a change that would hide a withdrawal."""
+class Marked(NamedTuple):
+    """What :func:`mark_for_removal` found: every host that may hold the key, the ids it
+    marked itself, and the launch records it could not read."""
+
+    jobs: list
+    newly: list
+    unreadable: list
+
+
+async def mark_for_removal(state: Any, *, unless_unreadable: bool = False) -> Marked:
+    """Persist the obligation before remote I/O or a change that would hide a withdrawal.
+
+    *unless_unreadable* marks nothing while a launch record cannot be read: one of them
+    may be a host that holds the key, which no mark could then reach."""
     from kiro_crew.apps import hosts_attach as ha
     from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
 
@@ -440,26 +586,65 @@ async def mark_for_removal(state: Any) -> list:
     # Attached jobs need no launch recovery. Examining their records makes no remote call.
     store = hc._store(state)
 
-    def mark() -> list:
-        jobs = [j for j in ha.attached_jobs(store.list()) if may_hold_key(j)]
+    def mark() -> Marked:
+        every, unreadable = store.snapshot()
+        if unreadable and unless_unreadable:
+            return Marked([], [], unreadable)
+        jobs = [j for j in ha.attached_jobs(every) if may_hold_key(j)]
+        newly = []
         for job in jobs:
             if not _facts(job).get("key_remove_pending"):
                 job.attach = {**job.attach, "key_remove_pending": True}
-                store.save(job)
-        return jobs
+                store.save(job, durable=True)
+                newly.append(job.id)
+        return Marked(jobs, newly, unreadable)
 
     async with hc._launch_lock(state):
         return await drained_to_thread(mark)
 
 
-async def remove_everywhere(state: Any) -> dict:
-    """Take the key off every attached host that may hold one: ``{"removed", "pending"}``."""
-    jobs = await mark_for_removal(state)
-    errors = await asyncio.gather(*(remove_on(state, j) for j in jobs))
-    return {
+async def unmark(state: Any, job_ids: list) -> None:
+    """Take back the marks of a change that was not saved: a mark no removal tried yet."""
+    from kiro_crew.apps import hosts_attach as ha
+    from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
+
+    hc = ha._hc()
+    store = hc._store(state)
+
+    def clear() -> None:
+        for job_id in job_ids:
+            job = store.get(job_id)
+            facts = _facts(job)
+            # A removal that ran since either cleared the mark or left its error.
+            if (
+                job is not None
+                and facts.get("key_remove_pending")
+                and not facts.get("key_remove_error")
+            ):
+                job.attach = {**job.attach, "key_remove_pending": False}
+                store.save(job, durable=True)
+
+    async with hc._launch_lock(state):
+        await drained_to_thread(clear)
+
+
+async def remove_marked(state: Any, marked: Marked) -> dict:
+    """Run the removal on every host *marked* names: ``{"removed", "pending"}``, and
+    ``unreadable`` for the launch records no mark could reach."""
+    jobs = marked.jobs
+    errors = await asyncio.gather(*(remove_on(state, j, if_owed=True) for j in jobs))
+    outcome = {
         "removed": [j.id for j, e in zip(jobs, errors) if not e],
         "pending": [j.id for j, e in zip(jobs, errors) if e],
     }
+    if marked.unreadable:
+        outcome["unreadable"] = list(marked.unreadable)
+    return outcome
+
+
+async def remove_everywhere(state: Any) -> dict:
+    """Take the key off every attached host that may hold one (:func:`remove_marked`)."""
+    return await remove_marked(state, await mark_for_removal(state))
 
 
 async def after_sign_in_change(state: Any) -> dict:
@@ -487,6 +672,8 @@ __all__ = [
     "KEY_DELIVERED_NOTE",
     "KEY_HELD_UNTIL_RESTART",
     "KEY_HELD_UNTIL_RESTART_NOTE",
+    "KEY_BOOT_UNRECORDED",
+    "KEY_BOOT_UNRECORDED_NOTE",
     "KEY_NOT_ACKNOWLEDGED",
     "KEY_NOT_ACKNOWLEDGED_NOTE",
     "KEY_NOT_CARRIED",
@@ -497,6 +684,7 @@ __all__ = [
     "KEY_WAIT_TIMED_OUT",
     "KEY_WITHDRAWN_NOTE",
     "MODE_UNREADABLE_NOTE",
+    "Marked",
     "after_sign_in_change",
     "awaits_pack",
     "carry",
@@ -506,10 +694,13 @@ __all__ = [
     "pending_first",
     "pods_use_key",
     "remove_everywhere",
+    "remove_marked",
     "remove_on",
+    "removed_facts",
     "saved_key_mode",
     "start_delivery",
     "status_sign_in",
     "stop_deliveries",
+    "unmark",
     "view",
 ]

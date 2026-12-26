@@ -10,6 +10,9 @@ NAME PORT DIGEST READ`` as ``kchp-NAME.answer-PORT``, and each waits until it li
 read, to the one connection that sends a secret whose SHA-256 is ``DIGEST``. Only the digest
 is in the script; the secret, the read's arguments, the token and the answer cross the
 forward alone, and nothing is printed.
+
+:func:`receive_upstream` is the other direction: the job's receiver takes the gateway's one
+stream (a bundle, and an upstream's URL line) over the same kind of forward.
 """
 
 from __future__ import annotations
@@ -213,4 +216,74 @@ def serve(j: Any, name: str, port: int, digest: str, *asked: str) -> dict:
         srv.close()
 
 
-__all__ = ["answer", "answer_of", "handout", "read_request", "serve"]
+def receive_upstream(j: Any, name: str, port: int, size: int, digest: str, ref: str) -> tuple:
+    """The job's ``receive``, and with *ref* (``j.REF_RE``) the stream starts with the upstream's
+    URL on a line of its own, whose SHA-256 *ref* names, before the bundle (none when *size*
+    is 0): ``(path or "", url)``. The URL is never in the script or the job's arguments."""
+    target = os.path.join(j.pod_dir(name), "in.bundle")
+    deadline = time.monotonic() + j.RECEIVE_SECS
+    srv = j.socket.socket(j.socket.AF_INET, j.socket.SOCK_STREAM)
+    try:
+        try:
+            srv.bind(("127.0.0.1", port))
+        except OSError as exc:
+            raise j.JobError("port_busy", "%d: %s" % (port, exc.strerror or exc)) from None
+        srv.listen(4)
+        j.write_state(name, phase="receiving")
+        while time.monotonic() < deadline:
+            srv.settimeout(max(0.1, deadline - time.monotonic()))
+            try:
+                conn, _ = srv.accept()
+            except j.socket.timeout:
+                break
+            with conn:
+                conn.settimeout(60)
+                url = _upstream_line(j, conn, ref) if ref else ""
+                if ref and not url:
+                    continue
+                if (ref and not size) or take(conn, target, size, digest):
+                    conn.sendall(b"ok\n")
+                    return (target if size else "", url)
+        raise j.JobError("no_bundle", "no bundle arrived within %d seconds" % j.RECEIVE_SECS)
+    finally:
+        srv.close()
+
+
+def _upstream_line(j: Any, conn: socket.socket, ref: str) -> str:
+    """The URL line a stream starts with when its SHA-256 is *ref*, else ``""``."""
+    got = b""
+    try:
+        while not got.endswith(b"\n") and len(got) <= 301:
+            chunk = conn.recv(1)
+            if not chunk:
+                return ""
+            got += chunk
+    except OSError:
+        return ""
+    url = got[:-1].decode("ascii", "replace")
+    proof = "sha256:" + hashlib.sha256(got[:-1]).hexdigest()
+    return url if hmac.compare_digest(proof, ref) and j.REPO_RE.match(url) else ""
+
+
+def take(conn: socket.socket, target: str, size: int, digest: str) -> bool:
+    hasher = hashlib.sha256()
+    got = 0
+    part = target + ".part"
+    try:
+        with open(part, "wb") as fh:
+            while got < size:
+                chunk = conn.recv(min(1 << 16, size - got))
+                if not chunk:
+                    return False
+                hasher.update(chunk)
+                fh.write(chunk)
+                got += len(chunk)
+    except OSError:
+        return False
+    if hasher.hexdigest() != digest:
+        return False
+    os.replace(part, target)  # rename-ok: runs on the Linux host, stdlib only
+    return True
+
+
+__all__ = ["answer", "answer_of", "handout", "read_request", "receive_upstream", "serve"]

@@ -78,7 +78,13 @@ def _engine(world: World, tmp_path, host: Host | None = None, *, ship: bool = Fa
         ship_source=lambda: ship,
         upload=world.upload,
         delete=world.delete,
+        plugin_ready=lambda: True,
     )
+
+
+def _recorded(notes) -> dict:
+    """What the launch job hands the teardown from *notes* (``launch_job._lane_kw``)."""
+    return {k: notes.get(k) for k in launch_job._LANE_KEYS if notes.get(k)}
 
 
 def _launch(world: World, tmp_path, host: Host | None = None, notes=None, **kw) -> str:
@@ -218,7 +224,7 @@ def test_every_call_of_a_launch_and_a_removal_passes_the_printed_policy(world, t
     _launch(world, tmp_path, host, notes=notes, ship=True)
     engine = _engine(world, tmp_path, host)
     engine.register(instance_id=world.nodes[0]["InstanceId"], tag=TAG, profile="p", region=REGION)
-    assert engine.teardown(tag=TAG, profile="p", region=REGION, ec2_id=notes.get("ec2_id")) is True
+    assert engine.teardown(tag=TAG, profile="p", region=REGION, **_recorded(notes)) is True
     assert world.instances == {} and world.nodes == [] and world.activations == {}
 
 
@@ -348,6 +354,37 @@ def test_ports_that_cannot_be_closed_in_time_fail_the_launch(world, tmp_path, mo
     assert world.instances == {}
 
 
+def test_an_accepted_close_that_did_not_take_is_tried_again(world, tmp_path) -> None:
+    world.dropped_closes = 1
+    notes = _notes()
+    _launch(world, tmp_path, notes=notes)
+    assert world.instances[TAG].ports == [], "the rules read back as none before the step ends"
+    assert notes.get("ports_open_secs") is not None
+
+
+def test_a_slow_inventory_read_neither_delays_the_close_nor_counts_as_open(
+    world, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr("lightsail_fake_aws.PENDING_SECS", 0.0)
+    real = world._lightsail_get_instance
+    reads: list[float] = []
+
+    def slow(args):
+        reads.append(world.now)
+        answer = real(args)
+        if TAG in world.instances:
+            world.sleep(50)  # a read that takes most of the CLI's timeout
+        return answer
+
+    world._lightsail_get_instance = slow
+    notes = _notes()
+    _launch(world, tmp_path, notes=notes)
+    created = world.ops().index("lightsail create-instances")
+    assert world.ops()[created + 1] == "lightsail put-instance-public-ports"
+    assert notes.get("ports_open_secs") == 1, "the window ends at the accepted close"
+    assert notes.get("instance_arn") == world._instance_arn(TAG)
+
+
 # ── nothing created ──
 
 
@@ -382,6 +419,32 @@ def test_a_missing_or_widened_node_role_fails_preflight(world, tmp_path) -> None
     world.attached = [{"PolicyName": "AdministratorAccess"}]
     with pytest.raises(AWSError, match="node_role_mismatch"):
         _engine(world, tmp_path).preflight("p", REGION, launched_by="app")
+
+
+def test_a_gateway_without_the_session_manager_plugin_launches_nothing(world, tmp_path) -> None:
+    engine = _engine(world, tmp_path)
+    engine._plugin_ready = lambda: False
+    with pytest.raises(AWSError, match="session_manager_plugin_missing") as got:
+        engine.preflight("p", REGION, launched_by="app")
+    assert got.value.created_nothing is True
+    assert world.argv == []
+
+
+def test_a_role_the_policy_cannot_read_names_the_root_path_and_the_launch_profile(
+    world, tmp_path
+) -> None:
+    denied = AWSError(
+        "denied",
+        stderr="An error occurred (AccessDenied) when calling the GetRole operation: denied",
+    )
+    world.fail[("iam", "get-role")] = denied
+    with pytest.raises(AWSError, match="node_role_mismatch") as got:
+        _engine(world, tmp_path).preflight("p", REGION, launched_by="app")
+    text = str(got.value)
+    assert got.value.created_nothing is True
+    assert "at the root path" in text
+    assert f"--lane aws_lightsail --profile p --region {REGION} --part node-trust" in text
+    assert f"account {ACCOUNT}" in text
 
 
 def test_a_size_this_lane_does_not_offer_creates_nothing(world, tmp_path) -> None:
@@ -535,6 +598,53 @@ def test_a_restart_after_each_sub_phase_ends_done(world, tmp_path, point: str) -
     assert len(world.nodes) == 1
 
 
+def test_a_restart_after_the_install_was_written_down_does_not_install_again(
+    world, tmp_path
+) -> None:
+    job = SimpleNamespace(lane_state={})
+    host = Host(world)
+    with pytest.raises(Crash):
+        _launch(world, tmp_path, host, notes=_CrashingNotes(job, "installed"), ship=True)
+    resumed = _engine(world, tmp_path, host, ship=True)
+
+    def refused(*_a: Any, **_k: Any) -> Any:
+        raise AWSError("the source upload was refused")
+
+    resumed._upload = refused
+    sent = len(host.scripts)
+    notes = LaneState(job, lambda: None)
+    node = resumed.resume_provision(tag=TAG, profile="p", region=REGION, lane_state=notes)
+    assert node == notes.get("node")
+    assert host.scripts[sent:] == [], "no second install Run Command"
+    assert TAG in world.instances
+
+
+def test_a_resumed_launch_the_owner_cancelled_starts_no_install(world, tmp_path) -> None:
+    engine, host, notes = _restart_after(world, tmp_path, "node proven")
+    with pytest.raises(RuntimeError, match="cancelled"):
+        engine.resume_provision(
+            tag=TAG, profile="p", region=REGION, lane_state=notes, cancelled=lambda: True
+        )
+    assert host.install_starts == 0
+
+
+def test_a_cancel_during_the_install_wait_stops_the_launch(world, tmp_path) -> None:
+    flag = {"on": False}
+    waits: list = []
+
+    class _Cancelled(Host):
+        def __call__(self, node, script, profile, region, **kw):
+            if "KCLS-STATE" in script:
+                waits.append(kw.get("cancelled"))
+                flag["on"] = True  # the owner cancels while the install runs
+            return super().__call__(node, script, profile, region, **kw)
+
+    with pytest.raises(RuntimeError, match="cancelled"):
+        _launch(world, tmp_path, _Cancelled(world), ship=True, cancelled=lambda: flag["on"])
+    assert waits and waits[0] is not None, "the install's wait reads the cancel"
+    assert world.objects == {}, "the shipped source is still deleted"
+
+
 def test_a_restart_before_the_arn_was_written_writes_it_down(world, tmp_path) -> None:
     engine, _host, notes = _restart_after(world, tmp_path, "create accepted")
     notes.put(instance_arn="")
@@ -619,6 +729,19 @@ def test_a_checkout_gateway_ships_its_source_and_only_this_node_reads_it(world, 
     assert world.node_reads(node, key)
     assert not world.node_reads("mi-0another0000000", key), "another host cannot read it"
     assert not world.node_reads(node, f"{TAG}/kirocrew-src.tar.gz")
+
+
+def test_a_versioned_bucket_keeps_no_copy_of_the_shipped_source(world, tmp_path) -> None:
+    class _Versioned(Host):
+        def __call__(self, node, script, profile, region, **kw):
+            answer = super().__call__(node, script, profile, region, **kw)
+            if "KCLS-STATE" in script and self.fetched:
+                world.versions[self.fetched] = ["3HL4kqtJlcpXroDTDmJ", "null"]
+            return answer
+
+    _launch(world, tmp_path, _Versioned(world), ship=True)
+    assert world.objects == {} and world.versions == {}
+    assert sum("--version-id" in a for a in world.argv) == 2
 
 
 def test_a_released_gateway_installs_its_release_tag(world, tmp_path) -> None:
@@ -900,3 +1023,171 @@ def test_an_activation_that_timed_out_is_still_looked_for(world, tmp_path) -> No
     result = launch_job.run_launch(_app_job(store), store, _engine(world, tmp_path))
     assert result.status == launch_job.FAILED and not result.created_nothing
     assert "ssm describe-activations" in world.ops()
+
+
+# ── what removal may touch: only what this launch recorded ──
+
+
+def _other_account() -> World:
+    """The same profile, re-pointed at another account: none of the launch's resources."""
+    other = World()
+    other._sts_get_caller_identity = lambda args: {"Account": "111111111111"}
+    return other
+
+
+def test_a_profile_re_pointed_at_another_account_removes_nothing(world, tmp_path) -> None:
+    notes = _notes()
+    _launch(world, tmp_path, notes=notes)
+    assert notes.get("account") == ACCOUNT
+    elsewhere = _other_account()
+    with pytest.raises(AWSError, match="host_account_changed"):
+        _engine(elsewhere, tmp_path).teardown(
+            tag=TAG, profile="p", region=REGION, **_recorded(notes)
+        )
+    assert TAG in world.instances and "lightsail delete-instance" not in elsewhere.ops()
+
+
+def test_a_create_whose_answer_was_lost_is_recorded_and_rolled_back(world, tmp_path) -> None:
+    real = world._lightsail_create_instances
+
+    def lost(args):
+        real(args)
+        raise AWSError("create-instances timed out", stderr="")
+
+    world._lightsail_create_instances = lost
+    store = launch_job.LaunchJobStore(root=tmp_path / "jobs")
+    job = launch_job.run_launch(_app_job(store, TAG), store, _engine(world, tmp_path))
+    assert job.status == launch_job.FAILED and job.rolled_back and world.instances == {}
+
+
+def test_a_lost_create_answer_still_records_the_arn(world, tmp_path) -> None:
+    real = world._lightsail_create_instances
+
+    def lost(args):
+        real(args)
+        raise AWSError("create-instances timed out", stderr="")
+
+    world._lightsail_create_instances = lost
+    notes = _notes()
+    with pytest.raises(AWSError, match="timed out"):
+        _launch(world, tmp_path, notes=notes)
+    assert notes.get("instance_arn") == world._instance_arn(TAG)
+
+
+def test_without_an_arn_the_create_time_tells_this_launchs_instance(world, tmp_path) -> None:
+    world.add_instance(TAG, {"kirocrew:managed": "true", "kirocrew:launch": TAG})
+    engine = _engine(world, tmp_path)
+    started = world.now - 2
+    assert engine.teardown(tag=TAG, profile="p", region=REGION, create_started_at=started)
+    assert world.instances == {}
+    world.add_instance(TAG, {"kirocrew:managed": "true", "kirocrew:launch": TAG})
+    with pytest.raises(AWSError, match="now belongs to another instance"):
+        engine.teardown(tag=TAG, profile="p", region=REGION, create_started_at=started - 3600)
+    assert TAG in world.instances
+
+
+def test_a_create_lightsail_does_not_list_yet_is_not_read_as_removed(world, tmp_path) -> None:
+    world.add_instance(TAG, {"kirocrew:managed": "true", "kirocrew:launch": TAG})
+    real = world._lightsail_get_instance
+    hidden = {"reads": 3}
+
+    def not_listed_yet(args):
+        if hidden["reads"]:
+            hidden["reads"] -= 1
+            raise AWSError("not found", stderr="An error occurred (NotFoundException) x")
+        return real(args)
+
+    world._lightsail_get_instance = not_listed_yet
+    engine = _engine(world, tmp_path)
+    assert engine.teardown(tag=TAG, profile="p", region=REGION, create_started_at=world.now)
+    assert world.instances == {} and "lightsail delete-instance" in world.ops()
+
+
+def test_removal_goes_by_the_recorded_ids_never_by_name_or_tag(world, tmp_path) -> None:
+    store = launch_job.LaunchJobStore(root=tmp_path / "jobs")
+    job = launch_job.run_launch(_app_job(store, TAG), store, _engine(world, tmp_path))
+    assert job.status == launch_job.DONE
+    ours = world.nodes[0]
+    ours["Tags"]["kirocrew:launch"] = "edited-by-hand"
+    spare = "0000000e-4b5a-6978-8796-a5b4c3d2e1f0"
+    world.activations[spare] = {
+        "ActivationId": spare,
+        "DefaultInstanceName": TAG,
+        "RegistrationsCount": 0,
+        "Tags": {"kirocrew:managed": "true", "kirocrew:launch": TAG},
+    }
+    stranger = dict(ours, InstanceId="mi-0eeeeeeeeeeeeeeee", ActivationId=spare)
+    stranger["Tags"] = {"kirocrew:managed": "true", "kirocrew:launch": TAG}
+    world.nodes.append(stranger)
+    assert launch_job._teardown_job(_engine(world, tmp_path), store.get(job.id)) is True
+    assert [n["InstanceId"] for n in world.nodes] == ["mi-0eeeeeeeeeeeeeeee"]
+    assert list(world.activations) == [spare]
+
+
+def test_a_kept_instance_does_not_stop_the_rest_of_the_removal(world, tmp_path) -> None:
+    notes = _notes()
+    _launch(world, tmp_path, notes=notes)
+    original = world.instances[TAG]
+    replacement = world.add_instance(TAG, original.tags)
+    key = iam_lightsail.source_key(ROLE_ID, notes.get("node"), TAG)
+    notes.put(source_key=key)
+    world.objects[key] = b"source"
+    with pytest.raises(AWSError, match="now belongs to another instance"):
+        _engine(world, tmp_path).teardown(tag=TAG, profile="p", region=REGION, **_recorded(notes))
+    assert world.instances[TAG] is replacement
+    assert world.nodes == [] and world.objects == {}
+
+
+def test_a_refused_instance_delete_does_not_stop_the_rest_of_the_removal(world, tmp_path) -> None:
+    notes = _notes()
+    _launch(world, tmp_path, notes=notes)
+    world.fail[("lightsail", "delete-instance")] = AWSError("refused", stderr="refused")
+    with pytest.raises(AWSError, match="refused"):
+        _engine(world, tmp_path).teardown(tag=TAG, profile="p", region=REGION, **_recorded(notes))
+    assert TAG in world.instances and world.nodes == []
+
+
+def test_resume_leaves_a_replacement_s_ports_and_arn_alone(world, tmp_path) -> None:
+    engine, _host, notes = _restart_after(world, tmp_path, "create accepted")
+    notes.put(instance_arn=world._instance_arn(TAG))
+    tags = world.instances[TAG].tags
+    del world.instances[TAG]
+    world.add_instance(TAG, tags)
+    before = world.ops().count("lightsail put-instance-public-ports")
+    with pytest.raises(AWSError, match="now belongs to another instance"):
+        engine.resume_provision(tag=TAG, profile="p", region=REGION, lane_state=notes)
+    assert world.ops().count("lightsail put-instance-public-ports") == before
+
+
+def test_resume_without_an_arn_refuses_an_instance_made_later(world, tmp_path) -> None:
+    engine, _host, notes = _restart_after(world, tmp_path, "create accepted")
+    assert not notes.get("instance_arn")
+    tags = world.instances[TAG].tags
+    del world.instances[TAG]
+    world.now += 3600
+    world.add_instance(TAG, tags)
+    before = world.ops().count("lightsail put-instance-public-ports")
+    with pytest.raises(AWSError, match="not created by this launch"):
+        engine.resume_provision(tag=TAG, profile="p", region=REGION, lane_state=notes)
+    assert world.ops().count("lightsail put-instance-public-ports") == before
+    assert not notes.get("instance_arn")
+
+
+def test_an_instance_with_an_add_on_turned_on_is_kept(world, tmp_path) -> None:
+    notes = _notes()
+    _launch(world, tmp_path, notes=notes)
+    world.instances[TAG].add_ons = [{"name": "AutoSnapshot", "status": "Enabled"}]
+    with pytest.raises(AWSError, match="host_add_ons_kept: .*AutoSnapshot"):
+        _engine(world, tmp_path).teardown(tag=TAG, profile="p", region=REGION, **_recorded(notes))
+    assert TAG in world.instances and "lightsail delete-instance" not in world.ops()
+    world.instances[TAG].add_ons = [{"name": "AutoSnapshot", "status": "Disabled"}]
+    assert _engine(world, tmp_path).teardown(
+        tag=TAG, profile="p", region=REGION, **_recorded(notes)
+    )
+
+
+def test_the_create_time_reads_as_a_number_or_iso_8601() -> None:
+    assert lightsail_engine._created_at({"createdAt": 1766772000.5}) == 1766772000.5
+    iso = {"createdAt": "2025-12-26T18:00:00+00:00"}
+    assert lightsail_engine._created_at(iso) == 1766772000.0
+    assert lightsail_engine._created_at({"createdAt": "soon"}) is None

@@ -394,7 +394,10 @@ def ask_to_detach(
 
 
 async def update_facts(state: Any, job_id: str, facts: dict) -> Any:
-    """Merge *facts* into a standing attached host's record, under the launch lock."""
+    """Merge *facts* into a standing attached host's record, under the launch lock.
+
+    Synced to disk before it returns: a key is sent only after the record names its
+    possible holder, which a power loss must not take back."""
     hc = _hc()
     store = await hc._astore(state)
     async with hc._launch_lock(state):
@@ -402,7 +405,7 @@ async def update_facts(state: Any, job_id: str, facts: dict) -> Any:
         if fresh is None or not ae.is_attached(fresh) or fresh.removed_at:
             return fresh
         fresh.attach = {**fresh.attach, **facts}
-        await asyncio.to_thread(store.save, fresh)
+        await asyncio.to_thread(lambda: store.save(fresh, durable=True))
         return fresh
 
 
@@ -431,11 +434,16 @@ _AFTER_DISPATCH = ("transport_timed_out", "no_answer")
 
 
 def preflight_facts(preflight: dict) -> dict:
-    """What a preflight adds to the record: itself, and ``folder_made`` once the job answered
-    or may have (an answer lost after the script was sent)."""
-    facts: dict = {"preflight": preflight}
+    """What a preflight adds to the record: itself, ``folder_made`` once the job answered
+    or may have (an answer lost after the script was sent), and ``key_found`` once the
+    folder holds a key, whichever attachment left it, so a withdrawal and the detach take
+    it off (``host_pods_key.may_hold_key``)."""
+    found = preflight.get("key_found") is True
+    facts: dict = {"preflight": {k: v for k, v in preflight.items() if k != "key_found"}}
     if preflight.get("reached") is True or preflight.get("code") in _AFTER_DISPATCH:
         facts["folder_made"] = True
+    if found:
+        facts["key_found"] = True
     return facts
 
 
@@ -553,7 +561,7 @@ async def _detach(state: Any, job: Any, wish: Any) -> tuple[Any, dict]:
     )
     # Every detach takes the key off first, whatever else fails after.
     held = hpk.may_hold_key(job)
-    key_error = await hpk.remove_on(state, job) if made or held else ""
+    key_error = await hpk.remove_on(state, job, detaching=True) if made or held else ""
     key_left = bool(key_error)
     said: dict[str, str] = {}
     for name in builtins.list(job.app_pods):
@@ -570,7 +578,7 @@ async def _detach(state: Any, job: Any, wish: Any) -> tuple[Any, dict]:
     reachable = _LOST not in said.values()
     if key_left and reachable and (stopped or missing):
         # A build that ran holds the key's lock, and its ``down`` above ended it.
-        key_left = bool(await hpk.remove_on(state, job))
+        key_left = bool(await hpk.remove_on(state, job, detaching=True))
     cleaned, wish.decided = False, True
     if wish.clean and made and not left and reachable:
         try:
@@ -584,6 +592,9 @@ async def _detach(state: Any, job: Any, wish: Any) -> tuple[Any, dict]:
         except Exception:  # noqa: BLE001 - the detach stands; the answer says not cleaned
             cleaned = False
     await asyncio.to_thread(transport.close_shared)
+    if cleaned and key_left:
+        # The clean took the key's folder: the record says so, as a removal would.
+        await update_facts(state, job.id, hpk.removed_facts())
     updated = await _mark_removed(state, job)
     key_left = key_left and not cleaned
     # Read from the record as it is now: the app can be uninstalled while this waits.
@@ -813,6 +824,7 @@ def read_preflight(facts: dict) -> dict:
         "node": str(facts.get("node") or ""),
         "free_gib": round(free / 1024**3, 1) if isinstance(free, int) else 0.0,
         "egress": facts.get("egress") is True,
+        "key_found": facts.get("key_found") is True,
         "tool_paths": _tool_paths(facts.get("tool_paths")),
         "missing": missing,
         "warnings": warnings,

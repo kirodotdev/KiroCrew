@@ -59,6 +59,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextvars
+import copy
 import functools
 import hashlib
 import logging
@@ -597,6 +598,38 @@ async def _answer(
     return doc
 
 
+async def _status_read(
+    state: Any, jid: str, name: str, lane: Any, parts: Any, row: hs._Row
+) -> dict[str, Any]:
+    """Pod *name*'s status from the host, kept as its lane allows (``status_cache``).
+
+    On a lane that bills each call (``status_cache.billed``) a read that finds another
+    read of the pod running waits for that one's answer, and on its failure takes that
+    read's outcome onto its own row, instead of paying for a Run Command and a session.
+    """
+
+    async def read(on: hs._Row) -> dict[str, Any]:
+        generation = status_cache.generation(state, jid, name)
+        answer = await _answer(lane, parts, "status", name, "-", "-", on)
+        keep = status_cache.keep_secs(lane, answer)
+        status_cache.remember(state, jid, name, answer, keep, observed=generation)
+        return answer
+
+    if not status_cache.billed(lane):
+        return await read(row)
+    shared = status_cache.in_flight(state, jid, name)
+    if shared is None:
+        own = hs._Row(row.operation, row.resources)
+        own.hide = row.hide
+        shared = status_cache.share(state, jid, name, asyncio.ensure_future(read(own)), own)
+    task, own = shared
+    try:
+        return copy.deepcopy(await asyncio.shield(task))
+    except (hs.AppHostRefused, hs.AppHostFailed):
+        row.outcome, row.error = own.outcome, own.error
+        raise
+
+
 def _resources(job_id: str, name: str, extra: str = "") -> str:
     return f"job={job_id} pod={name}" + (f" {extra}" if extra else "")
 
@@ -697,10 +730,7 @@ async def pod(
         if verb == "status":
             answer = status_cache.read(state, jid, pod_name)
             if answer is None:
-                generation = status_cache.generation(state, jid, pod_name)
-                answer = await _answer(lane, parts, "status", pod_name, "-", "-", row)
-                keep = status_cache.keep_secs(lane, answer)
-                status_cache.remember(state, jid, pod_name, answer, keep, observed=generation)
+                answer = await _status_read(state, jid, pod_name, lane, parts, row)
             view = _status_view(jid, pod_name, answer)
             from kiro_crew.cloud.attach_engine import is_attached
 
