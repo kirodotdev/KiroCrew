@@ -123,7 +123,7 @@ class AgentConfig:
             "that entry in the chat. It applies only while the model is 'auto' or "
             "empty, the Decisions switch is on for the address config names and your "
             "organisation allows decision models; otherwise a new chat starts on Auto "
-            "as usual. A chat on an agent that pins its own model is left on that "
+            "as usual. A new chat on an agent that pins its own model starts on that "
             "model. Saving any other Default Model turns this off.",
         ),
     )
