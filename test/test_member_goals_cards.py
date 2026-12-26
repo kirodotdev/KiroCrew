@@ -442,6 +442,7 @@ def test_every_surface_writes_the_interval_one_way() -> None:
     from kiro_crew import mcp_mate
 
     assert [member_goals.interval_label(m) for m in member_goals.HEARTBEAT_INTERVALS] == [
+        "10 min",
         "30 min",
         "1 hr",
         "2 hr",
@@ -450,6 +451,7 @@ def test_every_surface_writes_the_interval_one_way() -> None:
     assert catalog._check_in_value("interval", 60) == "Every 1 hr (up to 24 runs a day)"
     # The bound the user consents to, the same numbers the Goals tab shows.
     assert [member_goals.wakes_per_day(m) for m in member_goals.HEARTBEAT_INTERVALS] == [
+        144,
         48,
         24,
         12,
@@ -457,12 +459,13 @@ def test_every_surface_writes_the_interval_one_way() -> None:
     ]
     (tool,) = [t for t in mcp_mate._list_tools() if t["name"] == "set_check_ins"]
     for text in (tool["description"], catalog.KINDS[catalog.KIND_CREWMATE_CHECK_INS].summary):
-        assert "30, 60, 120 or 240" in text
-        assert "30 min, 1 hr (the default), 2 hr or 4 hr" in text
+        assert "10, 30, 60, 120 or 240" in text
+        assert "10 min, 30 min, 1 hr (the default), 2 hr or 4 hr" in text
         assert "15" not in text
     # The card has no timing control, so the tool points at where timing lives,
     # as a path the user can follow from the crewmate's profile.
-    assert "open my profile, then Goals, then Check-ins" in tool["description"]
+    assert "open my profile, then Schedules" in tool["description"]
+    assert "Check-ins" not in tool["description"]
 
 
 @pytest.mark.parametrize("interval", [0, 15, 45, True, "30"])
@@ -605,6 +608,51 @@ def test_wide_readings_never_lock_the_record(_floor_monkeypatch) -> None:
     newest = rec["key_results"][0]["readings"][-1]["value"]
     assert newest.startswith(f"{member_goals.MAX_READINGS - 1:03d}")
     assert len(rec["key_results"][0]["readings"]) < member_goals.MAX_READINGS
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["live", "held for Undo"])
+def test_the_size_prune_keeps_a_rarely_read_key_results_reading(_floor_monkeypatch, held) -> None:
+    """The one reading dates the value; it goes only when every key result is down to one."""
+    _seed()
+    slug = _slug(ORDINARY)
+    clock = [1_000_000_000.0]
+    _floor_monkeypatch.setattr(member_goals, "_now", lambda: clock[0])
+    _floor_monkeypatch.setattr(member_goals, "_RECORD_MAX_BYTES", 8 * 1024)
+    member_goals.set_goal(slug, ORDINARY, "Ship", by="user")
+    items = [{"text": t, "target": "50"} for t in ("rare", "busy 1", "busy 2", "busy 3")]
+    member_goals.set_key_results(slug, ORDINARY, items)
+    rare, *busy = [k["id"] for k in member_goals.read_goals(slug, ORDINARY)["key_results"]]
+    member_goals.record_key_result(slug, ORDINARY, rare, "42")
+    read_at = clock[0]
+    if held:
+        member_goals.remove_key_result(slug, ORDINARY, rare)
+    rounds = 30
+    for n in range(rounds):
+        for kid in busy:
+            clock[0] += 1800
+            member_goals.record_key_result(slug, ORDINARY, kid, f"{n:03d}" + "读" * 117)
+    if held:
+        member_goals.restore_key_result(slug, ORDINARY, rare)
+    rec = member_goals.read_goals(slug, ORDINARY)
+    by_id = {k["id"]: k for k in rec["key_results"]}
+    assert all(1 < len(by_id[k]["readings"]) < rounds for k in busy)
+    assert by_id[rare]["readings"] == [{"value": "42", "at": read_at}]
+    moves = member_goals.key_result_movement(rec, since=clock[0] - 3600)
+    assert [m["start"] for m in moves if m["id"] == rare] == ["42"]
+
+    # One reading each in a full record: the owner can still turn the Heartbeat off
+    # (``false`` is a byte longer than ``true``), and only the oldest reading goes.
+    for kr in rec["key_results"]:
+        kr["readings"] = kr["readings"][-1:]
+    rec["schedules"]["heartbeat"] = True
+    member_goals._write(slug, ORDINARY, rec)
+    size = len(member_goals.member_goals_path(slug).read_bytes())
+    _floor_monkeypatch.setattr(member_goals, "_RECORD_MAX_BYTES", size)
+    member_goals.set_schedules(slug, ORDINARY, {"heartbeat": False})
+    rec = member_goals.read_goals(slug, ORDINARY)
+    assert rec["schedules"]["heartbeat"] is False
+    left = {k["id"]: len(k["readings"]) for k in rec["key_results"]}
+    assert left == {rare: 0, **{k: 1 for k in busy}}
 
 
 def test_a_key_results_card_undo_restores_ids_and_readings(tmp_path: Path) -> None:

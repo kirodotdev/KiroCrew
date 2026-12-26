@@ -8,6 +8,7 @@
 
 import { COMPOSER_UPLOAD_PATH, uploadComposerFiles } from '../../utils/composerUpload'
 import { chatSlotParam } from '../../utils/fileReadUrl'
+import { asFrontRead } from '../readGate'
 import type { ClientTransport } from './transport'
 
 /** Response of POST /api/reveal. When the backend cannot drive a file manager
@@ -58,6 +59,23 @@ export interface ProjectTreePayload {
   nestedRepoDirectories?: string[]
 }
 
+/** The `/api/project/tree` request for one level of project `path`, or of its folder `dir`.
+ *  Shared with the App SDK's file tree (`app-sdk/FileTree.tsx`), so an app's tree asks for
+ *  exactly what the dashboard's does. */
+export function projectTreeUrl(path: string, dir?: string): string {
+  return '/api/project/tree?shallow=1&path=' + encodeURIComponent(path)
+    + (dir ? '&dir=' + encodeURIComponent(dir) : '') + (showHiddenFiles() ? '&hidden=1' : '')
+}
+
+/** A shallow read's unread folders (`lazyDirectories`) folded into `nestedRepoDirectories`, the
+ *  set the tree already lists on open with no state row, so opening a folder fetches just that
+ *  folder and a large workspace never walks whole. */
+export function foldLazyDirectories(body: ProjectTreePayload & { lazyDirectories?: string[] }): ProjectTreePayload {
+  const lazy = body?.lazyDirectories
+  if (!Array.isArray(lazy) || lazy.length === 0) return body
+  return { ...body, nestedRepoDirectories: [...new Set([...(body.nestedRepoDirectories ?? []), ...lazy])].sort() }
+}
+
 /** One file a chat session edited: absolute path, latest change time (ISO),
  *  and whether it is still on disk. */
 export interface SessionFile {
@@ -76,13 +94,22 @@ export interface SessionFilesPayload {
 }
 
 /** GET /api/project/session-file-diff: the texts of the newest change this chat
- *  recorded to one file. `available` false: no whole pair is recorded, so the
- *  caller shows the working-tree diff instead. */
+ *  recorded to one file. `available` false: no whole pair is recorded inline,
+ *  so the caller shows the working-tree diff instead -- unless `snapshot` is
+ *  true: both whole sides are stored (`before_blob` / `after_blob`), which the
+ *  gateway's paged diff routes read with `base=snapshot&slot=` (owner-only, so
+ *  an app's scoped client cannot). Beside them an `available` pair is the
+ *  record's excerpt windows around a large edit. */
 export interface SessionFileDiffPayload {
   path: string
   available: boolean
   before: string
   after: string
+  snapshot?: boolean
+  before_blob?: string
+  after_blob?: string
+  /** Why `available` is false: `snapshot_expired` when the stored sides are gone. */
+  reason?: string
 }
 
 /** Deadline for the whole-tree walks, `api.fileSearch` and `api.projectTree`. Its own literal,
@@ -134,8 +161,21 @@ export const FILE_SEARCH_TIMEOUT_MS = 15_000
  *  round trips and store latency. A mount whose per-entry stats outrun that remainder rejects HERE
  *  at 10s into the notice (Retry / Refresh) path: the bounded refusal is the designed outcome, not a
  *  hang. No config knob, because a knob asks the user to know a number this comment exists to spare
- *  them. */
+ *  them. `browseDirs` and `browseFiles` send `deadline=1`, so the gateway stops the listing at the same
+ *  10s (`_BROWSE_DEADLINE_SECS`) instead of holding a transfer worker for a reply nobody waits on. */
 export const BROWSE_FILES_TIMEOUT_MS = 10_000
+
+/** A `deadline=1` listing the gateway cut short (`truncated: true`) is this read's own timeout,
+ *  not a complete folder: it rejects with the same `TimeoutError` the 10s bound uses, so the
+ *  picker and the Files panel show their timeout notice rather than a partial (or empty) list. */
+function rejectTruncated<T>(listing: T): T {
+  if (listing && typeof listing === 'object' && (listing as { truncated?: unknown }).truncated === true) {
+    const e = new Error('deadline exceeded')
+    e.name = 'TimeoutError'
+    throw e
+  }
+  return listing
+}
 
 /** Bytes of a request body sent so far, and the body's size. */
 type UploadProgress = (loaded: number, total: number) => void
@@ -147,6 +187,11 @@ type UploadProgress = (loaded: number, total: number) => void
  *  `init.signal` aborts (at once, whatever the request does next). */
 function sendWithProgress(url: string, init: RequestInit | undefined, onProgress?: UploadProgress): Promise<Response> {
   return new Promise((resolve, reject) => {
+    // An `abort` listener added now never hears an abort that already happened.
+    if (init?.signal?.aborted) {
+      reject(new DOMException('The upload was cancelled.', 'AbortError'))
+      return
+    }
     const xhr = new XMLHttpRequest()
     xhr.open(init?.method ?? 'GET', url)
     if (onProgress) xhr.upload.onloadstart = xhr.upload.onprogress = e => onProgress(e.loaded, e.total)
@@ -180,10 +225,13 @@ export function createFilesEndpoints({ post, put, del, j, jfetch: fetch, checkSe
         base?: string
         error?: string
       }>,
-    recentProjects: () => withJournaledDeadline(BROWSE_FILES_TIMEOUT_MS, undefined, '/api/recent-projects', s => fetch('/api/recent-projects', { signal: s }).then(j)) as Promise<{ dirs: string[] }>,
+    // A read in `asFrontRead` here is one a person opening or using a picker or panel waits on: it
+    // goes ahead of the background re-reads at the read gate (api/readGate). The project tree and
+    // the session files re-read on their own, so their callers front a read only until one lands.
+    recentProjects: () => asFrontRead(() => withJournaledDeadline(BROWSE_FILES_TIMEOUT_MS, undefined, '/api/recent-projects', s => fetch('/api/recent-projects', { signal: s }).then(j))) as Promise<{ dirs: string[] }>,
     /** The favourited project directories, in the order the user built. Bounded like the
      *  recents read beside it: same wedged-gateway failure, same notice path. */
-    favoriteProjects: () => withJournaledDeadline(BROWSE_FILES_TIMEOUT_MS, undefined, '/api/favorite-projects', s => fetch('/api/favorite-projects', { signal: s }).then(j)) as Promise<{ dirs: string[] }>,
+    favoriteProjects: () => asFrontRead(() => withJournaledDeadline(BROWSE_FILES_TIMEOUT_MS, undefined, '/api/favorite-projects', s => fetch('/api/favorite-projects', { signal: s }).then(j))) as Promise<{ dirs: string[] }>,
     /** Favourite one directory. Resolves with the WHOLE list as the server now holds it, so a
      *  caller renders the server's answer rather than a locally-guessed one; rejects with the
      *  journaled `ApiError` when the path is refused (not a directory, or a sensitive path).
@@ -204,16 +252,16 @@ export function createFilesEndpoints({ post, put, del, j, jfetch: fetch, checkSe
       put('/api/aws/project-profile', { path, profile }).then(j) as Promise<ProjectAwsProfile>,
     // Bounded HERE, not per initiator: react-query dedupes on the key, so the weakest
     // initiator would decide the bound.
-    browseDirs: (path?: string) => withJournaledDeadline(BROWSE_FILES_TIMEOUT_MS, undefined, '/api/browse-dirs', s => fetch('/api/browse-dirs' + (path ? '?path=' + encodeURIComponent(path) : ''), { signal: s }).then(j)) as Promise<{ path: string; parent: string; dirs: { name: string; path: string }[] }>,
+    browseDirs: (path?: string) => asFrontRead(() => withJournaledDeadline(BROWSE_FILES_TIMEOUT_MS, undefined, '/api/browse-dirs', s => fetch('/api/browse-dirs' + (path ? '?path=' + encodeURIComponent(path) + '&' : '?') + 'deadline=1', { signal: s }).then(j).then(rejectTruncated))) as Promise<{ path: string; parent: string; dirs: { name: string; path: string }[] }>,
     /** Windows only: the mounted drive roots, as the virtual level above every `X:\`. `path` is `""`: this listing is not a directory. */
-    browseDrives: () => withJournaledDeadline(BROWSE_FILES_TIMEOUT_MS, undefined, '/api/browse-dirs', s => fetch('/api/browse-dirs?drives=1', { signal: s }).then(j)) as Promise<{ path: string; parent: string; dirs: { name: string; path: string }[] }>,
+    browseDrives: () => asFrontRead(() => withJournaledDeadline(BROWSE_FILES_TIMEOUT_MS, undefined, '/api/browse-dirs', s => fetch('/api/browse-dirs?drives=1', { signal: s }).then(j))) as Promise<{ path: string; parent: string; dirs: { name: string; path: string }[] }>,
     /** Make folder `name` inside `parent` (the project picker's New folder). A refusal rejects
      *  with an `ApiError` whose `code` names it. Unbounded, like the other writes here. */
     createBrowseDir: (parent: string, name: string) => post('/api/browse-dirs/create', { parent, name }).then(j) as Promise<{ path: string }>,
-    browseFiles: (path?: string, signal?: AbortSignal) => withJournaledDeadline(BROWSE_FILES_TIMEOUT_MS, signal, '/api/browse-files', s =>
-      fetch('/api/browse-files' + (path ? '?path=' + encodeURIComponent(path) + (showHiddenFiles() ? '&hidden=1' : '') : (showHiddenFiles() ? '?hidden=1' : '')), { signal: s }).then(j)) as Promise<{ path: string; parent: string; dirs: { name: string; path: string; mtime: number }[]; files: { name: string; path: string; mtime: number }[] }>,
+    browseFiles: (path?: string, signal?: AbortSignal) => asFrontRead(() => withJournaledDeadline(BROWSE_FILES_TIMEOUT_MS, signal, '/api/browse-files', s =>
+      fetch('/api/browse-files' + (path ? '?path=' + encodeURIComponent(path) + (showHiddenFiles() ? '&hidden=1' : '') : (showHiddenFiles() ? '?hidden=1' : '')) + (path || showHiddenFiles() ? '&' : '?') + 'deadline=1', { signal: s }).then(j).then(rejectTruncated))) as Promise<{ path: string; parent: string; dirs: { name: string; path: string; mtime: number }[]; files: { name: string; path: string; mtime: number }[] }>,
     projectGit: (path: string) => fetch('/api/project/git?path=' + encodeURIComponent(path)).then(j) as Promise<{ path: string; repo: boolean; repoRoot?: string; isRepoRoot?: boolean; branch?: string; detached?: boolean; head?: string }>,
-    projectGitStatus: (path: string) => fetch('/api/project/git/status?path=' + encodeURIComponent(path)).then(j) as Promise<{ repo: boolean; repoRoot?: string; branch?: string; ahead?: number; behind?: number; truncated?: boolean; files: { path: string; status: string; staged: boolean; additions?: number; deletions?: number }[] }>,
+    projectGitStatus: (path: string) => fetch('/api/project/git/status?path=' + encodeURIComponent(path)).then(j) as Promise<{ repo: boolean; repoRoot?: string; branch?: string; head?: string; ahead?: number; behind?: number; truncated?: boolean; files: { path: string; status: string; staged: boolean; additions?: number; deletions?: number }[] }>,
     projectGitLog: (path: string, limit = 20) => fetch('/api/project/git/log?path=' + encodeURIComponent(path) + '&limit=' + limit).then(j) as Promise<{ repo: boolean; commits: { sha: string; message: string; author: string; date: string; isHead: boolean }[] }>,
     /** Every change the branch committed since it left its base (`origin/HEAD`,
      *  else `main`, else the older default name), as one masked patch. `base` is null when the
@@ -232,19 +280,15 @@ export function createFilesEndpoints({ post, put, del, j, jfetch: fetch, checkSe
     // the set the tree already lists on open with no state row, so opening a
     // folder fetches just that folder and a large workspace never walks whole.
     projectTree: (path: string, dir?: string) => withJournaledDeadline(FILE_SEARCH_TIMEOUT_MS, undefined, '/api/project/tree', s =>
-      fetch('/api/project/tree?shallow=1&path=' + encodeURIComponent(path) + (dir ? '&dir=' + encodeURIComponent(dir) : '') + (showHiddenFiles() ? '&hidden=1' : ''), { signal: s })
+      fetch(projectTreeUrl(path, dir), { signal: s })
         .then(j)
-        .then((body: ProjectTreePayload & { lazyDirectories?: string[] }) => {
-          const lazy = body?.lazyDirectories
-          if (!Array.isArray(lazy) || lazy.length === 0) return body
-          return { ...body, nestedRepoDirectories: [...new Set([...(body.nestedRepoDirectories ?? []), ...lazy])].sort() }
-        })) as Promise<ProjectTreePayload>,
+        .then(foldLazyDirectories)) as Promise<ProjectTreePayload>,
     /** The files this chat session edited, newest first (`GET /api/project/session-files`). */
     sessionFiles: (slot: string) => withJournaledDeadline(FILE_SEARCH_TIMEOUT_MS, undefined, '/api/project/session-files', s =>
       fetch('/api/project/session-files?slot=' + encodeURIComponent(slot), { signal: s }).then(j)) as Promise<SessionFilesPayload>,
     /** The texts of this chat's newest recorded change to one file (`GET /api/project/session-file-diff`). */
-    sessionFileDiff: (slot: string, path: string) => withJournaledDeadline(FILE_SEARCH_TIMEOUT_MS, undefined, '/api/project/session-file-diff', s =>
-      fetch('/api/project/session-file-diff?slot=' + encodeURIComponent(slot) + '&path=' + encodeURIComponent(path), { signal: s }).then(j)) as Promise<SessionFileDiffPayload>,
+    sessionFileDiff: (slot: string, path: string) => asFrontRead(() => withJournaledDeadline(FILE_SEARCH_TIMEOUT_MS, undefined, '/api/project/session-file-diff', s =>
+      fetch('/api/project/session-file-diff?slot=' + encodeURIComponent(slot) + '&path=' + encodeURIComponent(path), { signal: s }).then(j))) as Promise<SessionFileDiffPayload>,
     workspaces: () => fetch('/api/workspaces').then(j),
     createWorkspace: (body: object) => post('/api/workspaces', body).then(j),
     updateWorkspace: (name: string, body: object) =>
@@ -270,7 +314,7 @@ export function createFilesEndpoints({ post, put, del, j, jfetch: fetch, checkSe
   const fileOps = {
     pickFiles: () => post('/api/upload').then(j) as Promise<{ paths: string[] }>,
     /** `slot` names the chat asking; the gateway refuses one that runs remotely. */
-    fileDiff: (path: string, slot?: string | null) => fetch('/api/file-diff?path=' + encodeURIComponent(path) + chatSlotParam(slot)).then(j) as Promise<{ diff: string; original: string; status?: 'clean' | 'modified' | 'untracked' | 'not_git' | 'error' }>,
+    fileDiff: (path: string, slot?: string | null) => fetch('/api/file-diff?path=' + encodeURIComponent(path) + chatSlotParam(slot)).then(j) as Promise<{ diff: string; original: string; status?: 'clean' | 'modified' | 'untracked' | 'not_git' | 'error'; reason?: import('../fileDiffTypes').FileDiffReason; lossy?: boolean }>,
     /** Fuzzy file search for @-mention picker. `kind` distinguishes folder hits from files.
      *  `kinds` narrows the result set server-side — 'files' or 'dirs'; omitted returns both.
      *  Filtering server-side rather than dropping unwanted hits here matters because the
@@ -286,8 +330,9 @@ export function createFilesEndpoints({ post, put, del, j, jfetch: fetch, checkSe
       if (project) p.set('project', project)
       if (kinds) p.set('kinds', kinds)
       if (limit) p.set('limit', String(limit))
-      return withJournaledDeadline(FILE_SEARCH_TIMEOUT_MS, signal, '/api/file-search', s =>
-        fetch(`/api/file-search?${p}`, { signal: s }).then(j)) as Promise<{ results: Array<{ path: string; name: string; size: number; mtime: number; kind?: 'file' | 'dir' }>; root: string }>
+      // A typed query: the person waits on its answer, so it goes ahead of the background re-reads.
+      return asFrontRead(() => withJournaledDeadline(FILE_SEARCH_TIMEOUT_MS, signal, '/api/file-search', s =>
+        fetch(`/api/file-search?${p}`, { signal: s }).then(j))) as Promise<{ results: Array<{ path: string; name: string; size: number; mtime: number; kind?: 'file' | 'dir' }>; root: string }>
     },
     /** One directory level of a project, for the composer's `./` path completion.
      *  `dir` is the literal prefix typed (`./`, `../src/`) and `q` the partial entry

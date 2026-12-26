@@ -28,6 +28,7 @@ from kiro_crew.pod import cli as pod_cli
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod import unit as unit_mod
 from kiro_crew.pod.config import PodConfig
+from kiro_crew.service.common import systemd_quote
 
 # The invoking user's REAL home, captured at import time — before the autouse
 # ``_isolate_pod_host_state`` fixture pins HOME to a tmp dir. Used only to assert
@@ -73,16 +74,19 @@ class TestTheUnitFileNeverOutlivesAFailedLoad:
         assert rt.unit_mod.unit_is_current(cfg) is True
         assert "installed pod template unit" in msg
 
-    @pytest.mark.parametrize("directive", ["RestartPreventExitStatus=", "LimitCORE="])
+    @pytest.mark.parametrize(
+        "directive", ["RestartPreventExitStatus=", "LimitCORE=", "SyslogLevelPrefix="]
+    )
     def test_a_unit_missing_a_required_directive_is_stale(
         self, cfg: PodConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directive: str
     ) -> None:
         """The upgrade path for a directive that was ADDED rather than removed.
 
         `RestartPreventExitStatus` makes a boot refusal terminal instead of a 5s loop,
-        `LimitCORE` keeps a crashed pod from waiting on its core, and an installed unit
-        lacking either must be refreshed: systemd runs the installed unit, not the
-        template."""
+        `LimitCORE` keeps a crashed pod from waiting on its core, `SyslogLevelPrefix`
+        stops a logged line that starts with `<N>` from setting its own journal
+        priority, and an installed unit lacking any of them must be refreshed: systemd
+        runs the installed unit, not the template."""
         unit_file = self._plane(tmp_path, monkeypatch)
         monkeypatch.setattr(rt, "systemctl", lambda *a, **k: _cp())
         rt.install_backend(cfg)
@@ -105,6 +109,39 @@ class TestTheUnitFileNeverOutlivesAFailedLoad:
         rendered = unit_mod.render_unit(cfg).splitlines()
         for required in unit_mod._REQUIRED_DIRECTIVES:
             assert any(line.startswith(required) for line in rendered), required
+
+    def test_the_rendered_template_turns_the_journal_level_prefix_off(self, cfg: PodConfig) -> None:
+        """With the prefix on, a logged line that starts with ``<N>`` sets its own
+        journal priority. A pod never writes that prefix itself."""
+        rendered = unit_mod.render_unit(cfg)
+        service_block = rendered.split("\n[Service]\n", 1)[1].split("\n[Install]\n", 1)[0]
+        assert "SyslogLevelPrefix=no" in service_block.splitlines()
+        # An installed unit without it is stale, so the next start re-renders it.
+        assert "SyslogLevelPrefix=" in unit_mod._REQUIRED_DIRECTIVES
+
+    def test_the_pods_drop_in_carries_the_cli_data_home_only_when_overridden(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The boot writes its own audit rows to its data home, so a CLI run with
+        ``KIROCREW_HOME`` set must hand that home to the pod, or they land in the
+        default home instead. It goes in the drop-in ``pod up`` rewrites on every
+        start, never in the shared template, which is written once and would keep
+        the first CLI's home for every later pod. With no override, no line."""
+        home = tmp_path / "cli-home"
+        monkeypatch.setenv("KIROCREW_HOME", str(home))
+        line = f"Environment={systemd_quote(f'KIROCREW_HOME={home}')}"
+        assert line in unit_mod.render_dropin(tmp_path / "wt").splitlines()
+        assert "KIROCREW_HOME=" not in unit_mod.render_unit(PodConfig.load())
+
+        monkeypatch.delenv("KIROCREW_HOME")
+        assert "KIROCREW_HOME=" not in unit_mod.render_dropin(tmp_path / "wt")
+
+        # An explicit default home is no override, even when HOME is a link.
+        (tmp_path / "real-home").mkdir()
+        (tmp_path / "home-link").symlink_to(tmp_path / "real-home")
+        monkeypatch.setenv("HOME", str(tmp_path / "home-link"))
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home-link" / ".kiro" / "crew"))
+        assert "KIROCREW_HOME=" not in unit_mod.render_dropin(tmp_path / "wt")
 
 
 class TestHostStateIsFenced:
@@ -154,10 +191,11 @@ class TestUnitExecSelfHeal:
     def test_dangling_binary_detected(self, tmp_path, monkeypatch):
         from kiro_crew.pod import unit as unit_mod
 
+        dangling = (tmp_path / "gone/.venv/bin/kirocrew").as_posix()
         cfg = self._cfg_with_unit(
             tmp_path,
             monkeypatch,
-            f"ExecStart={(tmp_path / 'gone/.venv/bin/kirocrew').as_posix()} pod _run %i",
+            f"ExecStart={systemd_quote(dangling)} pod _run %i",
         )
         assert unit_mod.unit_exec_ok(cfg) is False
 
@@ -167,7 +205,9 @@ class TestUnitExecSelfHeal:
         exe = tmp_path / "kirocrew"
         exe.write_text("#!/bin/sh\n")
         exe.chmod(0o755)
-        cfg = self._cfg_with_unit(tmp_path, monkeypatch, f"ExecStart={exe.as_posix()} pod _run %i")
+        cfg = self._cfg_with_unit(
+            tmp_path, monkeypatch, f"ExecStart={systemd_quote(exe.as_posix())} pod _run %i"
+        )
         assert unit_mod.unit_exec_ok(cfg) is True
 
     def test_missing_unit_file_detected(self, tmp_path, monkeypatch):
@@ -187,10 +227,14 @@ class TestUnitExecSelfHeal:
         exe = tmp_path / "kirocrew"
         exe.write_text("#!/bin/sh\n")
         exe.chmod(0o755)
-        cfg = self._cfg_with_unit(tmp_path, monkeypatch, f"ExecStart={exe.as_posix()} pod _run %i")
+        cfg = self._cfg_with_unit(
+            tmp_path, monkeypatch, f"ExecStart={systemd_quote(exe.as_posix())} pod _run %i"
+        )
         unit_path = tmp_path / "pod@.service"
         assert unit_mod.unit_is_current(cfg) is True  # what this build renders
-        unit_path.write_text(unit_path.read_text() + f"ExecStopPost={exe} pod _cleanup %i\n")
+        unit_path.write_text(
+            unit_path.read_text() + f"ExecStopPost={systemd_quote(str(exe))} pod _cleanup %i\n"
+        )
         assert unit_mod.unit_is_current(cfg) is False
 
     @requires_posix_pod_lifecycle
@@ -352,6 +396,88 @@ class TestPlatformGuard:
             rt.active_names(PodConfig.load())
         assert not isinstance(exc.value, rt.PodBackendAbsent)
 
+    def test_a_unit_listing_that_cannot_reach_the_manager_is_not_an_empty_list(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A failed listing printed nothing; `pod ls` read that as "no pods are active"."""
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+        monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+        (tmp_path / "bus").touch()
+        refused = "Failed to connect to bus: Connection refused"
+        monkeypatch.setattr(rt, "_run", lambda _cmd, **_kw: _cp(returncode=1, stderr=refused))
+        with pytest.raises(rt.PodError, match="Connection refused"):
+            rt.active_names(PodConfig.load())
+        args = argparse.Namespace(json=True, usage=False, orphans=False)
+        with pytest.raises(rt.PodError, match="Connection refused"):
+            pod_cli._ls(PodConfig.load(), args)
+
+    def test_a_unit_listing_that_fails_with_the_manager_reachable_names_it(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+        monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+        (tmp_path / "bus").touch()
+
+        def _run(cmd, **_kw):  # noqa: ANN001, ANN202
+            if "is-system-running" in cmd:
+                return _cp(stdout="running\n")
+            return _cp(returncode=1, stderr="Unknown operation list-units.")
+
+        monkeypatch.setattr(rt, "_run", _run)
+        with pytest.raises(rt.PodError, match="list-units` failed: Unknown operation"):
+            rt.active_names(PodConfig.load())
+
+    def test_an_empty_listing_that_succeeded_is_still_no_pods(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+        monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+        (tmp_path / "bus").touch()
+        monkeypatch.setattr(rt, "_run", lambda _cmd, **_kw: _cp(stdout=""))
+        assert rt.active_names(PodConfig.load()) == set()
+
+    def test_the_crew_bus_mask_is_named_instead_of_the_host(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Kiro Crew's own launcher hid the bus: fixing the host is the wrong remedy.
+
+        A Dev Fleet installed before it named ``keep_session_services`` runs its pod
+        tools' CLI under the mask, so the answer names the app update.
+        """
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+        monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+        (tmp_path / "bus").touch()
+        monkeypatch.setattr(
+            rt,
+            "_run",
+            lambda _cmd, **_kw: _cp(
+                returncode=1, stderr="Failed to connect to bus: Connection refused"
+            ),
+        )
+        with pytest.raises(rt.PodError) as exc:
+            rt.require_backend()
+        message = str(exc.value)
+        assert not isinstance(exc.value, rt.PodBackendAbsent)
+        assert "`disabled:`" in message and "Kiro Crew's sandbox" in message
+        assert f"older than {rt.DEV_FLEET_KEEPS_SESSION_SERVICES_SINCE}" in message
+        assert rt.AGENT_POD_TOOLS_HINT in message
+        assert "fix that error before using pod commands" not in message
+
+    def test_the_pinned_dev_fleet_keeps_the_session_services(self) -> None:
+        """A pin below the first release that asks would ship pod tools that cannot work."""
+        import json
+
+        from kiro_crew.apps import builtin_adoption_pins
+
+        document = json.loads(builtin_adoption_pins._PINS_PATH.read_text(encoding="utf-8"))
+        rows = [row for row in document["pins"] if row.get("name") == "dev-fleet"]
+        assert len(rows) == 1
+
+        def _key(version: str) -> tuple[int, ...]:
+            return tuple(int(part) for part in version.split("."))
+
+        assert _key(rows[0]["version"]) >= _key(rt.DEV_FLEET_KEEPS_SESSION_SERVICES_SINCE)
+
     def test_user_bus_probe_classifies_outer_sandbox_denial(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
@@ -375,6 +501,11 @@ class TestPlatformGuard:
         assert "container" in message
         assert "launcher shim" in message
         assert "host shell" in message
+        # The usual caller is an agent's sandboxed shell: name the tool path.
+        assert rt.AGENT_POD_TOOLS_HINT in message
+        assert "pod_up" in message and "Dev Fleet" in message
+        # Only tools the adoption-pinned Dev Fleet release declares are named.
+        assert "pod_api" not in message and "pod_provision" not in message
 
     def test_stale_explicit_bus_address_is_operational_error(
         self, monkeypatch: pytest.MonkeyPatch
@@ -663,6 +794,27 @@ class TestPlatformGuard:
         assert not isinstance(exc.value, rt.PodBackendAbsent)
         with pytest.raises(rt.PodError, match="trusted system"):
             rt.systemctl("list-units")
+
+    def test_recent_journal_never_runs_a_path_journalctl(
+        self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(rt, "IS_MACOS", False)
+        monkeypatch.setattr(rt, "IS_WINDOWS", False)
+        monkeypatch.setattr(rt, "require_systemd", lambda: None)
+        impostor_dir = tmp_path / "bin"
+        impostor_dir.mkdir()
+        marker = tmp_path / "impostor-ran"
+        impostor = impostor_dir / "journalctl"
+        impostor.write_text(f'#!/bin/sh\necho ran > "{marker}"\n', encoding="utf-8")
+        impostor.chmod(0o755)
+        monkeypatch.setenv("PATH", str(impostor_dir))
+        monkeypatch.setattr(platform_compat, "trusted_system_bin", lambda _name: None)
+
+        said = rt.recent_journal(cfg, "alpha", 5)
+
+        assert not marker.exists(), "a journalctl found on PATH was run"
+        assert said.startswith("(could not read the pod journal:")
+        assert "trusted system directories" in said
 
     def test_recent_journal_gated(self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch) -> None:
         """journalctl is a sibling of systemctl, not routed through it — gate it too."""
@@ -1143,13 +1295,10 @@ class TestSessionBus:
             ):
                 continue
             literal_systemd += 1
-            assert _uses_systemctl_env(
-                node
-            ), f"line {node.lineno}: {head.value} spawned without env=_systemctl_env()"
 
-        # journalctl in recent_journal is the one literal systemd spawn; if that
-        # drops to zero the scan above has stopped covering anything.
-        assert literal_systemd >= 1, "no literal systemd spawn found — scan is inert"
+        # A bare systemctl/journalctl head would be resolved from PATH; every systemd
+        # spawn names a trusted absolute binary and goes through _run instead.
+        assert literal_systemd == 0, "a systemd tool is spawned by bare name, not via _run"
         # The variable-argv chokepoint every systemctl() call funnels through.
         chokepoint = next(
             n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_run"
@@ -1159,3 +1308,13 @@ class TestSessionBus:
             for n in ast.walk(chokepoint)
             if isinstance(n, ast.Call)
         ), "_run no longer passes env=_systemctl_env()"
+        # The journal read is a systemd spawn too, so the chokepoint check covers it.
+        recent = next(
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == "recent_journal"
+        )
+        assert any(
+            isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_run"
+            for n in ast.walk(recent)
+        ), "recent_journal no longer spawns journalctl through _run"

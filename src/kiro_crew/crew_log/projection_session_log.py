@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from types import EllipsisType
 
+from kiro_crew.crew_log.errors import CODE_BAD_HEADER, CODE_NO_LEDGER, CrewLogError
 from kiro_crew.crew_log.schema import KIND_SESSION
-from kiro_crew.crew_log.store import CrewLog, segment_paths, unit_header_created_at
+from kiro_crew.crew_log.store import (
+    CrewLog,
+    _unread_listed,
+    listing_held,
+    segment_paths,
+    unit_header_created_at,
+)
 
 
 def open_session_log(session_id: str) -> CrewLog | None:
@@ -16,10 +22,29 @@ def open_session_log(session_id: str) -> CrewLog | None:
     belongs to the gateway resuming the session, and a read path that claimed it
     would refuse whenever the live writer holds it -- turning "show me this
     session" into an error for exactly the sessions that are running.
+
+    Under a held listing (``store.held_listing``) a unit that listing names has a log, so
+    one that reads as having none raises (``store._unread_listed`` picks the error): a
+    fold never reads it as empty.
     """
     if not CrewLog.exists(KIND_SESSION, session_id):
+        if listing_held(session_id):
+            raise _unread_listed(session_id, "log")
         return None
-    return CrewLog.open(KIND_SESSION, session_id)
+    held = listing_held(session_id)
+    listed = segment_paths(KIND_SESSION, session_id) if held else None
+    try:
+        return CrewLog.open(KIND_SESSION, session_id)
+    except CrewLogError as exc:
+        # Its segments went between the check above and the open: retention emptying it,
+        # or unlinking the segment the open took its header from. A log that reads as
+        # missing or badly headed while every segment stays is its own damage and keeps
+        # its error.
+        if held and exc.code in (CODE_NO_LEDGER, CODE_BAD_HEADER):
+            now = segment_paths(KIND_SESSION, session_id)
+            if now != listed or (exc.code == CODE_NO_LEDGER and not now):
+                raise _unread_listed(session_id, "log") from None
+        raise
 
 
 def _log_identity(handle: CrewLog) -> tuple[str | None, int | None, int | None]:
@@ -47,8 +72,8 @@ def _log_identity(handle: CrewLog) -> tuple[str | None, int | None, int | None]:
     recreation it exists to catch, and a just-freed inode is commonly handed
     straight back.
 
-    The size and mtime cover EVERY segment the walk would read, not only the
-    newest one that ``handle.path`` names: size is the sum and mtime the newest
+    The size and mtime cover EVERY segment the walk would read, not only
+    one of them: size is the sum and mtime the newest
     across the segment set, with the count folded into the sum so a whole
     segment appearing or vanishing (rotation, retention) can never cancel out
     against another's growth. The fingerprint must cover exactly what the walk
@@ -59,7 +84,7 @@ def _log_identity(handle: CrewLog) -> tuple[str | None, int | None, int | None]:
     file set in motion, and reads as "unknown": the fold then walks, which is
     the safe answer to a moving target.
     """
-    return _unit_log_identity(handle.kind, handle.id, handle.path)
+    return _unit_log_identity(handle.kind, handle.id)
 
 
 def fresh_log_identity(handle: CrewLog) -> tuple[str | None, int | None, int | None]:
@@ -75,23 +100,22 @@ def fresh_log_identity(handle: CrewLog) -> tuple[str | None, int | None, int | N
     :func:`_unit_log_identity`. A handle passed in by a caller is older than this
     call and must go through :func:`_log_identity`.
     """
-    return _unit_log_identity(
-        handle.kind, handle.id, handle.path, created_at=handle.header.created_at
-    )
+    return _unit_log_identity(handle.kind, handle.id, created_at=handle.header.created_at)
 
 
 def _unit_log_identity(
     kind: str,
     unit_id: str,
-    path: Path | None = None,
     *,
     created_at: "int | None | EllipsisType" = ...,
 ) -> tuple[str | None, int | None, int | None]:
     """:func:`_log_identity` for a unit named by kind and id, without opening it.
 
-    *path* is the segment whose device and inode name the file; it defaults to
-    the newest segment. Opening a handle settles a torn tail, which is a write, so
-    a reader that only asks "is this still the same log" uses this instead.
+    The device and inode are the OLDEST segment's, the file the unit was created
+    with, so a unit that rolls to a new segment keeps the identity its savepoints and
+    cached folds were taken under; only a log recreated (or its front removed) names a
+    different file. Opening a handle settles a torn tail, which is a write, so a reader
+    that only asks "is this still the same log" uses this instead.
     *created_at*, when given, is a stamp the caller read from disk in this same
     call (see :func:`fresh_log_identity`); omitted, it is read from the header.
     """
@@ -99,11 +123,9 @@ def _unit_log_identity(
         created_at = unit_header_created_at(kind, unit_id)
     try:
         segments = segment_paths(kind, unit_id)
-        if path is None:
-            if not segments:
-                return None, None, None
-            path = segments[-1]
-        stat = path.stat()
+        if not segments:
+            return None, None, None
+        stat = segments[0].stat()
         total_size = 0
         newest_mtime = 0
         for segment in segments:

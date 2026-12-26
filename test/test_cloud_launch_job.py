@@ -203,7 +203,36 @@ class TestRunLaunch:
 
         out = lj.run_launch(job, s, eng)
 
-        assert mid_deploy["detail"] == "No default VPC in us-east-2, so ..."
+        # The sub-step the engine reports first sits on its own line below it.
+        assert mid_deploy["detail"] == "No default VPC in us-east-2, so ...\n" + le.SUBSTEP_CREATING
+        assert out.status == lj.DONE
+
+    def test_the_fallback_and_the_sub_step_share_the_provision_detail(self, tmp_path):
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-2", size_key="balanced")
+        mid = []
+
+        class ProgressEngine(FakeEngine):
+            def provision(
+                self, *, tag, size_key, profile, region, on_network_fallback, on_progress
+            ):
+                on_network_fallback("No default VPC in us-east-2, so ...")
+                on_progress("Creating the instance…")
+                mid.append(s.get(job.id).step(lj.STEP_PROVISION))
+                on_progress("Installing Kiro Crew on the instance…")
+                mid.append(s.get(job.id).step(lj.STEP_PROVISION))
+                return "i-0abc123456789def0"
+
+        out = lj.run_launch(job, s, ProgressEngine())
+
+        assert [(st.state, st.detail) for st in mid] == [
+            (lj.STEP_ACTIVE, "No default VPC in us-east-2, so ...\nCreating the instance…"),
+            (
+                lj.STEP_ACTIVE,
+                "No default VPC in us-east-2, so ...\nInstalling Kiro Crew on the instance…",
+            ),
+        ]
+        assert out.step(lj.STEP_PROVISION).detail == "i-0abc123456789def0"
         assert out.status == lj.DONE
 
     def test_verified_identity_mismatch_registers_then_fails_not_done(self, tmp_path):
@@ -303,22 +332,40 @@ class TestRunLaunch:
         # back (best-effort) so a transient post-deploy error can't orphan it.
         assert ("teardown", out.tag) in eng.calls
         assert "was removed" in out.error
+        # An engine that cannot say whether its stack existed keeps the guard.
+        assert s.get(out.id).to_dict().get("never_created") is False
 
     @pytest.mark.parametrize(
-        ("exists", "confirms", "says", "never_says"),
+        ("exists", "confirms", "says", "never_says", "never_created"),
         [
-            (False, True, "was never created, so it is not billing", "was removed"),
-            (True, True, "was removed so it stops billing", "never created"),
-            (False, False, "did NOT confirm", "not billing"),
-            (RuntimeError("Throttling"), True, "was removed so it stops billing", "never created"),
+            (False, True, "was never created, so it is not billing", "was removed", True),
+            (True, True, "was removed so it stops billing", "never created", False),
+            (False, False, "did NOT confirm", "not billing", False),
+            (
+                RuntimeError("Throttling"),
+                True,
+                "was removed so it stops billing",
+                "never created",
+                False,
+            ),
+            (
+                False,
+                RuntimeError("AccessDenied: cloudformation:DeleteStack"),
+                "could not be removed automatically",
+                "not billing",
+                False,
+            ),
         ],
     )
     def test_a_failed_provision_says_whether_a_stack_existed(
-        self, tmp_path, exists, confirms, says, never_says
+        self, tmp_path, exists, confirms, says, never_says, never_created
     ):
         """A refusal before CloudFormation (a denied CreateChangeSet, a subnet with no
         egress) created no stack, so the card must not report one removed. The delete
-        runs whatever the lookup said, so an unconfirmed one keeps its billing warning."""
+        runs whatever the lookup said, so an unconfirmed or failed one keeps its billing
+        warning.
+        Only a confirmed delete of an absent stack is saved as ``never_created``, the
+        field the dashboard reads to offer Launch as the retry."""
 
         class ProbingEngine(FakeEngine):
             def resource_exists(self, *, tag, profile, region):
@@ -332,6 +379,7 @@ class TestRunLaunch:
         eng = ProbingEngine(
             provision_exc=RuntimeError("AccessDenied: cloudformation:CreateChangeSet"),
             teardown_confirms=confirms,
+            teardown_exc=confirms if isinstance(confirms, Exception) else None,
         )
         out = lj.run_launch(job, s, eng)
 
@@ -342,6 +390,76 @@ class TestRunLaunch:
         ]
         assert says in out.error
         assert never_says not in out.error
+        # Read through to_dict(), the shape the dashboard receives.
+        assert s.get(out.id).to_dict().get("never_created") is never_created
+
+    def test_a_tag_in_use_is_not_rolled_back_or_kept(self, tmp_path):
+        from kiro_crew.cloud import ec2
+
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        in_use = ec2._created_nothing(ec2.TagInUse("kc-1"))
+        setattr(in_use, "tag_unverified", True)  # as RealLaunchEngine.provision marks it
+        eng = FakeEngine(provision_exc=in_use)
+        out = lj.run_launch(job, s, eng)
+
+        assert out.status == lj.FAILED and out.created_nothing is True
+        assert out.tag == "" and s.get(out.id).tag == ""
+        assert [c for c in eng.calls if c[0] == "teardown"] == []
+
+    def test_a_tag_in_use_found_after_a_cancel_is_not_rolled_back(self, tmp_path):
+        import threading
+
+        from kiro_crew.cloud import ec2
+
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        cancel = threading.Event()
+
+        class _CancelledDuringLookup(FakeEngine):
+            def provision(self, *, tag, size_key, profile, region):
+                cancel.set()
+                in_use = ec2._created_nothing(ec2.TagInUse(tag))
+                setattr(in_use, "tag_unverified", True)  # as RealLaunchEngine.provision marks it
+                raise in_use
+
+        eng = _CancelledDuringLookup()
+        out = lj.run_launch(job, s, eng, cancel=cancel)
+
+        assert out.status == lj.CANCELLED and out.tag == "" and s.get(out.id).tag == ""
+        assert out.created_nothing is True
+        assert [c for c in eng.calls if c[0] == "teardown"] == []
+
+    def test_an_unverified_tag_from_a_failed_lookup_is_not_rolled_back(self, tmp_path):
+        from kiro_crew.cloud import aws, ec2
+
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        exc = aws.AWSError("Rate exceeded", action="cloudformation:DescribeStacks")
+        setattr(exc, "tag_unverified", True)
+        eng = FakeEngine(provision_exc=ec2._created_nothing(exc))
+        out = lj.run_launch(job, s, eng)
+
+        assert out.status == lj.FAILED and out.created_nothing is True and out.tag == ""
+        assert [c for c in eng.calls if c[0] == "teardown"] == []
+
+    def test_a_cancel_keeps_the_proof_that_nothing_was_created(self, tmp_path):
+        import threading
+
+        from kiro_crew.cloud import aws, ec2
+
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        cancel = threading.Event()
+
+        class _DeniedDuringCancel(FakeEngine):
+            def provision(self, *, tag, size_key, profile, region):
+                cancel.set()
+                raise ec2._created_nothing(aws.AWSError("AccessDenied", action="x:Y"))
+
+        out = lj.run_launch(job, s, _DeniedDuringCancel(), cancel=cancel)
+        assert out.status == lj.CANCELLED and out.created_nothing is True
+        assert s.get(out.id).created_nothing is True
 
     def test_the_ec2_engine_answers_existence_from_the_stack_lookup(self, monkeypatch):
         from kiro_crew.cloud import launch_engine as le
@@ -493,6 +611,39 @@ class TestRunLaunch:
         assert "different identity" in out.error
         assert out.step(lj.STEP_CONNECT).state == lj.STEP_FAILED
 
+    def test_a_rollback_denial_is_kept_whole_in_the_details(self, tmp_path):
+        from kiro_crew.cloud import aws
+
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        whole = "DeleteStack denied: " + "reason word " * 60 + "END"
+        denied = aws.AWSError(whole[:400], action="cloudformation:DeleteStack", detail=whole)
+        eng = FakeEngine(provision_exc=RuntimeError("boom"), teardown_exc=denied)
+        out = lj.run_launch(job, s, eng)
+
+        assert out.status == lj.FAILED and out.error_detail.endswith("END")
+
+    def test_a_provision_error_without_a_summary_is_kept_whole(self, tmp_path):
+        from kiro_crew.cloud import aws, ec2
+
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        whole = "describe-stacks failed: " + "reason word " * 60 + "END"
+        err = ec2._created_nothing(aws.AWSError(whole[:300], stderr=whole))
+        out = lj.run_launch(job, s, FakeEngine(provision_exc=err))
+
+        assert out.status == lj.FAILED and out.error_detail.endswith("END")
+
+    def test_a_long_registration_error_is_kept_whole_in_the_details(self, tmp_path):
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        reason = "could not read the task to register it: " + "AccessDenied word " * 40 + "END"
+        eng = FakeEngine(register_exc=lj.RegistrationUnavailable(reason))
+        out = lj.run_launch(job, s, eng)
+
+        assert out.status == lj.DONE and len(out.error) <= 400 and "END" not in out.error
+        assert out.error_detail.endswith("END") and s.get(out.id).error_detail == out.error_detail
+
     def test_a_cancel_during_the_registration_wait_is_not_dropped(self, tmp_path):
         """The register step can block for minutes now, so a cancel can land inside it.
 
@@ -633,6 +784,23 @@ class TestRealSigninHandleFailures:
         h = self._handle(monkeypatch, resume_exc=RuntimeError("no sandbox backend"))
         assert h.wait(threading.Event()) is False
 
+    def test_the_wait_stops_at_the_wall_clock_budget(self, monkeypatch):
+        from kiro_crew.cloud import launch_engine as le
+
+        h = self._handle(monkeypatch)
+        clock = [0.0]
+        calls: list[float] = []
+
+        def slow_attempt(*_a, **_k):
+            calls.append(clock[0])
+            clock[0] += 13.0  # a remote check plus its pause
+            return False
+
+        monkeypatch.setattr(le.login, "_now", lambda: clock[0])
+        monkeypatch.setattr(le.login, "wait_until_logged_in", slow_attempt)
+        assert h.wait(threading.Event()) is False
+        assert len(calls) == 12  # 12 × 13 s reaches 150 s, well short of 30 attempts
+
     def test_a_failure_starting_device_login_does_not_strand_the_crew(self, monkeypatch):
         # start_device_login shells out to SSM. If it raises in the constructor, the
         # job would fail BEFORE register() — stranding a provisioned, billing
@@ -756,6 +924,19 @@ class TestRealEnginePreflight:
         with pytest.raises(AWSError, match="AWS credentials did not resolve"):
             engine.preflight("default", "us-east-1")
 
+    def test_a_named_cause_leads_the_launch_failure_not_the_cli_text(self, monkeypatch):
+        from kiro_crew.cloud.aws import AWSError
+
+        reach = {
+            "reachable": False,
+            "cause": "region_rejects_credentials",
+            "note": "Region af-south-1 rejected these credentials.",
+            "detail": "aws: [ERROR]: InvalidClientTokenId",
+        }
+        engine = self._engine(monkeypatch, reach)
+        with pytest.raises(AWSError, match="Region af-south-1 rejected these credentials"):
+            engine.preflight("default", "af-south-1")
+
 
 class TestRealEngineRegistration:
     """`connect.register_instance` is best-effort by contract — it returns None on a
@@ -818,6 +999,45 @@ class TestCancelRollsBackTheStack:
         assert out.status == lj.CANCELLED
         assert ("teardown", out.tag) in eng.calls
         assert out.step(lj.STEP_PROVISION).detail == f"Removed {out.tag} after cancellation."
+        assert out.step(lj.STEP_PROVISION).state == lj.STEP_DONE
+
+    def test_the_saved_job_says_the_removal_is_running_until_it_confirms(self, tmp_path):
+        """The job is saved ``cancelled`` before the minutes-long delete. A reader of
+        that file must see the removal step still running, or the dashboard stops
+        polling and never learns whether the instance stopped billing."""
+        entered, release = threading.Event(), threading.Event()
+
+        class BlockingTeardown(FakeEngine):
+            def teardown(self, *, tag, profile, region):
+                entered.set()
+                assert release.wait(10), "the test never released the teardown"
+                return True
+
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        cancel = threading.Event()
+        eng = BlockingTeardown(
+            handle=FakeHandle(url="u", code="c", on_wait=lambda ev: cancel.set())
+        )
+        worker = threading.Thread(
+            target=lj.run_launch, args=(job, s, eng), kwargs={"cancel": cancel}
+        )
+        worker.start()
+        try:
+            assert entered.wait(10), "the rollback never reached the teardown"
+            during = _store(tmp_path).get(job.id)
+            assert during.status == lj.CANCELLED
+            assert during.step(lj.STEP_PROVISION).state == lj.STEP_ACTIVE
+            assert during.step(lj.STEP_PROVISION).detail == f"Removing {job.tag}…"
+        finally:
+            release.set()
+            worker.join(10)
+        assert not worker.is_alive()
+
+        after = _store(tmp_path).get(job.id)
+        assert after.status == lj.CANCELLED
+        assert after.step(lj.STEP_PROVISION).state == lj.STEP_DONE
+        assert after.step(lj.STEP_PROVISION).detail == f"Removed {job.tag} after cancellation."
 
     def test_an_unconfirmed_delete_is_not_reported_as_removed(self, tmp_path):
         """`destroy(wait=False)` only means the request was accepted. A stack that
@@ -831,6 +1051,7 @@ class TestCancelRollsBackTheStack:
         assert out.tag in (out.error or "")
         assert "did NOT confirm" in (out.error or "")
         assert "billing" in (out.error or "")
+        assert out.step(lj.STEP_PROVISION).state == lj.STEP_FAILED
 
     def test_a_failed_rollback_names_the_stack_so_the_user_can_remove_it(self, tmp_path):
         out, _ = self._cancel_at_signin(tmp_path, teardown_exc=RuntimeError("access denied"))
@@ -838,6 +1059,28 @@ class TestCancelRollsBackTheStack:
         assert out.status == lj.CANCELLED
         assert out.tag in (out.error or ""), "the user must be told what to delete"
         assert "billing" in (out.error or "")
+        assert out.step(lj.STEP_PROVISION).state == lj.STEP_FAILED
+
+    def test_a_provision_that_fails_after_a_cancel_is_a_cancel(self, tmp_path):
+        """The engine may retry a refused launch in another zone; it is handed the
+        cancel, and its failure once the owner cancelled rolls back as a cancel."""
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        cancel = threading.Event()
+        seen: list = []
+
+        class RetryingEngine(FakeEngine):
+            def provision(self, *, tag, size_key, profile, region, cancelled):
+                seen.append(cancelled)
+                cancel.set()  # the owner cancels while the deploy runs
+                raise RuntimeError("no capacity in any zone")
+
+        eng = RetryingEngine()
+        out = lj.run_launch(job, s, eng, cancel=cancel)
+
+        assert seen == [cancel.is_set]
+        assert out.status == lj.CANCELLED
+        assert ("teardown", out.tag) in eng.calls
 
     def test_a_cancel_before_provisioning_deletes_nothing(self, tmp_path):
         s = _store(tmp_path)
@@ -896,6 +1139,7 @@ class TestOrphanReaping:
         job = s.create(profile="dev", region="us-east-1", size_key="balanced")
         job.status = lj.RUNNING
         job.step(lj.STEP_PROVISION).state = lj.STEP_ACTIVE
+        job.tag_unchecked = False  # past its tag check, so its create may have run
         s.save(job)
 
         # A NEW store models the next gateway process: it owns nothing.
@@ -920,6 +1164,42 @@ class TestOrphanReaping:
         assert s.reap_orphans() == []
         still = s.get(job.id)
         assert still is not None and still.status == lj.RUNNING
+
+    def _cancelled_mid_removal(self, tmp_path, *, error=""):
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        job.status = lj.CANCELLED
+        job.step(lj.STEP_PROVISION).state = lj.STEP_ACTIVE
+        job.tag_unchecked = False  # a rollback runs only for a tag checked as this job's
+        job.step(lj.STEP_PROVISION).detail = f"Removing {job.tag}…"
+        job.error = error
+        s.save(job)
+        return s, job
+
+    def test_a_removal_cut_short_by_a_restart_is_failed_not_left_spinning(self, tmp_path):
+        """A cancelled job whose removal step is still active lost its rollback with
+        the old process. Left alone, the dashboard would poll a spinner forever and
+        never say the instance may still be billing."""
+        _, job = self._cancelled_mid_removal(tmp_path, error="Earlier note.")
+
+        reaped = _store(tmp_path).reap_orphans()
+
+        assert reaped == [job.id]
+        after = _store(tmp_path).get(job.id)
+        assert after.status == lj.CANCELLED
+        assert after.step(lj.STEP_PROVISION).state == lj.STEP_FAILED
+        assert after.error.startswith("Earlier note. Interrupted")
+        assert "restarted" in after.error
+        assert "billing" in after.error
+        assert job.tag in after.error
+
+    def test_a_removal_this_process_is_running_is_left_alone(self, tmp_path):
+        s, job = self._cancelled_mid_removal(tmp_path)
+
+        assert s.reap_orphans() == []
+        still = s.get(job.id)
+        assert still.step(lj.STEP_PROVISION).state == lj.STEP_ACTIVE
+        assert still.error == ""
 
     def test_terminal_jobs_are_untouched(self, tmp_path):
         s = _store(tmp_path)
@@ -1093,3 +1373,32 @@ class TestTheRegionIsDefaulted:
 
         monkeypatch.setattr(cloud_config_mod.CloudConfig, "load", staticmethod(_boom))
         assert lj._default_region() == ""
+
+
+def test_a_new_tag_is_long_enough_that_two_gateways_never_draw_the_same_one() -> None:
+    """Two launches that share a tag share a stack, so one's rollback deletes the other's host."""
+    from kiro_crew.cloud import ec2, fargate_engine, wizard
+    from kiro_crew.cloud.fargate import runtask
+
+    tag = lj.new_tag()
+    prefix, digits = tag[:3], tag[3:]
+    assert prefix == "kc-"
+    assert len(digits) >= 16 and set(digits) <= set("0123456789abcdef")
+    assert wizard._new_tag is lj.new_tag
+    # The names built from the tag stay inside their limits.
+    assert ec2.validate_tag(tag) == tag
+    assert len(fargate_engine._started_by_for(tag)) <= runtask.STARTED_BY_MAX
+
+
+def test_a_lightsail_hosts_connect_step_does_not_claim_my_crews() -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew.cloud import launch_job as lj_mod
+    from kiro_crew.platform.defaults import LIGHTSAIL_PROVISIONER_ID
+
+    assert lj_mod.connect_done_detail(
+        SimpleNamespace(provider_id=LIGHTSAIL_PROVISIONER_ID), signed=True
+    ) == ("The host answered its check.")
+    assert lj_mod.connect_done_detail(SimpleNamespace(provider_id="aws_ec2"), signed=True) == (
+        "Added to My Crews."
+    )

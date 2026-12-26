@@ -11,7 +11,11 @@ successful swap is observable before it is recorded.
 On the ACP provider that seam is `AcpProvider.set_model`, so every fallback swap
 and every primary restore re-applies the slot's reasoning effort to the newly
 selected model (`reapply_live_effort`); an effort re-apply that fails is logged as a
-warning and does not fail the model change.
+warning and does not fail the model change. A cancel (a Stop, a bounded wait) that
+lands after the switch waits up to 30 seconds for that effort write before it goes
+on, and cancels a write still running then. Without the wait, the next restore probe
+would see the session on the primary and clear its record without switching, so
+nothing would write the primary's effort.
 
 A harness that takes its model at launch (`ACP_BACKENDS_MODEL_AT_LAUNCH`, Strands)
 has the same seam: its `set_model` relaunches the process on the candidate and
@@ -35,7 +39,11 @@ is the shared derivation used by the fallback callers:
 - The automatic-routing sentinel is the field default; its configured value
   produces a chain containing that sentinel.
 - A concrete model value produces a chain that tries the configured value before
-  the automatic-routing sentinel.
+  the automatic-routing sentinel. A Claude Code family alias
+  (`CLAUDE_CODE_PASSTHROUGH_ALIASES`) is kept as written whatever Claude Code's
+  cached model list holds, and its kiro id follows it in the chain: the walk tries
+  the alias only on a chat whose model list holds it, and judges the kiro id
+  after it as it judges any other entry.
 - An empty value produces an empty chain, so the fallback branch remains inert
   and the existing terminal error path handles the failure.
 
@@ -55,7 +63,10 @@ spent on a transient error with no qualifying prior activity. Each surface
 tracks that condition in its own stream loop: `llm_helpers.stream_and_collect`
 requires no result text or tool activity, `dashboard/chat_runner.py` requires
 no emitted or thought activity, and `subagent_manager/run_turn.py::_run_inner_impl`'s nested `_stream_with_transient_retry`
-requires no activity.
+requires no activity. On all three, Kiro's per-user rate limit
+(`AcpError.user_rate_limit`) never starts the walk: every model spends the same
+allowance, so a swap cannot clear it and the error surfaces as its own, with no
+line saying the model was throttled.
 
 After activity, the dashboard and the sub-agent first spend their one continue
 on the same model. When the error after that continue is a capacity or throttle
@@ -68,8 +79,15 @@ after activity. A plain 5xx or a dropped connection after activity keeps the one
 continue and then fails. On the dashboard each continue is its own turn, so a
 continue that fails before its first token takes the zero-activity ladder above;
 the swap after activity covers a continue that streamed and then failed. The
-sub-agent counts activity across the whole run, so its continue always takes the
-post-activity branch. `stream_and_collect` does not swap after activity: its
+sub-agent counts activity across the whole run, so its continue takes the
+post-activity branch. A continue goes out again instead when, on a run that
+applied no candidate, a throttle or capacity error that no candidate takes ends a
+continue: the run waits on the dependency scope and sends a continue when the
+coordinator holds the run, at most `TRANSIENT_RETRIES` times for a continue
+refused before any event and as many for one that streamed first, because the
+sub-agent's whole run is one turn and its one continue would never renew
+([subagent.md](subagent.md)).
+`stream_and_collect` does not swap after activity: its
 retry replays the original prompt, which could repeat a tool's side effect.
 
 `llm_helpers.advance_fallback_candidate` owns candidate selection for all three
@@ -82,8 +100,8 @@ folds to the advertised spelling, and without a backend the generic fold applies
 persisted entry carrying a stale `<namespace>::<bare-id>` qualifier still matches a
 backend that advertises the bare id); an entry absent under both spellings stays
 skipped. An unavailable advertised set does not reject a
-candidate; this is load-bearing because entitlement cannot be determined
-without that set.
+candidate, except a Claude Code family alias, which is sent only to a harness that
+lists it; this is load-bearing because entitlement cannot be determined without that set.
 
 The helper calls the substitute `set_model` path and verifies that the serving
 model changed before it records the candidate, publishes `TURN_FALLBACK_ATTR`,
@@ -117,7 +135,29 @@ and each error surface must receive the same safe text.
 - `llm_helpers.stream_and_collect` accepts a caller-supplied fallback chain.
   The Slack gateway passes `configured_fallback_chain()` for its cron and
   heartbeat work, then `annotate_model_fallback` prefixes a delivered result
-  while the provider marker remains active.
+  while the provider marker remains active. That walk runs only before any text
+  or tool call, because its retry replays the original prompt.
+- A cron agent turn's post-token resume (`_cron_stream_with_posttoken_resume`,
+  `slack/gateway_runtime/cron_dispatch.py`) covers the turn after that point.
+  It gives the model one CONTINUE re-prompt on the live session after a
+  transient error that lands once text has streamed or a tool call has fired
+  (`acp_error_after_tool_activity`). When that continue fails
+  on a capacity or throttle error, the function moves the live session through
+  `llm_helpers.advance_fallback_after_activity` (the sub-agent's helper, with
+  `surface="cron"`) and the candidate gets its own continue, never the task
+  again; each candidate the chain reaches gets exactly one. The chain is the
+  caller's `fallback_models`, the one `stream_and_collect` walks before any text,
+  and the walk starts past the candidate the provider's sticky marker names
+  (`_posttoken_fallback_state`), so a candidate the pre-token walk or an earlier
+  turn already left is not revisited. The continuation calls pass
+  `probe_restore=False`, so `stream_and_collect`'s start-of-call restore probe
+  does not hand the continuation back to the primary the session just left. A
+  spent chain attaches the exhaustion story and raises the last continue's
+  error, tagged `TOOL_ACTIVITY_ATTR` so no caller replays the task; a plain 5xx,
+  a dropped connection, Kiro's per-user rate limit and an empty chain raise after
+  the one continue, as before. The call sites in `cron_turn.py` already prefix
+  the result through `annotate_model_fallback` and bill the usage row to the
+  model the marker names; `carried_credits` sums every interrupted prompt.
 - `dashboard/chat_runner.py` swaps through `_fallback_swap_for_turn`
   (`dashboard/chat_turn/model_fallback.py`, which owns the dashboard's four swap and restore
   helpers named below) after its pre-activity transient branch; `_on_acp_transient_exhausted`
@@ -141,11 +181,33 @@ and each error surface must receive the same safe text.
   terminal error.
 - `subagent_manager/run_turn.py::_run_inner_impl`'s nested `_stream_with_transient_retry` follows the zero-activity branch,
   uses the shared candidate helper, and applies `annotate_model_fallback` to
-  the completed result. After activity, with its one continue spent, it moves through
+  the completed result and to the whole answer a claimed completed ending
+  rewrites `result.txt` from, the copy `GET /api/spawn/{id}` returns for a done
+  run (`spawn_status`, and the member text `spawn_sub_agents` inlines in place of
+  the completion event); output kept after a generate failure appends the same
+  line to `result.txt` with its warning, unless another path already owns the run's ending. After activity, with its one continue spent, it moves through
   `llm_helpers.advance_fallback_after_activity` and the candidate's own continue
   (`_TRANSIENT_CONTINUE_MSG`) takes the in-turn retry with its `subagent_retrying` event
   and SEL record, never the dependency coordinator: the error's scope is the primary's,
   which the session has just left. On a spent chain that helper attaches the exhaustion story and the error raises.
+
+- The channel turns retry a refused model, not a throttle. `llm_helpers.retry_refused_model` wraps
+  the stream of `messaging/driver.TurnDriver` and of native Slack. When the account cannot use the
+  session's model (a reopened KAS session is sent its saved pin unjudged), it moves the session to
+  `reactive_model_candidate` and sends the message once more. When that is `auto` and the account's
+  known list leaves `auto` out, or there is no other choice (`auto` itself was refused), the first
+  listed model that was not refused is used. No second send follows an event of
+  `acp.types.PROMPT_ANSWER_EVENTS` (the set that makes the session forget the row a rewind needs),
+  one that showed or asked the chat something, or a steer. The steer stamp is read before the switch
+  and before the rewind; a message that was rewound is sent again unless the person pressed Stop or
+  the caller's gate refuses (shutdown). A recorded message the backend did not remove is not sent
+  again, and a replacement refused as well is not retried: both raise the first error, except that a
+  replacement refused after it did something raises its own. The second prompt's `[ACTIVE MODEL]`
+  line names the replacement. The retry posts nothing: it hands the notice to the caller's
+  `messaging.switch_notice.SwitchNotice`, which joins it to the first answer text that shows, after
+  the caller's own filters. So a review draft holds it, a turn that shows no text or ends quietly
+  has none (the swap is then in the log only), and the transcript has it with the answer. No
+  `TURN_FALLBACK_ATTR` marker is written: the pick is kept, and a later reopen tries it again.
 
 `annotate_model_fallback` redacts model values before rendering and leaves the
 marker in place. That persistence is load-bearing: subsequent successful turns
@@ -168,7 +230,40 @@ value. A changed generation makes the fallback record stale, so restore cannot
 override an explicit user choice. When automatic provider backfill changes
 `slot.model` without changing the generation, the restore hook reinstates the
 activation snapshot before clearing fallback state. This prevents an automatic
-fallback selection from becoming a persistent user pin.
+fallback selection from becoming a persistent user pin. The first turn that sends
+a prompt after a model-access swap skips the probe (`_model_access_swap_unserved`):
+it is that swap's own replay, and restoring there would send it back to the model
+that just refused the account. A cancelled replay drops the skip, so the next
+genuine turn probes as usual.
+
+A cancel (a Stop, a bounded wait) can reach a swap inside its `set_model` after the
+session has switched, while the provider still awaits its own work (the effort
+re-apply, the settings re-seed). The throttle walk, its dashboard adapter, the
+refusal hop and the model-access swap then still write the record their restore
+reads, when the provider's model string shows the session moved
+(`swap_landed_before_cancel`), and let the cancel go on. A cancel before the switch
+lands writes nothing. `test/test_model_fallback_swap_cancel.py` cancels at each await
+of the swap.
+
+A cancel ends the walk's cycle with no card and no requeue, so none of the exits that
+reset the cycle's state runs: the walk's position (`_fallback_candidate_idx`,
+`_fallback_walked`), the same-model budget the swap rewound (`_transient_5xx_retries`),
+the turn's re-send count (`_turn_retries`) and the L1 count the health panel shows
+(`_infra_retries`, which every no-requeue exit resets with the budget; the L1 ladder
+keeps its own attempts). Every top-level turn resets them as it
+hands back its slot (`turn_entry._turn_release_handles`), unless one of two things
+holds. A retry is still queued: an entry `_queue_recovery` queued with a kind (its meta
+carries `recoveryTurnId`), on the queue or among the reports a Stop holds, which the
+drain sends once the slot can run. That is the turn's own retry, or the walk's replay
+that a steer or a sub-agent completion runs ahead of and that is cut short; a retry
+another cycle queued keeps the state too. A kindless entry is a person's message put
+back and continues nothing. Or the turn did not land and queued nothing (a tool call
+written as text, a promise-only notice): the landed reset keeps those counters too. A
+turn that lands resets them whatever waits on the queue. So after a cancelled walk with
+nothing queued, the next turn gets the whole same-model ladder, its walk starts at the
+chain's first candidate, its card names only the candidates it tried, and the restore
+probe's index condition holds. `test/test_fallback_walk_after_cancel.py`
+cancels inside the swap, in the backoff after it and in the same-model backoff.
 
 `TestRunChatModelFallback` in `test/test_dashboard_chat.py` and
 `TestSlotProbeWrapsSharedRestoreBody` in `test/test_dashboard_chat_model_pick.py`,
@@ -190,8 +285,12 @@ families — a different model routinely accepts what another's filter declined
   disables the feature (junk input collapses to disabled, never to enabled);
   the automatic sentinel defers to the `recommended_model` the provider's
   refusal envelope names, resolving to disabled when it names none; a concrete
-  id is used directly. The dashboard PATCH schema applies the same grammar and
-  validator as `agent.fallback_model`.
+  id is used directly. A Claude Code family alias
+  (`CLAUDE_CODE_PASSTHROUGH_ALIASES`) is kept as written, and
+  `_resolve_refusal_fallback_target` sends it as written only to a chat whose model
+  list holds it; any other chat (KAS lists no models) is sent its kiro id. The
+  dashboard PATCH schema applies the same grammar and validator as
+  `agent.fallback_model`.
 - `chat_turn.model_fallback._refusal_fallback_retry` (called with the turn) gates the
   retry: interactive prompts only (no nested depth, and only a turn whose
   ledger actor is `user` — a cron, autonudge, or sub-agent wake keeps the
@@ -288,11 +387,13 @@ families — a different model routinely accepts what another's filter declined
   completion: dispatched as one, or a recovery entry `_queue_recovery`
   marked as its verbatim requeue (`_replays_completion`). It is a result the
   parent is still owed, so a
-  model-access or image-history requeue queues it as the completion it is
+  model-access, image-history, thinking-binding or lost-session requeue
+  queues it as the completion it is
   (`SUBAGENT_COMPLETION_KIND`, as the sign-in retry does), with no family
   record, and a soft Stop in flight does not skip the model-access swap
-  for it; a hard kill (`_stop_state == "killing"`) discards it like the rest
-  of the queue. Nothing else revokes it, the admission sweep exempts it like any queued
+  for it. The lost-session arm keeps its Stop gate for it, because it cannot
+  tell a hard kill that already settled from a soft Stop; a hard kill
+  (`_stop_state == "killing"`) discards it like the rest of the queue. Nothing else revokes it, the admission sweep exempts it like any queued
   completion, and a newer user message runs after it. Without a family
   record its turn refreshes the model-access one-shot like any completion
   turn; the bound on a second swap is then the candidate selector itself,
@@ -366,7 +467,7 @@ families — a different model routinely accepts what another's filter declined
   the lock the switches are strictly
   ordered — a pick either completes first (the epoch check drops the
   record) or starts after the restore finishes and wins by ordering. Two seams cooperate with that rule. The
-  same-value pick short-circuit in `chat_handlers` (the "nothing to switch"
+  same-value pick short-circuit in `dashboard/chat_api/slot_model.py` (the "nothing to switch"
   early return) is suppressed while either fallback record is live, so a user
   re-picking the displayed primary actually moves the wire model back — the
   pick-generation bump then makes the restore a deliberate no-op rather than
@@ -379,6 +480,20 @@ families — a different model routinely accepts what another's filter declined
 
 The refusal retry is dashboard-only. Unattended surfaces (cron, heartbeat,
 sub-agents) keep the terminal refusal behavior.
+
+Every content-filter decline WARNING ends with the same fields, rendered by
+`chat_turn/turn_settle._decline_log_fields`: the retry line in
+`_refusal_fallback_retry`, and the streamed-explanation and text-less lines of
+a decline nothing retried. They are `model=` (the session's active model; on
+the retry line, the primary read before the swap; redacted and cut to 120
+characters), `origin=` (the turn's `_crew_log_actor`), `recovery=` (the turn
+is a queued recovery), `prompt_chars=` (the prompt's length in characters) and,
+only when the provider reports one, `context=<used>/<window>` (on the retry
+line, read before the swap, so it is the primary's window, not the fallback's).
+`_decline_context_tokens` reads it: a used count of 0 that the provider marks
+unknown (`context_usage_unknown()`, as right after a compaction) leaves the
+field out, so the line never reads `context=0/<window>` for an unmeasured
+context. No prompt text reaches the line.
 
 ## Engine-side fallback (kiro-cli)
 
@@ -441,7 +556,11 @@ State follows the engine, through `EngineFallbackTracker` on the handle and on
   only as long as the live session and the thread's next fresh start asks for the
   Bot's model again. A promotion stored in such a thread would outlive every later
   change to the Bot's setting, and the Bot's composer offers no model control to
-  clear it. A person's own pick in the thread (on KAS, `/model <id>` typed there)
+  clear it. An unpinned slot records the promoted id as `engine_promoted_model`
+  instead, display only: the dashboard's teardown of the session drops it, an armed
+  reset hides it, and the composer chip names the promoted model while
+  `served_model` still equals it.
+  A person's own pick in the thread (on KAS, `/model <id>` typed there)
   still wins and still takes the promotion.
   `test_bot_thread_follows_bot_model.py` pins both.
 - A promotion while Crew's own throttle or refusal fallback serves the slot
@@ -462,21 +581,22 @@ State follows the engine, through `EngineFallbackTracker` on the handle and on
   record is cleared, there is nothing to restore, and the line names the primary
   as the conversation's model.
 - Every usage row bills an engine move to the model the engine ran, through one
-  rule, `llm_helpers.engine_attributed_model(pin, client)`: the dashboard row
+  rule, `llm_helpers.engine_attributed_model(pin, provider)`: the dashboard row
   (`dashboard/chat_turn/turn_stats.py`), cron sequential and isolated
-  (`slack/gateway_runtime/cron_turn.py`) and sub-agent rows (`subagent_manager/usage_row.py`). A
+  (`slack/gateway_runtime/cron_turn_sequence.py`, `cron_turn.py`) and sub-agent rows
+  (`subagent_manager/usage_row.py`). A
   turn-scoped hop leaves a pinned `slot.model` on the pin, so the row cannot
   read the pin; Crew's own fallback keeps its separate
   `provider_fallback_active` check.
 
 What the user sees is kiro-cli's end-of-turn line (`EngineFallbackWalk.line`):
 `"<from> refused|was unavailable|yielded"` per hop, then `answered by <to> for
-this turn`, `answered by <to>, now this conversation's model`, `No model
-answered`, or `cancelled`, with a promotion named on every line that does not
+this turn`, `answered by <to>, now this conversation's model`, `<to> produced
+no answer` (a multi-hop walk that faulted), `No model answered`, or `cancelled`, with a promotion named on every line that does not
 already name it. Which ending it is comes from the turn's terminal stop reason,
-for both engines (`acp/engine_fallback.py:walk_outcome`): `end_turn` answered, a
-cancel cancelled, anything else (a refusal, a timeout, an `error:` reason, an
-empty one) did not. A promotion is NOT read as an answer: KAS pins its target at
+for both engines (`acp/engine_fallback.py:walk_outcome`): a cancel cancelled; a
+refusal, a timeout, a stale recovery, an `error:` reason or an empty one did not;
+any other reason (`end_turn` among them) answered. A promotion is NOT read as an answer: KAS pins its target at
 move time, before that target answers.
 
 The terminal is trustworthy on both engines because of one rule at the ACP
@@ -501,6 +621,40 @@ notice and refusal card, cron, heartbeat, the sub-agent run's outcome
 classification, and the channel turns. So none of them carries an engine check
 of its own.
 
+The refused model's text is cut by one rule, `acp/engine_fallback.py:RefusalHopText`,
+on the turn loops that collect a turn's text and hand it over whole:
+`llm_helpers.stream_and_collect` (cron sequential and isolated, heartbeat, and
+its other callers), the background one-liner (`run_bg_oneliner`), a
+team-channel agent's post (`channel._stream_task`), a webhook hook turn
+(`dashboard/handlers/hooks.py`), a task-runner step (`task_executor.execute_task`),
+the task-runner refine turn, and the title, prompt-optimizer and eval scenario
+turns (`messaging/auto_title.py`, `dashboard/handlers/optimizer.py`,
+`eval/runner.py`). On a refusal hop (`cause: refused`, not a
+promotion) the text since the last tool call leaves what the loop collected;
+text before that call stays. When no model writes text after the hop and the
+turn ends `refusal`, the cut text is put back, so the reply is not empty. Text
+a loop already passed on as it streamed (`stream_and_collect`'s `on_chunk`) is
+not taken back, so `stream_and_collect`'s retries that replay only an attempt
+with no text still count it. A channel turn's `messaging/driver.TurnDriver`
+cuts the same run from the reply it returns. It first releases what its text
+filters and redactor hold, keeps the run's leading whitespace (the tool-call
+break), and hands the cut text to the renderer as `REFUSAL_HOP`.
+`Renderer.on_refusal_hop` takes it back only while the run is an exact tail of
+what the renderer still holds or edits, and returns whether it did; the default
+keeps what was shown. iMessage, Weixin, Feishu, Teams and Slack's channel
+renderer hold the whole reply until the turn ends. Discord, Telegram, WhatsApp,
+WeCom and Webex cut it from the message they still edit and redraw it; a run a
+rotation, seal or fold already put on a message of its own stays, and WhatsApp
+settles a flush in flight before it decides. A `refusal` terminal with no text
+after the hop sends `REFUSAL_KEPT`, which puts the text back on a renderer that
+took it. `kirocrew chat` (`cli_chat.py`) cannot take printed text back: plain
+mode prints a note on stderr at the hop, and another when no model answered
+after it; `--json` and the Stop hook get the reply with the run cut. The
+dashboard's live view of a channel turn (`messaging/dashboard_live.py`) keeps its
+streamed copy until the reply row replaces it. Not cut yet (#42779): cron's
+post-token resume (`slack/gateway_runtime/cron_dispatch.py`), which keeps the
+partial from `on_chunk` ahead of the continuation's text after a transient error.
+
 The dashboard appends the line once from the turn's `finally`, as a persisted
 notice, whatever path ended the turn. The unattended surfaces (cron sequential
 and isolated, heartbeat, sub-agent runs) prefix it to the delivered result
@@ -509,8 +663,27 @@ reason each already captures; a caller that saw no terminal passes `None` and th
 line reads as answered. While Crew's own fallback marker is set, a promotion is
 worded as a move for this turn, because Crew restores its primary next run.
 Crew's refusal retry is dashboard-only, so there is no
-refusal card to suppress on those surfaces. Native Slack inbound runs through
-the dashboard's `_run_chat` and gets the dashboard behavior. The standalone
+refusal card to suppress on those surfaces. Native Slack inbound runs its own
+turn loop (`slack/handler_runtime/turn.py:_run_turn`), which reads only the V2
+refusal hop (`cause: refused`, not a promotion): `_AnswerStream.on_model_fallback`
+drops the refused model's streamed text, and `_deliver_answer` forces the final
+seal to overwrite the live message and prefixes the line through
+`annotate_model_fallback`. When no later hop answered (a `refusal` terminal with
+no text), the refused text is put back under the line, so the reply is never
+empty. A throttle or capacity hop keeps its partial text and prints no line
+there. The dashboard turn and the sub-agent run drop the refused text on the
+same hop, from the text since the last tool call: the dashboard's open segment
+(`dashboard/chat_turn/session_events.py:_on_model_fallback`: the segment, its
+chunk rows and the live tail, so the flush saves the fallback's text alone and
+its `chat_message` overwrites the tab's streamed copy), and the sub-agent's
+final segment, from the prompt in flight only (`subagent_manager/run_turn.py`:
+the result, the live partial and `result.txt`; a partial an earlier prompt
+streamed, which a transient continue keeps, stays). Text before that tool call
+is an earlier model call's and stays,
+unless an open code block or marker deferred the dashboard's cut there; on the
+captured wire there is none. When no model writes text after the hop and the
+turn ends `refusal`, the refused text is put back (`_restore_refused_text` on
+the dashboard; the sub-agent's result and `result.txt`), as on Slack. The standalone
 channel transports (Telegram, WhatsApp, Discord, Webex, Slack transport mode,
 and the autonudge wake turn) run through `messaging/driver.TurnDriver`, which
 prints no fallback line, the engine's or Crew's own; the session's model state
@@ -535,7 +708,7 @@ rather than naming the model that refused:
   model, records `""` (unknown) rather than keep the model that refused. A
   dashboard tab that was already open keeps the chip it last drew then: its
   store never clears a known model id to `""`.
-- The Telegram, Discord and Webex `/model` pickers show their own per-conversation
+- The Telegram, Discord and Webex `/model` pickers keep their own per-conversation
   `_model_pref`, which is also what a cold start re-applies. After each turn,
   `follow_engine_promotion` moves a pinned pick onto a model the engine promoted,
   the same rule as a pinned dashboard slot. An Auto pick stays Auto, and a
@@ -575,11 +748,14 @@ as `agent.fallback_model`.
 
 ## Non-goals
 
-- Swapping models after activity has begun in `stream_and_collect` (it replays the
-  prompt; a swap there needs a continue-in-session design first), on a plain 5xx or
-  connection error, or in a nested dashboard prompt. (The refusal fallback
+- Swapping models after activity has begun inside `stream_and_collect` itself (it
+  replays the prompt; the surfaces that continue in session, the dashboard, the
+  sub-agent ladder and cron's post-token resume, each own that swap), on a plain
+  5xx or connection error, or in a nested dashboard prompt. (The refusal fallback
   above is a distinct trigger: it replays the whole message when no tool ran
   and continues from the completed work when one did.)
+- A heartbeat or other `stream_and_collect` caller without a continue-in-session
+  step of its own.
 - Per-crew, per-cron, or per-role fallback chains.
 - A dedicated per-turn model field on the ACP wire.
 - kiro-cli changes. The engine-side fallback above is read, never driven.
@@ -588,12 +764,21 @@ as `agent.fallback_model`.
 
 `test/test_engine_fallback.py` covers the engine notice decoders, the tracker,
 the end-of-turn wording, and the handle, dispatcher and dashboard seams.
+`test/test_refusal_hop_text.py` covers the refusal hop's cut on each turn loop
+that uses `RefusalHopText`, and the put-back and the transient and
+rejected-model replay guards through `stream_and_collect`.
+
+`test/test_channel_model_refusal_retry.py` covers the channels' retry of a refused model.
 
 `test/test_llm_helpers_fallback_chain.py` and
 `test/test_llm_helpers_fallback_restore.py` cover chain derivation, candidate
 selection, retry state, story handling, and unattended restore. `test/test_dashboard_chat.py`
 covers dashboard fallback and slot restore. `test/test_subagent_turn_resilience_retry.py`
 and `test/test_cron_gateway_integration_llm.py` cover sub-agent and gateway wiring.
+`test/test_cron_posttoken_fallback.py` drives cron's post-token resume through the
+real `stream_and_collect` with a scripted session: the swap and the candidate's own
+continue, a throttle after a tool call and before any text, the walk over several
+candidates, the spent chain's story, and the errors that never walk.
 `test/test_config_loader_agent_section.py`, `test/test_role_models.py`, and
 `test/test_dashboard_handlers_core_coverage_agent_settings.py` cover configuration
 loading and PATCH validation.

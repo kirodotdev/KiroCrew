@@ -25,11 +25,25 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
 import time
+from collections.abc import Callable
 from typing import Any, NamedTuple, Optional
 
-from kiro_crew.sandbox import cgroup_scope_argv, run_limited, without_python_env, wrap_argv
+from kiro_crew.name_grant_tables import _COMSPEC_SCRIPT_EXTENSIONS
+from kiro_crew.platform_compat import IS_WINDOWS, trusted_system_bin
+from kiro_crew.sandbox import (
+    cgroup_scope_argv,
+    launch_refused_pipe,
+    published_config_files,
+    refused_by_config_save,
+    run_limited,
+    scrub_agent_denied_env,
+    without_python_env,
+    wrap_argv,
+)
+from kiro_crew.shell_quoting import WindowsCommandLine, windows_batch_command_line
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 logger = logging.getLogger(__name__)
@@ -96,13 +110,37 @@ def random_bucket_name() -> str:
 # exactly why the Artifact Deploy "Verify" step failed for Homebrew users until
 # the gateway was relaunched from a shell that carried the full PATH. The SSM
 # session-manager-plugin installs into these same dirs, so it is resolved and
-# spawn-searched through them too.
+# spawn-searched through them too. A relative entry is a Windows folder under
+# ``%ProgramFiles%``: see :func:`_aws_bin_dirs`.
 _AWS_BIN_DIRS = (
     "/opt/homebrew/bin",  # Apple Silicon Homebrew
     "/usr/local/bin",     # Intel Homebrew + official AWS CLI v2 pkg symlink
+    # The plugin's and the CLI v2's Windows installers add these to the registry
+    # PATH only, which a running gateway never re-reads.
+    os.path.join("Amazon", "SessionManagerPlugin", "bin"),
+    os.path.join("Amazon", "AWSCLIV2"),
 )
+# The tools in those dirs that a child runs by name: ``aws ssm start-session``
+# runs the plugin, and an ssh ``ProxyCommand`` can run either.
+_AWS_BIN_DIR_TOOLS = ("session-manager-plugin", "aws")
 
-# ``(name, directory)`` pairs in :data:`_AWS_BIN_DIRS` whose candidate the
+
+def _aws_bin_dirs() -> tuple[str, ...]:
+    """:data:`_AWS_BIN_DIRS` for this platform.
+
+    Elsewhere only the POSIX dirs. On Windows the drive-less POSIX dirs are left
+    out: there ``/usr/local/bin`` resolves against the current drive, to a folder no
+    AWS installer uses. A relative dir is read under ``%ProgramFiles%`` and skipped
+    while that is unset or relative; a hit there still passes the provenance check.
+    """
+    if sys.platform != "win32":
+        return tuple(d for d in _AWS_BIN_DIRS if d.startswith("/"))
+    program_files = os.environ.get("ProgramFiles", "")
+    dirs = (os.path.join(program_files, d) for d in _AWS_BIN_DIRS if not d.startswith("/"))
+    return tuple(d for d in dirs if os.path.isabs(d))
+
+
+# ``(name, directory)`` pairs in :func:`_aws_bin_dirs` whose candidate the
 # provenance chokepoint most recently REFUSED. Keyed by the pair, not the dir
 # alone, because :func:`resolve_aws_tool_bin` is generic over ``name``: ``aws``
 # and ``session-manager-plugin`` share one body and one install dir, so a dir can
@@ -123,6 +161,9 @@ _REFUSED_AWS_BIN_DIRS: set[tuple[str, str]] = set()
 # filesystem-free while making an unchecked directory ineligible for PATH.
 _TRUSTED_AWS_BIN_DIRS: tuple[tuple[str, str], ...] = ()
 _WARNED_AWS_BIN_DIR_REFUSALS: set[tuple[str, str]] = set()
+# ``(name, directory, path, reason)`` refusals recorded and logged; a pair's keys are
+# dropped when that pair passes or its tool is gone, so a re-broken install logs again.
+_WARNED_AWS_TOOL_REFUSALS: set[tuple[str, str, str, str]] = set()
 _AWS_BIN_DIR_TRUST_LOCK = threading.Lock()
 
 
@@ -133,7 +174,7 @@ def _refresh_aws_bin_dir_trust() -> None:
     global _TRUSTED_AWS_BIN_DIRS
     with _AWS_BIN_DIR_TRUST_LOCK:
         trusted: list[tuple[str, str]] = []
-        for directory in _AWS_BIN_DIRS:
+        for directory in _aws_bin_dirs():
             if not directory:
                 continue
             try:
@@ -218,7 +259,9 @@ class AwsToolRefusal(NamedTuple):
     reason: str
 
 
-def resolve_aws_tool_bin_with_refusals(name: str) -> tuple[str, tuple[AwsToolRefusal, ...]]:
+def resolve_aws_tool_bin_with_refusals(
+    name: str, path: str | None = None
+) -> tuple[str, tuple[AwsToolRefusal, ...]]:
     """:func:`resolve_aws_tool_bin`, plus the candidates THIS walk refused.
 
     Same search, same validation and same :data:`_REFUSED_AWS_BIN_DIRS` updates;
@@ -226,42 +269,208 @@ def resolve_aws_tool_bin_with_refusals(name: str) -> tuple[str, tuple[AwsToolRef
     that has to explain a bare-name result can tell "nothing installed" from
     "installed but refused" and name the refusal reason. The refusals come from
     this call alone, never from the shared set, so a candidate removed since an
-    earlier walk is not reported.
+    earlier walk is not reported. ``path`` stands in for this process's PATH.
     """
     refusals: list[AwsToolRefusal] = []
     _refresh_aws_bin_dir_trust()
-    env_path = os.environ.get("PATH", "")
+    env_path = os.environ.get("PATH", "") if path is None else path
     found = shutil.which(name, path=env_path) if env_path else None
     if found:
         # Same trust class as the pre-existing behaviour: execvp against the
         # inherited PATH already executed exactly this binary.
         return found, ()
-    for directory in _AWS_BIN_DIRS:
+    for directory in _aws_bin_dirs():
         if not directory:
             continue
         found = shutil.which(name, path=directory)
         if not found:
             continue
-        from kiro_crew.github_runner import validate_provider_executable
+        with _AWS_BIN_DIR_TRUST_LOCK:
+            resolved, refusal = _validate_tool_in_dir(name, directory, found)
+        if refusal is not None:
+            refusals.append(refusal)
+            continue
+        if resolved is None:
+            continue
+        return resolved, tuple(refusals)
+    return name, tuple(refusals)
 
-        try:
-            resolved = validate_provider_executable(found)
-        except ValueError as exc:
-            # This (name, dir) is out — for the argv head AND for the child's
-            # PATH. Keyed by name too: a sibling name passing in this dir must not
-            # clear THIS name's refusal.
-            _REFUSED_AWS_BIN_DIRS.add((name, directory))
-            refusals.append(AwsToolRefusal(found, str(exc)))
+
+def _validate_tool_in_dir(
+    name: str, directory: str, found: str
+) -> tuple[str | None, AwsToolRefusal | None]:
+    """Run the provenance check on ``found`` and record the verdict for ``(name, directory)``.
+
+    The caller holds :data:`_AWS_BIN_DIR_TRUST_LOCK`; nothing here takes it.
+    Returns ``(resolved_path, None)`` when the provenance chokepoint accepts
+    ``found`` and ``(None, refusal)`` when it refuses it. Either way it updates
+    :data:`_REFUSED_AWS_BIN_DIRS` for this ``(name, directory)`` and logs each
+    refusal once. Keyed by name too: a sibling name passing in this dir must not
+    clear THIS name's refusal.
+    """
+    from kiro_crew.github_runner import validate_provider_executable
+
+    try:
+        resolved = validate_provider_executable(found)
+    except ValueError as exc:
+        # This (name, dir) is out — for the argv head AND for the child's PATH.
+        refusal = AwsToolRefusal(found, str(exc))
+        _REFUSED_AWS_BIN_DIRS.add((name, directory))
+        warning_key = (name, directory, found, refusal.reason)
+        if warning_key not in _WARNED_AWS_TOOL_REFUSALS:
+            # One key per pair, so a refusal read back names this file and reason.
+            # The pair stays in the refused set throughout: an unlocked
+            # tool_spawn_env read must never see it missing.
+            _drop_aws_tool_warnings(name, directory)
+            _WARNED_AWS_TOOL_REFUSALS.add(warning_key)
             logger.warning(
                 "refusing %s at %s: failed provenance validation; trying the remaining "
                 "install dirs",
                 name,
                 found,
             )
+        return None, refusal
+    _clear_aws_tool_refusal(name, directory)
+    return resolved, None
+
+
+def _clear_aws_tool_refusal(name: str, directory: str) -> None:
+    """Forget the refusal of ``(name, directory)``; the caller holds the trust lock.
+
+    Only for a tool that passed or is gone.
+    """
+    _REFUSED_AWS_BIN_DIRS.discard((name, directory))
+    _drop_aws_tool_warnings(name, directory)
+
+
+def _drop_aws_tool_warnings(name: str, directory: str) -> None:
+    """Drop the recorded warnings of ``(name, directory)``; the caller holds the trust lock."""
+    _WARNED_AWS_TOOL_REFUSALS.difference_update(
+        {key for key in _WARNED_AWS_TOOL_REFUSALS if key[:2] == (name, directory)}
+    )
+
+
+def refused_aws_tool(name: str) -> AwsToolRefusal | None:
+    """The refusal the last sweep recorded for ``name`` in the earliest dir, or None."""
+    with _AWS_BIN_DIR_TRUST_LOCK:
+        recorded = {
+            directory: AwsToolRefusal(path, reason)
+            for tool, directory, path, reason in _WARNED_AWS_TOOL_REFUSALS
+            if tool == name
+        }
+    return next((recorded[d] for d in _aws_bin_dirs() if d in recorded), None)
+
+
+class AwsToolLeftOff(NamedTuple):
+    """An accepted install-dir tool that a child given :func:`tool_spawn_env` cannot find.
+
+    ``path`` is the candidate as found in ``directory`` (a link stays the link),
+    ``directory`` the fallback dir it was found in, ``reason`` why that dir is not on
+    the child's PATH. ``folder_refused`` is True when the directory check itself refuses
+    ``directory``, False when another tool refused in it keeps it off.
+    """
+
+    path: str
+    directory: str
+    reason: str
+    folder_refused: bool
+
+
+def aws_tool_left_off(name: str, path: str | None = None) -> AwsToolLeftOff | None:
+    """Why the accepted ``name`` is out of reach of the children that run it by name, or None.
+
+    None when the resolver finds no accepted ``name``, or when a child spawned with
+    :func:`tool_spawn_env` finds a ``name`` on its PATH. The directory is the fallback
+    dir the resolver walk this call runs accepted the candidate in, not the folder of
+    the file a link resolves to. Why it is left off is read from that walk and from
+    the refusals earlier walks and sweeps recorded; this runs no
+    :func:`refresh_aws_tool_trust` sweep. ``path`` stands in for this process's PATH
+    (:func:`path_without_aws_bin_dirs` asks for a gateway started without those dirs).
+    Scans the filesystem: call it off the event loop.
+    """
+    from kiro_crew.github_runner import validate_provider_directory
+
+    resolved, refusals = resolve_aws_tool_bin_with_refusals(name, path)
+    if not os.path.isabs(resolved):
+        return None
+    if shutil.which(name, path=tool_spawn_env(resolved, path).get("PATH", "")):
+        return None
+    walk_refused = {refusal.path for refusal in refusals}
+    with _AWS_BIN_DIR_TRUST_LOCK:
+        warned = set(_WARNED_AWS_TOOL_REFUSALS)
+        trusted = {original for original, _canonical in _TRUSTED_AWS_BIN_DIRS}
+    for directory in _aws_bin_dirs():
+        found = shutil.which(name, path=directory) if directory else None
+        if not found or found in walk_refused:
             continue
-        _REFUSED_AWS_BIN_DIRS.discard((name, directory))
-        return resolved, tuple(refusals)
-    return name, tuple(refusals)
+        if directory not in trusted:
+            try:
+                validate_provider_directory(directory)
+            except ValueError as exc:
+                return AwsToolLeftOff(found, directory, str(exc), True)
+            return None
+        for tool, tool_dir, tool_path, tool_reason in sorted(warned):
+            if tool_dir == directory and tool != name:
+                reason = f"the {tool} at {tool_path} in it was refused: {tool_reason}"
+                return AwsToolLeftOff(found, directory, reason, False)
+        return None
+    return None
+
+
+def untrusted_aws_bin_dirs() -> frozenset[str]:
+    """The :func:`_aws_bin_dirs` a child's ``PATH`` must not carry, as ``normcase(normpath)``.
+
+    A dir is in it unless the last trust check approved it and no tool in it is refused:
+    the dirs :func:`tool_spawn_env` leaves off. A ``PATH`` built from another source (the
+    owner's login folders, ``cloud/owner_login_path.py``) drops these too, so it cannot put
+    back what the check refused. Touches no filesystem.
+    """
+    refused = {directory for _name, directory in _REFUSED_AWS_BIN_DIRS.copy()}
+    trusted = {original for original, _canonical in _TRUSTED_AWS_BIN_DIRS}
+    return frozenset(
+        os.path.normcase(os.path.normpath(d))
+        for d in _aws_bin_dirs()
+        if d and (d in refused or d not in trusted)
+    )
+
+
+def path_without_aws_bin_dirs() -> str:
+    """This process's PATH without the :func:`_aws_bin_dirs` entries: the PATH of a
+    gateway started without them."""
+    drop = {os.path.normcase(os.path.normpath(d)) for d in _aws_bin_dirs()}
+    entries = os.environ.get("PATH", "").split(os.pathsep)
+    kept = (e for e in entries if not e or os.path.normcase(os.path.normpath(e)) not in drop)
+    return os.pathsep.join(kept)
+
+
+def refresh_aws_tool_trust() -> None:
+    """Validate every tool in :data:`_AWS_BIN_DIR_TOOLS` in every fallback dir.
+
+    Run it before :func:`tool_spawn_env` for a child that runs those tools by name, so
+    a refused tool's dir stays off its PATH and a repaired one is back without a
+    restart. Scans the filesystem: call it off the event loop.
+
+    Unlike :func:`resolve_aws_tool_bin_with_refusals`, which resolves one argv head
+    and stops at the first dir that passes, this does not stop early: it records a
+    refusal for EVERY tool refused in EVERY dir, so :func:`tool_spawn_env` keeps a
+    dir off the child's PATH when any tool there is refused. Without the full
+    sweep, a refused tool in a later dir could ride onto the child's PATH behind an
+    accepted tool in an earlier one, where a ProxyCommand would run it by name.
+    """
+    _refresh_aws_bin_dir_trust()
+    # The whole sweep holds the lock, so an overlapping sweep waits and its later
+    # verdict is the one that stays.
+    with _AWS_BIN_DIR_TRUST_LOCK:
+        for directory in _aws_bin_dirs():
+            if not directory:
+                continue
+            for name in _AWS_BIN_DIR_TOOLS:
+                found = shutil.which(name, path=directory)
+                if not found:
+                    # A removed tool clears its refusal, so its dir is eligible for PATH again.
+                    _clear_aws_tool_refusal(name, directory)
+                    continue
+                _validate_tool_in_dir(name, directory, found)
 
 
 def resolve_aws_bin() -> str:
@@ -298,8 +507,11 @@ def aws_spawn_env(aws_bin: str) -> dict[str, str]:
     return tool_spawn_env(aws_bin)
 
 
-def tool_spawn_env(argv_head: str) -> dict[str, str]:
+def tool_spawn_env(argv_head: str, path: str | None = None) -> dict[str, str]:
     """This process's env with trusted :data:`_AWS_BIN_DIRS` appended to ``PATH``.
+
+    ``path``, when given, stands in for this process's ``PATH``, for a caller asking
+    what a child of a process with that ``PATH`` would get.
 
     ``argv_head`` is the argv head the caller is about to spawn, already resolved
     by the caller (:func:`resolve_aws_bin` for ``aws``,
@@ -365,25 +577,29 @@ def tool_spawn_env(argv_head: str) -> dict[str, str]:
     pairs its configured spelling with the canonical path published to the
     child, so retargeting a checked link cannot redirect the child's lookup.
 
-    Dirs already on ``PATH`` under either their configured or canonical spelling
-    are not repeated, so a terminal-launched gateway gets a byte-identical env
-    and the fix is inert outside the minimal-PATH case it exists for.
+    Dirs already on ``PATH`` under either their configured or canonical spelling,
+    a trailing separator included, are not repeated, so a terminal-launched
+    gateway gets a byte-identical env and the fix is inert outside the
+    minimal-PATH case it exists for.
 
     Unlike the resolvers above this touches no filesystem — it is a dict copy and
     a string join over ``os.environ`` — so it is safe to call directly on the
     gateway event loop, where a PATH scan would not be.
     """
     env = dict(os.environ)
+    if path is not None:
+        env["PATH"] = path
     if not os.path.isabs(argv_head):
         # Unresolved head: the bare name IS the provenance refusal. Leave PATH
         # alone so it keeps failing execvp, as it did before this env existed.
         return env
     current = env.get("PATH", "")
-    have = {os.path.normcase(p) for p in current.split(os.pathsep) if p}
-    refused_dirs = {directory for _name, directory in _REFUSED_AWS_BIN_DIRS}
+    have = {os.path.normcase(os.path.normpath(p)) for p in current.split(os.pathsep) if p}
+    # Copied in one step: resolver walks in worker threads add and discard pairs.
+    refused_dirs = {directory for _name, directory in _REFUSED_AWS_BIN_DIRS.copy()}
     extra: list[str] = []
     for original, canonical in _TRUSTED_AWS_BIN_DIRS:
-        spellings = {os.path.normcase(original), os.path.normcase(canonical)}
+        spellings = {os.path.normcase(os.path.normpath(p)) for p in (original, canonical)}
         if original in refused_dirs or spellings & have:
             continue
         extra.append(canonical)
@@ -401,12 +617,29 @@ def _aws(args: list[str], profile: str) -> list[str]:
     return cmd
 
 
+def aws_spawn_command(sandboxed: list[str]) -> list[str] | WindowsCommandLine:
+    """*sandboxed* as the spawn takes it: for a Windows batch-file head, one cmd.exe line.
+
+    AWS CLI v1 installs ``aws.cmd``, and CreateProcess runs a ``.cmd`` or ``.bat``
+    through ``cmd.exe``, which parses the command line again. Such a head gets the line
+    :func:`~kiro_crew.shell_quoting.windows_batch_command_line` writes, for the system
+    ``cmd.exe``, so each argument reaches the CLI as given. Every other head, every other
+    platform, and a host with no system ``cmd.exe`` keep the argv.
+    """
+    if IS_WINDOWS and os.path.splitext(sandboxed[0])[1].lower() in _COMSPEC_SCRIPT_EXTENSIONS:
+        cmd_exe = trusted_system_bin("cmd")
+        if cmd_exe:
+            return windows_batch_command_line(cmd_exe, sandboxed)
+    return sandboxed
+
+
 def run_aws(
     args: list[str],
     profile: str,
     timeout: int = 30,
     *,
     extra_visible_dirs: tuple[str, ...] = (),
+    extra_private_dirs: tuple[str, ...] = (),
     stdin_fd: int | None = None,
 ) -> tuple[int, str, str]:
     """Run an ``aws`` CLI command. Returns (returncode, stdout, stderr).
@@ -417,15 +650,20 @@ def run_aws(
     Since deploy-web is LLM-triggerable (chat-native skill), the invocation is
     routed through the same OS-level sandbox (:func:`wrap_argv`) as every other
     agent-triggerable subprocess. ``mode="standard"`` is used because the AWS CLI
-    must read ``~/.aws`` to resolve credentials; the argv is fixed (no shell, no
+    must read ``~/.aws`` to resolve credentials; the argv is fixed (no
     user-controlled command structure — only ``--profile`` and validated args are
-    appended), so ``standard`` is the correct tier (same as app subprocesses).
+    appended, and a batch-file head gets the ``cmd.exe`` line
+    :func:`aws_spawn_command` quotes), so ``standard`` is the correct tier (same as
+    app subprocesses).
 
     ``extra_visible_dirs`` re-exposes an agent-hidden tree to THIS spawn alone: a
     transfer that must land in a directory every agent sandbox masks (so a
     same-UID agent cannot swap the destination for a link) still needs the CLI
     itself to see that directory. Naming it here lifts the mask for the one
-    fixed-argv child, never for the agent.
+    fixed-argv child, never for the agent. ``extra_private_dirs`` is the narrower
+    form for a child whose argv another party builds: each directory is re-exposed
+    as a window inside the masked tree, and the tree's mask and every sibling stay
+    hidden (``sandbox.wrap_argv``).
 
     ``stdin_fd`` becomes the child's standard input, which is how a caller uploads
     a file it has already opened and checked rather than a name the child would
@@ -435,10 +673,41 @@ def run_aws(
     inherited -- so the CLI and any ``credential_process`` it spawns get no
     inherited handle, and the dedicated descriptor is the only way a body reaches
     the child.
+
+    On Linux a call whose launch another process's config save refused under the
+    sandbox pin (``kirocrew config set`` in a terminal) runs once more, with its own
+    pass and pin. Nothing ran in the refused one. A second refusal, or a launch a
+    signal ended, is the answer.
     """
     argv = _aws(args, profile)
+    proc, refused = _run_aws_once(argv, timeout, extra_visible_dirs, extra_private_dirs, stdin_fd)
+    if refused:
+        logger.info(
+            "aws call's launch was refused by a config save under its sandbox pin; "
+            "running it once more"
+        )
+        proc, _ = _run_aws_once(argv, timeout, extra_visible_dirs, extra_private_dirs, stdin_fd)
+    return proc.returncode, proc.stdout or "", proc.stderr or ""
+
+
+def _run_aws_once(
+    argv: list[str],
+    timeout: int,
+    extra_visible_dirs: tuple[str, ...],
+    extra_private_dirs: tuple[str, ...],
+    stdin_fd: int | None,
+) -> tuple[subprocess.CompletedProcess[str], bool]:
+    """One sandboxed run of *argv* for :func:`run_aws`, and whether to run it again.
+
+    The flag is ``sandbox.refused_by_config_save``'s answer for a launch that exited
+    above 0: one a signal ended is never run again.
+    """
+    seen = published_config_files()
     sandboxed, cleanup = wrap_argv(
-        argv, mode="standard", extra_visible_dirs=extra_visible_dirs
+        argv,
+        mode="standard",
+        extra_visible_dirs=extra_visible_dirs,
+        extra_private_dirs=extra_private_dirs,
     )
     sandboxed = cgroup_scope_argv(sandboxed)  # cgroup DoS ceiling
     # stdin is CLOSED by default rather than inherited. The CLI resolves credentials
@@ -449,9 +718,14 @@ def run_aws(
     # other call gets ``DEVNULL``, so no inherited handle is exposed to the CLI or to
     # anything it spawns.
     stdin_arg: Any = subprocess.DEVNULL if stdin_fd is None else stdin_fd
+    # The standard tier's launcher keeps the gateway-owned credentials: drop them here.
+    env = scrub_agent_denied_env(without_python_env(aws_spawn_env(argv[0])))
+    mark: int | None = None
+    fds: tuple[int, ...] = ()
     try:
-        proc = run_limited(  # noqa: S603 — fixed argv, no shell, sandbox-wrapped
-            sandboxed,
+        mark, fds = launch_refused_pipe(env, cleanup)
+        proc = run_limited(  # noqa: S603 — fixed argv, sandbox-wrapped (aws_spawn_command)
+            aws_spawn_command(sandboxed),
             capture_output=True,
             # The CLI writes UTF-8 because it inherits the PYTHONUTF8=1 that
             # ensure_utf8_console publishes, which aws-cli v1 and v2 honour.
@@ -473,15 +747,21 @@ def run_aws(
             # ``AWS_SESSION*`` from this env in every mode. aws-cli v1 is Python:
             # the gateway's PYTHONPATH/PYTHONHOME would make it import the
             # gateway's packages instead.
-            env=without_python_env(aws_spawn_env(argv[0])),
+            env=env,
+            pass_fds=fds,
         )
+        refused = proc.returncode > 0 and refused_by_config_save(proc.stderr or "", seen, mark)
     finally:
+        for fd in fds:
+            os.close(fd)
+        if mark is not None:
+            os.close(mark)
         if cleanup:
             try:
                 os.unlink(cleanup)
             except OSError:
                 pass
-    return proc.returncode, proc.stdout or "", proc.stderr or ""
+    return proc, refused
 
 
 def map_access_denied(stderr: str) -> Optional[str]:
@@ -531,6 +811,11 @@ def _checked(
     if stdin_fd is not None:
         extra["stdin_fd"] = stdin_fd
     rc, out, err = run_aws(args, profile, timeout=timeout, **extra)
+    return checked_output(rc, out, err, action=action)
+
+
+def checked_output(rc: int, out: str, err: str, *, action: str) -> str:
+    """*out* for a zero exit; else :class:`AWSError`, its text redacted and trimmed."""
     if rc != 0:
         # Only attach an IAM-statement remediation hint when the failure is a
         # genuine authorization error. Client-side errors (NoRegion,
@@ -602,32 +887,39 @@ def find_site_by_tag(site_id: str, profile: str, region: str = DEFAULT_REGION) -
 
 # --- create primitives -----------------------------------------------------
 
-def _harden_bucket(bucket: str, profile: str, tagset: str) -> None:
+def _harden_bucket(
+    bucket: str, profile: str, tagset: str, *, checked: Optional[Callable[..., str]] = None
+) -> None:
     """Apply every at-rest control for a deploy bucket. Idempotent puts, so this is
     safe whether the bucket was freshly created or recovered from a partial run.
 
     Single source of truth on purpose: this ran as two divergent copies before, and
     a control added to one silently did not apply to the deploy path that actually
     runs. ``tagset`` is the only per-caller difference.
+
+    ``checked`` runs each call, :func:`_checked` when omitted. The App Kit seam that
+    hardens a bucket an app just created passes its own runner, which records each
+    step and stops at the first that fails (``apps/aws_cli_harden.py``).
     """
-    _checked(
+    run = checked or _checked
+    run(
         ["s3api", "put-public-access-block", "--bucket", bucket,
          "--public-access-block-configuration",
          "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"],
         profile, action="s3:PutBucketPublicAccessBlock",
     )
-    _checked(
+    run(
         ["s3api", "put-bucket-ownership-controls", "--bucket", bucket,
          "--ownership-controls", "Rules=[{ObjectOwnership=BucketOwnerEnforced}]"],
         profile, action="s3:PutBucketOwnershipControls",
     )
-    _checked(
+    run(
         ["s3api", "put-bucket-encryption", "--bucket", bucket,
          "--server-side-encryption-configuration",
          '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'],
         profile, action="s3:PutEncryptionConfiguration",
     )
-    _checked(
+    run(
         ["s3api", "put-bucket-tagging", "--bucket", bucket, "--tagging", tagset],
         profile, action="s3:PutBucketTagging",
     )

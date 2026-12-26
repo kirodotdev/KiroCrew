@@ -27,11 +27,15 @@ const CHANNELS: NotificationChannel[] = [
 
 const mockChannels = vi.fn()
 const mockUpdate = vi.fn().mockResolvedValue({})
+const mockConfig = vi.fn()
+const mockPatchConfig = vi.fn()
 
 vi.mock('../api/client', () => ({
   api: {
     notificationChannels: (...args: unknown[]) => mockChannels(...args),
     updateNotificationChannelSettings: (...args: unknown[]) => mockUpdate(...args),
+    kirocrewConfig: (...args: unknown[]) => mockConfig(...args),
+    patchConfig: (...args: unknown[]) => mockPatchConfig(...args),
   },
 }))
 
@@ -40,6 +44,9 @@ beforeEach(() => {
   __resetForTests()
   mockChannels.mockReset().mockResolvedValue({ channels: CHANNELS })
   mockUpdate.mockReset().mockResolvedValue({})
+  // Unreadable unless a test serves it, so the other tests see no config.
+  mockConfig.mockReset().mockRejectedValue(new Error('config not served'))
+  mockPatchConfig.mockReset().mockResolvedValue({})
   ;(window as unknown as { AudioContext: unknown }).AudioContext = vi.fn(() => ({
     state: 'running', currentTime: 0, destination: {},
     resume: vi.fn(() => Promise.resolve()),
@@ -90,6 +97,15 @@ describe('NotificationsPanel channels section', () => {
     expect(screen.queryByText('relay')).toBeNull()
   })
 
+  it('names the update channel for the product, so it reads apart from App updates', async () => {
+    mockChannels.mockResolvedValue({ channels: [
+      { channel: 'system.update', source: 'system', registered: true, default_priority: 'default', protected: false, settings: {} },
+    ] })
+    renderPanel()
+    expect(await screen.findByText('Kiro Crew updates')).toBeTruthy()
+    expect(screen.queryByText('update')).toBeNull()
+  })
+
   it('keeps only the mute consequence under the Sources heading; what the section is sits in its tip', async () => {
     renderPanel()
     await waitFor(() => expect(screen.getByText('cron')).toBeTruthy())
@@ -110,8 +126,9 @@ describe('NotificationsPanel channels section', () => {
     await waitFor(() => expect(screen.getByText('cron')).toBeTruthy())
     const tips = screen.getAllByRole('button', { name: 'More information' })
     // Six system rows in the fixture, each with a tip, plus the Sources section's
-    // own hint (#31472); the two app rows get none.
-    expect(tips).toHaveLength(7)
+    // own hint (#31472), the App sessions section's hint and the Smart notification
+    // row's hint; the two app rows get none.
+    expect(tips).toHaveLength(9)
     const cronRow = screen.getByText('cron').closest('div') as HTMLElement
     const cronTip = within(cronRow).getByRole('button', { name: 'More information' })
     expect(cronTip.getAttribute('title')).toBe(
@@ -124,6 +141,30 @@ describe('NotificationsPanel channels section', () => {
     expect(screen.getByText('Always interrupts — cannot be muted or lowered')).toBeTruthy()
     const appRow = screen.getByText('ticket-update').closest('div') as HTMLElement
     expect(within(appRow).queryByRole('button', { name: 'More information' })).toBeNull()
+  })
+
+  it('sets the Host battery level from its row: Never with no level stored, 20% on a pick', async () => {
+    mockChannels.mockResolvedValue({ channels: [
+      { channel: 'system.battery', source: 'system', registered: true, default_priority: 'default', protected: false, settings: {} },
+    ] })
+    mockConfig.mockResolvedValue({})
+    renderPanel()
+    const level = await screen.findByRole('combobox', { name: 'Warn at' })
+    // The name is a label on the row, not an aria-label only a screen reader hears.
+    expect(screen.getByText('Warn at')).toBeVisible()
+    await waitFor(() => expect(level).toHaveTextContent('Never'))
+    fireEvent.click(level)
+    fireEvent.click(await screen.findByRole('option', { name: '20%' }))
+    await waitFor(() => expect(mockPatchConfig).toHaveBeenCalledWith('power.low_battery_pct', 20))
+  })
+
+  it('says on the Host battery row when its level cannot be read', async () => {
+    mockChannels.mockResolvedValue({ channels: [
+      { channel: 'system.battery', source: 'system', registered: true, default_priority: 'default', protected: false, settings: {} },
+    ] })
+    renderPanel()
+    expect(await screen.findByText("Couldn't load the low battery level. The list is unavailable until it loads.")).toBeTruthy()
+    expect((screen.getByRole('combobox', { name: 'Warn at' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('shows no tip for a system channel this build does not know', async () => {

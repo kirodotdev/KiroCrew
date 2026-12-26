@@ -273,15 +273,20 @@ def _system_info(binding: Any | None = None) -> str:
 
 
 def detect(binding: Any | None = None) -> Capabilities:
-    """Read the native build's linked backends. Cheap; safe to call per request.
+    """Read the native build's linked backends by calling into it in this process.
 
-    Not cached here on purpose. The call is a string format in the native library,
-    the caller that polls it is a status endpoint answering a human, and a cache
-    would have to be invalidated on a reinstall that replaced the wheel underneath
-    a running gateway -- a real thing during development, and the one moment a
-    stale answer is most misleading.
+    Not cached here on purpose: a cache would have to be invalidated on a reinstall
+    that replaced the wheel underneath a running gateway. The gateway itself reads
+    :func:`from_report` over the preflight child's copy instead, because this call
+    holds the GIL for as long as the native library takes (on macOS it initialises
+    the Metal device), so a call that never returns freezes every thread of the
+    process and no timeout in it can fire.
     """
-    info = _system_info(binding)
+    return from_report(_system_info(binding))
+
+
+def from_report(info: str) -> Capabilities:
+    """Parse a ``whisper_print_system_info()`` string; ``""`` is the unknown build."""
     if not info:
         return Capabilities(
             detail=(

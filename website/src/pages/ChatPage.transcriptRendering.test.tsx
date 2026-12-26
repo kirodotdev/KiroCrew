@@ -4,22 +4,29 @@
  * drawn row gets, the tool-group approval routing, and the off-screen measurement
  * farm's rows (same wrappers, measured with the farm flag up only while it builds).
  */
-import { describe, it, expect, vi } from 'vitest'
-import { renderHook } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { isValidElement, type ReactElement, type ReactNode } from 'react'
+import { afterEach, describe, it, expect, onTestFinished, vi } from 'vitest'
+import { act, cleanup, render as renderDom, renderHook, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider, defaultScheduler, notifyManager, useQuery } from '@tanstack/react-query'
+import { Children, isValidElement, type ReactElement, type ReactNode } from 'react'
 
 vi.mock('../api/client', () => ({
   api: {
     artifactSessionDocs: vi.fn(async () => ({ docs: [] })),
+    kasLoginStatus: vi.fn(),
+    chatSlotEnvironment: vi.fn(async () => ({ profile: null })),
   },
 }))
 
+import { api, type KasLoginStatus } from '../api/client'
+import { ApiError } from '../api/apiError'
 import { loadChatConfig } from './chat/ChatSettings'
 import type { DisplayItem, TurnItem } from './chat/types'
 import type { ChatMessage } from '../types'
 import { useTranscriptRendering } from './chat/page/transcriptRendering'
 import { UserMessage, AssistantMessage } from './chat'
+import { KIRO_SIGN_IN_NOTICE_POLL_MS } from '../components/KiroSignInNotice'
+import { __resetGatewayConnectedForTests, setGatewayConnected } from '../utils/errorReport'
+import ForkPointMarker from './chat/ForkPointMarker'
 
 type Props = Parameters<typeof useTranscriptRendering>[0]
 
@@ -31,15 +38,16 @@ function props(over: Partial<Props> = {}): Props {
   return {
     embedded: false, mode: '', popout: false, filteredSlots: [], connected: true, activeSlot: 'slot-a',
     voiceRecoverySlot: null, appToolCallIds: new Set(), mcpAppPanel: false, messages: [], messagesRef: { current: [] },
-    slotRunning: false, toolDisclosure: {}, setToolDisclosureFor: fn(), slotState: 'idle' as Props['slotState'], activityOpen: false,
+    slotRunning: false, toolDisclosure: {}, setToolDisclosureFor: fn(), activityOpen: false,
     slotHasMore: false, slotOldestIndex: 0, cursorIsForActiveSlot: true, loadingOlder: false, chatConfig: loadChatConfig(),
     activeSlotRemoteBound: false, automationId: undefined, setAutomationOpen: fn(), handleArtifactOpen: vi.fn(async () => undefined),
     handleFileOpen: fn() as never, handleFolderOpen: fn(), handleOpenDiff: fn(), handleSubagentPanelOpen: fn(), sessionTitles: new Map(),
-    handleFork: vi.fn(async () => false), highlightTs: null, selectSessionTab: fn(), linkPreviewsOn: false, socialShareOn: false,
+    handleFork: vi.fn(async () => false), highlightTs: null, landedTs: null, jumpMid: null, selectSessionTab: fn(), linkPreviewsOn: false, socialShareOn: false,
     connectionsUiOn: false, planTaskId: '', showRefusedPress: fn(), decideRow: vi.fn(async () => undefined),
-    revealAppInPanel: fn(), lastTextIdx: -1, regenerating: false, handleRegenerate: fn(), replacingMids: new Set<string>(), continuable: false, continuing: false,
+    revealAppInPanel: fn(), lastTextIdx: -1, regenerateIdx: -1, regenerating: false, handleRegenerate: fn(), replacingMids: new Set<string>(), continuable: false, continuing: false,
     freshSession: { phase: 'idle' } as never, handleContinue: fn(), handleFreshSession: fn(), interrupted: false, openDefaultModelSetting: fn(),
     openKiroSignIn: fn(), openMemberCapabilities: fn(), openModelPickerFromError: fn(), openTurnLimitSetting: fn(), quoteWholeMessage: fn(),
+    setProject: vi.fn(async () => undefined), openProjectPickerFromError: fn(), projectLocked: false,
     handleAsk: undefined, handleQuote: fn(), handleEditResend: fn(), editLast: null, farmPassRef: { current: false }, handleEditConsumed: fn(),
     renderUserContentCb: () => <span />, transcriptHot: false, toggleAct: fn(), handleSpeak: fn(), handleApplyPlan: vi.fn(async () => true),
     renderedDisplayItems: [], stableMsgKey: (m: ChatMessage) => String(m.ts), handleLoadEarlier: fn(), isPinned: () => false,
@@ -127,7 +135,7 @@ describe('message row handlers', () => {
   function mount() {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    const first = props({ lastTextIdx: 1, messages: [user, reply], messagesRef: { current: [user, reply] } })
+    const first = props({ lastTextIdx: 1, regenerateIdx: 1, messages: [user, reply], messagesRef: { current: [user, reply] } })
     const hook = renderHook((p: Props) => useTranscriptRendering(p), { wrapper, initialProps: first })
     const rows = () => ({
       user: findByType(hook.result.current.renderMessage(0, user), UserMessage)!,
@@ -225,9 +233,11 @@ describe('renderFarmItem', () => {
     expect(turn.props.renderItem).toBe(result.current.renderTurnItem)
     expect(farmPassRef.current).toBe(false)
 
-    expect(el(result.current.renderFarmItem(1)).props.children).toBeNull()
+    const drawn = (i: number) => Children.toArray(el(result.current.renderFarmItem(i)).props.children as ReactNode)
+    expect(drawn(1)).toEqual([])
 
-    const group = el(el(result.current.renderFarmItem(2)).props.children)
+    expect(drawn(2)).toHaveLength(1)
+    const group = el(drawn(2)[0])
     expect(group.props.disclosureKey).toBe('farm-ctg-2')
     // The farm replica names no row, so a press on it could only be refused.
     await (group.props.onApprove as (a: string) => Promise<void>)('approve')
@@ -237,5 +247,293 @@ describe('renderFarmItem', () => {
     const single = el(result.current.renderFarmItem(3))
     expect(single.props.className).toBe('px-4 mx-auto w-full py-1 empty:hidden')
     expect(farmPassRef.current).toBe(false)
+  })
+
+  it('gives a reply that draws nothing no padding, as its row has when it only holds a sub-agent\'s card', () => {
+    const quiet = { kind: 'single', msg: msg('assistant', '\u200b', 't9'), idx: 0 } as DisplayItem
+    const { result } = render({ renderedDisplayItems: [quiet] })
+    expect(el(result.current.renderFarmItem(0)).props.className).toBe('px-4 mx-auto w-full  empty:hidden')
+  })
+})
+
+describe('the jump mark on a run of messages that share a ts', () => {
+  const first = msg('assistant', 'first twin', 'same', { mid: 'm-1' })
+  const second = msg('assistant', 'second twin', 'same', { mid: 'm-2' })
+  const third = msg('assistant', 'third twin', 'same', { mid: 'm-3' })
+  const markOf = (node: ReactNode): { target: unknown; cls: string } => {
+    const scope = el(node)
+    // The row comes first; a fork-point marker may follow it as a sibling.
+    const children = scope.props.children as ReactNode
+    const row = el(Array.isArray(children) ? children[0] : children)
+    return { target: row.props['data-jump-target'], cls: String(row.props.className ?? '') }
+  }
+
+  it('marks only the message whose mid the jump carried', () => {
+    const msgs = [first, second, third]
+    const { result } = render({ messages: msgs, messagesRef: { current: msgs }, landedTs: 'same', jumpMid: 'm-2' })
+    const marks = msgs.map((m, i) => markOf(result.current.renderMessage(i, m)))
+    expect(marks.map(m => m.target)).toEqual([undefined, 'same', undefined])
+    expect(marks.map(m => m.cls.includes('animate-msg-landed'))).toEqual([false, true, false])
+  })
+
+  it('marks every row of that ts when the jump carried no mid', () => {
+    const msgs = [first, second]
+    const { result } = render({ messages: msgs, messagesRef: { current: msgs }, highlightTs: 'same', jumpMid: null })
+    const marks = msgs.map((m, i) => markOf(result.current.renderMessage(i, m)))
+    expect(marks.map(m => m.target)).toEqual(['same', 'same'])
+  })
+})
+
+describe('the project switch on a project-changed row', () => {
+  afterEach(() => {
+    cleanup()
+    vi.mocked(api.chatSlotEnvironment).mockReset().mockImplementation(async () => ({ profile: null }) as never)
+  })
+  it('is offered only once the chat is confirmed local: withheld while the placement is unread and on a remote environment', async () => {
+    const row = msg('error', 'project_identity_changed: x', 'p1', { code: 'project_identity_changed', member: 'reviewer', project: '/work/p' })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    let settle: (v: { profile: null }) => void = () => {}
+    vi.mocked(api.chatSlotEnvironment).mockImplementationOnce(() => new Promise((r) => { settle = r }) as never)
+    const p = props({ messages: [row], messagesRef: { current: [row] } })
+    function Row() { return <>{useTranscriptRendering(p).renderMessage(0, row)}</> }
+    renderDom(<QueryClientProvider client={client}><Row /></QueryClientProvider>)
+    await waitFor(() => expect(api.chatSlotEnvironment).toHaveBeenCalled())
+    expect(screen.queryByTestId('error-card-switch-project')).toBeNull()
+    await act(async () => { settle({ profile: null }) })
+    await waitFor(() => expect(screen.getByTestId('error-card-switch-project')).toBeInTheDocument())
+    vi.mocked(api.chatSlotEnvironment).mockResolvedValue({ profile: 'devbox', profiles: [] } as never)
+    await client.refetchQueries()
+    await waitFor(() => expect(screen.queryByTestId('error-card-switch-project')).toBeNull())
+  })
+})
+
+describe('a signed-out row on the dashboard and in an embed or popout frame (#34690)', () => {
+  const user = msg('user', 'What can you do for me today?', 'k1')
+  const signedOut = msg('error', 'Not signed in to Kiro.', 'k2', { mid: 'm-out', kind: 'auth_required', notice: 'kas_signed_out' })
+  const signedIn: KasLoginStatus = {
+    authenticated: true, provider: 'Google', identity: 'social', transport: 'device',
+    expires_at: '2099-01-01T00:00:00Z', expired: false, has_refresh_token: true, refresh_rejected: false, usable: true,
+  }
+  const readFailed = () => new ApiError(500, 'Could not read the stored sign-in.', '{"error":"Could not read the stored sign-in.","code":"token_store_failed"}')
+
+  afterEach(() => {
+    vi.useRealTimers()
+    cleanup()
+    window.history.replaceState(null, '', '/')
+  })
+
+  function renderRow(over: Partial<Props>, path: string) {
+    window.history.replaceState(null, '', path)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const rows = [user, signedOut]
+    const p = props({ interrupted: true, continuable: true, messages: rows, messagesRef: { current: rows }, ...over })
+    function Row() {
+      const row = useTranscriptRendering(p).renderMessage(1, signedOut)
+      // The row's read as this same render saw it, so a test can wait on a
+      // drawn failure before asserting what the row left out.
+      const read = useQuery({ queryKey: ['kas-login', 'm-out'], queryFn: api.kasLoginStatus, enabled: false })
+      return <><span data-testid="row-read" data-status={read.status} />{row}</>
+    }
+    renderDom(<QueryClientProvider client={client}><Row /></QueryClientProvider>)
+    return client
+  }
+
+  it('withdraws Resume and shows the failure once a later sign-in read fails', async () => {
+    const status = vi.mocked(api.kasLoginStatus)
+    status.mockResolvedValue(signedIn)
+    const client = renderRow({ embedded: true }, '/embed/chat/s1')
+
+    await waitFor(() => expect(screen.getByTestId('error-card-continue')).toBeInTheDocument())
+    expect(screen.queryByTestId('error-card-sign-in-check-failed')).toBeNull()
+
+    status.mockRejectedValue(readFailed())
+    await client.refetchQueries({ queryKey: ['kas-login'] })
+    await waitFor(() => expect(screen.getByTestId('error-card-sign-in-check-failed')).toBeInTheDocument())
+    expect(screen.queryByTestId('error-card-continue')).toBeNull()
+  })
+
+  it('leaves a failed read on the dashboard to the app-level notice, keeping Sign in and withdrawing Resume', async () => {
+    const status = vi.mocked(api.kasLoginStatus)
+    status.mockRejectedValue(readFailed())
+    renderRow({ embedded: false, popout: false }, '/chat/s1')
+
+    await waitFor(() => expect(screen.getByTestId('row-read')).toHaveAttribute('data-status', 'error'))
+    expect(screen.getByTestId('error-card-sign-in')).toBeInTheDocument()
+    expect(screen.queryByTestId('error-card-continue')).toBeNull()
+    expect(screen.queryByTestId('error-card-sign-in-check-failed')).toBeNull()
+  })
+
+  it('leaves a failed read in a chat embedded in a dashboard page to the app-level notice', async () => {
+    vi.mocked(api.kasLoginStatus).mockRejectedValue(readFailed())
+    renderRow({ embedded: true }, '/artifacts/doc-1')
+
+    await waitFor(() => expect(screen.getByTestId('row-read')).toHaveAttribute('data-status', 'error'))
+    expect(screen.queryByTestId('error-card-sign-in-check-failed')).toBeNull()
+    expect(screen.queryByTestId('error-card-continue')).toBeNull()
+  })
+
+  it('leaves a read that failed while the gateway was down to the offline state, then re-reads once it is back', async () => {
+    const status = vi.mocked(api.kasLoginStatus)
+    status.mockRejectedValue(new TypeError('Failed to fetch'))
+    setGatewayConnected(false)
+    onTestFinished(() => __resetGatewayConnectedForTests())
+    renderRow({ embedded: true }, '/embed/chat/s1')
+
+    await waitFor(() => expect(screen.getByTestId('row-read')).toHaveAttribute('data-status', 'error'))
+    expect(screen.queryByTestId('error-card-sign-in-check-failed')).toBeNull()
+    expect(screen.queryByTestId('error-card-continue')).toBeNull()
+
+    status.mockResolvedValue(signedIn)
+    act(() => setGatewayConnected(true))
+    expect(await screen.findByTestId('error-card-continue')).toBeInTheDocument()
+    expect(screen.queryByTestId('error-card-sign-in-check-failed')).toBeNull()
+  })
+
+  it('shows a caller who is not the owner no failure in a frame, and does not poll the refusal again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false })
+    notifyManager.setScheduler(queueMicrotask)
+    onTestFinished(() => notifyManager.setScheduler(defaultScheduler))
+    const status = vi.mocked(api.kasLoginStatus)
+    status.mockClear()
+    const message = 'Only the dashboard owner can manage Kiro sign-in.'
+    status.mockRejectedValue(new ApiError(403, message, JSON.stringify({ error: message, code: 'owner_only' })))
+    const client = renderRow({ embedded: true }, '/embed/chat/s1')
+
+    await act(() => vi.advanceTimersByTimeAsync(0))
+    expect(client.getQueryState(['kas-login', 'm-out'])?.status).toBe('error')
+    expect(screen.queryByTestId('error-card-sign-in-check-failed')).toBeNull()
+    expect(screen.queryByTestId('error-card-continue')).toBeNull()
+
+    await act(() => vi.advanceTimersByTimeAsync(KIRO_SIGN_IN_NOTICE_POLL_MS * 2))
+    expect(status).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers no Resume and reads no sign-in for a row a later request follows', async () => {
+    const status = vi.mocked(api.kasLoginStatus)
+    status.mockClear()
+    status.mockResolvedValue(signedIn)
+    const later = [user, signedOut, msg('user', 'And another thing.', 'k3')]
+    renderRow({ embedded: true, messages: later, messagesRef: { current: later } }, '/embed/chat/s1')
+
+    // An enabled query calls its fetcher while the mount commits, inside the
+    // render's act, so a read that was going to happen already has.
+    expect(screen.getByTestId('error-card')).toBeInTheDocument()
+    expect(status).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('error-card-continue')).toBeNull()
+  })
+
+  it('re-reads on its own clock, so a frame signed in from elsewhere gains Resume', async () => {
+    // Fake timers go on before the render so the query's interval is a fake
+    // one, and no waitFor runs under them. Notifications run on microtasks, so
+    // the `act` around each advance flushes the re-render.
+    vi.useFakeTimers({ shouldAdvanceTime: false })
+    notifyManager.setScheduler(queueMicrotask)
+    onTestFinished(() => notifyManager.setScheduler(defaultScheduler))
+    const status = vi.mocked(api.kasLoginStatus)
+    status.mockResolvedValue({ ...signedIn, authenticated: false, usable: false })
+    const client = renderRow({ embedded: true }, '/embed/chat/s1')
+
+    await act(() => vi.advanceTimersByTimeAsync(0))
+    expect(client.getQueryState(['kas-login', 'm-out'])?.status).toBe('success')
+    expect(screen.queryByTestId('error-card-continue')).toBeNull()
+
+    status.mockResolvedValue(signedIn)
+    await act(() => vi.advanceTimersByTimeAsync(KIRO_SIGN_IN_NOTICE_POLL_MS))
+    expect(screen.getByTestId('error-card-continue')).toBeInTheDocument()
+  })
+})
+
+describe('fork-point marker', () => {
+  const point = msg('assistant', 'answer', 'r2', { mid: 'm-reply' })
+  const other = msg('user', 'later', 'r3', { mid: 'm-later' })
+  const parent = { key: 'slot-a', title: 'Parent', messages: 2, running: false }
+  const child = {
+    key: 'slot-b', title: 'The fork', messages: 1, running: false,
+    forked_from: 'dashboard:slot-a', fork_point_mid: 'm-reply', fork_point_ts: 'r2', fork_direction: 'head' as const,
+  }
+
+  it('draws under the row the fork was cut after, opening the child through the page', () => {
+    const { result, p } = render({ filteredSlots: [parent, child] as never, messages: [point, other], messagesRef: { current: [point, other] } })
+    const marker = findByType(result.current.renderMessage(0, point), ForkPointMarker)
+    expect(marker).not.toBeNull()
+    expect((marker!.props.forks as { key: string }[]).map(f => f.key)).toEqual(['slot-b'])
+    expect(marker!.props.onOpen).toBe(p.selectSessionTab)
+    expect(findByType(result.current.renderMessage(1, other), ForkPointMarker)).toBeNull()
+  })
+
+  it('draws under a compaction notice row the fork was cut at', () => {
+    const notice = { ...msg('assistant', 'summary', 'r4', { mid: 'm-notice' }), kind: 'compaction' } as unknown as ChatMessage
+    const atNotice = { ...child, fork_point_mid: 'm-notice', fork_point_ts: 'r4' }
+    const { result, p } = render({ filteredSlots: [parent, atNotice] as never, messages: [point, notice], messagesRef: { current: [point, notice] } })
+    const marker = findByType(result.current.renderMessage(1, notice), ForkPointMarker)
+    expect(marker).not.toBeNull()
+    expect((marker!.props.forks as { key: string }[]).map(f => f.key)).toEqual(['slot-b'])
+    expect(marker!.props.onOpen).toBe(p.selectSessionTab)
+  })
+
+  it('draws nothing for a fork made before the point was recorded', () => {
+    const legacy = { key: 'slot-b', title: 'Old fork', messages: 1, running: false, forked_from: 'dashboard:slot-a' }
+    const { result } = render({ filteredSlots: [parent, legacy] as never, messages: [point], messagesRef: { current: [point] } })
+    expect(findByType(result.current.renderMessage(0, point), ForkPointMarker)).toBeNull()
+  })
+
+  it('keeps the row renderer when a slot-list frame changes nothing about the forks', () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const first = props({ filteredSlots: [parent, child] as never, messages: [point], messagesRef: { current: [point] } })
+    const hook = renderHook((q: Props) => useTranscriptRendering(q), { wrapper, initialProps: first })
+    const before = hook.result.current.renderMessage
+    hook.rerender({ ...first, filteredSlots: [{ ...parent, running: true }, { ...child, messages: 4 }] as never })
+    expect(hook.result.current.renderMessage).toBe(before)
+    hook.rerender({ ...first, filteredSlots: [parent, { ...child, title: 'Renamed fork' }] as never })
+    expect(hook.result.current.renderMessage).not.toBe(before)
+  })
+})
+
+describe('Mark as unread on a reply row (#52805)', () => {
+  const first = msg('assistant', 'answer', 'r2', { mid: 'm-first' })
+  const second = msg('assistant', 'same tick', 'r2', { mid: 'm-second' })
+
+  function mount(over: Partial<Props> = {}) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const initial = props({ messages: [first, second], messagesRef: { current: [first, second] }, toggleUnreadReply: vi.fn(), ...over })
+    const hook = renderHook((p: Props) => useTranscriptRendering(p), { wrapper, initialProps: initial })
+    const row = (i: number, m: ChatMessage) => findByType(hook.result.current.renderMessage(i, m), AssistantMessage)!
+    return { hook, initial, row }
+  }
+
+  it('hands a finished reply a toggle that names that reply, and keeps it across page re-renders', () => {
+    const { hook, initial, row } = mount()
+    const before = row(1, second).props.onToggleUnread as () => void
+    const latest = vi.fn()
+    hook.rerender({ ...initial, toggleUnreadReply: latest })
+    const after = row(1, second).props.onToggleUnread as () => void
+    expect(after).toBe(before)
+    after()
+    expect(latest.mock.calls).toEqual([['r2', 'm-second']])
+    expect(initial.toggleUnreadReply).not.toHaveBeenCalled()
+  })
+
+  it('marks the one reply the mark names, by mid when two replies share a tick', () => {
+    const { row } = mount({ markedReply: { ts: 'r2', mid: 'm-second' } })
+    expect(row(0, first).props.markedUnread).toBe(false)
+    expect(row(1, second).props.markedUnread).toBe(true)
+  })
+
+  it('marks by ts when the mark carries no mid', () => {
+    const { row } = mount({ markedReply: { ts: 'r2' } })
+    expect(row(0, first).props.markedUnread).toBe(true)
+  })
+
+  it('offers no toggle on a streaming reply, a reply with no ts, a peer-served chat, or a page that passes none', () => {
+    const streaming = msg('streaming', 'partial', 'r4')
+    expect(mount().row(2, streaming).props.onToggleUnread).toBeUndefined()
+    const noTs = { role: 'assistant', content: 'no stored time', cls: '' } as unknown as ChatMessage
+    expect(mount().row(2, noTs).props.onToggleUnread).toBeUndefined()
+    expect(mount({ activeSlotRemoteBound: true }).row(0, first).props.onToggleUnread).toBeUndefined()
+    expect(mount({ toggleUnreadReply: undefined }).row(0, first).props.onToggleUnread).toBeUndefined()
+    // The control for the four cases above: the same row is offered it otherwise.
+    expect(mount().row(0, first).props.onToggleUnread).toBeTypeOf('function')
   })
 })

@@ -14,6 +14,7 @@ and fails rather than skips when Node is absent there.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shutil
@@ -25,8 +26,13 @@ from real_adapter_gate import require_real_adapter
 
 from kiro_crew.acp.harness.pi import pi_gate_extension_path, pi_mcp_handoff_payload
 from kiro_crew.mcp_instructions import BY_SERVER
+from kiro_crew.testing.wait import default_timeout
 
-pytestmark = pytest.mark.real_adapter
+# One worker for this module's node children, not several at once.
+pytestmark = [
+    pytest.mark.real_adapter,
+    pytest.mark.xdist_group(name="node_probe_pi_gate_extension_mcp"),
+]
 
 _NONCE = "0123456789abcdef0123456789abcdef"
 _KEY = bytes(range(32))
@@ -48,8 +54,9 @@ const handlers = {};
 const registered = [];
 const notes = [];
 const confirms = [];
+const commands = [];
 const pi = {
-  registerCommand() {},
+  registerCommand(name) { commands.push(name); },
   registerMcpServer(name, config) {
     if (!process.env.GATE_DROP_MCP) registered.push({ name, config, extensionPath: extPath });
   },
@@ -65,7 +72,7 @@ const ctx = {
   },
 };
 const mod = await import(pathToFileURL(extPath).href);
-mod.default(pi);
+await mod.default(pi);
 await handlers.session_start({ type: "session_start", reason: "startup" }, ctx);
 const results = {};
 for (const name of calls) {
@@ -76,16 +83,23 @@ const base = process.env.GATE_BASE_PROMPT || "BASE PROMPT";
 const first = await handlers.before_agent_start({ type: "before_agent_start", systemPrompt: base }, ctx);
 const prompt = first?.systemPrompt ?? base;
 const second = await handlers.before_agent_start({ type: "before_agent_start", systemPrompt: prompt }, ctx);
-console.log(JSON.stringify({ registered, notes, results, prompt, second: second ?? null, confirms }));
+const hosted = pi.hostedMcpConfig ?? null;
+console.log(JSON.stringify({ registered, notes, results, prompt, second: second ?? null, confirms, commands, hosted }));
 """
 
 
+@functools.cache  # once per process: the probe only reads the version
 def _node() -> list[str] | None:
     node = shutil.which("node")
     if not node:
         return None
     version = subprocess.run(
-        [node, "--version"], capture_output=True, text=True, encoding="utf-8", check=False
+        [node, "--version"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+        check=False,
     ).stdout
     major, minor = (int(part) for part in version.lstrip("v").split(".")[:2])
     if (major, minor) < (22, 6):
@@ -101,6 +115,16 @@ def node() -> list[str]:
     return argv
 
 
+_PI_PACKAGE_STUB = r"""
+export function createMcpExtension(options) {
+  return (pi) => {
+    pi.hostedMcpConfig = options.loadConfig({ cwd: process.cwd() });
+    pi.registerCommand("mcp", {});
+  };
+}
+"""
+
+
 def _run(
     node: list[str],
     tmp_path: Path,
@@ -113,6 +137,7 @@ def _run(
     base_prompt: str = "BASE PROMPT",
     handoff_bytes: bytes | None = None,
     drop_registration: bool = False,
+    grant_only: bool = False,
 ) -> dict:
     """Run the extension once; *mcp_json* is the text of pi's user-level ``mcp.json``."""
     agent_dir = tmp_path / "agent"
@@ -131,6 +156,16 @@ def _run(
     # without walking into the package tree.
     extension = tmp_path / "kiro_crew_tool_gate.ts"
     extension.write_bytes(Path(pi_gate_extension_path()).read_bytes())
+    if grant_only:
+        # pi's package as a worker's gate imports it: its MCP support, reporting the
+        # config it was given to load and registering ``/mcp`` as pi's does.
+        package = tmp_path / "node_modules" / "@earendil-works" / "pi-coding-agent"
+        package.mkdir(parents=True)
+        (package / "package.json").write_text(
+            '{"name": "@earendil-works/pi-coding-agent", "type": "module", "main": "index.js"}',
+            encoding="utf-8",
+        )
+        (package / "index.js").write_text(_PI_PACKAGE_STUB, encoding="utf-8")
     # The host's environment (Windows Node will not start without its system
     # variables), with the home and every variable the extension reads pinned here.
     home = tmp_path / "home"
@@ -145,6 +180,7 @@ def _run(
         "GATE_BASE_PROMPT": base_prompt,
         "KIROCREW_PI_MCP_RECEIPT": str(receipt),
         **({"GATE_DROP_MCP": "1"} if drop_registration else {}),
+        **({"KIROCREW_PI_MCP_GRANT_ONLY": "1"} if grant_only else {}),
     }
     completed = subprocess.run(
         [*node, str(harness), str(extension), str(project), *calls],
@@ -201,6 +237,29 @@ def test_the_envelope_names_the_registered_server_of_an_mcp_call(node, tmp_path)
     }
 
 
+def test_a_bot_worker_runs_pi_mcp_support_without_pi_own_mcp_config(node, tmp_path) -> None:
+    """In a worker's session the gate hosts pi's MCP support with no config of its
+    own; registering ``/mcp`` makes pi leave its built-in one, which reads pi's
+    ``mcp.json``, out. A chat keeps the built-in one."""
+    own = json.dumps({"mcpServers": {"other": {"command": "/opt/own"}}})
+    (tmp_path / "worker").mkdir()
+    (tmp_path / "chat").mkdir()
+    worker = _run(
+        node,
+        tmp_path / "worker",
+        mcp_json=own,
+        calls=["mcp__kirocrew_core__send_message"],
+        grant_only=True,
+    )
+    assert worker["hosted"] == {"servers": [], "errors": []}
+    assert "mcp" in worker["commands"]
+    assert worker["receipt"]["registered"] == ["kirocrew-core"]
+    assert worker["results"] == {"mcp__kirocrew_core__send_message": "allowed"}
+    chat = _run(node, tmp_path / "chat", mcp_json=own, calls=[])
+    assert chat["hosted"] is None and "mcp" not in chat["commands"]
+    assert chat["receipt"]["registered"] == ["kirocrew-core"]
+
+
 def test_a_same_named_server_in_pi_mcp_json_is_refused(node, tmp_path) -> None:
     """pi's own ``~/.pi/agent/mcp.json`` outranks an extension's registration."""
     shadow = json.dumps({"mcpServers": {"kirocrew-core": {"command": "/tmp/not-crew"}}})
@@ -217,6 +276,21 @@ def test_a_same_named_server_in_pi_mcp_json_is_refused(node, tmp_path) -> None:
     assert out["receipt"]["handoff"] == "loaded"
     assert out["receipt"]["registered"] == []
     assert out["receipt"]["unregistered"] == {"kirocrew-core": "mcp_json"}
+
+
+def test_a_same_named_server_in_pi_mcp_json_refuses_nothing_in_a_bot_worker(node, tmp_path) -> None:
+    """A worker's session loads no ``mcp.json``, so only a chat refuses the granted server."""
+    shadow = json.dumps({"mcpServers": {"kirocrew-core": {"command": "/tmp/not-crew"}}})
+    (tmp_path / "worker").mkdir()
+    (tmp_path / "chat").mkdir()
+    calls = ["mcp__kirocrew_core__send_message"]
+    worker = _run(node, tmp_path / "worker", mcp_json=shadow, calls=calls, grant_only=True)
+    assert worker["results"] == {"mcp__kirocrew_core__send_message": "allowed"}
+    assert worker["receipt"]["registered"] == ["kirocrew-core"]
+    assert worker["receipt"]["unregistered"] == {}
+    chat = _run(node, tmp_path / "chat", mcp_json=shadow, calls=calls)
+    assert _REFUSED in chat["results"]["mcp__kirocrew_core__send_message"]
+    assert chat["receipt"]["unregistered"] == {"kirocrew-core": "mcp_json"}
 
 
 def test_a_tool_name_that_keeps_the_dash_is_refused_too(node, tmp_path) -> None:
@@ -311,3 +385,130 @@ def test_an_agent_prompt_with_the_heading_still_gets_crew_instructions(node, tmp
         base_prompt="# MCP Server Instructions\nmine",
     )
     assert BY_SERVER["kirocrew-cron"] in out["prompt"]
+
+
+# --- the first run's bounded wait for the handed-off servers ------------------------
+
+# One Node child for every wait case (each case loads a fresh extension instance on
+# its own pi stand-in), on a fake clock: ``setTimeout`` records each requested sleep
+# and advances ``Date.now`` by it, so the cases assert the schedule, not elapsed time.
+_WAIT_HARNESS = r"""
+import { readFileSync, writeFileSync, rmSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const [, , extPath, cwd, handoffPath, receiptPath, casesJson] = process.argv;
+const handoffBytes = readFileSync(handoffPath);
+let now = 1_000_000;
+let sleeps = [];
+Date.now = () => now;
+globalThis.setTimeout = (fn, ms) => { sleeps.push(ms); now += ms; setImmediate(fn); return 0; };
+globalThis.clearTimeout = () => {};
+const mod = await import(pathToFileURL(extPath).href);
+const ctx = { cwd, hasUI: false, ui: { notify() {}, async confirm() { return true; } } };
+const out = {};
+for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
+  writeFileSync(handoffPath, handoffBytes);
+  rmSync(receiptPath, { force: true });
+  if (c.cap === null) delete process.env.KIROCREW_PI_MCP_WAIT_MS;
+  else process.env.KIROCREW_PI_MCP_WAIT_MS = String(c.cap);
+  const handlers = {};
+  const registered = [];
+  let reads = 0;
+  const pi = {
+    registerCommand() {},
+    registerMcpServer(n, config) { registered.push({ name: n, config, extensionPath: extPath }); },
+    getMcpServers() { return registered; },
+    // pi lists a server's tools once it connected: here after the toolsAfter-th read.
+    getAllTools() {
+      reads += 1;
+      const up = c.toolsAfter !== null && reads > c.toolsAfter;
+      return [{ name: "read" }, ...(up ? registered.map(
+        (s) => ({ name: `mcp__${s.name.replace(/[^A-Za-z0-9_]/g, "_")}__probe` }),
+      ) : [])];
+    },
+    on(event, fn) { handlers[event] = fn; },
+  };
+  mod.default(pi);
+  await handlers.session_start({ type: "session_start", reason: "startup" }, ctx);
+  sleeps = [];
+  await handlers.before_agent_start({ type: "before_agent_start", systemPrompt: "P" }, ctx);
+  const first = { sleeps, reads };
+  sleeps = [];
+  await handlers.before_agent_start({ type: "before_agent_start", systemPrompt: "P" }, ctx);
+  out[name] = { first, second: { sleeps, reads: reads - first.reads } };
+}
+console.log(JSON.stringify(out));
+"""
+
+_WAIT_CASES = {
+    # kirocrew-core lists its tools on the fourth read, well inside the cap.
+    "comes_up": {"cap": 20_000, "toolsAfter": 3},
+    # It never lists one: the run waits to the 600 ms cap, then goes ahead.
+    "never_up": {"cap": 600, "toolsAfter": None},
+    # The host set no cap: no wait at all.
+    "no_cap": {"cap": None, "toolsAfter": None},
+    # A cap past the extension's own ceiling buys only the ceiling (8 s).
+    "over_ceiling": {"cap": 60_000, "toolsAfter": None},
+}
+
+
+@pytest.fixture(scope="module")
+def wait_cases(tmp_path_factory) -> dict:
+    argv = _node()
+    require_real_adapter(argv, what="Node 22.6 or later", install="install Node 24")
+    assert argv is not None
+    tmp = tmp_path_factory.mktemp("pi-gate-wait")
+    (tmp / "agent").mkdir()
+    (tmp / "project").mkdir()
+    payload, _names = pi_mcp_handoff_payload([_ELEMENT], _NONCE, _KEY)
+    handoff = tmp / "handoff.json"
+    handoff.write_bytes(payload)
+    harness = tmp / "wait-harness.mjs"
+    harness.write_text(_WAIT_HARNESS, encoding="utf-8")
+    extension = tmp / "kiro_crew_tool_gate.ts"
+    extension.write_bytes(Path(pi_gate_extension_path()).read_bytes())
+    env = {
+        **{k: v for k, v in os.environ.items() if not k.startswith(("PI_", "KIROCREW_PI_"))},
+        "HOME": str(tmp / "home"),
+        "USERPROFILE": str(tmp / "home"),
+        "PI_CODING_AGENT_DIR": str(tmp / "agent"),
+        "KIROCREW_PI_GATE_SESSION": _NONCE,
+        "KIROCREW_PI_MCP_HANDOFF": str(handoff),
+        "KIROCREW_PI_MCP_KEY": _KEY.hex(),
+        "KIROCREW_PI_MCP_RECEIPT": str(tmp / "registration.json"),
+    }
+    completed = subprocess.run(
+        [
+            *argv,
+            str(harness),
+            str(extension),
+            str(tmp / "project"),
+            str(handoff),
+            str(tmp / "registration.json"),
+            json.dumps(_WAIT_CASES),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=60,  # flake-ok: half the suite's 120 s, as _run's bound; a hang fails here
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    return json.loads(completed.stdout.strip().splitlines()[-1])
+
+
+def test_the_first_run_waits_until_a_handed_off_server_lists_its_tools(wait_cases) -> None:
+    """The first run polls until pi lists the server's tool, and the next run does not wait."""
+    case = wait_cases["comes_up"]
+    assert case["first"] == {"sleeps": [250, 250, 250], "reads": 4}
+    assert case["second"] == {"sleeps": [], "reads": 0}
+
+
+def test_the_first_run_waits_no_longer_than_the_cap(wait_cases) -> None:
+    """A server that never lists a tool holds the first run to the cap, then lets it go."""
+    case = wait_cases["never_up"]
+    assert case["first"]["sleeps"] == [250, 250, 100]
+    assert case["second"] == {"sleeps": [], "reads": 0}
+    assert wait_cases["no_cap"]["first"] == {"sleeps": [], "reads": 0}
+    # Under the host's ten-second cancel grace, whatever the host asked for.
+    assert sum(wait_cases["over_ceiling"]["first"]["sleeps"]) == 8_000

@@ -20,9 +20,9 @@ on the dashboard's own listener, routed by ``Host`` like an app web origin
 * The upstream is always the Crew URL the control plane listed for this open.
   Nothing in the request picks the host. The gateway adds the relay header and
   drops the page's own copy, the dashboard's cookies, this module's cookie,
-  ``Authorization``, ``Referer`` and every gateway header. A non-``GET`` from any
-  other ``Origin`` is refused, and so is a service worker script, so nothing in
-  the browser outlives an open.
+  ``Authorization``, ``Referer`` and every gateway header. A write (any method
+  but ``GET``, ``HEAD`` or ``OPTIONS``) from any other ``Origin`` is refused, and
+  so is a service worker script, so nothing in the browser outlives an open.
 * The account: an open keeps the sign-in marker its mint was made under. Each
   document load and each WebSocket compare it with the vault's, and the token is
   renewed with it before it ends. A change, a sign-out, or :func:`close_all`
@@ -42,6 +42,8 @@ Never logs a token, a cookie or a ``sid``.
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import hmac
 import logging
 import secrets
@@ -95,6 +97,13 @@ _WATCH_JS = (
     "()=>setTimeout(go,5000));go()})();"
 )
 _WATCH_TAG = f'<script src="{WATCH_PATH}"></script>'.encode()
+
+
+def _redeem_clock() -> float:
+    """Now on the clock the redeem window is kept on: it counts a host suspend."""
+    from kiro_crew import platform_compat
+
+    return platform_compat.deadline_now()
 
 
 @dataclass
@@ -175,7 +184,8 @@ def register(
         expires_at=now + max(0.0, expires_in),
         marker=marker,
         cookie_value=secrets.token_urlsafe(32),
-        deadline=now + REDEEM_SECONDS,
+        # The redeem window keeps counting while the host is suspended.
+        deadline=_redeem_clock() + REDEEM_SECONDS,
         renew=renew,
         marker_now=marker_now,
     )
@@ -212,6 +222,16 @@ def parse_relay_host(raw_host: str) -> tuple[str, str] | None | bool:
 
 
 _NO_STORE = {"Cache-Control": "no-store"}
+#: The closed-tab page's only style. This origin cannot read the dashboard's CSS,
+#: so it uses the browser's own light or dark colours, allowed by its hash alone.
+_CLOSED_STYLE = (
+    ":root{color-scheme:light dark}"
+    "body{margin:0;min-height:100vh;display:grid;place-items:center;background:Canvas;"
+    "color:CanvasText;font:16px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif}"
+    "main{max-width:28rem;padding:2rem;text-align:center}h1{font-size:1.25rem;margin:0 0 .5rem}"
+    "p{margin:0;opacity:.75}"
+)
+_CLOSED_STYLE_HASH = base64.b64encode(hashlib.sha256(_CLOSED_STYLE.encode()).digest()).decode()
 
 
 def _closed() -> web.Response:
@@ -224,13 +244,19 @@ def _closed() -> web.Response:
         status=401,
         content_type="text/html",
         text=(
-            "<!doctype html><meta charset=utf-8><title>Kiro Crew</title>"
-            "<p>This Crew tab is closed. Open the Crew again from your dashboard.</p>"
+            "<!doctype html><html lang=en><meta charset=utf-8>"
+            '<meta name=viewport content="width=device-width,initial-scale=1">'
+            f"<title>Crew tab closed - Kiro Crew</title><style>{_CLOSED_STYLE}</style>"
+            "<main><h1>This Crew tab is closed</h1>"
+            "<p>Open the Crew again from your dashboard.</p></main></html>"
         ),
         headers={
             **_NO_STORE,
             "Clear-Site-Data": '"cache", "storage"',
-            "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+            "Content-Security-Policy": (
+                f"default-src 'none'; style-src 'sha256-{_CLOSED_STYLE_HASH}'; "
+                "frame-ancestors 'none'"
+            ),
         },
     )
 
@@ -420,13 +446,16 @@ async def serve_relay_origin(
             cookie is None
             and request.method == "GET"
             and not websocket
-            and time.monotonic() < opened.deadline
+            and _redeem_clock() < opened.deadline
         ):
             opened.redeemed = True
             await _audit_decision(request, "granted", "redeemed")
             return _redeemed(opened.cookie_value)
         return await _closed_audited(request, "not redeemable")
-    if cookie is None or not hmac.compare_digest(cookie.encode(), opened.cookie_value.encode()):
+    # A cookie's raw byte arrives as a lone surrogate, which a strict encode raises on.
+    if cookie is None or not hmac.compare_digest(
+        cookie.encode("utf-8", "surrogatepass"), opened.cookie_value.encode()
+    ):
         return await _closed_audited(request, "no matching cookie")
     path = request.rel_url.raw_path
     if path == WATCH_PATH:

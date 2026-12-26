@@ -43,17 +43,82 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture(autouse=True)
-def _no_host_ssh_probe(monkeypatch):
+def _no_host_ssh_probe(_floor_monkeypatch):
     """A namespace plan asks the HOST's ``ssh -V`` for accept-new support.
 
     The protected-name populations read out of the plan do not depend on that
     answer, and a real ssh spawned from the test process is a host dependency this
     module is not about. Pinned so no binary runs.
     """
-    monkeypatch.setattr(sandbox, "_ssh_supports_accept_new", lambda: True)
+    _floor_monkeypatch.setattr(sandbox, "_ssh_supports_accept_new", lambda: True)
 
 
 TIERS = ("standard", "cc", "strict")
+
+
+@pytest.fixture(autouse=True)
+def _no_host_start_files_or_unit_links(_floor_monkeypatch):
+    """The run-later seal adds the start files the HOST's home has and the files its
+    unit links reach (``sandbox_run_later``), so the population would differ by host
+    (a developer's ``~/.config/fish/config.fish`` or ``~/.config/git/config``). Pinned
+    to none; the run-later folders themselves stay in the plan.
+    """
+    from kiro_crew import sandbox_run_later
+
+    _floor_monkeypatch.setattr(sandbox_run_later, "_present_files", lambda *_a, **_k: [])
+    _floor_monkeypatch.setattr(
+        sandbox_run_later, "run_later_link_folders", lambda *_a, **_k: ([], [], [])
+    )
+
+
+@pytest.fixture(autouse=True)
+def _plain_gateway_checkout(_floor_monkeypatch):
+    """Pin the gateway checkout's git layout to one plain checkout.
+
+    The live layout follows whatever checkout runs the tests (a plain clone in CI, a
+    linked worktree on a developer host), so the population would differ by host.
+    """
+    from kiro_crew import sandbox_git_control as gc
+
+    gitdir = "/srv/checkout/.git"
+    layout = gc.GitControlLayout(
+        readonly=tuple(
+            f"{gitdir}/{leaf}"
+            for leaf in ("hooks", "info", "config", "config.worktree", "commondir")
+        ),
+        names=(gitdir, f"{gitdir}/config"),
+    )
+    _floor_monkeypatch.setattr(gc, "resolved_git_control_layout", lambda: layout)
+
+
+@pytest.fixture(autouse=True)
+def _hooks_dir_as_the_live_home_spells_it(_floor_monkeypatch):
+    """Pin the user's hooks directory to the one spelling a live host gives it.
+
+    Live, Crew's default and kiro-cli's (beside its agents tree) are both
+    ``~/.kiro/hooks``; the suite relocates each to a different isolated folder, so the
+    population would carry two test-only spellings in place of the real one.
+    """
+    _floor_monkeypatch.setattr(
+        sandbox, "_resolved_kiro_hooks_targets", lambda: [str(Path.home() / ".kiro" / "hooks")]
+    )
+
+
+@pytest.fixture(autouse=True)
+def _no_moved_tool_store(_floor_monkeypatch):
+    """Pin the tool-store variables off, so the population is the one a host without them plans.
+
+    A store such a variable moves is masked by its own name below one of the person's
+    own folders, so the population would follow the environment the suite runs in. The
+    config home stays the floor's.
+    """
+    # Imported on use: without that module this setup errors, not the file's collection.
+    from kiro_crew.sandbox_moved_stores import _MOVED_STORE_VARS
+
+    for _rel, name, _leaf, _is_file in _MOVED_STORE_VARS:
+        if name != "XDG_CONFIG_HOME":
+            _floor_monkeypatch.delenv(name, raising=False)
+
 
 #: Protected names held by an ENCLOSING stand-in mask today. The scratch
 #: index stays behind the whole scratch-root mask for the namespace lifetime,
@@ -62,7 +127,7 @@ TIERS = ("standard", "cc", "strict")
 #: A fix that gives a name a durable hold adds it here, and the equality
 #: assertion below then locks it: the name can never fall back to leaf-name
 #: holding without this constant being edited in the same diff.
-HELD_BY_ENCLOSING_MASK: frozenset[str] = frozenset({"scratch/.trees.json"})
+HELD_BY_ENCLOSING_MASK: frozenset[str] = frozenset({"scratch/.trees.json", "scratch/.owners.json"})
 
 
 def _launcher_sets(tier: str) -> tuple[list[str], list[str]]:
@@ -312,10 +377,53 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             "<crew>/workspace/md-notebook/vaults.json",
             # The default home's ``run`` under the suite's relocated ``$HOME``.
             "<isolated>/kiro-home/.kiro/crew/run",
+            # The Bot records that gate an approval: ``mates/`` keeps the Bots' agent
+            # files, owner record and the locks beside them, all of which stay writable.
+            "<isolated>/kiro-mates/migrated.json",
+            "<isolated>/kiro-mates/revoked-approvals.json",
+            "<isolated>/kiro-mates/revoked-approvals.next.json",
             # ``~/.config`` and ``~/.kiro`` hold the user's other tools' state.
             "~/.config/gcloud",
             "~/.config/gh",
             "~/.kiro/crew-auth-staging",
+            # The desktop app's data folder also holds the ``logs`` that ``kirocrew
+            # desktop`` reads, so only its ``Network`` cookie jar is held.
+            "~/.config/kirocrew-desktop/Network",
+            "~/.config/kirocrew-desktop-nightly/Network",
+            "~/.config/kirocrew-desktop-lts/Network",
+            "~/Library/Application Support/kirocrew-desktop/Network",
+            "~/Library/Application Support/kirocrew-desktop-nightly/Network",
+            "~/Library/Application Support/kirocrew-desktop-lts/Network",
+            "~/AppData/Roaming/kirocrew-desktop/Network",
+            "~/AppData/Roaming/kirocrew-desktop-nightly/Network",
+            "~/AppData/Roaming/kirocrew-desktop-lts/Network",
+            # ``~/.kiro/settings`` holds kiro-cli's other settings, which it writes.
+            "~/.kiro/settings/mcp.json",
+            # ``~/.kiro`` also holds kiro-cli's agents, settings and state beside hooks.
+            "~/.kiro/hooks",
+            # The folders a program outside the sandbox runs files from later
+            # (``sandbox_run_later``): ``~/.config`` and ``~/.local/share`` hold the
+            # user's other tools' state, which agents write.
+            "~/.config/autostart",
+            "~/.config/environment.d",
+            "~/.config/systemd",
+            "~/.config/user-tmpfiles.d",
+            "~/.local/share/dbus-1",
+            "~/.local/share/systemd",
+            "~/.local/share/user-tmpfiles.d",
+            # Flatpak's exports folder also holds the ``.desktop`` files and icons that
+            # ``flatpak install --user`` writes from an agent shell.
+            "~/.local/share/flatpak/exports/share/dbus-1",
+            "~/.local/share/flatpak/exports/share/systemd",
+            "~/.local/share/flatpak/exports/share/user-tmpfiles.d",
+            # The gateway checkout's git control files, as ``_plain_gateway_checkout``
+            # pins them: they sit in the git directory beside the index, objects and
+            # refs that in-sandbox commits write, so no enclosing mask can hold them.
+            "/srv/checkout/.git/commondir",
+            "/srv/checkout/.git/config",
+            "/srv/checkout/.git/config.worktree",
+            "/srv/checkout/.git/hooks",
+            "/srv/checkout/.git/info",
         }
     )
 
@@ -347,6 +455,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/apps/spec-builder/data/trust": "standard",
         "<crew>/auth-store-staging": "standard",
         "<crew>/aws-control-staging": "standard",
+        "<crew>/aws-handout": "standard",
         "<crew>/aws_service_consent.json": "standard",
         "<crew>/backup": "standard",
         "<crew>/browser-cookies.txt": "standard",
@@ -359,7 +468,10 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/chat_steering_off.json": "standard",
         "<crew>/cloud.json": "standard",
         "<crew>/cloud_launch_state.json": "standard",
+        "<crew>/computer-use": "standard",
+        "<crew>/computer-use-desktop": "standard",
         "<crew>/computer_use.json": "standard",
+        "<crew>/config-history": "standard",
         "<crew>/config-provenance": "standard",
         "<crew>/config.json": "standard",
         "<crew>/config.local.json": "standard",
@@ -379,6 +491,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/denied_commands.json": "standard",
         "<crew>/diag": "standard",
         "<crew>/engines": "standard",
+        "<crew>/extras": "standard",
         "<crew>/gateway_id": "standard",
         "<crew>/host-exec-grants": "standard",
         "<crew>/import-staging": "standard",
@@ -407,6 +520,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/oauth_endpoints.json": "standard",
         "<crew>/ops_mission_control_policy.json": "standard",
         "<crew>/ops_mission_control_secrets.json": "standard",
+        "<crew>/owner-action-grants": "standard",
         "<crew>/panel-dismissals": "standard",
         "<crew>/panel-templates": "standard",
         "<crew>/pi-gate": "standard",
@@ -437,6 +551,8 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/tasks": "standard",
         "<crew>/template-mcp-additions": "standard",
         "<crew>/token_signing.key": "standard",
+        "<crew>/transfer-staging": "standard",
+        "<crew>/update-approval": "standard",
         "<crew>/update-staging": "standard",
         "<crew>/update_next_start.json": "standard",
         "<crew>/vouched-executions": "standard",
@@ -449,8 +565,12 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/workspace/md-notebook/pat": "standard",
         "<crew>/workspace/md-notebook/settings.json": "standard",
         "<crew>/workspace/md-notebook/vaults.json": "standard",
+        "<crew>/yolo_ack.json": "standard",
         "<isolated>/kiro-agents": "standard",
         "<isolated>/kiro-home/.kiro/crew/run": "standard",
+        "<isolated>/kiro-mates/migrated.json": "standard",
+        "<isolated>/kiro-mates/revoked-approvals.json": "standard",
+        "<isolated>/kiro-mates/revoked-approvals.next.json": "standard",
         "~/.aws": "cc",
         "~/.azure": "standard",
         "~/.config/gcloud": "standard",
@@ -460,6 +580,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "~/.gnupg": "standard",
         "~/.gpg": "standard",
         "~/.kiro/crew-auth-staging": "standard",
+        "~/.kiro/settings/mcp.json": "standard",
         "~/.kube": "cc",
         "~/.midway": "cc",
         "~/.netrc": "cc",
@@ -561,7 +682,7 @@ def _leaf_only_by_design(name: str) -> bool:
 
     True for a name directly under a root token and for an app-declared directory.
     """
-    if os.path.dirname(name) in ("<crew>", "~", "<isolated>"):
+    if os.path.dirname(name) in ("<crew>", "~", "<isolated>", "<xdg-config>"):
         return True
     declared = {
         *agent_readonly_dirs.declared_crew_leaves(),
@@ -605,6 +726,11 @@ def _leaf_only_names(paths: list[str]) -> dict[str, int]:
             (crew, os.path.realpath(crew), home + "/.kiro/crew", home + "/.kirocrew")
         )
     )
+    # Every test runs with ``$XDG_CONFIG_HOME`` redirected to a tmp dir, and the run-later
+    # seals spell their folders there too: a root, like ``$HOME``.
+    xdg = os.environ.get("XDG_CONFIG_HOME", "")
+    if os.path.isabs(xdg):
+        prefixes += ((os.path.normpath(xdg), "<xdg-config>"),)
     names: Counter[str] = Counter()
     for path in paths:
         key = next(
@@ -617,7 +743,12 @@ def _leaf_only_names(paths: list[str]) -> dict[str, int]:
         )
         if key is None:
             key = isolated.sub("<isolated>/", path, count=1)
-        if key == path and (path == home or path.startswith(home + "/")):
-            key = "~" + path[len(home) :]
+        if key == path:
+            # A home directory that is itself a symlink is sealed in both spellings,
+            # and both name the same protected file.
+            for spelling in dict.fromkeys((home, os.path.realpath(home))):
+                if path == spelling or path.startswith(spelling + "/"):
+                    key = "~" + path[len(spelling) :]
+                    break
         names[key] += 1
     return dict(names)

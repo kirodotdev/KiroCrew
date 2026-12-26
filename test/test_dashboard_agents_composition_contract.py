@@ -443,7 +443,6 @@ def test_the_seams_other_modules_import_keep_their_identity() -> None:
 #: module-level import of any of them would put that module on the gateway's boot
 #: path (or close an import cycle), so each stays function-local.
 _IMPORTED_BY_NAME = {
-    "DEGRADED_WHOLE_CONFIG": "kiro_crew.config.resolution",
     "MEMBER_CONFIG": "kiro_crew.eventlog.types",
     "REMOVE_REMOVED": "kiro_crew.crew_log.store",
     "_SENSITIVE_MASK": "kiro_crew.dashboard.handlers.core",
@@ -459,6 +458,7 @@ _IMPORTED_BY_NAME = {
     "release_cached_memory_store": "kiro_crew.context",
     "release_markdown_memory_store": "kiro_crew.dashboard.handlers._shared",
     "restore_redacted_oauth_client_secrets": "kiro_crew.mcp_utils",
+    "roster_slugs": "kiro_crew.member_roster",
 }
 
 
@@ -1451,15 +1451,13 @@ def test_the_roster_snapshot_lockstep_reads_the_update_handler(
 def test_the_reclaim_placement_check_reads_the_delete_handler(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The structural check follows the crew DELETE handler wherever it lives, and
-    fails when its reclaim leaves the namespace-lock hold."""
+    """The structural check follows the crew delete the DELETE handler runs wherever
+    it lives, and fails when its reclaim leaves the namespace-lock hold."""
     import test_crew_log_member_unit_reclaim as guard
 
     guard.test_no_reclaim_call_sits_outside_a_namespace_lock_hold()
     mutated = _mutated(tmp_path, "crew_removal", "        @memory_store_namespace_lock()\n", "")
-    monkeypatch.setattr(
-        guard.agents_mod, "api_kirocrew_agent_delete", mutated.api_kirocrew_agent_delete
-    )
+    monkeypatch.setattr(guard.agents_mod, "_delete_crew_member", mutated._delete_crew_member)
     with pytest.raises(AssertionError):
         guard.test_no_reclaim_call_sits_outside_a_namespace_lock_hold()
 

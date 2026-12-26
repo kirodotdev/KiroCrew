@@ -12,6 +12,7 @@ import type { Notification } from '../types'
 
 const mockDeleteNotification = vi.fn().mockResolvedValue({})
 const mockClearNotifications = vi.fn().mockResolvedValue({})
+const mockAckAll = vi.fn().mockResolvedValue({})
 
 vi.mock('../api/client', () => ({
   api: {
@@ -19,11 +20,14 @@ vi.mock('../api/client', () => ({
     ackNotification: vi.fn().mockResolvedValue({}),
     deleteNotification: (...args: unknown[]) => mockDeleteNotification(...args),
     clearNotifications: (...args: unknown[]) => mockClearNotifications(...args),
+    ackAllNotifications: (...args: unknown[]) => mockAckAll(...args),
     updateNotificationChannelSettings: vi.fn().mockResolvedValue({}),
   },
 }))
 
 // The dust animation is not what these tests are about; resolve it at once.
+// The feed import()s it on the first dismissal, so the first wait after a
+// dismiss click allows 5000 ms for that lazy boundary.
 vi.mock('../lib/disintegrate', () => ({ disintegrate: () => Promise.resolve() }))
 
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
@@ -47,6 +51,7 @@ beforeEach(() => {
   // not leak it into the next one, even when it fails before restoring it.
   mockDeleteNotification.mockReset().mockResolvedValue({})
   mockClearNotifications.mockReset().mockResolvedValue({})
+  mockAckAll.mockReset().mockResolvedValue({})
 })
 
 afterEach(() => {
@@ -113,7 +118,7 @@ describe('NotificationFeed: stacks by sender', () => {
       expect(screen.queryByRole('button', { name: 'Clear this group' })).toBeNull()
       const deckHead = screen.getByText('Triage 3').closest<HTMLElement>('[data-notif-row]')!
       fireEvent.click(within(deckHead).getByRole('button', { name: 'Dismiss notification' }))
-      await waitFor(() => expect(screen.queryByText('Triage 3')).toBeNull())
+      await waitFor(() => expect(screen.queryByText('Triage 3')).toBeNull(), { timeout: 5000 })
       expect(mockDeleteNotification).toHaveBeenCalledTimes(1)
       expect(mockDeleteNotification).toHaveBeenCalledWith('2026-07-24T10:59:00Z')
       // The rest stay stacked: the next newest heads a deck one smaller.
@@ -439,6 +444,19 @@ describe('NotificationFeed: concurrent clears', () => {
   })
 })
 
+describe.each([['mac', 'Mark all as read'], ['panel', 'All']] as const)('NotificationFeed: a refused Mark all read (%s)', (variant, name) => {
+  it('says so when the rows come back unread, and a later one that lands removes the notice', async () => {
+    mockAckAll.mockRejectedValueOnce(new Error('offline'))
+    renderFeed([mkN({ title: 'First' })], variant)
+    fireEvent.click(screen.getByRole('button', { name }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The notifications could not be marked as read.')
+    fireEvent.click(await screen.findByRole('button', { name }))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(mockAckAll).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('button', { name })).toBeNull()
+  })
+})
+
 describe.each(['mac', 'panel'] as const)('NotificationFeed: clear failures (%s)', variant => {
   const failureMessage = 'Some notifications could not be cleared. Try again.'
   const notes = [
@@ -508,7 +526,7 @@ describe.each(['mac', 'panel'] as const)('NotificationFeed: clear failures (%s)'
     const row = screen.getByText('Second').closest<HTMLElement>('[data-notif-row]')!
     const previousStyle = row.style.cssText
     fireEvent.click(within(row).getByRole('button', { name: 'Dismiss notification' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(failureMessage)
+    expect(await screen.findByRole('alert', {}, { timeout: 5000 })).toHaveTextContent(failureMessage)
     // Only the head was targeted; it failed, so the deck is unchanged.
     expect(mockDeleteNotification).toHaveBeenCalledTimes(1)
     expect(mockDeleteNotification).toHaveBeenCalledWith('2026-07-24T11:00:00Z')

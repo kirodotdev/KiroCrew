@@ -13,6 +13,7 @@ import asyncio
 import base64
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,7 @@ from urllib.parse import urlsplit
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
 
+from kiro_crew import platform_compat
 from kiro_crew.remote_session import git_gateway, git_proxy, workspace_tools
 from kiro_crew.remote_session.git_gateway import (
     HOSTS,
@@ -443,7 +445,7 @@ class HttpBackendUpstream:
         self.status = status
         self.calls: list[dict] = []
 
-    def request(self, method, url, *, headers, data, allow_redirects):
+    def request(self, method, url, *, headers, data, allow_redirects, proxy=None):
         return _Pending(self, method, url, headers, data, allow_redirects)
 
     async def close(self) -> None:
@@ -884,7 +886,7 @@ async def test_a_rejected_credential_never_makes_git_prompt(tmp_path, upstream_r
     )
     asked = tmp_path / "askpass-ran"
     askpass = tmp_path / "askpass.sh"
-    askpass.write_text(f"#!/bin/sh\necho ran >> {asked}\necho secret\n")
+    askpass.write_text(f"#!/bin/sh\necho ran >> {shlex.quote(str(asked))}\necho secret\n")
     askpass.chmod(0o755)
     try:
         env = {**_client_env(tmp_path, port_file), "GIT_ASKPASS": str(askpass)}
@@ -918,7 +920,11 @@ async def test_a_host_with_no_gateway_login_is_not_routed_at_all(tmp_path, upstr
     )
     try:
         lend = Path(str(port_file) + workspace_tools.GIT_PROXY_LEND_SUFFIX)
-        assert lend.read_text().split() == [port_file.read_text().strip()]
+        # The proxy's ``os.replace`` can still hold the renamed file with delete
+        # access; a shared read opens beside that handle on Windows.
+        with os.fdopen(platform_compat.open_file_for_shared_read(lend), "rb") as handle:
+            listed = handle.read().decode("ascii").split()
+        assert listed == [port_file.read_text().strip()]
         env = _client_env(tmp_path, port_file, routed=False)
         assert "GIT_CONFIG_COUNT" not in env
         assert upstream.calls == []

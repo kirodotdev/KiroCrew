@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import OrderedDict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew import redaction_seams
 from kiro_crew.chat_attachments import ImageBudget
 from kiro_crew.dashboard.chat_utils import (
+    REDACTION_RECORD_FIELDS,
     RETIRED_RECORD_KEYS,
     UNKNOWN_ROW_FIELDS_KEY,
     _redact_meta_for_role,
@@ -208,6 +210,75 @@ def _approx_window_payload_bytes(window: list[dict]) -> int:
     return total
 
 
+#: What the save turned each live row's text into, and the text it was before:
+#: ``(saved, written)`` by row id. The save points a row's pictures at the
+#: session's stored copies, and a reader that must judge the paths the agent wrote
+#: asks :func:`text_as_written`. For the rows this process saved, and bounded on
+#: both counts: past the row cap the oldest goes first, and a row whose two texts
+#: together pass the character cap is not kept. Either row is read as it stands.
+_AS_WRITTEN: OrderedDict[str, tuple[str, str]] = OrderedDict()
+_AS_WRITTEN_CAP = 128
+_AS_WRITTEN_MAX_CHARS = 128 * 1024
+
+
+def _note_text_as_written(mid: str | None, *, written: str, saved: str) -> None:
+    """Remember that the save turned the row *mid*'s text from *written* into *saved*."""
+    if not mid:
+        return
+    earlier = _AS_WRITTEN.pop(mid, None)
+    if earlier is not None and written.startswith(earlier[0]):
+        # An earlier save already moved the pictures at the start of this text:
+        # what the agent wrote there is what that save started from.
+        written = earlier[1] + written[len(earlier[0]) :]
+    if len(saved) + len(written) > _AS_WRITTEN_MAX_CHARS:
+        return
+    while len(_AS_WRITTEN) >= _AS_WRITTEN_CAP:
+        _AS_WRITTEN.popitem(last=False)
+    _AS_WRITTEN[mid] = (saved, written)
+
+
+def text_as_written(mid: str | None, content: str) -> str:
+    """The text the row *mid* held before the save pointed its pictures at stored copies.
+
+    Only while the row still starts with exactly what that save put there (text a
+    held run added after it stays as it is): a row changed in any other way, or
+    one this process did not save, answers *content*. So each picture reference
+    reads back as the path that same reference was written with. The answer is
+    text to judge, never a grant: the caller's own gates decide what it may send.
+    """
+    saved, written = _AS_WRITTEN.get(mid or "", ("", ""))
+    if saved and content.startswith(saved):
+        return written + content[len(saved) :]
+    return content
+
+
+def _keep_records_a_remask_left(container: dict, before: str, after: str) -> None:
+    """Keep the records in *container* whose placeholder the re-mask of *before* into
+    *after* left in place: a record names its placeholder by ``ordinal``, its index among
+    every tag of its kind, and a tag wholly inside the two texts' common prefix keeps
+    that index. The later records are dropped."""
+    if before == after:
+        return
+    common = next(
+        (i for i, (a, b) in enumerate(zip(before, after)) if a != b), min(len(before), len(after))
+    )
+    for key, (_bound, tags) in REDACTION_RECORD_FIELDS.items():
+        records = container.get(key)
+        if not isinstance(records, list):
+            continue
+        # Counted as ``redaction.redact_credentials_with_records`` counts an ordinal.
+        left = sum(after.count(tag, 0, common) for tag in tags)
+        kept = [
+            r
+            for r in records
+            if isinstance(r, dict) and isinstance(r.get("ordinal"), int) and r["ordinal"] < left
+        ]
+        if kept:
+            container[key] = kept
+        else:
+            container.pop(key)
+
+
 @redaction_seams.in_seam(redaction_seams.TRANSCRIPT)
 def _build_message_entry_uncached(
     m: dict, *, attachments: tuple[Path, str] | None = None
@@ -236,6 +307,12 @@ def _build_message_entry_uncached(
     if role in cp._TRANSIENT_ROLES:
         return None
     content = m.get("content", "")
+    # Records describe the text the turn masked, often on the event loop, by their
+    # ordinals. The URL and credential passes below run in the save's worker, where a
+    # text past the loop bound also reads decoded and can gain a tag, so only the records
+    # of the placeholders before the first character they change are kept
+    # (``_keep_records_a_remask_left``).
+    before_mask = content
     # Gate is `!= "user"`, NOT `not in ("user", "system")`. _save_slot_to_history
     # re-serializes the WHOLE in-memory window on every flush, so this is the
     # write-back boundary. `system` must be included: the load path does not
@@ -272,7 +349,9 @@ def _build_message_entry_uncached(
             if rewritten != content:
                 if m.get("content") == content:
                     m["content"] = rewritten
+                    _note_text_as_written(cp.row_mid(m), written=content, saved=rewritten)
                 content = rewritten
+        before_mask = content
         content, _ = cp.redact_exfiltration_urls(content)
         content, _ = cp.redact_credentials(content)
     entry: dict = {
@@ -311,14 +390,15 @@ def _build_message_entry_uncached(
                     if v.get("content") == vc:  # compare-and-set, as for the primary
                         v["content"] = rewritten
                     vc = rewritten
-            vc, _ = cp.redact_exfiltration_urls(vc)
-            vc, _ = cp.redact_credentials(vc)
-            v_entry = {**v, "content": vc}
+            v_masked, _ = cp.redact_exfiltration_urls(vc)
+            v_masked, _ = cp.redact_credentials(v_masked)
+            v_entry = {**v, "content": v_masked}
             # A variant's records are ITS OWN, under the same rule the row obeys:
-            # they describe this variant's text, so they ride with it, they go
-            # through their bounded constructors, and they are dropped when that
-            # text holds no placeholder to explain.
-            drop_records_without_placeholders(v_entry, vc)
+            # they ride with its text, go through their bounded constructors, lose
+            # those past the first character these passes changed, and are dropped
+            # when that text holds no placeholder to explain.
+            _keep_records_a_remask_left(v_entry, vc, v_masked)
+            drop_records_without_placeholders(v_entry, v_masked)
             v_entry = with_bounded_redaction_records(v_entry)
             redacted_variants.append(v_entry)
         entry["variants"] = redacted_variants
@@ -335,6 +415,7 @@ def _build_message_entry_uncached(
         # and a scan of it would describe nothing. The records still have to
         # DESCRIBE this text, so a row whose content shows no placeholder does not
         # keep them; `_redact_meta_for_role` re-validates whatever survives.
+        _keep_records_a_remask_left(meta_in, before_mask, content)
         drop_records_without_placeholders(meta_in, content)
         entry["meta"] = _redact_meta_for_role(role, meta_in)
         # The records an older build kept beside its suspicious-URL placeholder go

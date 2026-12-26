@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, unquote_plus, urlsplit
 from aiohttp import web
 
 from kiro_crew.connections import get_provider
+from kiro_crew.connections.callback_timing import _CALLBACK_STATUS_TIMEOUT_SECS
 from kiro_crew.connections.ownership import remove_provider_entry
 from kiro_crew.connections.registry import Provider, is_visible
 from kiro_crew.dashboard.handlers._shared import COMPOSITION_REFUSED_LOG
@@ -218,7 +219,9 @@ async def _relay_loopback_callback(callback: _LoopbackCallback) -> int:
         ).encode("ascii")
         writer.write(request)
         await asyncio.wait_for(writer.drain(), timeout=3)
-        status_line = await asyncio.wait_for(reader.readline(), timeout=5)
+        status_line = await asyncio.wait_for(
+            reader.readline(), timeout=_CALLBACK_STATUS_TIMEOUT_SECS
+        )
     finally:
         writer.close()
         try:
@@ -386,7 +389,7 @@ _GRANT_PRESENCE_READ_ID = "connections_premint.oauth_grant_presence"
 
 def _requested_provider(slug: str) -> Provider | None:
     """The registry provider ``slug`` names, or None."""
-    if not slug or len(slug) > 64 or not _SERVER_SLUG_RE.match(slug):
+    if not slug or len(slug) > 64 or not _SERVER_SLUG_RE.fullmatch(slug):
         return None
     provider = get_provider(slug)
     if provider is None or not provider.get("mcp_url"):
@@ -600,7 +603,7 @@ async def api_connections_mint(request: web.Request) -> web.Response:
     # here too so a stale tab or a hand-built request cannot start that process.
     if not await asyncio.to_thread(_oauth_client_configured, provider):
         return _conflict(
-            "this provider needs an OAuth app configured under Settings → Connections",
+            await asyncio.to_thread(_client_not_configured_error, provider),
             "client_not_configured",
             slug=slug,
         )
@@ -620,7 +623,7 @@ async def api_connections_mint(request: web.Request) -> web.Response:
     # enforce it in a subprocess -- hoisting either to module scope turns them red.
     from kiro_crew.connections.warm import adopt_shared_mint
 
-    if await asyncio.to_thread(_signs_in_on_kas, slug):
+    if await asyncio.to_thread(_connect_signs_in_on_kas, slug):
         # A warm URL was minted by kiro-cli, whose grant a KAS chat never reads; the
         # cold path signs in on the KAS engine instead (``connections.mint_kas``).
         # The same rule the cold path applies, read after the card wrote the entry.
@@ -709,6 +712,12 @@ async def api_connections_mint_state(request: web.Request) -> web.Response:
         # safe to cross the wire; the card renders it in place of the unnamed
         # rejection message.
         payload["rejected_endpoint"] = view["rejected_endpoint"]
+    if view.get("port"):
+        payload["port"] = view["port"]
+    if view.get("not_saved"):
+        # A ``granted`` sign-in the KAS engine keeps in memory only; the card
+        # says it was not saved.
+        payload["not_saved"] = True
     return web.json_response(payload)
 
 
@@ -800,8 +809,8 @@ async def api_connections_test(request: web.Request) -> web.Response:
             slug=slug,
         )
     if await asyncio.to_thread(_signs_in_on_kas, slug):
-        # The same for a Connect that signs in on the KAS engine: it saves the
-        # sign-in in Crew's grant vault and leaves kiro-cli no grant to test with.
+        # The same for a Connect that saves its sign-in in Crew's grant vault for
+        # KAS chats: it leaves kiro-cli no grant to test with.
         return _conflict(
             "Kiro Crew holds this sign-in; try the Connection from a chat instead",
             "kas_sign_in_test_unsupported",
@@ -890,13 +899,23 @@ def _routed_through_crew_oauth(slug: str) -> bool:
 
 
 def _signs_in_on_kas(slug: str) -> bool:
-    """Whether *slug*'s Connect signs in on the KAS engine (``connections.mint_kas``). Blocking.
+    """Whether *slug*'s Connect saves its sign-in for KAS chats (``connections.mint_kas``). Blocking.
 
     Function-local import, for the boot-path reason the mint handlers give.
     """
     from kiro_crew.connections.mint_kas import kas_sign_in_entry
 
     return kas_sign_in_entry(slug) is not None
+
+
+def _connect_signs_in_on_kas(slug: str) -> bool:
+    """Whether *slug*'s Connect runs on the KAS engine, saved or not (``connections.mint_kas``). Blocking.
+
+    Function-local import, for the boot-path reason the mint handlers give.
+    """
+    from kiro_crew.connections.mint_kas import kas_connect_entry
+
+    return kas_connect_entry(slug) is not None
 
 
 def _open_project_dirs(state: Any) -> tuple[Path, ...]:
@@ -1017,8 +1036,8 @@ async def api_connections_disconnect(request: web.Request) -> web.Response:
         for label in await asyncio.to_thread(surviving_grant_artifacts, grant_url):
             if label not in surviving:
                 surviving.append(label)
-    # A Connect made while chats run on KAS saved its sign-in in Crew's grant
-    # vault, which the card reads beside kiro-cli's cache. Removed inside the lock
+    # A Connect made while chats ran on KAS, with sign-ins saved, put its sign-in in
+    # Crew's grant vault, which the card reads beside kiro-cli's cache. Removed inside the lock
     # by the same census (only the urls no surviving entry reads); reported here.
     kas_removed = scope.kas_sign_ins_removed
     if scope.kas_sign_ins_unproven and _KAS_SIGN_IN_LABEL not in surviving:
@@ -1223,6 +1242,24 @@ def _oauth_client_configured(provider: Provider) -> bool:
 
     if not is_preregistered(provider):
         return True
+    return bool(_read_oauth_client_view(provider).get("configured"))
+
+
+def _client_not_configured_error(provider: Provider) -> str:
+    """The mint refusal's text, naming each half of the OAuth app still missing so
+    the operator knows which field to fill. Worker-thread only."""
+    view = _read_oauth_client_view(provider)
+    missing: list[str] = []
+    if view["client_id"] is None:
+        missing.append("Client ID")
+    if view["confidential"] and not view["client_secret_set"]:
+        missing.append("Client secret")
+    error = "this provider needs an OAuth app configured under Settings → Connections"
+    return f"{error} (missing: {' and '.join(missing)})" if missing else error
+
+
+def _read_oauth_client_view(provider: Provider) -> dict[str, Any]:
+    """``provider``'s dashboard record, read from config and vault now. Worker-thread only."""
     from kiro_crew.config import config_dir
     from kiro_crew.config.loader import read_config_for_update
     from kiro_crew.connections.oauth_clients import oauth_client_view
@@ -1236,7 +1273,7 @@ def _oauth_client_configured(provider: Provider) -> bool:
         names = set(SecretVault(config_dir()).list_names())
     except Exception:  # noqa: BLE001 -- an unreadable vault reads as "not configured"
         names = set()
-    return bool(oauth_client_view(provider, config=config, vault_names=names).get("configured"))
+    return dict(oauth_client_view(provider, config=config, vault_names=names))
 
 
 async def _refresh_client_projections(slug: str) -> bool | None | Literal["composition_refused"]:
@@ -1338,6 +1375,24 @@ def _projection_stale_response(
     )
 
 
+def _restorable_secret(vault: Any, name: str) -> Any:
+    """The :class:`SecretValue` a failed mutation puts back, or ``None`` for none. Blocking.
+
+    An entry that fails to decrypt has nothing to put back, so the write or
+    delete replaces it, as the vault does for an unreadable typed item. A
+    missing or wrong key still raises: one fault for every entry, which a write
+    here must not bury.
+    """
+    from kiro_crew.secrets import SecretValue
+    from kiro_crew.secrets.items import resolve_field
+
+    found, _unreadable = vault.get_items_readable([name])
+    if name not in found:
+        return None
+    item_type, value = found[name]
+    return SecretValue(resolve_field(item_type, value.reveal(), None))
+
+
 async def _rollback_secret(
     vault: Any, name: str, *, slug: str, written: str | None, previous: Any
 ) -> bool:
@@ -1387,7 +1442,7 @@ async def _write_oauth_client(
     name = client_secret_name(slug)
     previous_secret = None
     if secret is not None or clear:
-        previous_secret = await asyncio.to_thread(lambda: vault.get(name))
+        previous_secret = await asyncio.to_thread(_restorable_secret, vault, name)
         if secret is not None:
             await vault.set(name, secret)
         else:
@@ -1540,6 +1595,13 @@ async def api_connections_oauth_client_put(request: web.Request) -> web.Response
     # (commit both halves, or roll the first back) before the cancellation
     # propagates to the caller.
     failure = await asyncio.shield(_mutate())
+    from kiro_crew.connections import crew_oauth
+    from kiro_crew.connections.owner_servers import taken_by_card
+
+    # A saved app can end the card's yield, and the owner server the card takes
+    # over has no use left for its grant. Judged on what is stored, so a failed
+    # save takes nothing over.
+    await crew_oauth.forget_owner_grants(await asyncio.to_thread(taken_by_card, slug))
     if failure is not None:
         return failure
 
@@ -1611,7 +1673,7 @@ async def api_connections_oauth_client_delete(request: web.Request) -> web.Respo
             # secret-less id the vendor rejects on every authorization.
             vault = SecretVault(config_dir())
             name = client_secret_name(slug)
-            previous_secret = await asyncio.to_thread(lambda: vault.get(name))
+            previous_secret = await asyncio.to_thread(_restorable_secret, vault, name)
             await vault.delete(name)
             try:
                 await run_config_write(update_config_locked, mutate=_drop_client)

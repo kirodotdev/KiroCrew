@@ -201,6 +201,66 @@ describe('chat sidebar: pause and resume status filters', () => {
     expect(await utils.findByTestId('filter-pause-all')).toHaveTextContent('Resume all filters')
   })
 
+  it('only the paused Pinned chip\'s tooltip leads with resuming and says pins follow the other filters', async () => {
+    localStorage.setItem(RUNNING_KEY, '1')
+    localStorage.setItem(UNREAD_KEY, '2')
+    localStorage.setItem(PINNED_KEY, '2')
+    const utils = renderSidebar()
+    await utils.findByTestId('filter-chip-pinned')
+    expect(chipToggle(utils, 'pinned')).toHaveAttribute('title', 'Resume Pinned filter — pinned sessions currently follow the other filters.')
+    expect(chipToggle(utils, 'unread')).toHaveAttribute('title', 'Resume Unread filter')
+    expect(chipClear(utils, 'pinned')).toHaveAttribute('title', 'Clear Pinned filter')
+    expect(chipClear(utils, 'pinned')).toHaveAccessibleName('Clear Pinned filter')
+    fireEvent.click(chipToggle(utils, 'pinned'))
+    await waitFor(() => expect(chipToggle(utils, 'pinned')).toHaveAttribute('title', 'Pause Pinned filter'))
+  })
+
+  it('a paused Pinned chip and menu row read "paused · pins filtered", while a paused Unread chip still reads "paused"', async () => {
+    localStorage.setItem(RUNNING_KEY, '1')
+    localStorage.setItem(UNREAD_KEY, '2')
+    localStorage.setItem(PINNED_KEY, '2')
+    const utils = renderSidebar()
+    await utils.findByTestId('filter-chip-pinned')
+    expect(chipToggle(utils, 'pinned').querySelector('[data-chip-state]')).toHaveTextContent(/^· paused · pins filtered$/)
+    expect(chipToggle(utils, 'unread').querySelector('[data-chip-state]')).toHaveTextContent(/^· paused$/)
+    openFilterMenu(utils)
+    await utils.findByTestId('filter-pause-all')
+    const menuRow = (label: string) => utils.getAllByRole('menuitem').find(el => el.textContent?.startsWith(label))!
+    expect(menuRow('Pinned')).toHaveTextContent(/· paused · pins filtered$/)
+    expect(menuRow('Unread')).toHaveTextContent(/· paused$/)
+  })
+
+  it('a paused Pinned chip with no other status chip narrowing reads plain "paused", since pins still pass', async () => {
+    localStorage.setItem(UNREAD_KEY, '2')
+    localStorage.setItem(PINNED_KEY, '2')
+    const utils = renderSidebar()
+    await utils.findByText('plain session')
+    expect(chipToggle(utils, 'pinned').querySelector('[data-chip-state]')).toHaveTextContent(/^· paused$/)
+    expect(chipToggle(utils, 'pinned')).toHaveAttribute('title', 'Resume Pinned filter')
+    openFilterMenu(utils)
+    await utils.findByTestId('filter-pause-all')
+    const menuRow = (label: string) => utils.getAllByRole('menuitem').find(el => el.textContent?.startsWith(label))!
+    expect(menuRow('Pinned')).toHaveTextContent(/· paused$/)
+  })
+
+  it('the line under the pinned band is doubled only while the "Pinned · always shown" caption labels the band', async () => {
+    const slots = [
+      { key: 'pr', title: 'pinned running', running: true, messages: 2, last_turn_ts: FRESH, pinned: true },
+      { key: 'r', title: 'plain running', running: true, messages: 2, last_turn_ts: FRESH },
+    ] as unknown as ChatSlot[]
+    localStorage.setItem(RUNNING_KEY, '1')
+    localStorage.setItem(PINNED_KEY, '1')
+    const utils = renderSidebar(slots, [])
+    await utils.findByText('Pinned · always shown')
+    const closing = () => utils.getAllByTestId('pinned-session-divider').filter(el => !el.textContent)
+    expect(closing()).toHaveLength(1)
+    expect(closing()[0]).toHaveAttribute('data-closes-band')
+    fireEvent.click(chipToggle(utils, 'pinned'))
+    await waitFor(() => expect(utils.queryByText('Pinned · always shown')).toBeNull())
+    expect(closing()).toHaveLength(1)
+    expect(closing()[0]).not.toHaveAttribute('data-closes-band')
+  })
+
   it('a MIXED "1" / "2" load keeps each filter as stored: the paused one lifted, the other narrowing', async () => {
     localStorage.setItem(UNREAD_KEY, '2')
     localStorage.setItem(PINNED_KEY, '1')

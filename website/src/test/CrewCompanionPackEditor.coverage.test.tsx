@@ -18,6 +18,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, cleanup, act, within } from '@testing-library/react'
 
 import type { PackMeta } from '../lib/appearancePacks/types'
+import { pressMouse } from './mousePress'
 
 // ── Bridge double ──────────────────────────────────────────────────────────
 
@@ -224,10 +225,10 @@ describe('PackEditor — slot popover', () => {
     renderEditor()
 
     fireEvent.click(slotFor('Idle'))
-    fireEvent.mouseDown(popover())
+    pressMouse(popover())
     expect(popoverIsOpen()).toBe(true)
 
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(popoverIsOpen()).toBe(false)
   })
 

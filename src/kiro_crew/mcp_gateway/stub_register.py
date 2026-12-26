@@ -171,7 +171,7 @@ def _parse_env_file(path: str) -> dict[str, str]:
         return {}
     try:
         raw = Path(path).read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         logger.warning("stub --env-file unreadable; dropping env block")
         return {}
     return _parse_env_json(raw)
@@ -268,15 +268,59 @@ _KIROCREW_MCP_SUBCOMMANDS = frozenset(
 )
 
 
-def _pool_binary_identity(command: str, target_args: list[str]) -> tuple[str, str]:
+#: The suffixes of an argument the pool key reads as the server's own code. A
+#: script is folded into the key so an edit to it starts a new backend; any
+#: other file argument is left out, because a data file the server writes
+#: (``--db-path data.db``) would re-key the pool on every write, split the
+#: chats onto new backends and drop the hazard retreat recorded for the old
+#: key. A script with a suffix missing here keeps the command's own token.
+_SCRIPT_SUFFIXES = (
+    ".py",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".rb",
+    ".pl",
+    ".php",
+    ".lua",
+    ".jar",
+    ".sh",
+    ".ps1",
+)
+
+
+def _pool_binary_identity(
+    command: str, target_args: list[str], work_dir: str = ""
+) -> tuple[str, str]:
     """Return ``(pool version, argv-selected Crew generation)`` for one target.
 
     The second value is empty unless the target argv names a managed Crew
     subcommand. :func:`build_register_payload` separately validates ``--server``
     before putting that value on the wire; the pool version deliberately keeps
     its existing argv-based identity.
+
+    The pool version also covers the content of each argument that names a
+    script file (:data:`_SCRIPT_SUFFIXES`): ``python server.py`` and
+    ``node dist/index.js`` run the server's code from an argument, so the
+    interpreter's hash alone keeps an edited script on the key of the build it
+    replaced, and a new chat would attach to the backend still running the old
+    code. A relative argument is read against ``work_dir``, the directory the
+    backend runs in. A launch naming no script keeps the command's own token.
     """
     base = _binary_version(command)
+    # shortcut: only the named scripts are hashed, not what they import or load
+    # (a ``node_modules`` tree), the limit ``evaluate`` has; hash deeper if needed.
+    file_parts = []
+    for arg in target_args:
+        if not arg or arg.startswith("-") or not arg.lower().endswith(_SCRIPT_SUFFIXES):
+            continue
+        path = os.path.join(work_dir, arg)
+        if os.path.isfile(path):
+            file_parts.append(_binary_version(os.path.abspath(path)))
+    if file_parts:
+        joined = "\0".join([base, *file_parts])
+        base = hashlib.sha256(joined.encode("utf-8")).hexdigest()[:24]
     # Two ways a target runs Kiro Crew's own code: one of the reserved
     # subcommands, or the gateway interpreter pinned by ``apps/bridges_mcp.py``
     # with ``-m kiro_crew...`` / the deps_boot shim in argv
@@ -390,7 +434,14 @@ def build_register_payload(args: argparse.Namespace) -> dict:
     callers do not post-process."""
 
     target_args = _resolve_target_args(args)
-    binary_version, stub_code_fingerprint = _pool_binary_identity(args.target_command, target_args)
+    try:
+        work_dir = str(Path(args.work_dir).resolve())
+    except OSError:
+        work_dir = str(args.work_dir)
+
+    binary_version, stub_code_fingerprint = _pool_binary_identity(
+        args.target_command, target_args, work_dir
+    )
     # Prefer --env-json when present (commas/equals round-trip intact);
     # fall back to the legacy --env CSV for overlay files written by a
     # pre-JSON rewriter that may still be on disk during the transition.
@@ -403,11 +454,6 @@ def build_register_payload(args: argparse.Namespace) -> dict:
     auto_approve = _parse_auto_approve(args.auto_approve)
     channel_id = _resolve_channel_id(args.channel_id)
     identity_keys = _resolve_pool_identity_env(args)
-
-    try:
-        work_dir = str(Path(args.work_dir).resolve())
-    except OSError:
-        work_dir = str(args.work_dir)
 
     caller = _build_caller_block(channel_id)
     # Per-session token from the injected ACP entry's own env

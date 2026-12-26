@@ -12,10 +12,13 @@ extensions (DOC + IMAGE), not text. These tests pin both the success path
 
 from __future__ import annotations
 
+import errno
+import gzip
 import io
 import logging
 import mimetypes
 import os
+import stat
 import threading
 import zipfile
 from pathlib import Path
@@ -26,6 +29,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew import platform_compat
 from kiro_crew.dashboard.handlers.files import _write_file_restricted, api_upload_file
 
 
@@ -321,6 +325,46 @@ async def test_upload_ooxml_template_is_accepted_and_zip_checked(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("extension", "payload"),
+    [
+        (".htm", b"<!doctype html><title>t</title><p>hi</p>"),
+        (".tgz", gzip.compress(b"hello from a tarball", mtime=0)),
+    ],
+    ids=["htm", "tgz"],
+)
+async def test_upload_common_alias_is_accepted_like_its_base_type(
+    upload_dir: Path,
+    mock_sel,
+    extension: str,
+    payload: bytes,
+) -> None:
+    """``.htm`` uploads like ``.html`` and ``.tgz`` like ``.gz``, under its gzip check."""
+    async with TestClient(TestServer(_make_app())) as client:
+        form = aiohttp.FormData()
+        form.add_field(
+            "file", payload, filename=f"alias{extension}", content_type="application/octet-stream"
+        )
+        resp = await client.post("/api/upload/file", data=form)
+        assert resp.status == 200, await resp.text()
+        saved = Path((await resp.json())["paths"][0])
+        assert saved.name.endswith(extension)
+        assert saved.read_bytes() == payload
+
+        if extension == ".tgz":
+            form = aiohttp.FormData()
+            form.add_field(
+                "file",
+                b"<html>not gzip</html>",
+                filename="fake.tgz",
+                content_type="application/octet-stream",
+            )
+            resp = await client.post("/api/upload/file", data=form)
+            assert resp.status == 400, await resp.text()
+            assert "does not match its type" in (await resp.json())["error"]
+
+
+@pytest.mark.asyncio
 async def test_upload_har_is_accepted_as_plain_text(
     upload_dir: Path,
     caplog: pytest.LogCaptureFixture,
@@ -554,6 +598,82 @@ async def test_upload_eml_is_accepted_as_text(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("filename", "content_type", "payload"),
+    [
+        # A WebVTT transcript as Teams exports it: BOM, WEBVTT header, cues
+        # with voice tags, CRLF line endings.
+        (
+            "standup.vtt",
+            "text/vtt",
+            "\ufeffWEBVTT\r\n\r\n00:00:01.000 --> 00:00:04.200\r\n"
+            "<v Renée>Bonjour, on commence.</v>\r\n".encode("utf-8"),
+        ),
+        # A SubRip file: numbered cue blocks with comma millisecond separators.
+        (
+            "standup.srt",
+            "application/x-subrip",
+            "1\n00:00:01,000 --> 00:00:04,200\nRenée: on commence.\n\n".encode("utf-8"),
+        ),
+    ],
+    ids=["vtt", "srt"],
+)
+async def test_upload_vtt_srt_transcript_is_accepted_as_text(
+    upload_dir: Path,
+    mock_sel,
+    filename: str,
+    content_type: str,
+    payload: bytes,
+) -> None:
+    """Meeting transcripts (``.vtt`` WebVTT, ``.srt`` SubRip) upload as text.
+
+    Stored byte-for-byte: the BOM, CRLF endings and non-ASCII names survive.
+    """
+    form = aiohttp.FormData()
+    form.add_field("file", payload, filename=filename, content_type=content_type)
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.post("/api/upload/file", data=form)
+        assert resp.status == 200, await resp.text()
+        body = await resp.json()
+    saved = Path(body["paths"][0])
+    assert saved.name.endswith(f"_{filename}")
+    assert saved.read_bytes() == payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        # An Outlook message: an OLE compound file.
+        b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 504,
+        # A ROS message definition, which is plain text.
+        b"std_msgs/Header header\ngeometry_msgs/Pose pose\n",
+    ],
+    ids=["outlook", "ros-text"],
+)
+async def test_upload_msg_is_accepted_in_either_form(
+    upload_dir: Path,
+    mock_sel,
+    payload: bytes,
+) -> None:
+    """A ``.msg`` uploads whether it is an Outlook message or a text file."""
+    form = aiohttp.FormData()
+    form.add_field(
+        "file",
+        payload,
+        filename="message.msg",
+        content_type="application/vnd.ms-outlook",
+    )
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.post("/api/upload/file", data=form)
+        assert resp.status == 200, await resp.text()
+        body = await resp.json()
+    saved = Path(body["paths"][0])
+    assert saved.name.endswith("_message.msg")
+    assert saved.read_bytes() == payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("extension", "payload"),
     [
         (".php", b"<?php echo '<script>alert(1)</script>'; ?>\n"),
@@ -594,26 +714,38 @@ async def test_upload_source_and_config_text_is_accepted_as_text(
 
 
 @pytest.mark.asyncio
-async def test_upload_unrelated_extension_still_rejected(
+@pytest.mark.parametrize(
+    ("filename", "payload"),
+    [
+        ("fix.patch", b"--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"),
+        ("change.diff", b"diff --git a/a b/a\n--- a/a\n+++ b/a\n"),
+        ("payload.exe", b"MZ\x90\x00"),
+        ("Makefile", b"all:\n\techo hi\n"),
+        ("IMG_0001.HEIC", b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" + b"\x00" * 8),
+        ("deck.key", b"PK\x03\x04" + b"\x00" * 26),
+        ("capture.mkv", b"\x1a\x45\xdf\xa3" + b"\x00" * 64),
+    ],
+    ids=[".patch", ".diff", ".exe", "no-extension", ".heic", ".key", ".mkv"],
+)
+async def test_upload_accepts_any_file_type_and_stores_it_inert(
     upload_dir: Path,
     mock_sel,
+    filename: str,
+    payload: bytes,
 ) -> None:
-    """Adding ``.har`` must not loosen the allowlist: an unrelated
-    extension (``.exe``) is still rejected with 400 before any write."""
+    """Any file type uploads: the bytes are stored as sent, owner-only, with no
+    exec bit. Only a KNOWN binary extension has its signature checked."""
     form = aiohttp.FormData()
-    form.add_field(
-        "file",
-        b"MZ\x90\x00",
-        filename="payload.exe",
-        content_type="application/octet-stream",
-    )
+    form.add_field("file", payload, filename=filename, content_type="application/octet-stream")
     async with TestClient(TestServer(_make_app())) as client:
         resp = await client.post("/api/upload/file", data=form)
-        assert resp.status == 400, await resp.text()
+        assert resp.status == 200, await resp.text()
         body = await resp.json()
-        assert "Unsupported file type" in body["error"]
-    # Nothing reached disk.
-    assert not upload_dir.exists() or not any(upload_dir.iterdir())
+    saved = Path(body["paths"][0])
+    assert saved.name.endswith(f"_{filename}")
+    assert saved.read_bytes() == payload
+    if os.name == "posix":
+        assert stat.S_IMODE(saved.stat().st_mode) == 0o600
 
 
 _WEBP_HEAD = b"RIFF\x10\x00\x00\x00WEBPVP8 " + b"\x00" * 8
@@ -677,51 +809,6 @@ async def test_upload_jpeg_that_is_heic_names_the_conversion_remedy(
     assert body["code"] == "content_mismatch"
     assert "HEIC/AVIF" in body["error"]
     assert ".png" in body["error"] and ".jpg" in body["error"]
-    assert not upload_dir.exists() or not any(upload_dir.iterdir())
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("filename", ["IMG_0001.HEIC", "photo.heif"])
-async def test_upload_unconverted_heic_names_the_reload_remedy(
-    upload_dir: Path,
-    mock_sel,
-    filename: str,
-) -> None:
-    """A HEIC the browser did not convert (a page loaded before conversion
-    shipped, or another client) is still refused -- no model reads HEIC --
-    with the unsupported-type code and a sentence naming the way past it."""
-    form = aiohttp.FormData()
-    form.add_field("file", _HEIC_HEAD, filename=filename, content_type="image/heic")
-    async with TestClient(TestServer(_make_app())) as client:
-        resp = await client.post("/api/upload/file", data=form)
-        assert resp.status == 400, await resp.text()
-        body = await resp.json()
-    assert body["code"] == "unsupported_file_type"
-    assert body["error"].startswith(f"Unsupported file type: {Path(filename).suffix.lower()}.")
-    assert "reload the page" in body["error"]
-    assert "JPEG" in body["error"]
-    assert not upload_dir.exists() or not any(upload_dir.iterdir())
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("filename", ["deck.key", "Essay.PAGES", "budget.numbers"])
-async def test_upload_iwork_document_names_the_export_remedy(
-    upload_dir: Path,
-    mock_sel,
-    filename: str,
-) -> None:
-    """An Apple iWork document is still refused -- nothing here reads its
-    format -- but the refusal names the export that does upload."""
-    form = aiohttp.FormData()
-    form.add_field("file", _minimal_docx_bytes(), filename=filename)
-    async with TestClient(TestServer(_make_app())) as client:
-        resp = await client.post("/api/upload/file", data=form)
-        assert resp.status == 400, await resp.text()
-        body = await resp.json()
-    assert body["code"] == "unsupported_file_type"
-    assert body["error"].startswith(f"Unsupported file type: {Path(filename).suffix.lower()}.")
-    assert "File > Export To" in body["error"]
-    assert "PowerPoint, Word, Excel or PDF" in body["error"]
     assert not upload_dir.exists() or not any(upload_dir.iterdir())
 
 
@@ -866,6 +953,82 @@ async def test_upload_with_a_name_past_the_file_system_limit_is_stored_shortened
     assert len(stored_name.encode("utf-8")) <= 255
     assert stored_name.endswith(Path(filename).suffix)
     assert Path(stored).read_bytes() == b"body\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    platform_compat.IS_WINDOWS, reason="sized by POSIX PATH_MAX; the Windows refusal is below"
+)
+@pytest.mark.parametrize(
+    ("ext", "body"),
+    [(".txt", b"body\n"), (".wav", b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 64)],
+    ids=["buffered", "streamed-audio"],
+)
+async def test_an_upload_whose_whole_path_is_too_long_answers_name_too_long(
+    tmp_path: Path,
+    mock_sel,
+    monkeypatch,
+    ext: str,
+    body: bytes,
+) -> None:
+    """The stored name fits its cap, but the folder pushes the joined path past the
+    host's PATH_MAX: a coded 400 naming the refused length, not a bare 500, and the
+    request's earlier file is removed."""
+    path_max = os.pathconf(tmp_path, "PC_PATH_MAX")
+    upload_dir = tmp_path
+    # "/<32-hex uuid>_a.txt" fits in the last 100; the long name, even cut to fit
+    # a 143-byte name limit, does not.
+    while (room := path_max - 100 - len(str(upload_dir)) - 1) > 0:
+        upload_dir /= "d" * min(room, 100)
+    upload_dir.mkdir(parents=True)
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.files._UPLOAD_DIR", upload_dir)
+    form = aiohttp.FormData()
+    form.add_field("file", b"short\n", filename="a.txt")
+    form.add_field("file", body, filename="a" * 230 + ext)
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.post("/api/upload/file", data=form)
+        assert resp.status == 400, await resp.text()
+        payload = await resp.json()
+
+    assert payload["code"] == "name_too_long"
+    audit = mock_sel.log_api_access.call_args.kwargs
+    assert audit["outcome"] == "rejected"
+    reason, refused_length = audit["resources"].rsplit(":", 1)
+    assert reason.endswith("reason:name_too_long")
+    assert int(refused_length) >= path_max
+    assert f"{refused_length} characters long" in payload["error"]
+    assert not any(upload_dir.iterdir())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("folder_present", "status"), [(True, 400), (False, 500)], ids=["folder", "no-folder"]
+)
+async def test_a_windows_open_refusing_a_long_path_without_winerror_answers_name_too_long(
+    upload_dir: Path,
+    mock_sel,
+    monkeypatch,
+    folder_present: bool,
+    status: int,
+) -> None:
+    """Windows' CRT open reports a too-long path as a bare ENOENT with no ``winerror``;
+    while the uploads folder exists that is the path's length, and with the folder gone
+    it keeps meaning a missing folder."""
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+
+    def refuse(path: Path, _data: bytes) -> None:
+        if not folder_present:
+            path.parent.rmdir()
+        raise FileNotFoundError(errno.ENOENT, "No such file or directory", str(path))
+
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.files._write_file_restricted", refuse)
+    form = aiohttp.FormData()
+    form.add_field("file", b"body\n", filename="a" * 230 + ".txt", content_type="text/plain")
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.post("/api/upload/file", data=form)
+        assert resp.status == status, await resp.text()
+        if folder_present:
+            assert (await resp.json())["code"] == "name_too_long"
 
 
 def test_a_short_name_is_kept_as_it_is() -> None:

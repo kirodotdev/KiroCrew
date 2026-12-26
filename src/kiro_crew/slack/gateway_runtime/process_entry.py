@@ -28,7 +28,6 @@ if TYPE_CHECKING:
         GatewayOrchestrator,
         KiroCrewConfig,
         agent_scratch,
-        apply_kas_cli_floor,
         beacon,
         boot_platform,
         configure_default_executor,
@@ -48,7 +47,6 @@ if TYPE_CHECKING:
     # The facade's task globals, which these functions write through ``global``
     # on the facade's namespace; declared here for the type checker only.
     _SLICE_LIMITS_TASK: asyncio.Task[None] | None
-    _KAS_CLI_FLOOR_TASK: asyncio.Task[None] | None
     _AGENTS_JANITOR_TASK: asyncio.Task[None] | None
     _AGENT_SCRATCH_SWEEP_TASK: asyncio.Task[None] | None
     _KIRO_CLI_LOG_CAP_TASK: asyncio.Task[None] | None
@@ -210,144 +208,6 @@ def signing_key_preflight() -> None:
     raise SystemExit(1)
 
 
-def _start_kas_cli_floor(cfg: KiroCrewConfig) -> "asyncio.Task[None]":
-    """Schedule :func:`apply_kas_cli_floor` off the boot path and return its task.
-
-    The check pins kiro-cli and spawns ``acp --help``, so it runs in a thread and
-    the gateway binds without waiting for it. Until it lands, a configured KAS
-    stays selected, which is also what a check that cannot run leaves. Failure is
-    logged and contained: the backend stays as configured.
-
-    Resolved KAS roles arm :mod:`kiro_crew.agent_sdk.kas_floor_wait` using only
-    in-memory fields. The task reads stored declarations off-loop and releases
-    explicit choices before probing. Defaulted roles wait for the verdict
-    (bounded) instead of starting KAS on a kiro-cli that rejects it. Boot itself
-    never waits for either the declaration read or the probe.
-    """
-    global _KAS_CLI_FLOOR_TASK
-    from kiro_crew.acp_backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
-    from kiro_crew.agent_sdk import kas_floor_wait
-
-    async def _run() -> None:
-        try:
-            # A kiro-cli found only through PATH has its version read inside the
-            # sandbox, on a thread of its own. Started here, with the other
-            # boot-time kiro-cli probes, so the first session finds the answer.
-            from kiro_crew import kiro_cli_path_probe
-
-            kiro_cli_path_probe.warm()
-            main_default, member_default = await asyncio.to_thread(_kas_floor_gates_spawns, cfg)
-            kas_floor_wait.release_kas_floor_wait(
-                task, main=not main_default, member=not member_default
-            )
-            kas_defaulted = (
-                (kas_main or member)
-                and (not kas_main or main_default)
-                and (not member or member_default)
-            )
-            kiro_selected = kiro_main and await asyncio.to_thread(_main_stored_as_kiro)
-            await asyncio.to_thread(
-                apply_kas_cli_floor,
-                cfg,
-                kas_defaulted=kas_defaulted,
-                kiro_selected=kiro_selected,
-            )
-            await _reconcile_live_config_with_kiro_verdict()
-        except Exception:
-            logging.getLogger(__name__).warning(
-                "KAS kiro-cli floor check failed; continuing", exc_info=True
-            )
-
-    agent = getattr(cfg, "agent", None)
-    bundle = getattr(agent, "kas_bundle", False)
-    kas_main = not bundle and getattr(agent, "acp_backend", None) == ACP_BACKEND_KAS
-    # A Kiro CLI main backend may be a stored pick the probe moves onto KAS, so it
-    # is armed too; the declaration read releases it at once when it is not one.
-    kiro_main = not bundle and getattr(agent, "acp_backend", None) == ACP_BACKEND_KIRO
-    member = not bundle and getattr(agent, "member_acp_backend", None) == ACP_BACKEND_KAS
-    task = asyncio.create_task(_run(), name="kas-cli-floor")
-    _KAS_CLI_FLOOR_TASK = task
-    # A Bot can land on KAS with neither field naming it (an inherited member harness
-    # its worker spec cannot use, or a pin that runs on KAS). Judging that scans the
-    # roster, which stays off the boot path: the member wait is armed on every
-    # non-bundle route here, and ``_kas_floor_gates_spawns`` (off the loop) releases
-    # it at once unless a Bot may land on KAS.
-    kas_floor_wait.arm_kas_floor_wait(task, main=kas_main or kiro_main, member=not bundle)
-    return _KAS_CLI_FLOOR_TASK
-
-
-def _kas_floor_gates_spawns(cfg: KiroCrewConfig) -> tuple[bool, bool]:
-    """Read off-loop whether each role must keep waiting for the probe.
-
-    An explicit backend choice releases its role, and the bundle route, which
-    the floor never probes, gates neither. A config that cannot be read releases
-    both roles, leaving the spawn's configured backend unchanged.
-    """
-    from kiro_crew.acp_backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
-
-    agent = getattr(cfg, "agent", None)
-    if getattr(agent, "kas_bundle", False):
-        return False, False
-    kas_main = getattr(agent, "acp_backend", None) == ACP_BACKEND_KAS
-    kiro_main = getattr(agent, "acp_backend", None) == ACP_BACKEND_KIRO
-    kas_member = getattr(agent, "member_acp_backend", None) == ACP_BACKEND_KAS
-    # A Bot's KAS fallback is nobody's stored choice, so it waits for the verdict.
-    from kiro_crew.crewmate_harness import bots_may_run_on_kas
-
-    bot_kas = bots_may_run_on_kas(cfg)
-    if not (kas_main or kiro_main or kas_member or bot_kas):
-        return False, False
-    try:
-        from kiro_crew.config.loader import acp_backend_declared, member_acp_backend_declared
-        from kiro_crew.config.loader_document import acp_backend_stored_as_kiro
-
-        # A stored Kiro CLI pick moves to KAS only on the probe's positive verdict,
-        # so it waits for that verdict: a spawn before it would start the v2 launch
-        # on a kiro-cli whose bare ``acp`` already runs v3.
-        return (
-            (kas_main and not acp_backend_declared())
-            or (kiro_main and acp_backend_stored_as_kiro()),
-            (kas_member and not member_acp_backend_declared()) or bot_kas,
-        )
-    except Exception:
-        logging.getLogger(__name__).debug("backend declared-check failed", exc_info=True)
-        return False, False
-
-
-async def _reconcile_live_config_with_kiro_verdict() -> None:
-    """Hand a confirmed v3 verdict to the LIVE config, before any spawn waiter is released.
-
-    The verdict changes what a stored Kiro CLI pick loads as, but the provider
-    factory in force was built from whatever config the watcher last adopted --
-    the boot copy, or a later reload taken while the probe was pending. One forced
-    watcher cycle reloads ``config.json``: the stored pick now loads as KAS, the
-    diff names ``agent.acp_backend``, and ``SessionManager`` rebuilds its factory
-    from that fresh load, so a settings change made meanwhile is kept. Runs on the
-    floor task, so a waiting spawn proceeds only after it. A no-op without a
-    confirmation or a started watcher.
-    """
-    from kiro_crew.agent_sdk.backends import kiro_cli_offers_kas
-    from kiro_crew.config import live
-
-    if not kiro_cli_offers_kas():
-        return
-    watcher = live.watch()
-    if not watcher.started:
-        return
-    await watcher.refresh_now()
-
-
-def _main_stored_as_kiro() -> bool:
-    """Whether ``agent.acp_backend`` is stored as the Kiro CLI pick. Blocking; never raises."""
-    try:
-        from kiro_crew.config.loader_document import acp_backend_stored_as_kiro
-
-        return acp_backend_stored_as_kiro()
-    except Exception:
-        logging.getLogger(__name__).debug("stored backend read failed", exc_info=True)
-        return False
-
-
 def _start_coder_retention(cfg: KiroCrewConfig) -> None:
     """Maintain configured environments and persisted VMs after readiness.
 
@@ -436,6 +296,7 @@ async def run_gateway(
     cfg: KiroCrewConfig,
     *,
     no_dashboard: bool = False,
+    headless: bool = False,
     no_crons: bool = False,
     no_tunnel: bool = False,
     no_open: bool = False,
@@ -495,13 +356,13 @@ async def run_gateway(
 
     start_plaintext_credentials_notice()
 
-    # ── KAS kiro-cli floor ──
-    # A configured KAS on a kiro-cli that cannot select the KAS engine falls back
-    # to kiro-cli, with the notice in the log. Scheduled in the background, never
-    # awaited here: it spawns ``acp --help``. Skipped in test_mode so the offline
-    # E2E gate never spawns the developer's real kiro-cli.
-    if not test_mode:
-        _start_kas_cli_floor(cfg)
+    # ── Container memory limit notice ──
+    # One WARNING when the container's memory limit is at or under
+    # agent.resource_critical_gb, naming the settings to lower. Read-only cgroup
+    # read, scheduled in the background and never awaited.
+    from kiro_crew.resource_status_container_limit import start_container_limit_notice
+
+    start_container_limit_notice(cfg)
 
     # ── Aggregate cgroup ceiling for all agent scopes ──
     # The per-spawn scope wrapper (sandbox.cgroup_scope_argv) bounds ONE spawn
@@ -518,11 +379,27 @@ async def run_gateway(
 
         async def _apply_slice_limits() -> None:
             try:
+                # First: an install that predates the install-time linger step gets
+                # it once (service.linger_keep), which starts the manager the slice
+                # limits are applied to.
+                from kiro_crew.service import linger_keep
+
+                await asyncio.to_thread(linger_keep.catch_up_once)
+            except Exception:
+                logging.getLogger(__name__).warning("linger check failed", exc_info=True)
+            try:
                 await asyncio.to_thread(ensure_agents_slice_limits)
             except Exception:
                 logging.getLogger(__name__).warning(
                     "aggregate cgroup ceiling apply failed", exc_info=True
                 )
+            # Answered here so the first runtime spawn can already carry OOMPolicy=.
+            from kiro_crew.sandbox import probe_scope_oom_policy
+
+            try:
+                await asyncio.to_thread(probe_scope_oom_policy)
+            except Exception:
+                logging.getLogger(__name__).warning("scope OOMPolicy probe failed", exc_info=True)
 
         _SLICE_LIMITS_TASK = asyncio.create_task(_apply_slice_limits(), name="agents-slice-limits")
 
@@ -587,7 +464,8 @@ async def run_gateway(
     # each recorded owner pid instead of clearing wholesale at boot. Hourly
     # repeats catch processes that die while the gateway stays up (no
     # per-teardown hook: the positive liveness signal covers every death
-    # path by construction). Same containment posture as the janitor above:
+    # path by construction; one exception: a Codex runtime's kill reclaims its
+    # private-state dir, see agent_scratch). Same containment posture as the janitor above:
     # offloaded, fail-open, skipped in test_mode. The same wake also sweeps the
     # cross-process work root (see kiro_crew.work_root), which is idle-keyed
     # BECAUSE outliving its creator is that root's contract.
@@ -621,7 +499,7 @@ async def run_gateway(
                 try:
                     await asyncio.to_thread(agent_scratch.sweep_dead_scratch)
                 except Exception:
-                    logging.getLogger(__name__).debug("agent-scratch sweep failed", exc_info=True)
+                    logging.getLogger(__name__).warning("agent-scratch sweep failed", exc_info=True)
                 # The cross-process work root rides the SAME hourly wake rather
                 # than a scheduler of its own: it reclaims on an idle window
                 # with no correctness deadline either, and a second timer would
@@ -631,7 +509,7 @@ async def run_gateway(
                     await asyncio.to_thread(work_root.sweep_work_root)
                 except Exception:
                     logging.getLogger(__name__).debug("work-root sweep failed", exc_info=True)
-                # The large-transfer staging root rides the SAME hourly wake, same
+                # The large-transfer staging roots ride the SAME hourly wake, same
                 # posture: a snapshot/restore/import removes its own per-call subtree on
                 # success and failure, so this reclaims only a tree orphaned by a hard
                 # crash. Idle-keyed with a short grace (see kiro_crew.staging); its own
@@ -642,8 +520,8 @@ async def run_gateway(
                     await asyncio.to_thread(staging.sweep_staging)
                 except Exception:
                     logging.getLogger(__name__).debug("staging sweep failed", exc_info=True)
-                # The dashboard import extracts under its own sandbox-hidden leaf;
-                # the same idle sweep reclaims a tree that a killed import left there.
+                # The dashboard import spools and extracts under its own sandbox-hidden
+                # leaf; the same idle sweep reclaims a tree that a killed import left there.
                 try:
                     from kiro_crew import staging
 
@@ -652,6 +530,17 @@ async def run_gateway(
                     )
                 except Exception:
                     logging.getLogger(__name__).debug("import staging sweep failed", exc_info=True)
+                # A snapshot build or restore stages under the masked transfer root, so
+                # the same idle sweep reclaims a tree a killed run left there.
+                try:
+                    from kiro_crew import staging
+                    from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
+
+                    await asyncio.to_thread(staging.sweep_staging, leaf=STAGING_DIR_LEAF)
+                except Exception:
+                    logging.getLogger(__name__).debug(
+                        "transfer staging sweep failed", exc_info=True
+                    )
                 # The per-run work directories of subagent and stateless cron
                 # sessions ride the same wake. The ordinary end of a run reclaims
                 # its own (AcpProvider.shutdown); the boot sweep took what a dead
@@ -685,6 +574,19 @@ async def run_gateway(
                     )
                 except Exception:
                     logging.getLogger(__name__).debug("read-only spec reap failed", exc_info=True)
+                # The agents-dir janitor again: kiro-cli keeps a new numbered copy of
+                # one of Crew's own specs each time another tool changes it at a
+                # session start, so on a gateway that stays up the boot sweep alone lets them
+                # pile up until the engine can start no process. Foreign backups stay
+                # with the boot sweep: this wake must not act on a setting read at boot.
+                try:
+                    await asyncio.to_thread(
+                        lambda: sweep_agents_dir(kiro_agents_dir(), sweep_backups=False)
+                    )
+                except Exception:
+                    logging.getLogger(__name__).debug(
+                        "hourly agents-dir janitor sweep failed", exc_info=True
+                    )
 
         _AGENT_SCRATCH_SWEEP_TASK = asyncio.create_task(
             _run_agent_scratch_sweep(), name="agent-scratch-sweep"
@@ -729,11 +631,32 @@ async def run_gateway(
                 daemon=True,
             ).start()
 
+    # ── Installed apps (kirocrew.app.present, once per app per UTC day) ──
+    # A background task, never a request path: the first pass waits ten minutes,
+    # then the task re-checks hourly and just after each UTC midnight. The day
+    # it last recorded is stamped next to the beacon's, so restarts the same day
+    # record once. Skipped in test_mode like the beacon.
+    if not test_mode:
+        from kiro_crew.metrics import app_present
+
+        app_present.start()
+
     # Off-loop: resolving a secret:// channel reference reads and decrypts the vault.
     credentials = await asyncio.to_thread(cfg.load_credentials)
+
+    # ── Windows and macOS setup-script proxy notice ──
+    # One WARNING when the Windows or macOS proxy is set only by a setup (PAC)
+    # script, which the proxy resolvers cannot run. After load_credentials, so a
+    # proxy set only in .env is exported first. Settings read scheduled in the
+    # background and never awaited.
+    from kiro_crew.http_proxy import start_pac_proxy_notice
+
+    start_pac_proxy_notice()
+
     orchestrator = GatewayOrchestrator(
         cfg,
         no_dashboard=no_dashboard,
+        headless=headless,
         no_crons=no_crons,
         no_open=no_open,
         port_override=port_override,

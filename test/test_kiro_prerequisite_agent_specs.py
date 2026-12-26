@@ -18,6 +18,7 @@ import pytest
 from aiohttp import web
 from kiro_prerequisite_helpers import _agents_dir_never_the_real_home  # noqa: F401
 from kiro_prerequisite_helpers import _isolate_agent_specs  # noqa: F401
+from kiro_prerequisite_helpers import _kiro_cli_runs_here  # noqa: F401
 from kiro_prerequisite_helpers import _make_executable, _no_audit
 
 from kiro_crew.agent_files import AGENT_FILENAME
@@ -1052,8 +1053,10 @@ class TestAgentSpecRepairIsAPostNotAGet:
         )
         service._has_probed = True
 
-        async def _no_probe(*, force: bool = False) -> PrerequisiteStatus:
-            del force
+        async def _no_probe(
+            *, force: bool = False, skip_whoami_on_claude: bool = False
+        ) -> PrerequisiteStatus:
+            del force, skip_whoami_on_claude
             return service._status
 
         service._probe = _no_probe  # type: ignore[method-assign]

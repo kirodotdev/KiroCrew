@@ -17,13 +17,14 @@ built. The hub imports nothing from the dashboard; the dashboard binds itself in
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import math
 import re
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from kiro_crew.browser_harness.budgets import HOLD_TIMEOUT_S, TAKEOVER_IDLE_S
 from kiro_crew.browser_harness.live_hub_wheel import (  # noqa: F401 - live_hub is their import path
@@ -39,6 +40,7 @@ from kiro_crew.browser_harness.live_hub_wheel import (  # noqa: F401 - live_hub 
     _wheel_settle,
     _wheel_target,
 )
+from kiro_crew.browser_harness.ops import _URL_MAX
 from kiro_crew.browser_harness.run_budget import RunCount
 from kiro_crew.browser_harness.screencast import (
     LiveConfig,
@@ -112,9 +114,13 @@ def _set_event() -> asyncio.Event:
 @dataclass
 class Step:
     label: str
-    status: str = "active"  # done | active | pending
+    status: Literal["done", "active", "pending"] = "active"
     #: Reported while a loop op (``reflex``) ran: the card may fold a run of these.
     loop: bool = False
+
+
+#: The numbers of :attr:`LiveSession.acts`.
+_ACTS = itertools.count(1)
 
 
 @dataclass
@@ -143,6 +149,9 @@ class LiveSession:
     #: reloaded tab restores the turn's own times, not the time it reconnected.
     started_ms: int = 0
     ended_ms: int = 0
+    #: Another number once anything used this session's browser: the agent, an app or
+    #: the person (:meth:`LiveHub.page_used`). No two sessions ever share one.
+    acts: int = field(default_factory=lambda: next(_ACTS))
     #: The turn ended while the person held the browser: ``release`` folds the card.
     fold_on_release: bool = False
     #: The turn the person's claim was taken in, and when the card last showed it
@@ -153,8 +162,9 @@ class LiveSession:
     #: The card's turn folded (:meth:`LiveHub._fold`); cleared by the next turn.
     ended: bool = False
     #: The agent tab this session's ops run on, and every tab it has owned. The op
-    #: route binds before each op (``browser_ops._bind_target``), so two chats never
-    #: drive one daemon tab and a takeover in one chat fences exactly that chat's tab.
+    #: route binds before each op (``browser_ops._bind_target``) in the chat's own
+    #: window (``browser_harness.windows``), so two chats never drive one tab and a
+    #: takeover in one chat fences exactly that chat's tab.
     target_id: str = ""
     targets: set[str] = field(default_factory=set)
     #: The browser context the last bind put this session in ("" is the default):
@@ -168,6 +178,9 @@ class LiveSession:
     #: answer has told the agent yet. Page-targeted ops are refused while it is set;
     #: the next answer the route returns carries it and clears it.
     tab_moved: dict[str, Any] | None = None
+    #: The same move, kept apart for the slot's app (``PagePort``): each side is told
+    #: once, and telling one never clears the other's.
+    app_tab_moved: dict[str, Any] | None = None
     #: The relay the last stream ran on, kept after the stream stops so the finished
     #: card's "Open in Chrome" can still activate the retained tab.
     last_relay: Relay | None = None
@@ -179,6 +192,12 @@ class LiveSession:
     #: whole of bind + op, taken by :meth:`LiveHub.claim` so a takeover lands
     #: between ops, never inside one.
     op_fence: asyncio.Lock = field(default_factory=asyncio.Lock)
+    #: Set by :meth:`LiveHub.window_closing` under the fence, cleared by the next
+    #: :meth:`LiveHub.bind_target`: a claim that waited on the fence is refused.
+    window_gone: bool = False
+    #: How many times :meth:`LiveHub.window_closing` closed this session's window: a
+    #: tab claim taken before a close is refused, one taken after it is not.
+    window_closes: int = 0
     #: The op running under the fence right now, so a claim can cancel it.
     op_task: asyncio.Task[Any] | None = None
     #: Set by :meth:`LiveHub.claim` before it cancels ``op_task``: the route reads it
@@ -211,11 +230,18 @@ class LiveSession:
     parked: bool = False
     #: When the parked op's hold ends (``HOLD_TIMEOUT_S`` after :meth:`LiveHub.park`;
     #: ``0.0`` at a turn's start). The hub
-    #: owns this end: past it a hand-back goes to chat and the op's poll is told the
-    #: hold is over (:meth:`LiveHub.hold_over`), so the two never disagree.
+    #: owns this end: past it a hand-back goes to chat and, unless one inside it
+    #: still stands (``hold_handed_back``), the op's poll is told the hold is over
+    #: (:meth:`LiveHub.hold_over`), so the two never disagree.
     parked_until: float = 0.0
-    #: The hand-back came while the op was still parked: its poll resumes the op.
+    #: The hand-back came while the op was still parked and no poll has seen it
+    #: yet: a claim before one does parks the op again (:meth:`LiveHub.claim`).
     park_resumed: bool = False
+    #: A hand-back found the op parked inside this hold and sent no words to chat:
+    #: every call parked on it resumes, one polling after the end too
+    #: (:meth:`LiveHub.hold_over`). A poll leaves it; the next claim or turn, or a
+    #: hand-back whose words go to chat, clears it.
+    hold_handed_back: bool = False
     #: A supervisor state (:meth:`LiveHub.set_state`) reported while the person held
     #: the browser, or ``""``. The card stays ``in_control`` until the hand-back,
     #: which publishes this instead of ``live``: only a lock release leaves
@@ -529,8 +555,24 @@ class LiveHub:
         #: The turn-replay recorder (``browser_harness.recording``); ``None`` records
         #: nothing. The dashboard attaches the gateway's one at startup.
         self.recorder: LiveRecorder | None = None
+        #: Called with the session key whenever a quick ask is set, moved or ended,
+        #: so the slot list can re-read whether the session waits on one.
+        self._on_ask_changed: Callable[[str], None] | None = None
 
     # ── wiring ─────────────────────────────────────────────────────────────
+
+    def watch_asks(self, callback: Callable[[str], None] | None) -> None:
+        """Install the quick-ask change listener (``None`` removes it)."""
+        self._on_ask_changed = callback
+
+    def _ask_moved(self, session_key: str) -> None:
+        callback = self._on_ask_changed
+        if callback is None:
+            return
+        try:
+            callback(session_key)
+        except Exception:  # noqa: BLE001 - a listener never fails the ask it hears about
+            logger.debug("browser live: ask listener failed", exc_info=True)
 
     def bind(self, publish: Publish | None, send_frame: SendFrame | None) -> None:
         """Install the owner-only senders (JSON events, binary frames)."""
@@ -556,6 +598,21 @@ class LiveHub:
     def get(self, session_key: str) -> LiveSession | None:
         return self._sessions.get(session_key)
 
+    def first_ask_deadline_ms(self, after_ms: int) -> int | None:
+        """The earliest ``expires_at`` (epoch ms) after *after_ms* of a bound ask with no outcome.
+
+        A lapsed ask can stay bound until its tool polls again, so its past deadline
+        must not hide another session's future one.
+        """
+        ends = [
+            int(sess.ask.expires_at)
+            for sess in self._sessions.values()
+            if sess.ask is not None
+            and not sess.ask.outcome
+            and int(sess.ask.expires_at or 0) > after_ms
+        ]
+        return min(ends) if ends else None
+
     def _session(self, session_key: str) -> LiveSession:
         sess = self._sessions.get(session_key)
         if sess is None:
@@ -576,6 +633,7 @@ class LiveHub:
         sess.parked = False
         sess.parked_until = 0.0
         sess.park_resumed = False
+        sess.hold_handed_back = False
         sess.handback_options = []
         # A state queued for the hand-back belongs to the turn that reported it.
         sess.queued_state = ""
@@ -591,7 +649,27 @@ class LiveHub:
             sess.state = ""
         if self.recorder is not None:
             self.recorder.turn_started(session_key, sess.turn_id, sess.url)
-        self._emit(sess)
+        if sess.stream is None:
+            self._emit(sess)
+        else:
+            self._spawn(self._new_turn_picture(sess, sess.stream))
+
+    async def _new_turn_picture(self, sess: LiveSession, stream: LiveStream) -> None:
+        """Announce a turn that joins a running stream, then ask Chrome for its picture.
+
+        The card opens the new turn with no picture, and Chrome sends no frame of a
+        still page (a paused video, a song's end screen), so the card would wait for
+        the page to change. A screencast start answers with the current picture at
+        once; it goes out after the event, so the frame lands on the new turn.
+        ``restart`` does nothing while no card sees the view.
+        """
+        await self._emit_now(sess)
+        if sess.stream is not stream:
+            return
+        try:
+            await stream.restart()
+        except Exception:  # noqa: BLE001 - the tab moved or closed; the next op restarts it
+            logger.debug("browser live: new-turn picture not requested", exc_info=True)
 
     def step(self, session_key: str, label: str) -> None:
         """The agent is on a new step: the previous active one is done."""
@@ -659,6 +737,7 @@ class LiveHub:
             # The turn is over: nobody is left to read the answer.
             sess.ask.settle("cancelled")
             sess.ask = None
+            self._ask_moved(sess.session_key)
         sess.input_rect = None
         sess.fold_on_release = False
         sess.parked = False
@@ -903,6 +982,23 @@ class LiveHub:
         sess.op_task = task
         sess.op_interrupted = False
 
+    def page_used(self, session_key: str) -> None:
+        """Something is about to run on this session's page. A read counts too: a new
+        document starts its refs over, and a snapshot of it hands them out again."""
+        self._session(session_key).acts = next(_ACTS)
+
+    def page_mark(self, session_key: str) -> str:
+        """Names what this session's browser shows, or ``""`` when it has none or the
+        person drives it now.
+
+        The same while nothing ran there since: under one mark ``e5`` is the element the
+        click was asked on, or, once the page dropped it, none (``ref_stale``).
+        """
+        sess = self._sessions.get(session_key)
+        if sess is None or not sess.target_id or sess.lock.held():
+            return ""
+        return f"{sess.acts}:{sess.target_id}:{sess.url}"
+
     def op_finished(self, session_key: str) -> bool:
         """The route left the fence. Returns whether a claim interrupted the op."""
         sess = self._session(session_key)
@@ -927,6 +1023,33 @@ class LiveHub:
         sess = self._session(session_key)
         sess.target_id = str(target_id)
         sess.targets.add(sess.target_id)
+        sess.window_gone = False
+
+    def tab_claimer(self, session_key: str) -> Callable[[str], bool]:
+        """What claims a tab being opened now as this session's, once the browser names it.
+
+        It answers ``False`` (and claims nothing) when the window this open began in
+        has closed since: the session was forgotten or replaced, or a close ran
+        (:meth:`window_closing`) after the open began, so the opener closes that tab
+        instead. A close before the open began is the window this open replaces.
+        """
+        sess = self._session(session_key)
+        closes = sess.window_closes
+
+        def claim(target_id: str) -> bool:
+            if self._sessions.get(session_key) is not sess or sess.window_closes != closes:
+                return False
+            self.bind_target(session_key, target_id)
+            return True
+
+        return claim
+
+    def window_closing(self, session_key: str) -> None:
+        """This session's window is being closed, under its op fence: no claim lands."""
+        sess = self._sessions.get(session_key)
+        if sess is not None:
+            sess.window_gone = True
+            sess.window_closes += 1
 
     def context_of(self, session_key: str) -> str:
         """The browser context the last bind put this session in; ``""`` is the default."""
@@ -958,6 +1081,7 @@ class LiveHub:
         """
         sess = self._session(session_key)
         sess.tab_moved = {**(sess.tab_moved or {}), **notice}
+        sess.app_tab_moved = {**(sess.app_tab_moved or {}), **notice}
 
     def pending_tab_move(self, session_key: str) -> dict[str, Any] | None:
         """The unreported tab move, if any, left in place."""
@@ -970,6 +1094,19 @@ class LiveHub:
         if sess is None or not sess.tab_moved:
             return None
         notice, sess.tab_moved = sess.tab_moved, None
+        return notice
+
+    def pending_app_tab_move(self, session_key: str) -> dict[str, Any] | None:
+        """The tab move the slot's app has not been told, left in place."""
+        sess = self._sessions.get(session_key)
+        return dict(sess.app_tab_moved) if sess is not None and sess.app_tab_moved else None
+
+    def take_app_tab_move(self, session_key: str) -> dict[str, Any] | None:
+        """The tab move the slot's app has not been told, cleared; the Bot's stays."""
+        sess = self._sessions.get(session_key)
+        if sess is None or not sess.app_tab_moved:
+            return None
+        notice, sess.app_tab_moved = sess.app_tab_moved, None
         return notice
 
     def owner_of_target(self, target_id: str) -> str | None:
@@ -1021,10 +1158,12 @@ class LiveHub:
         browser: str | None = None,
         headless: bool | None = None,
     ) -> None:
+        from kiro_crew.browser_harness.recording import shown_title
+
         if url is not None:
-            sess.url = str(url)[:2048]
+            sess.url = str(url)[:_URL_MAX]
         if title is not None:
-            sess.title = str(title)[:300]
+            sess.title = shown_title(str(title), sess.url)[:300]
         if browser is not None:
             sess.browser = str(browser)
         if headless is not None:
@@ -1165,8 +1304,11 @@ class LiveHub:
             # again, on its first hold's end, and is not resumed by the earlier one.
             sess.parked = True
             sess.park_resumed = False
+        # A call still polling waits for this takeover's hand-back, not the last one.
+        sess.hold_handed_back = False
         sess.claim_turn = sess.turn_id
         sess.seen_at = self._clock()
+        sess.acts = next(_ACTS)
         sess.run = RunCount()
         sess.released.clear()
         task = sess.op_task
@@ -1175,6 +1317,11 @@ class LiveHub:
             task.cancel()
         async with sess.op_fence:
             pass
+        if sess.window_gone:
+            # Its window closed while this waited on the fence: no tab to take.
+            sess.lock.release()
+            sess.released.set()
+            raise LookupError("turn_over")
         if not sess.lock.held():
             return True
         if sess.state not in ("", STATE_LIVE, STATE_IN_CONTROL):
@@ -1231,6 +1378,8 @@ class LiveHub:
             delivered = DELIVERED_CHAT
         else:
             delivered = ""
+        # Words sent to chat clear the flag: no call polling past the end runs behind them.
+        sess.hold_handed_back = (sess.hold_handed_back or waiting) and delivered != DELIVERED_CHAT
         sess.handback_options = []
         sess.input_rect = None
 
@@ -1262,26 +1411,27 @@ class LiveHub:
             sess.parked_until = self._clock() + HOLD_TIMEOUT_S
 
     def hold_over(self, session_key: str) -> bool:
-        """The parked op's hold ended before the person handed back to it.
+        """The parked op's hold ended, and no hand-back inside it still stands.
 
-        Its poll then stops the op instead of resuming it: a hand-back after the end
-        went to chat (:meth:`release`), so resuming would run the op behind words
-        the agent never sees.
+        Its poll then stops the op instead of resuming it: a hand-back after the end,
+        or a later one whose words went to chat (:meth:`release`), would otherwise
+        run the op behind words the agent never sees.
         """
         sess = self._sessions.get(session_key)
         return (
             sess is not None
             and sess.parked_until > 0.0
-            and not sess.park_resumed
+            and not sess.hold_handed_back
             and self._clock() >= sess.parked_until
         )
 
     def handback_seen(self, session_key: str) -> None:
         """A parked op's poll saw the hand-back: a later claim has nothing to re-park.
 
-        The hold's end stays as it is: another call parked in the same session may
-        still be polling, and past the end it must be told ``hold_over`` too. The
-        next :meth:`park` or turn sets a fresh one.
+        The hold's end and ``hold_handed_back`` stay as they are: another call parked
+        on the same hold may still be polling; past the end it resumes while
+        ``hold_handed_back`` stands, else it is told ``hold_over``. The next
+        :meth:`park` or turn sets a fresh end.
         """
         sess = self._sessions.get(session_key)
         if sess is not None:
@@ -1309,6 +1459,7 @@ class LiveHub:
         sess = self._sessions.get(session_key)
         if sess is not None:
             await self._emit_now(sess)
+        self._ask_moved(session_key)
 
     def _record_handback(self, sess: LiveSession, note: str, choice: str) -> None:
         rec = self.recorder
@@ -1429,7 +1580,7 @@ class LiveHub:
 
         Fenced like a claim: under the session's op fence, so it never lands inside
         an op. It moves no daemon tab and runs no op, so it does not take the
-        gateway-wide op lock. Refuses a tab another session owns, and a tab the
+        chat window's lock. Refuses a tab another session owns, and a tab the
         relay does not list (``tab_gone``, published as ``tab: closed``).
         """
         sess = self._sessions.get(session_key)
@@ -1461,6 +1612,8 @@ class LiveHub:
                     target,
                     browser=sess.browser,
                     headless=sess.headless,
+                    url=sess.url,
+                    title=sess.title,
                     stream_factory=stream_factory,
                 )
             except Exception:  # noqa: BLE001 - the tab closed between the check and the attach

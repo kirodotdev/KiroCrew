@@ -44,6 +44,7 @@ _COMPOSED: dict[str, str] = {
     "_member_private_selection": "member_store",
     "_member_restore_identity": "member_store",
     "_missing_member_database_repair": "member_store",
+    "_notify_member_memory_recreated": "member_store",
     "_pin_private_agent_assignment": "member_store",
     "_recreate_missing_member_database": "member_store",
     "member_store_ownership_holds": "member_store",
@@ -56,6 +57,7 @@ _COMPOSED: dict[str, str] = {
     "_loop_slot_keys": "restore_drivers",
     "_may_restore_as_row": "restore_drivers",
     "_open_slot_restore_plan": "restore_drivers",
+    "_open_slot_transcript_key": "restore_drivers",
     "_restore_queue": "restore_drivers",
     "_over_restore_budget": "restore_drivers",
     "_PERSON_ORIGINS": "restore_drivers",
@@ -86,6 +88,7 @@ _COMPOSED: dict[str, str] = {
     "_apply_recent_session": "slot_builders",
     "_apply_restored_open_slot": "slot_builders",
     "_await_takeover_ordering_settled": "slot_builders",
+    "_commit_tab_id_backfills": "slot_builders",
     "_IDENTITY_UNRESOLVED": "slot_builders",
     "_WINDOW_ROWS": "slot_builders",
     "_load_rehydrated_window": "slot_builders",
@@ -135,6 +138,7 @@ _SAVERS = frozenset({"save_slot_off_loop", "_save_slot_to_history", "save_all_sl
 _OWNER_ALIASES = {
     "_metadata_codec": "kiro_crew.dashboard.slot_persistence.metadata_codec",
     "_metadata_line": "kiro_crew.dashboard.slot_persistence.metadata_line",
+    "_rotated_edit": "kiro_crew.dashboard.rotated_edit",
     "_transcript_merge": "kiro_crew.dashboard.slot_persistence.transcript_merge",
     "_window_tail": "kiro_crew.dashboard.slot_window_tail",
     "_write_guards": "kiro_crew.dashboard.slot_persistence.write_guards",
@@ -168,6 +172,7 @@ _BASE_IMPORTS = frozenset("""
     _rehydrate_slot_title _rehydrate_title_low_signal _rehydrate_title_origin
     _rehydrate_title_refresh_mark _rehydrated_refresh_mark _restore_dismissed_source_links
     _restore_model_fields _restored_agent_name _restored_mode _sanitize_open_slot_key
+    _rotated_edit
     _stable_durable_queue _sync_dashboard_slots _tighten_carried_execution _transcript_merge
     _validate_autocompact_pct _validate_turn_timeout_secs _window_holds_row _window_tail _write_guards
     agent_model_map annotations apply_pending_slot_memory_mode asyncio atomic_write
@@ -175,7 +180,7 @@ _BASE_IMPORTS = frozenset("""
     committed_filtered_note_ids config_dir crew_bound_on_disk deque
     drop_committed_restored_notes drop_records_without_placeholders durable_row_count
     effective_session_key file_lock hashlib is_channel_session_key is_stop_event_row
-    is_turn_interrupted islice json kiro_agents_dir_path latest_transcript_ts
+    is_task_review_link is_turn_interrupted islice json kiro_agents_dir_path latest_transcript_ts
     live_loop_slot_keys local_turn_prompt_within_bounds logging mcp_apps_render
     model_registry named_store_or_empty notify_left_in_history os pending_slot_memory_mode
     persist_inline_images queue_persist_signature re read_session_execution
@@ -584,7 +589,7 @@ class TestPatchReach:
         monkeypatch.setattr(
             cp,
             "_save_slot_to_history",
-            lambda state, slot, force, takeover_basis=None: saved.append(slot),
+            lambda state, slot, **_kwargs: saved.append(slot),
         )
         slot = SimpleNamespace(key="k")
         state = SimpleNamespace(

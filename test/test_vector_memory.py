@@ -87,6 +87,13 @@ class TestSemanticCRUD:
         results = store.search_semantic("pref.backend.*")
         assert len(results) == 2
 
+    def test_search_by_prefix_treats_underscore_literally(self, tmp_path: Path, opened) -> None:
+        store = opened(VectorMemoryStore(db_path=tmp_path / "mem.db"))
+        store.init()
+        store.set_semantic("pref.my_x.a", "one", 0.9, "user_explicit")
+        store.set_semantic("pref.myyx.a", "two", 0.9, "user_explicit")
+        assert [r["key"] for r in store.search_semantic("pref.my_x.*")] == ["pref.my_x.a"]
+
     def test_resurrect_deleted(self, tmp_path: Path, opened) -> None:
         store = opened(VectorMemoryStore(db_path=tmp_path / "mem.db"))
         store.init()
@@ -536,7 +543,7 @@ class TestConflictResolution:
                 EpisodicWriteOutcome.WRITTEN
             )
             assert store.write_episodic_outcome(first, preserve_existing=True) is (
-                EpisodicWriteOutcome.REFUSED
+                EpisodicWriteOutcome.DUPLICATE
             )
             assert store.write_episodic_outcome(
                 "Outcome contract: a second distinct row finds the store full.",
@@ -1048,12 +1055,16 @@ class TestSchemaInit:
         from kiro_crew import vector_memory as vm
 
         seen: list[str] = []
+        test_thread = threading.get_ident()
         real = vm.platform_compat.restrict_to_owner
-        monkeypatch.setattr(
-            vm.platform_compat,
-            "restrict_to_owner",
-            lambda p: (seen.append(str(p)), real(p))[1],
-        )
+
+        def _spy(p):
+            # This thread only: the SEL writer thread re-locks its non-empty log per append.
+            if threading.get_ident() == test_thread:
+                seen.append(str(p))
+            return real(p)
+
+        monkeypatch.setattr(vm.platform_compat, "restrict_to_owner", _spy)
         db_path = tmp_path / "mem.db"
         store = VectorMemoryStore(db_path=db_path)
         try:

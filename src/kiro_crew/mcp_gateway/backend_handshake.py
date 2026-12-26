@@ -11,7 +11,7 @@ binds it by name, so it reads and writes the backend's own state on the instance
 patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_dead_reason``, ``_init_deadline_task``, ``_init_first_id``,
-``_init_first_stub``, ``_init_pending``, ``_init_result``, ``_init_state``,
+``_init_first_stub``, ``_init_pending``, ``_init_refused``, ``_init_result``, ``_init_state``,
 ``_pending_requests``, ``_upstream_init_frame``, ``attempt_id``, ``reports_inflight``,
 ``supports_caller_identity``.
 
@@ -24,7 +24,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import logging
 import time
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Mapping, Optional
@@ -32,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Optional
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_caller import CALLER_CAPABILITY_KEY, INFLIGHT_CAPABILITY_KEY
 from kiro_crew.mcp_gateway import lifecycle_log
+from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_mcp_apps import _inject_client_extensions
 from kiro_crew.mcp_gateway.backend_wire import (
     BackendGone,
@@ -44,9 +44,6 @@ from kiro_crew.mcp_gateway.backend_wire import (
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.backend import Backend
-
-#: The facade's logger: log capture and filters select this code's records by that name.
-logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 
 # Default handshake deadline: the shipped value of
@@ -62,10 +59,15 @@ _DEFAULT_INITIALIZE_TIMEOUT_SECS = 10.0
 # takes about 3s then takes 13-15s, overruns a 10s budget, is reaped while it is
 # about to answer, and fails the session's turn. On Windows a single cold start
 # can overrun 10s on its own (no POSIX page cache, heavier process creation),
-# which is where this floor first applied. 30s covers the observed burst with
-# room to spare; a hung backend still fails, only 20s later. See
+# which is where this floor first applied. A first run through ``npx`` or
+# ``uvx`` also resolves and downloads the server before it answers: a server
+# that took 45 s to start was reaped at a 30 s floor every time, and each
+# re-attempt started cold again. 90 s is the agent's own wait for a starting
+# server (``agent_sdk.mcp_problems.MCP_SERVER_WAIT_SECS``); a hung backend still fails,
+# only later. The spawn permit it holds is bounded separately
+# (``admission.SPAWN_PERMIT_INIT_WINDOW_SECS``). See
 # ``_effective_initialize_timeout_secs``.
-_INITIALIZE_TIMEOUT_COLD_START_FLOOR_SECS = 30.0
+_INITIALIZE_TIMEOUT_COLD_START_FLOOR_SECS = 90.0
 
 #: The start of the reason ``_init_deadline`` fails a backend with; the stub
 #: hands it to its host as ``backend init failed: <reason>``. A KAS session reads
@@ -219,6 +221,10 @@ async def _handle_initialize(
     stub_uuid: str,
     msg: dict[str, Any],
 ) -> None:
+    from kiro_crew.mcp_gateway import (
+        backend_caller_scope as _scope_hooks,  # lazy: the facade binds no new name
+    )
+
     original_id = msg.get("id")
     if original_id is None:
         raise ValueError("initialize without id")
@@ -250,10 +256,11 @@ async def _handle_initialize(
     # forwarded request, but ``initialize`` returns early through this
     # path — without this a stub could forge _meta.kirocrew.caller at init.
     forward_msg = _strip_caller_meta(msg)
-    # MCP Apps: advertise the ui extension to the backend (no-op unless
-    # the KIROCREW_MCP_APPS flag is on). Must follow the strip so the
-    # injected frame is our copy, never the stub's.
+    # MCP Apps: advertise the ui extension to the backend while the Apps gate
+    # is on, and remove a client-declared one while it is off. Must follow the
+    # strip so the edited frame is our copy, never the stub's.
     forward_msg = _inject_inflight_capability(_inject_client_extensions(forward_msg))
+    forward_msg = _scope_hooks.offer_roots(self, forward_msg)
     self._upstream_init_frame = _without_id(forward_msg)
     forward_msg["id"] = fid
     self.touch()
@@ -378,6 +385,10 @@ async def prime_initialize(
     the shared completion event. Raises :class:`BackendGone` if the
     backend is not alive, the handshake fails, or it times out.
     """
+    from kiro_crew.mcp_gateway import (
+        backend_caller_scope as _scope_hooks,  # lazy: the facade binds no new name
+    )
+
     if not self.is_alive:
         raise BackendGone(self._dead_reason or "backend not alive")
     if self._init_state == "ready":
@@ -405,8 +416,11 @@ async def prime_initialize(
         # forged flat CALLER_META_KEY.
         forward_msg = _strip_caller_meta(init_msg)
         # MCP Apps: same injection as _handle_initialize so a respawned
-        # backend sees the identical ui capability (flag-gated no-op).
+        # backend sees the identical ui capability (gate read again here).
         forward_msg = _inject_inflight_capability(_inject_client_extensions(forward_msg))
+        # The same roots offer as the first handshake, so a respawned server
+        # that needs roots still gets them (``backend_caller_scope``).
+        forward_msg = _scope_hooks.offer_roots(self, forward_msg)
         self._upstream_init_frame = _without_id(forward_msg)
         forward_msg["id"] = fid
         self.touch()
@@ -455,7 +469,9 @@ async def _retry_after_rehandshake(self: Backend, pending: _PendingRequest) -> b
     Called when a forwarded request came back as the not-initialized refusal
     (:func:`_is_lost_session_error`). Returns True when the request is back
     on the wire, so its first answer must not reach the stub; False leaves
-    the caller to deliver that answer unchanged.
+    the caller to deliver that answer unchanged. A serialized call's slot
+    moves to the retry before the write, so a cancel arriving during it
+    reaches the slot (``backend_caller_scope.carry_refused_slot``).
 
     The ``initialize``, the ``notifications/initialized`` and the retried
     request go out in ONE write. A server reads its stdin in order, so the
@@ -491,6 +507,11 @@ async def _retry_after_rehandshake(self: Backend, pending: _PendingRequest) -> b
     # Same stub, original id, start time and captured tool fields, so the
     # answer, a cancel and the metrics all read as the one request it is.
     self._pending_requests[retry_fid] = replace(pending, retry_frame=None)
+    from kiro_crew.mcp_gateway import (
+        backend_caller_scope as _scope_hooks,  # lazy: the facade binds no new name
+    )
+
+    _scope_hooks.carry_refused_slot(self, pending)
     logger.warning(
         "backend pid=%s server=%s refused %s as not initialized; its MCP session "
         "was lost behind the pipe (a pooling proxy respawned it cold?) -- "
@@ -522,6 +543,7 @@ async def _fail_init(
     *,
     log_event: str = "initialize_failed",
     log_reason: str = "unknown",
+    log_error: object = None,
 ) -> None:
     """Transition init to the terminal ``"failed"`` state and flush every
     queued waiter with an explicit JSON-RPC error.
@@ -531,16 +553,21 @@ async def _fail_init(
     queued in ``_init_pending`` during the in-flight window would hang
     forever, and future stubs would keep piling into ``_init_pending``
     because ``is_alive`` is still True.
+
+    ``log_error`` is the backend's JSON-RPC ``error`` object, when it sent
+    one; its integer code goes on the log line.
     """
     self._init_state = "failed"
     self._dead_reason = self._dead_reason or f"init failed: {reason}"
     self._init_done_event.set()
     self._cancel_init_deadline()
     logger.error(
-        "backend pid=%s %s %s",
+        "backend pid=%s pool=%s %s %s%s",
         self.pid,
+        self.pool_key.human_readable(),
         self._dead_reason,
         self.lifecycle_fields(log_event, log_reason),
+        lifecycle_log.error_code_field(log_error),
     )
     pending = list(self._init_pending)
     self._init_pending.clear()
@@ -562,7 +589,9 @@ async def _fail_init(
         )
 
 
-async def _on_upstream_initialize(self: Backend, response: dict[str, Any]) -> None:
+async def _on_upstream_initialize(
+    self: Backend, response: dict[str, Any], *, verdict_unknown: bool = False
+) -> None:
     """Process the backend's reply to the first stub's ``initialize``.
 
     Caches the ``result`` so later stubs can be served locally; detects
@@ -577,6 +606,10 @@ async def _on_upstream_initialize(self: Backend, response: dict[str, Any]) -> No
     A reply that lands after the handshake already failed (the deadline
     fired, or the backend died) is dropped: ``"failed"`` is terminal, and
     reading it as ``"ready"`` would serve later stubs from a reaped process.
+
+    ``verdict_unknown`` marks an error the gateway made for a reply it
+    could not read or route (see ``_settle``): it is not the server's
+    refusal, so its line keeps ``reason=unknown`` and no ``error_code``.
     """
     if self._init_state == "failed":
         logger.info("backend pid=%s ignored initialize reply after the handshake failed", self.pid)
@@ -584,7 +617,13 @@ async def _on_upstream_initialize(self: Backend, response: dict[str, Any]) -> No
     try:
         result, self.supports_caller_identity = _parse_initialize_response(response)
     except ValueError as exc:
-        await self._fail_init(str(exc))
+        self._init_refused = True
+        if "error" in response and not verdict_unknown:
+            await self._fail_init(
+                str(exc), log_reason="error_response", log_error=response["error"]
+            )
+        else:
+            await self._fail_init(str(exc))
         return
     self.reports_inflight = _reports_inflight(result)
     self._init_result = result

@@ -6,6 +6,7 @@ import type { KiroPrerequisiteStatus } from '../api/client'
 import { KIRO_PREREQUISITE_KEY } from '../hooks/useKiroPrerequisite'
 import { i18nT } from '../i18n/t'
 import { appPathname } from '../lib/basePath'
+import { isFramedOrEmbeddedPath } from '../lib/framedWindow'
 import { useTerminalEnabled } from '../utils/terminalRegistry'
 import ErrorNotice from './ErrorNotice'
 import { useRunInTerminal } from './RunInTerminalBtn'
@@ -54,7 +55,7 @@ export function useKiroCliSignInInTerminal(): { askToSignIn: () => void; dialog:
 export function useKiroCliCanRunHere(runsHere: boolean | undefined): boolean {
   const terminalEnabled = useTerminalEnabled()
   const path = appPathname()
-  const hasDock = !path.startsWith('/embed/') && !path.startsWith('/popout/')
+  const hasDock = !isFramedOrEmbeddedPath(path)
   return terminalEnabled && hasDock && runsHere === true
 }
 

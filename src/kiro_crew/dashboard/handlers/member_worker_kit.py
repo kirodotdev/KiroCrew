@@ -12,9 +12,10 @@ from __future__ import annotations
 
 from aiohttp import web
 
+from kiro_crew.dashboard import agent_folders
 from kiro_crew.dashboard.agent_name_segment import agent_route_name, invalid_agent_name_response
 from kiro_crew.dashboard.chat_utils import drained_to_thread
-from kiro_crew.dashboard.handlers._bounded_read import TIMED_OUT, bounded_read
+from kiro_crew.dashboard.handlers._bounded_read import TIMED_OUT, bounded_read, shown_bot_file
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.mate_worker_kit import WorkerKitError
 
@@ -52,23 +53,46 @@ async def api_member_worker_kit(request: web.Request) -> web.Response:
             raise WorkerKitError("invalid_json", 400) from None
         if request.method == "POST":
             return web.json_response(await drained_to_thread(mate_worker_kit.preview, name, body))
-        from kiro_crew.dashboard.handlers.agents import _get_config_lock
+        from kiro_crew.dashboard.handlers.agent_capabilities import (
+            routed_entries,
+            save_and_refresh_overlays,
+        )
 
-        async with _get_config_lock():
-            result, policy_changed = await drained_to_thread(
-                mate_worker_kit.apply_reporting, name, body
-            )
-        request.app["state"].push_refresh("agents")
-        if policy_changed:
-            # A live worker keeps the KAS permission batch it registered, so a
-            # new restriction holds only once it is reloaded onto the file
-            # (``crewmate_worker_reload``; a busy one at its turn end).
+        policy_changed = False
+        routed: dict = {}
+
+        def _add() -> tuple[dict, dict]:
+            nonlocal policy_changed, routed
+            view, policy_changed, added = mate_worker_kit.apply_reporting(name, body)
+            routed = routed_entries(added)
+            return view, routed
+
+        # Under the overlay refresh, so a gateway-routed server the add copies
+        # reaches the Bot's overlay, or the answer says a restart is needed.
+        result = await save_and_refresh_overlays(_add)
+        await agent_folders.announce_written(request.app["state"])
+        if policy_changed or routed:
+            # A live worker keeps the KAS permission batch it registered and the
+            # servers it mounted, so it is reloaded onto the file, as the
+            # capabilities save reloads it, after a new restriction or a copied
+            # gateway-routed server (``crewmate_worker_reload``; a busy one at its
+            # turn end).
             from kiro_crew.dashboard.crewmate_worker_reload import schedule_reload_workers
 
             schedule_reload_workers(request.app["state"], name)
         return web.json_response(result)
     except WorkerKitError as exc:
-        # ``detail`` names the field or rule a refusal is about ("" when none).
+        # ``detail`` names the field or rule a refusal is about ("" when none);
+        # a refusal about the file's own field also says where the file is.
+        if (
+            exc.code in {"invalid_spec", "spec_too_large"}
+            and exc.detail
+            and (where := await shown_bot_file(name))
+        ):
+            return web.json_response(
+                {"error": exc.code, "code": exc.code, "detail": exc.detail, "file": where},
+                status=exc.status,
+            )
         return web.json_response(
             {"error": exc.code, "code": exc.code, "detail": exc.detail}, status=exc.status
         )

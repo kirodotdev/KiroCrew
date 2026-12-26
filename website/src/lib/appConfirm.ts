@@ -1,4 +1,5 @@
 import type { ConfirmOptions } from '../components/ConfirmDialog'
+import { registerModuleStateReset } from './moduleStateReset'
 
 /**
  * App-wide in-app confirmation, for callers that are not components and so
@@ -30,3 +31,9 @@ export function registerAppConfirmHost(asker: Asker): () => void {
 export function askAppConfirm(opts: ConfirmOptions): Promise<boolean> {
   return host ? host(opts) : Promise.resolve(false)
 }
+
+/** Test seam: no host registered, as at load. */
+export function __resetAppConfirmForTests(): void {
+  host = null
+}
+registerModuleStateReset(__resetAppConfirmForTests)

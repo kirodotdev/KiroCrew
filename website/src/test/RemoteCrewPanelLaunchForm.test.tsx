@@ -2,11 +2,11 @@
  * The built-in launch form: an empty region field reads as empty and blocks
  * Launch, a launch that went out cannot be repeated by a second click on the
  * same settings, and the checklist says when it answers for other values than
- * the ones typed.
+ * the ones typed, and a subnet the gateway refuses is shown under its field.
  */
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { renderWithProviders } from './helpers'
+import { createConnectedTestStore, renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 import { __resetErrorJournalForTests } from '../utils/errorReport'
 import { launchGuardKey } from '../pages/settings/remoteCrewPanelModel'
@@ -50,7 +50,7 @@ vi.mock('../api/client', () => {
     },
   }
 })
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 
 const PREFLIGHT_OK = {
   reachable: true, account: '1234•••7890', arn: 'arn:aws:iam::x:user/dev',
@@ -82,8 +82,10 @@ const RUNNING_JOB = {
 }
 const DONE_JOB = { ...RUNNING_JOB, status: 'done' as const, instance_id: 'i-0abc123456789def0' }
 const REGION_REQUIRED = 'Enter an AWS Region, for example us-east-1.'
+const IDENTITY_INCOMPLETE = 'Enter the Identity Center start URL and region to launch.'
 const STALE = 'The profile or Region changed since this check. Re-check to update.'
 const PRICE_NOTE = 'Prices are us-east-1 on-demand rates; other Regions may differ.'
+const STOPPED_BILLING_NOTE = 'A stopped crew still bills for its disk, and for any setup file kept in S3, until you delete the crew.'
 const RETRY = 'Fix the problem shown below, or change the Subnet ID above, then choose Launch to try again.'
 const CHECK_CREWS = 'The launch did not finish. Check My Crews before launching again.'
 const CREW_LISTED = 'The launch did not finish. Its crew is listed in My Crews, where you can fix or delete it.'
@@ -139,7 +141,7 @@ beforeEach(() => {
 })
 
 async function openSetup(u: ReturnType<typeof userEvent.setup>) {
-  renderWithProviders(<RemoteCrewPanel />)
+  renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
   await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
 }
 
@@ -192,6 +194,51 @@ describe('RemoteCrewPanel launch form', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /^Launch$/ })).not.toBeDisabled())
   })
 
+  it('says under the start URL field that an http:// URL must begin with https://', async () => {
+    vi.mocked(api.cloudIdentity).mockResolvedValue({
+      identity: { account_type: 'IamIdentityCenter', start_url: 'http://example.awsapps.com/start' },
+      suggested_target: { license: 'pro', start_url: 'http://example.awsapps.com/start', region: '' },
+    })
+    const u = userEvent.setup()
+    await openSetup(u)
+
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Company SSO/i })).toBeChecked())
+    const startUrl = screen.getByRole('textbox', { name: /start URL/i })
+    expect(startUrl).toHaveAttribute('aria-invalid', 'true')
+    expect(startUrl).toHaveAccessibleDescription(/must begin with https:\/\//)
+    expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
+    // The hint beside Launch names the same rule, not the "enter the start URL" ask.
+    expect(screen.getAllByText(/must begin with https:\/\//)).toHaveLength(2)
+    expect(screen.queryByText(IDENTITY_INCOMPLETE)).toBeNull()
+
+    await u.clear(startUrl)
+    // An emptied field is named by the Launch hint, not under the field.
+    expect(startUrl).not.toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText(IDENTITY_INCOMPLETE)).toBeInTheDocument()
+    await u.type(startUrl, 'example')
+    expect(startUrl).toHaveAccessibleDescription(/does not look like a web address/)
+    await u.type(startUrl, ' com')
+    expect(startUrl).toHaveAccessibleDescription(/space or a symbol/)
+    for (const [url, refusal] of [
+      ['https://example.awsapps.com:443/start', /must not include a port number/],
+      ['https://user@example.awsapps.com/start', /must not include a user name or password/],
+      ['user:pass@example.awsapps.com:443', /must not include a user name or password/],
+    ] as const) {
+      await u.clear(startUrl)
+      await u.type(startUrl, url)
+      expect(startUrl).toHaveAccessibleDescription(refusal)
+      expect(screen.getAllByText(refusal)).toHaveLength(2)
+      expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
+    }
+
+    await u.clear(startUrl)
+    await u.type(startUrl, 'https://example.awsapps.com/start')
+    expect(startUrl).not.toHaveAttribute('aria-invalid', 'true')
+    expect(startUrl).not.toHaveAccessibleDescription(/https:\/\//)
+    await u.type(screen.getByRole('textbox', { name: /Identity Center region/i }), 'us-east-1')
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Launch$/ })).not.toBeDisabled())
+  })
+
   it('does not launch the same crew twice: Launch stays off until a setting changes or Launch another crew', async () => {
     let resolveLaunch: (job: typeof RUNNING_JOB) => void = () => {}
     vi.mocked(api.cloudLaunch).mockImplementation(() => new Promise(r => { resolveLaunch = r }))
@@ -225,9 +272,13 @@ describe('RemoteCrewPanel launch form', () => {
     expect(vi.mocked(api.cloudLaunch).mock.calls[1]).toEqual(vi.mocked(api.cloudLaunch).mock.calls[0])
   })
 
-  it('after a launch that failed before provisioning, says it failed and offers Launch as the retry', async () => {
-    // Stopped at the AWS check: nothing was created, so repeating the settings is safe.
-    vi.mocked(api.cloudLaunchStatus).mockResolvedValue({ ...RUNNING_JOB, status: 'failed' as const, steps: FAILED_AT_PREFLIGHT })
+  // No stack was left, so repeating the settings is safe: the launch stopped at
+  // the AWS check, or its provision rollback found no stack and confirmed its delete.
+  it.each([
+    ['before provisioning', { steps: FAILED_AT_PREFLIGHT }],
+    ['in a provision whose rollback found nothing', { steps: FAILED_AT_PROVISION, never_created: true }],
+  ])('after a launch that failed %s, says it failed and offers Launch as the retry', async (_case, failed) => {
+    vi.mocked(api.cloudLaunchStatus).mockResolvedValue({ ...RUNNING_JOB, status: 'failed' as const, ...failed })
     const u = userEvent.setup()
     await openSetup(u)
 
@@ -249,8 +300,8 @@ describe('RemoteCrewPanel launch form', () => {
   })
 
   // From provisioning on a stack may still exist: a refused sign-in leaves a
-  // registered crew, and a failed provision is rolled back best-effort with no
-  // field saying whether the rollback confirmed.
+  // registered crew, and a failed provision's rollback may have found a stack or
+  // not confirmed its delete (no `never_created` on the job).
   // "Listed in My Crews" is said only while the live list holds the instance:
   // the job is a snapshot, so a registered crew deleted since gets the neutral line.
   it.each([
@@ -284,6 +335,30 @@ describe('RemoteCrewPanel launch form', () => {
     expect(api.cloudLaunch).toHaveBeenCalledTimes(1)
   })
 
+  it('after a launch that was cancelled, says it was cancelled, not launched', async () => {
+    vi.mocked(api.cloudLaunchStatus).mockResolvedValue({
+      ...RUNNING_JOB, status: 'cancelled' as const, instance_id: LAUNCHED_ID, steps: [
+        { key: 'preflight', label: 'Checked your AWS setup', state: 'done' as const },
+        { key: 'provision', label: 'Create the instance', state: 'active' as const, detail: 'Removing kc-4d10…' },
+        { key: 'signin', label: 'Sign in to Kiro', state: 'skipped' as const },
+        { key: 'connect', label: 'Connect', state: 'pending' as const },
+      ],
+    })
+    const u = userEvent.setup()
+    await openSetup(u)
+
+    const launch = await screen.findByRole('button', { name: /^Launch$/ })
+    await waitFor(() => expect(launch).not.toBeDisabled())
+    await u.click(launch)
+
+    expect(await screen.findByText(
+      'Cancelled. To start a crew with the same settings, choose Launch another crew.',
+    )).toBeInTheDocument()
+    expect(screen.queryByText(/Launched\. Its progress is shown below/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Launch another crew' })).toBeInTheDocument()
+  })
+
   it('offers no launch while a crew setup is still running, which the gateway would refuse', async () => {
     const u = userEvent.setup()
     await openSetup(u)
@@ -315,6 +390,84 @@ describe('RemoteCrewPanel launch form', () => {
     expect(screen.getByText(PRICE_NOTE)).toBeInTheDocument()
   })
 
+  it('says beside the size cards what a stopped crew still bills for', async () => {
+    const u = userEvent.setup()
+    await openSetup(u)
+    const card = await screen.findByRole('button', { name: 'Development · arm64' })
+    expect(screen.getByText(STOPPED_BILLING_NOTE).parentElement).toContainElement(card)
+  })
+
+  it('shows a refused subnet under the Subnet ID field until the field is edited', async () => {
+    const message = 'subnet subnet-0123abcd has no verified internet egress route (NAT or internet gateway).'
+    vi.mocked(api.cloudLaunch).mockRejectedValue(
+      new ApiError(400, message, JSON.stringify({ error: message, code: 'invalid_subnet' })),
+    )
+    const u = userEvent.setup()
+    await openSetup(u)
+    const subnet = await screen.findByRole('textbox', { name: 'Subnet ID (optional)' })
+    await u.type(subnet, 'subnet-0123abcd')
+    const launch = await screen.findByRole('button', { name: /^Launch$/ })
+    await waitFor(() => expect(launch).not.toBeDisabled())
+    await u.click(launch)
+
+    await waitFor(() => expect(subnet).toHaveAttribute('aria-invalid', 'true'))
+    const notice = document.getElementById(subnet.getAttribute('aria-describedby') ?? '')
+    expect(notice).toHaveTextContent(message)
+    // Shown once, under the field: not repeated in the page-top notice.
+    expect(screen.getAllByText(message)).toHaveLength(1)
+
+    await u.type(subnet, '0')
+    expect(subnet).not.toHaveAttribute('aria-invalid')
+    expect(subnet).not.toHaveAttribute('aria-describedby')
+    expect(screen.queryByText(message)).not.toBeInTheDocument()
+  })
+
+  it('reports a refused subnet at the top once the field has been edited while the launch was in flight', async () => {
+    const message = 'subnet subnet-0123abcd has no verified internet egress route (NAT or internet gateway).'
+    let refuse: (e: unknown) => void = () => {}
+    vi.mocked(api.cloudLaunch).mockImplementation(() => new Promise((_resolve, reject) => { refuse = reject }))
+    const u = userEvent.setup()
+    await openSetup(u)
+    const subnet = await screen.findByRole('textbox', { name: 'Subnet ID (optional)' })
+    await u.type(subnet, 'subnet-0123abcd')
+    const launch = await screen.findByRole('button', { name: /^Launch$/ })
+    await waitFor(() => expect(launch).not.toBeDisabled())
+    await u.click(launch)
+    expect(await screen.findByRole('button', { name: /Launching/ })).toBeDisabled()
+    await waitFor(() => expect(api.cloudLaunch).toHaveBeenCalled())
+    // A different subnet, typed before the refusal of the first arrives.
+    await u.clear(subnet)
+    await u.type(subnet, 'subnet-4567efab')
+    refuse(new ApiError(400, message, JSON.stringify({ error: message, code: 'invalid_subnet' })))
+
+    const notice = await screen.findByText(message)
+    expect(screen.getAllByText(message)).toHaveLength(1)
+    // The page-top notice sits above the form; the field's own notice would follow it.
+    expect(notice.compareDocumentPosition(subnet) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(subnet).toHaveValue('subnet-4567efab')
+    expect(subnet).not.toHaveAttribute('aria-invalid')
+    expect(subnet).not.toHaveAttribute('aria-describedby')
+  })
+
+  it('reports a refused subnet at the top once the Add Crew window was closed while the launch was in flight', async () => {
+    const message = 'subnet subnet-0123abcd has no verified internet egress route (NAT or internet gateway).'
+    let refuse: (e: unknown) => void = () => {}
+    vi.mocked(api.cloudLaunch).mockImplementation(() => new Promise((_resolve, reject) => { refuse = reject }))
+    const u = userEvent.setup()
+    await openSetup(u)
+    await u.type(await screen.findByRole('textbox', { name: 'Subnet ID (optional)' }), 'subnet-0123abcd')
+    const launch = await screen.findByRole('button', { name: /^Launch$/ })
+    await waitFor(() => expect(launch).not.toBeDisabled())
+    await u.click(launch)
+    await waitFor(() => expect(api.cloudLaunch).toHaveBeenCalled())
+    await u.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('textbox', { name: 'Subnet ID (optional)' })).not.toBeInTheDocument()
+    refuse(new ApiError(400, message, JSON.stringify({ error: message, code: 'invalid_subnet' })))
+
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    expect(screen.getAllByText(message)).toHaveLength(1)
+  })
+
   it('names the missing region in the check line instead of leaving a gap', async () => {
     const u = userEvent.setup()
     await openSetup(u)
@@ -327,7 +480,8 @@ describe('RemoteCrewPanel launch form', () => {
   it('marks the checklist out of date while the typed profile differs from the checked one', async () => {
     const u = userEvent.setup()
     await openSetup(u)
-    const list = (await screen.findByText('Session Manager plugin')).closest('ul') as HTMLElement
+    // The answered list: the rows drawn while the check runs carry the same titles.
+    const list = (await screen.findByText('Session Manager plugin', { selector: 'ul:not([aria-busy]) div' })).closest('ul') as HTMLElement
     const greyMarks = () => list.querySelectorAll('li > span.bg-border-strong').length
     expect(greyMarks()).toBe(0)
     expect(screen.queryByText(STALE)).toBeNull()

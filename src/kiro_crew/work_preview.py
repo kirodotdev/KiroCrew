@@ -22,14 +22,20 @@ logger = logging.getLogger(__name__)
 def remote_dispatch() -> bool:
     """Whether the remote-dispatch Feature Preview is on. Default and any failure: off.
 
-    Read per call, not at import: the config loader caches by file fingerprint, so a
-    changed setting is seen without a restart. Fails closed, because off is exactly the
-    behaviour from before the preview existed.
+    Read per call, not at import, through ``config.load_memo``: the answer is reused
+    while the config files are unchanged, so a repeated read rebuilds no config and a
+    changed setting is seen on the next call without a restart. Fails closed, because
+    off is exactly the behaviour from before the preview existed.
     """
     try:
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
-        return KiroCrewConfig.load().work_ledger.remote_dispatch is True
+        return load_memo.memoized(
+            "work_ledger.remote_dispatch",
+            KiroCrewConfig.load,
+            lambda config: config.work_ledger.remote_dispatch is True,
+        )
     except Exception as exc:  # noqa: BLE001 -- a preview switch is not worth failing a call over
         logger.debug("%s unreadable (%s); treating it as off", WORK_REMOTE_DISPATCH_SETTING, exc)
         return False

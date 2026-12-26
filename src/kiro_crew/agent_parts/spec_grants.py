@@ -50,11 +50,12 @@ _MATE_SERVER = "kirocrew-mate"
 #: the gateway admits only a turn the user sent in the crewmate's own chat, and
 #: the change lands in that chat as one row the user can undo. The three ``set_*``
 #: / ``request_*`` tools only OFFER a change card, inert until the user presses
-#: it (with the crewmate's Dynamic capabilities off, ``request_capabilities``
-#: offers the Preview opt-in card first). ``find_capabilities`` only reads the
+#: it. ``find_capabilities`` only reads the
 #: worker's tools and the catalog.
 #: ``save_notes`` writes only the calling crewmate's own briefing, the file it
-#: has always kept for itself, admitted only in its own thread. A tool
+#: has always kept for itself, admitted only in its own thread. ``memory_list``
+#: only reads the crewmate's own memory store, and ``propose_memory_changes``
+#: only offers a card whose rows the user ticks. A tool
 #: added to the server is not in this tuple, so it asks first until it is
 #: reviewed here.
 _MATE_AUTO_GRANTS = (
@@ -71,6 +72,8 @@ _MATE_AUTO_GRANTS = (
     f"@{_MATE_SERVER}/key_result_progress",
     f"@{_MATE_SERVER}/save_goal_report",
     f"@{_MATE_SERVER}/save_notes",
+    f"@{_MATE_SERVER}/memory_list",
+    f"@{_MATE_SERVER}/propose_memory_changes",
 )
 
 
@@ -263,6 +266,12 @@ _MATE_AUTO_GRANTS = (
 #:   target to carry on, so every call asks for an approval until an owner
 #:   decides it belongs in the member set.
 #:
+#: * ``worker_capabilities`` — GRANTED (below). A pure READ of the caller's OWN
+#:   next worker: the server names of the spec its ``session_create`` would open,
+#:   capped by the server, no transcript, no other session. It is the check the
+#:   conductor makes before a dispatch or before telling the user something is
+#:   unavailable, so a prompt on it would stall the very step it exists for.
+#:
 #: Every withheld verb stays MOUNTED (``@kirocrew-dashboard`` is still in
 #: ``tools``) — it just passes through ``hooks.on_tool_call`` like any ungranted
 #: tool. The cost is an approval when a round files a session, seeds a child, or
@@ -272,6 +281,7 @@ _CONDUCTOR_DASHBOARD_GRANTS: tuple[str, ...] = (
     "@kirocrew-dashboard/session_create",
     "@kirocrew-dashboard/session_read_message",
     "@kirocrew-dashboard/session_status",
+    "@kirocrew-dashboard/worker_capabilities",
 )
 
 
@@ -449,25 +459,27 @@ _MEMBER_PANEL_GRANTS: tuple[str, ...] = (
 #: is not an error but a silent approval prompt on every patrol cycle, which is
 #: why they are spelled out rather than left to the whole-server ref.
 #:
-#: The first two are the BASE every conductor spec ships
+#: The first three are the BASE every conductor spec ships
 #: (``_CONDUCTOR_BASE_WORK_GRANTS``): every conductor records its items in the
 #: ledger, because the dashboard's ``workstreams`` fold mints a board only from
-#: ``work/recorded`` entries. This tuple is the goal conductor's superset, shipped
+#: ``work/recorded`` entries, and every conductor relays a worker's question to
+#: the person with ``work_ask_record``, because "needs you" on every surface
+#: counts an item only once it carries that record. This tuple is the goal conductor's superset, shipped
 #: by ``_conductor_spec``, which both ``kirocrew-conductor`` and its deprecated
 #: ``kirocrew-ledger-conductor`` alias call; the name stays because that alias is
 #: still an installed spec.
 #:
 #: ``work_ledger_rebuild`` is the goal conductor's recovery step and no other
-#: conductor's procedure names it. ``work_ask_record`` writes only the ask record
-#: on the conductor's own item, the goal-conductor skill's step when it relays a
-#: question to the person. ``work_brief`` is a worker-half verb
+#: conductor's procedure names it. ``work_ask_record`` (in the base) writes only the
+#: ask record on the conductor's own item. ``work_brief`` is a worker-half verb
 #: granted: it only READS the caller's own bound item (or answers ``not_bound``),
-#: which is the same rule the two conductor verbs rest on. It is also a
+#: which is the same rule the base conductor verbs rest on. It is also a
 #: second-level conductor's mandated FIRST call, in a child session nobody opened —
 #: gated, that call is an approval stall before any planning happens.
 _CONDUCTOR_BASE_WORK_GRANTS: tuple[str, ...] = (
     "@kirocrew-work/work_ledger_read",
     "@kirocrew-work/work_ledger_record",
+    "@kirocrew-work/work_ask_record",
 )
 
 
@@ -485,7 +497,6 @@ _CONDUCTOR_BASE_WORK_GRANTS: tuple[str, ...] = (
 #: ``not_bound``. The pipeline and security conductors keep it gated.
 _LEDGER_CONDUCTOR_WORK_GRANTS: tuple[str, ...] = _CONDUCTOR_BASE_WORK_GRANTS + (
     "@kirocrew-work/work_ledger_rebuild",
-    "@kirocrew-work/work_ask_record",
     "@kirocrew-work/work_brief",
     "@kirocrew-work/work_report",
     "@kirocrew-work/accept_eval",

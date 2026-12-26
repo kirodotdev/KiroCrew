@@ -5,16 +5,18 @@
 import type { MutableRefObject } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import { store, type AppDispatch } from '../../store'
-import { fetchSlots } from '../../store/dashboardSlice'
+import { fetchSlots, triggerCronRefresh, triggerRefresh } from '../../store/dashboardSlice'
 import { markGatewayConnected } from './gatewayConnectivity'
 import { fetchNotifications, markBootNotificationsFetched } from '../../store/notificationsSlice'
 import { refreshSlot, warmSlotCache, clearSubagentsForSnapshot, resyncWaitingSideConversations } from '../../store/chatSlice'
 import { anchorForSlot, loadLayout, sessionSlots } from '../splitLayoutStore'
 import { observedPaneSlots } from '../../api/slotMessagesQuery'
 import { consumeUpdateRestartLatch } from './bundleReload'
+import { resendReadsAfterReconnect } from '../../api/readResend'
 import { refreshServerStateAfterReconnect } from './serverState'
 import type { SocketConnection } from './connection'
 import type { StreamBuffers } from './streamBuffers'
+import { newestServerRowTs } from '../../lib/slotReadRelay'
 import { replaySlotFrames, subagentReplaySlots } from '../../lib/subagentReplayScope'
 
 export interface CatchUpContext {
@@ -27,13 +29,14 @@ export interface CatchUpContext {
   syncPendingQuestions: () => Promise<void>
   syncWorkflowRuns: () => Promise<void>
   focusedSlot: () => string | null
+  recordShown: (slot: string, ts: string | undefined) => void
   reconnectSnapshot: ReconnectSnapshotWait
 }
 
 /** How long a reconnect waits for the socket's connect snapshot before it reads
- *  the slot list over HTTP. The gateway sends the snapshot as the socket's first
- *  frame, right after the handshake, so only a connect whose snapshot failed
- *  waits this long. */
+ *  the slot list over HTTP and asks the socket for a list. The gateway sends the
+ *  snapshot as the socket's first frame, right after the handshake, so only a
+ *  connect whose snapshot failed waits this long. */
 export const RECONNECT_SNAPSHOT_WAIT_MS = 10_000
 
 /** The reconnect catch-up window (`reconnectingRef`): open from a reconnect's
@@ -44,6 +47,10 @@ export const RECONNECT_SNAPSHOT_WAIT_MS = 10_000
 export interface ReconnectSnapshotWait {
   /** A reconnect opened: hold the window open until its snapshot. */
   arm(): void
+  /** The first connect opened: ask the socket for a list if none has come after the
+   *  same wait. The page reads its list over HTTP on mount, so nothing is read here
+   *  and no window opens. */
+  armFirst(): void
   /** A `slots` frame of the live socket, after its rows were applied. The first
    *  one after `arm` ends the window. An empty list is read once more over HTTP
    *  first, and the window ends when that read settles: the list reducers skip
@@ -58,10 +65,12 @@ export function createReconnectSnapshotWait(
   dispatch: AppDispatch,
   reconnectingRef: MutableRefObject<boolean>,
   queryClient?: QueryClient,
+  requestList?: () => void,
 ): ReconnectSnapshotWait {
   let count = 0
   let open = 0  // the window holding `reconnectingRef`, 0 when none
   let waiting = 0  // the window still waiting for its snapshot, 0 when none
+  let first = false  // the page's first socket has sent no list yet
   let timer: ReturnType<typeof setTimeout> | undefined
   const close = (gen: number): void => {
     if (open !== gen) return
@@ -91,11 +100,25 @@ export function createReconnectSnapshotWait(
         if (waiting !== gen) return
         waiting = 0
         readList(gen, true)
+        // The reply says nothing about whether it is complete, so the rows it
+        // leaves out stay until this socket sends a list (`slotsAwaitSocketList`).
+        requestList?.()
       }, RECONNECT_SNAPSHOT_WAIT_MS)
+    },
+    armFirst() {
+      clearTimeout(timer)
+      first = true
+      timer = setTimeout(() => requestList?.(), RECONNECT_SNAPSHOT_WAIT_MS)
     },
     onSlots(rows) {
       const gen = waiting
-      if (!gen) return
+      if (!gen) {
+        clearTimeout(timer)
+        // An empty first list counts only once a read confirms it, as after a reconnect.
+        if (first && Array.isArray(rows) && rows.length === 0) void dispatch(fetchSlots())
+        first = false
+        return
+      }
       waiting = 0
       clearTimeout(timer)
       if (Array.isArray(rows) && rows.length > 0) close(gen)
@@ -103,6 +126,7 @@ export function createReconnectSnapshotWait(
     },
     disarm() {
       clearTimeout(timer)
+      first = false
       waiting = 0
       close(open)
     },
@@ -125,6 +149,7 @@ function sendSubagentSubscribe(ws: WebSocket, ctx: CatchUpContext): void {
 export function runFirstConnect(ws: WebSocket, ctx: CatchUpContext): void {
   const { dispatch, socket } = ctx
   socket.wasConnectedRef.current = true
+  ctx.reconnectSnapshot.armFirst()
   markGatewayConnected(dispatch)
   ctx.seedAutomations()
   // FIRST connect only: App's mount effect already dispatched fetchSlots,
@@ -198,10 +223,22 @@ export function runReconnectCatchUp(ws: WebSocket, ctx: CatchUpContext): void {
   // still is, see `createReconnectSnapshotWait`).
   ctx.reconnectSnapshot.arm()
   buffers.dropForReconnect()
+  // A read sent before the drop may hang on a connection that is gone, and holds its
+  // place in the read gate, so the catch-up reads below would wait behind it. Each one
+  // is sent again (an older page keeps the deadline it was asked with).
+  resendReadsAfterReconnect()
   // After a host-silent or Remote Control off close the open alone proves nothing: the first frame
   // marks it connected (`SocketConnection.noteFrame`).
   if (!socket.awaitsFirstFrame()) markGatewayConnected(dispatch)
   refreshServerStateAfterReconnect(queryClient)
+  // A `refresh` frame pushed while the socket was down reached nobody here, and the
+  // end of a turn does not re-read the agent catalog, so every reader that follows
+  // those frames, the catalog's included, reads again now.
+  dispatch(triggerRefresh())
+  // The Schedule page keeps its job list in its own state and reads it again only on
+  // this counter, which a `crons` frame bumps. A run that started or ended, or a job
+  // edited, while the socket was down sent that frame to nobody here.
+  dispatch(triggerCronRefresh())
   ctx.seedAutomations()
   dispatch(fetchNotifications()).then(() => ctx.syncPendingApprovals())
   ctx.syncPendingQuestions()
@@ -215,7 +252,11 @@ export function runReconnectCatchUp(ws: WebSocket, ctx: CatchUpContext): void {
   void dispatch(resyncWaitingSideConversations())
   // Re-fetch active slot messages to recover from missed chunks
   const active = store.getState().chat.activeSlot
-  if (active) dispatch(refreshSlot(active))
+  if (active) void dispatch(refreshSlot(active)).then(result => {
+    if (!result.payload || store.getState().chat.activeSlot !== active) return
+    const shownTs = newestServerRowTs(store.getState().chat.messages)
+    if (shownTs) ctx.recordShown(active, shownTs)
+  })
   // refreshSlot self-guards to the ACTIVE slot, but the queue event family
   // (queue_push/cancel/edit/reorder) is broadcast fire-and-forget with no
   // replay — a mutation that happened while the socket was down never

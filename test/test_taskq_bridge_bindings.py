@@ -80,7 +80,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "__slots__": ("data", None, "taskq_bridge"),
     "_clear_owed_report_after": ("function", "6b0e27b1b800", "taskq_bridge_expiry"),
     "_evict_for_lanes": ("function", "70e2baf55384", "taskq_bridge_window"),
-    "_expire_memory_waits_db": ("staticmethod", "953f89bd69aa", "taskq_bridge_expiry"),
+    "_expire_memory_waits_db": ("staticmethod", "10127a52025c", "taskq_bridge_expiry"),
     "_live_run_ids": ("function", "6806e867af4e", "taskq_bridge_reads"),
     "_memory_wait_exclusions": ("function", "6806e867af4e", "taskq_bridge_expiry"),
     "_overflow_query": ("function", "c493d7f1c2bf", "taskq_bridge_reads"),
@@ -97,7 +97,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "_refill_schedule_wake": ("function", "d2a5d800e638", "taskq_bridge_window"),
     "_release_taken_start": ("staticmethod", "88b2c6801a15", "taskq_bridge"),
     "_release_untaken_claim": ("staticmethod", "88b2c6801a15", "taskq_bridge"),
-    "_report_memory_waits_expired": ("function", "b85318a14121", "taskq_bridge_expiry"),
+    "_report_memory_waits_expired": ("function", "20185005567b", "taskq_bridge_expiry"),
     "_report_retired_stage_rows": ("function", "4518b202e81c", "taskq_bridge_window"),
     "_retain_pending": ("function", "c587b47109d4", "taskq_bridge"),
     "_retained_claim_ids_for": ("function", "e98ffea20ad3", "taskq_bridge_reads"),
@@ -135,6 +135,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "taskq_chip_overflow_async": ("coroutine", "d92f11a663b3", "taskq_bridge_reads"),
     "taskq_clear_owed_report_if_delivered": ("function", "2726da679e64", "taskq_bridge_expiry"),
     "taskq_clear_owed_reports": ("function", "c71df92fa7a2", "taskq_bridge_expiry"),
+    "taskq_conversation_pending_id_async": ("coroutine", "1e15acad73d1", "taskq_bridge_reads"),
     "taskq_defer": ("function", "97438f14bf56", "taskq_bridge_accept"),
     "taskq_defer_posted": ("function", "49f1fc64f591", "taskq_bridge_accept"),
     "taskq_dispatch_excluded_ids": ("function", "e74d1fb976c9", "taskq_bridge"),
@@ -156,10 +157,10 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "taskq_refill_window": ("function", "d7d19b2d4314", "taskq_bridge_window"),
     "taskq_refill_window_async": ("coroutine", "d7d19b2d4314", "taskq_bridge_window"),
     "taskq_reopen_if_due": ("function", "a6632a57e602", "taskq_bridge"),
+    "taskq_reopen_if_wal_deleted": ("coroutine", "b60c5fea256e", "taskq_bridge"),
     "taskq_replay_owed_expiries_async": ("coroutine", "fa6cfecd5574", "taskq_bridge_expiry"),
     "taskq_report_refused_settle": ("staticmethod", "7767105a1bdf", "taskq_bridge"),
     "taskq_required_but_unavailable": ("function", "f21e39ec5ffb", "taskq_bridge"),
-    "taskq_row_is_claimed_unstarted_async": ("coroutine", "6140c73448b2", "taskq_bridge_cancel"),
     "taskq_schedule_owed_replay": ("function", "b60c5fea256e", "taskq_bridge_expiry"),
     "taskq_settle": ("function", "75cad662f3a5", "taskq_bridge"),
     "taskq_settle_unlanded_cancel": ("function", "a7044e95935d", "taskq_bridge"),
@@ -167,6 +168,11 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "taskq_should_window_async": ("coroutine", "6140c73448b2", "taskq_bridge_window"),
     "taskq_store": ("function", "ae33a6d89b58", "taskq_bridge"),
     "taskq_superseded_by_live_owner": ("staticmethod", "4ac3f90aa4e1", "taskq_bridge"),
+    "taskq_unstarted_claim_generation_async": (
+        "coroutine",
+        "29d4802ef5f8",
+        "taskq_bridge_cancel",
+    ),
     "taskq_window_ids": ("function", "6806e867af4e", "taskq_bridge"),
     "track_store_task": ("function", "b9848cb44167", "taskq_bridge"),
 }
@@ -261,9 +267,7 @@ def _members() -> dict[str, object]:
     }
 
 
-# --------------------------------------------------------------------------- #
 # The member inventory and the binding.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_kind_reader_tells_a_coroutine_from_a_function() -> None:
@@ -387,9 +391,7 @@ def test_an_owner_calls_another_member_only_through_self(stem: str) -> None:
     assert _direct_member_calls(_tree(_owner(stem)), members) == []
 
 
-# --------------------------------------------------------------------------- #
 # Imports: owners never import the facade or each other; nothing else imports an owner.
-# --------------------------------------------------------------------------- #
 
 
 def _resolve(node: ast.ImportFrom, package: str) -> str:
@@ -502,9 +504,7 @@ def test_nothing_else_in_src_imports_an_owner() -> None:
     assert _owner_importers(src, owners) == []
 
 
-# --------------------------------------------------------------------------- #
 # A member a sibling mixin declares as a typing stub stays a def of the class body.
-# --------------------------------------------------------------------------- #
 
 
 def _sibling_stubs(tree: ast.Module) -> set[str]:
@@ -550,9 +550,7 @@ def test_a_member_a_sibling_mixin_stubs_stays_a_def_of_the_class() -> None:
     assert {name: _MEMBERS[name][2] for name in shared} == {name: "taskq_bridge" for name in shared}
 
 
-# --------------------------------------------------------------------------- #
 # Owner docstrings name their manager fields; owners log through the admission logger.
-# --------------------------------------------------------------------------- #
 
 _MUTATORS = frozenset(
     {
@@ -746,9 +744,7 @@ def test_an_owner_that_logs_uses_the_admission_logger(stem: str) -> None:
     assert facade._glue_logger.name == _ADMISSION_LOGGER
 
 
-# --------------------------------------------------------------------------- #
 # The facade keeps every name the one-module file bound.
-# --------------------------------------------------------------------------- #
 
 
 def test_every_base_module_name_still_resolves_on_the_facade() -> None:
@@ -803,19 +799,19 @@ def test_the_facade_binds_a_moved_name_only_by_importing_it_from_its_owner() -> 
     }
 
 
-# --------------------------------------------------------------------------- #
 # No name a test patches through the facade is read by an owner.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:
-    """The root conftest, ``test/`` and the builtin apps' test modules and conftests."""
+    """The root conftest, ``test/``, and the test modules and conftests of the builtin apps
+    and the crew image."""
     files = [_REPO_ROOT / "conftest.py", *sorted(_TEST_ROOT.rglob("*.py"))]
-    builtins_root = _REPO_ROOT / "src" / "kiro_crew" / "apps" / "builtins"
-    for path in sorted(builtins_root.rglob("*.py")):
-        rel = path.relative_to(builtins_root).as_posix()
-        if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
-            files.append(path)
+    for tree in (("apps", "builtins"), ("crew_image",)):
+        tree_root = _REPO_ROOT.joinpath("src", "kiro_crew", *tree)
+        for path in sorted(tree_root.rglob("*.py")):
+            rel = path.relative_to(tree_root).as_posix()
+            if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
+                files.append(path)
     return files
 
 

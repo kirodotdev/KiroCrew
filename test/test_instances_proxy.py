@@ -51,6 +51,7 @@ class TestProxyRequest:
             ttl="20h",
             remote_port=None,
             embed_parent_port=None,
+            embed_forward_port=None,
             timeout_secs=None,
         ):
             return "SECRET_TOK"
@@ -1083,4 +1084,10 @@ class TestPeerRequestSharedDance:
             "params",
             "data",
             "content_type",
+            # The pane relay forwards the browser's Range through this allowlisted
+            # extra-header seam and opts out of the credential re-mint; both are
+            # keyword-only with defaults that leave every other caller unchanged
+            # (RFC rfc-remote-crew-pane-relay, Phase 1a).
+            "extra_request_headers",
+            "remint_on_auth_failure",
         }

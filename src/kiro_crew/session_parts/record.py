@@ -11,6 +11,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
+    from kiro_crew.agent_sdk.capabilities import SubagentRun
     from kiro_crew.session import LLMProvider
     from kiro_crew.session_capabilities import LoadedCapabilities
 
@@ -84,6 +85,10 @@ class _Session:
     # The env is the caller's own map: the successor's allocation applies the
     # ``aws.project_profiles`` binding again. It can hold secrets, so no ``repr``.
     backend_override: str | None = None
+    # A required run's confirmed pick (``required_harness.StartableRequiredPick``), or
+    # ``None``. Carried with ``backend_override`` so a successor keeps the pick, and
+    # its session start runs the same checks, instead of meeting the gate's degrade.
+    required_pick: Any = None
     extra_env: dict[str, str] | None = field(default=None, repr=False)
     reasoning_effort_override: str | None = None
     # The app launch copy kiro-cli was asked for in place of ``agent``
@@ -94,6 +99,10 @@ class _Session:
     # False for a sub-agent cold-started with ``include_memory=false``. Carried by
     # ``allocation_identity`` so its successor keeps the harness's memory out too.
     include_memory: bool = True
+    # The kind of sub-agent run whose cold start this was (``subagent_run``), or "".
+    # Only the compaction restart, which goes on with the same run, reads it back:
+    # ``allocation_identity`` leaves it out, because a person may use the successor.
+    subagent_run: SubagentRun = ""
     # The profile ``aws.project_profiles`` set on this session's process at its
     # cold start; ``None`` when the binding set none (no map, an unbound
     # directory, a caller that chose its own profile, a pooled process). A
@@ -106,6 +115,14 @@ class _Session:
     # Set by a lifecycle holder for the whole of its turn, INCLUDING the setup before the
     # provider registers one. ``has_active_turn`` cannot see that window.
     lifecycle_turn_active: bool = False
+    # Whether the last turn released on this session was started by automation
+    # (``session_idle_clock.turn_was_automated``), so the idle sweep applies
+    # ``session.automated_idle_timeout_secs``. A person's turn clears it.
+    last_turn_automated: bool = False
+    # When an explicit ``/new`` moved this session's chat onto a newer generation
+    # (``SessionManager.reserve_generation``); ``None`` otherwise. Unused since,
+    # the session gets no idle grace (``session_idle_clock.idle_limit``).
+    superseded_at: float | None = None
     prompt_count: int = 0
     consecutive_failures: int = 0
     # Bounded rather than plain: a release() call that lands on this object
@@ -121,6 +138,15 @@ class _Session:
     # The release that ends a recorded holding clears it in the same step, so it
     # never names a task that has let the permit go.
     turn_owner: Any = None
+    # The task registering this brand-new session, until that task takes the
+    # turn permit above. The allocation awaits between registering the session
+    # and that take, and ``try_acquire`` refuses the permit while this task runs:
+    # the session belongs to the turn starting it, not to whoever asks first.
+    registering_task: Any = None
+    # A weak reference to that same task, kept after the take: the allocation that
+    # registered this session, so a closed respawn ends only the successor its own
+    # start registered and never one a concurrent start won with (``_respawn_as``).
+    registered_by: Any = None
     # Set by the allocation layer when a claim or registration adopted entries a
     # forced stop parked (``session_lifecycle.adopt_parked_queue``); ``release``
     # reads and clears it to wake those entries' channel drains once the lease
@@ -183,16 +209,31 @@ class _Session:
     # instead and never reaches this; keeping them separate leaves the replay
     # lease's SID-preservation role (``close_all``) untouched.
     first_turn_history_owed: bool = False
+    # Set by a successful rotation on its successor to the context window its
+    # projection read. The first cold-start replay reads it without clearing;
+    # ``consume_first_turn_history_owed`` clears it when history lands or a reset
+    # drops it. It lives on the session so a context-cap trim or teardown drops
+    # the replay debt with the record.
+    rotation_replay_window: int = 0
     # Set of msg_ts values cancelled (message deleted while processing)
     cancelled: set[str] = field(default_factory=set)
     # Set after context compaction drops the session-start skill index.
     # Consumed one-shot by the next prompt builder to re-inject the skills
     # index so the model can still discover skills post-compaction.
     needs_context_reinjection: bool = False
+    # Set once this record consumed the post-compaction mark. The session map's
+    # copy (``session_map.COMPACTED_FLAG``) stays until a turn lands, so this
+    # keeps the record from reading that copy again on every turn meanwhile.
+    compaction_mark_taken: bool = False
     # The exit-0 stdout of this session's ``agentSpawn`` hooks, kept from the
     # session's first turn so a turn after a compaction can send it again
     # without running the hooks a second time.
     agent_spawn_context: tuple[str, ...] = ()
+    # Set when that first turn sent no prompt (a fresh session's first claim by a
+    # workflow's observe turn), or when a retry's rewind dropped a prompt that sent
+    # it: the session's next prompt sends the kept output, and the mark stays
+    # until the provider keeps a prompt that sent it.
+    agent_spawn_context_owed: bool = False
     # Set when this session's cold start consumed a replay suppression, so it
     # started with NO conversation. Cleared by the compaction coordinator once
     # the first confirmed reading is recorded below. Lives on the session so it
@@ -216,6 +257,7 @@ class _Session:
         self.provider = provider
         self.loaded_capabilities = None
         self.provider_switch_replay = False
+        self.rotation_replay_window = 0
         # The replacement is a fresh native session, so an armed RESUMED would make
         # its first turn skip history it needs. FRESH or nothing armed carries over.
         if self.first_turn is FirstTurnState.RESUMED:
@@ -224,8 +266,10 @@ class _Session:
         self.consecutive_failures = 0
         self.prev_turn_cancelled = False
         self.needs_context_reinjection = False
+        self.compaction_mark_taken = False
         # The fresh provider's first turn runs the agentSpawn hooks again.
         self.agent_spawn_context = ()
+        self.agent_spawn_context_owed = False
         # A recycled provider replays history on its first turn, so its first
         # reading is not a floor; the measurement belongs to the old provider.
         self.floor_pending = False

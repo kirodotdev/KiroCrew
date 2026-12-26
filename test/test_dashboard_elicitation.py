@@ -792,6 +792,39 @@ async def test_a_failed_audit_or_fallback_write_still_settles_the_card(state, mo
     assert [f["action"] for f in frames] == ["decline"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settle", ["decline", "stop", "window"])
+async def test_an_open_ask_sets_needs_full_chat_until_it_ends(state, audited, settle):
+    """Only the full chat answers an MCP question, so the slot list says so while it
+    is open, read from the future the runner holds, and every way it ends clears it."""
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.dashboard import full_chat_waits
+    from kiro_crew.dashboard.chat_turn.elicitation_prompt import _on_elicitation_request
+
+    if settle == "window":
+        state.approval_timeout_for = lambda slot: 0.001
+    slot = state.get_or_create_slot("selected", origin=SlotOrigin.USER)
+    pushed: list[tuple[bool, bool]] = []
+    state.push_slots_update.side_effect = lambda: pushed.append(
+        (slot.to_dict()["needs_full_chat"], full_chat_waits.waits_on_question_only(state, slot))
+    )
+    task = asyncio.ensure_future(
+        _on_elicitation_request(_runner_turn(state, slot, AsyncMock()), _form_event("rid-24"))
+    )
+    if settle != "window":
+        await async_wait_until(lambda: "rid-24" in slot._approval_futures)
+        assert full_chat_waits.needs_full_chat(state, "selected") is True
+        if settle == "stop":
+            slot._approval_stopped.add("rid-24")
+        slot._approval_futures["rid-24"].set_result("rejected" if settle == "stop" else "decline")
+    await await_until(task)
+    assert pushed[0] == (True, True)
+    assert pushed[-1] == (False, False)
+    assert full_chat_waits.needs_full_chat(state, "selected") is False
+    assert slot not in full_chat_waits._OPEN_QUESTIONS
+
+
 # ── KAS user input: the model's question rides this card, and no exit says yes ──
 
 

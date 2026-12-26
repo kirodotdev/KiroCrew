@@ -33,13 +33,16 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import itertools
 import logging
 import os
 import re
 import stat
 import string
+import threading
+from concurrent.futures import Future
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
 
 from aiohttp import web
 
@@ -49,12 +52,17 @@ from kiro_crew.atomic_write import (
     open_access_control_source,
     pinned_parent_replace_supported,
 )
-from kiro_crew.context import steering_target_admissible
+from kiro_crew.context import steering_target_admissible, steering_target_refusal
+from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
+from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
 from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
+from kiro_crew.dashboard.handlers.prompts_reading import _code_parser
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.executors import discovery_executor
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+from kiro_crew.executors import discovery_executor, subprocess_executor
 from kiro_crew.frontmatter import STEERING_LOADER, set_frontmatter_fields, split_frontmatter
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
+from kiro_crew.platform_compat_links import is_link_or_junction, strip_extended_length_prefix
 from kiro_crew.security import is_sensitive_path, is_sensitive_write_path
 from kiro_crew.slugs import slug_hash_fallback
 
@@ -66,12 +74,15 @@ from ._shared import (
     body_not_object_error,
     string_field_error,
 )
+from .steering_cloud import list_cloud_steering_blocking
 
 logger = logging.getLogger(__name__)
 
 # Hard caps — keep the endpoints bounded regardless of what is on disk.
 STEERING_MAX_FILES = 500
-STEERING_FILE_MAX_BYTES = 262_144  # 256 KiB per steering document
+# Directory entries the listing walk reads per root, documents or not.
+STEERING_MAX_WALK_ENTRIES = 20_000
+STEERING_FILE_MAX_BYTES = 256 * 1024
 
 # ``user`` → ~/.kiro/steering, ``workspace`` → <project>/.kiro/steering
 STEERING_SOURCES = ("user", "workspace")
@@ -115,6 +126,48 @@ STEERING_WRITABLE_FIELDS: tuple[tuple[str, str], ...] = (
 # on a workspace write so a re-pointed chat slot cannot redirect it. A header
 # rather than a body field because DELETE carries no body.
 STEERING_PROJECT_HEADER = "X-Steering-Project"
+
+#: Holds an update's ``base_hash`` compare and its write together: two dashboard saves cannot
+#: both pass one base. An outside writer takes no lock; its gap is between read and replace.
+_STEERING_WRITE_LOCK = threading.Lock()
+#: One worker runs every update, so saves waiting on the lock wait in its queue, not on
+#: discovery workers the steering reads and the other dashboard listings share.
+_write_pool: EnqueueOnlyThreadPoolExecutor | None = None  # process-cache-ok: one thread, no data
+_write_pool_lock = threading.Lock()
+#: The pool's one build in flight, shared by saves that arrive during it.
+_write_pool_build: Future[Any] | None = None  # process-cache-ok: a pool build, no per-test data
+
+
+def _content_hash(data: bytes) -> str:
+    """The edit base for a file holding *data*: a GET hands it out, a PUT presents it."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def _write_executor() -> EnqueueOnlyThreadPoolExecutor:
+    """The single-worker pool steering updates run on, built on first use."""
+    global _write_pool
+    with _write_pool_lock:
+        if _write_pool is None:
+            _write_pool = EnqueueOnlyThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="mc-steering-write"
+            )
+        return _write_pool
+
+
+async def _write_pool_off_loop() -> EnqueueOnlyThreadPoolExecutor:
+    """The write pool, built on a :func:`subprocess_executor` worker when missing.
+
+    Its constructor starts threads, so the event loop never builds it. Saves that
+    arrive during a build share it, as :func:`channel_settings_pool_off_loop` does.
+    """
+    global _write_pool_build
+    while (pool := _write_pool) is None:
+        build = _write_pool_build
+        if build is None or build.done():
+            build = _write_pool_build = subprocess_executor().submit(_write_executor)
+        await asyncio.shield(asyncio.wrap_future(build))
+    return pool
+
 
 # ``O_NOFOLLOW`` does not exist on Windows — ``getattr`` keeps the flag optional
 # so a write there raises no AttributeError. Where the flag is absent the write
@@ -251,10 +304,24 @@ def steering_roots(project_dir: Path | None = None) -> list[tuple[str, Path]]:
 
 
 def _first_line(text: str) -> str:
-    """Cheap description: the first markdown heading, else the first prose line."""
-    for line in text.splitlines():
+    """Cheap description: the first markdown heading, else the first prose line, outside code.
+
+    A CommonMark parse finds the fenced and indented code, only once a line that may be code
+    (a fence, or four columns in) comes first.
+    """
+    lines = text.splitlines()
+    code: list[list[int]] | None = None
+    for number, line in enumerate(lines):
         stripped = line.strip()
         if not stripped or stripped == "---":
+            continue
+        lead = line.expandtabs(4)
+        if code is None and (
+            len(lead) - len(lead.lstrip(" ")) >= 4 or stripped.startswith(("```", "~~~"))
+        ):
+            tokens = _code_parser().parse("\n".join(lines))  # one line break per line, as above
+            code = [t.map for t in tokens if t.map and t.type in ("code_block", "fence")]
+        if code and any(start <= number < end for start, end in code):
             continue
         if stripped.startswith("#"):
             return re.sub(r"^#+\s*", "", stripped).strip()[:_STEERING_META_MAX_CHARS]
@@ -300,7 +367,10 @@ def _head_meta(path: Path, within_root: Path, cap: int = 2048) -> dict[str, str]
     # ``cap`` bytes long; only ``cap`` is decoded.
     try:
         raw = safe_read_file_bytes_nolink(
-            str(path), within_root=str(within_root), max_bytes=cap + 1, allow_truncate=True
+            _share_as_drive(str(path)),
+            within_root=str(within_root),
+            max_bytes=cap + 1,
+            allow_truncate=True,
         )
     except (OSError, FileTooLargeError):
         return _empty_meta()
@@ -338,6 +408,9 @@ def _head_meta(path: Path, within_root: Path, cap: int = 2048) -> dict[str, str]
         # the bug this function exists to fix.
         opens_fence = head.startswith("---\n") or head.startswith("---\r\n")
         body = "" if (truncated and opens_fence) else head
+    else:
+        # The body starts on the closer's line: ``--- # end of front matter`` keeps the comment.
+        body = "".join(body.splitlines(keepends=True)[1:])
     declared = fields.get("inclusion", "").strip()
     return {
         "description": _first_line(body),
@@ -347,6 +420,82 @@ def _head_meta(path: Path, within_root: Path, cap: int = 2048) -> dict[str, str]
             fields.get("fileMatchPattern", "").strip()[:_STEERING_META_MAX_CHARS]
         ),
     }
+
+
+def _sorted_entries(directory: str, limit: int) -> list[os.DirEntry[str]]:
+    """At most *limit* entries of *directory* in ``Path`` sort order; none if unreadable."""
+    try:
+        with os.scandir(directory) as it:
+            return sorted(itertools.islice(it, limit), key=lambda e: os.path.normcase(e.name))
+    except OSError:
+        return []
+
+
+def _is_real_dir(entry: os.DirEntry[str]) -> bool:
+    """Whether the walk may descend *entry*: a directory, and not a link or junction.
+
+    A link swapped in after this answer is still bounded by the walk's entry
+    budget, and every listed file passes the listing's own trust-base checks.
+    """
+    try:
+        if not entry.is_dir(follow_symlinks=False):
+            return False
+    except OSError:
+        return False
+    return not is_link_or_junction(entry.path)
+
+
+def _bounded_entries(directory: str, budget: int) -> tuple[list[os.DirEntry[str]], bool]:
+    """At most *budget* sorted entries of *directory*, and whether any were left out.
+
+    One entry past the budget is asked for, so a cut is told from an exact fit;
+    with no budget left the directory is not read and counts as cut.
+    """
+    if budget <= 0:
+        return [], True
+    entries = _sorted_entries(directory, budget + 1)
+    return entries[:budget], len(entries) > budget
+
+
+def _steering_candidates(
+    root: Path, done: Callable[[], bool], on_truncated: Callable[[], None]
+) -> Iterator[Path]:
+    """Lazily yield the ``*.md`` paths under *root*, in ``sorted(rglob)`` order.
+
+    The walk never descends a linked directory (a symlink, or a junction on
+    Windows, which ``rglob`` treats as a real directory there): a junction
+    pointing back at its own parent made the walk endless, holding a
+    discovery-pool worker. A leaf link to a file is still yielded, and so is a
+    directory whose own name matches, as ``rglob`` yielded it, for the caller's
+    admission checks to refuse. Depth-first over sorted entries, yielding an
+    entry before descending it, reproduces ``Path`` ordering. *done* is asked
+    before every step, so the walk stops the moment the caller's cap is met,
+    and at most :data:`STEERING_MAX_WALK_ENTRIES` entries are kept in all.
+    Past that budget no directory is read, the entries already gathered are
+    still yielded, and *on_truncated* is called once with a warning logged.
+    """
+    budget = STEERING_MAX_WALK_ENTRIES
+    truncated = False
+    pending = [str(root)]
+    stack: list[Iterator[os.DirEntry[str]]] = []
+    while (pending or stack) and not done():
+        if pending:
+            entries, cut = _bounded_entries(pending.pop(), budget)
+            budget -= len(entries)
+            stack.append(iter(entries))
+            if cut and not truncated:
+                truncated = True
+                logger.warning("steering walk stopped at %d entries", STEERING_MAX_WALK_ENTRIES)
+                on_truncated()
+            continue
+        entry = next(stack[-1], None)
+        if entry is None:
+            stack.pop()
+            continue
+        if os.path.normcase(entry.name).endswith(".md"):
+            yield Path(entry.path)
+        if _is_real_dir(entry):
+            pending.append(entry.path)
 
 
 def list_steering_blocking(project_dir: Path | None = None) -> dict[str, Any]:
@@ -360,16 +509,19 @@ def list_steering_blocking(project_dir: Path | None = None) -> dict[str, Any]:
     (``""`` otherwise) and ``editable`` is False exactly for linked entries.
     ``readable`` is False for a link whose target is outside the link trust
     base: it is listed by name only, and its key does not resolve for read.
+    A root's ``truncated`` is True when its walk hit ``STEERING_MAX_WALK_ENTRIES``.
     """
     files: list[dict[str, Any]] = []
     roots: list[dict[str, Any]] = []
     for source, root in steering_roots(project_dir):
         exists = root.is_dir()
-        roots.append({
+        root_info: dict[str, Any] = {
             "source": source,
             "path": _redact_meta(_display_path(root)),
             "exists": exists,
-        })
+            "truncated": False,
+        }
+        roots.append(root_info)
         if not exists:
             continue
         base = _base_for(source, project_dir)
@@ -381,11 +533,11 @@ def list_steering_blocking(project_dir: Path | None = None) -> dict[str, Any]:
             continue
         if not _contained(root, base_resolved):
             continue
-        try:
-            candidates = sorted(root.rglob("*.md"))
-        except OSError:
-            continue
-        for entry in candidates:
+        for entry in _steering_candidates(
+            root,
+            lambda: len(files) >= STEERING_MAX_FILES,
+            lambda: root_info.update(truncated=True),
+        ):
             if len(files) >= STEERING_MAX_FILES:
                 break
             if entry.name.startswith("."):
@@ -413,7 +565,9 @@ def list_steering_blocking(project_dir: Path | None = None) -> dict[str, Any]:
                 # refuses to resolve for write (see resolve_steering_file),
                 # so the entry is not editable.
                 link_base = _link_trust_base(source, root, base_resolved)
-                if not steering_target_admissible(resolved, link_base):
+                refusal = steering_target_refusal(resolved, link_base)
+                if refusal is not None:
+                    logger.debug("steering document not admitted: reason=%s", refusal)
                     # kiro-cli follows a leaf link wherever it points, so a
                     # target outside the link trust base still loads. List the
                     # name so the tab does not under-report, but never open,
@@ -505,16 +659,21 @@ def _link_trust_base(source: str, root: Path, base_resolved: Path) -> Path:
 
 
 def _target_outside(resolved: Path, link_base: Path) -> bool:
-    """True iff *resolved* lies outside *link_base*, judged from the path alone.
+    r"""True iff *resolved* lies outside *link_base*, judged from the path alone.
 
     No ``stat`` of *resolved*: the caller lists such a link without opening
     its target. A link to the base directory itself is not outside it, and an
-    unresolvable base answers False, so both stay hidden.
+    unresolvable base answers False, so both stay hidden. Windows' ``\\?\``
+    prefix is folded off both sides first, lexically: a resolve racing a swap
+    of the target keeps it, and a target inside its base must not be listed as
+    unreadable for that spelling alone.
     """
     try:
         base_real = link_base.resolve(strict=True)
     except (OSError, RuntimeError):
         return False
+    resolved = strip_extended_length_prefix(resolved)
+    base_real = strip_extended_length_prefix(base_real)
     return resolved != base_real and not str(resolved).startswith(str(base_real) + os.sep)
 
 
@@ -573,8 +732,6 @@ def _contained(candidate: Path, base_resolved: Path) -> bool:
         return False
     # Windows' ``\\?\`` prefix folded off both sides first, so one resolve
     # keeping it is not read as an escape. Lexical only.
-    from kiro_crew.platform_compat import strip_extended_length_prefix
-
     probe_resolved = strip_extended_length_prefix(probe_resolved)
     base_resolved = strip_extended_length_prefix(base_resolved)
     return probe_resolved == base_resolved or base_resolved in probe_resolved.parents
@@ -706,6 +863,18 @@ def _blocked(request: web.Request, operation: str) -> web.Response | None:
     return None
 
 
+def _too_large(err: str) -> web.Response:
+    """The 413 for a file past the cap, from a ``"toolarge:<size>"`` token: a read and a based save."""
+    size = err.split(":", 1)[1]
+    return web.json_response(
+        {
+            "error": f"file too large ({size} bytes; cap {STEERING_FILE_MAX_BYTES})",
+            "code": "file_too_large",
+        },
+        status=413,
+    )
+
+
 def _not_found() -> web.Response:
     """The one 404 every steering verb answers.
 
@@ -725,10 +894,12 @@ def _not_found() -> web.Response:
 # They return a short error token; the handlers map tokens to HTTP status.
 
 
-def _resolve_and_read_blocking(key: str, project_dir: Path | None) -> tuple[str, str, str | None]:
+def _resolve_and_read_blocking(
+    key: str, project_dir: Path | None
+) -> tuple[str, str, str | None, str]:
     """Resolve *key* and read it — one transaction, entirely off the event loop.
 
-    Returns ``(content, display_path, error token or None)``.
+    Returns ``(content, display_path, error token or None, hash of the bytes read)``.
 
     The read goes through ``hooks.safe_read_file_bytes_nolink()`` with
     ``within_root`` set to the steering root, which is what binds the bytes to
@@ -755,14 +926,14 @@ def _resolve_and_read_blocking(key: str, project_dir: Path | None) -> tuple[str,
     """
     target = resolve_steering_file(key, project_dir, follow_links=True)
     if target is None:
-        return "", "", "notfound"
+        return "", "", "notfound", ""
     display = _redact_meta(_display_path(target))
     parts = _split_key(key)
     root = (
         next((p for s, p in steering_roots(project_dir) if s == parts[0]), None) if parts else None
     )
     if root is None or parts is None:
-        return "", display, "notfound"
+        return "", display, "notfound", ""
     # The nominal path and the resolved one disagree exactly when the leaf is a
     # link — recheck the leaf itself rather than comparing paths, since an
     # ordinary file can also resolve elsewhere through allowed ancestor links.
@@ -772,28 +943,30 @@ def _resolve_and_read_blocking(key: str, project_dir: Path | None) -> tuple[str,
         linked = False
     base = _base_for(parts[0], project_dir)
     if base is None:
-        return "", display, "notfound"
+        return "", display, "notfound", ""
     within_root = _link_trust_base(parts[0], root, base) if linked else root
     try:
         pre = target.lstat()
     except OSError:
-        return "", display, "notfound"
+        return "", display, "notfound", ""
     if stat.S_ISLNK(pre.st_mode) or not stat.S_ISREG(pre.st_mode):
-        return "", display, "notfound"
+        return "", display, "notfound", ""
     if pre.st_size > STEERING_FILE_MAX_BYTES:
-        return "", display, f"toolarge:{pre.st_size}"
+        return "", display, f"toolarge:{pre.st_size}", ""
     try:
         data = safe_read_file_bytes_nolink(
-            str(target), within_root=str(within_root), max_bytes=STEERING_FILE_MAX_BYTES
+            _share_as_drive(str(target)),
+            within_root=str(within_root),
+            max_bytes=STEERING_FILE_MAX_BYTES,
         )
     except FileTooLargeError:
         # Grew past the cap between the lstat and the descriptor read.
-        return "", display, f"toolarge:>{STEERING_FILE_MAX_BYTES}"
+        return "", display, f"toolarge:>{STEERING_FILE_MAX_BYTES}", ""
     if data is None:
-        return "", display, "readfailed"
+        return "", display, "readfailed", ""
     # utf-8-sig: the editor gets the text without a leading byte-order mark, so a
     # mode edit finds the column-0 fence and a save writes the file without it.
-    return data.decode("utf-8-sig", errors="replace"), display, None
+    return data.decode("utf-8-sig", errors="replace"), display, None, _content_hash(data)
 
 
 def _create_path_too_long(exc: OSError) -> bool:
@@ -896,7 +1069,29 @@ def _create_file_blocking(target: Path, content: str) -> tuple[str | None, str]:
     return None, display
 
 
-def _update_file_blocking(target: Path, content: str) -> str | None:
+def _base_refusal(target: Path, root: Path, base_hash: str, src_fd: int | None) -> str | None:
+    """None when *target* still holds the editor's base, else the refusal the save gets.
+
+    Read as the GET reads (in *root*), closed before the write (Windows), and refused as the
+    GET refuses: ``"toolarge:<size>"`` past the cap, ``"notfound"`` for a read it withholds.
+    A name that does not lead to *src_fd*, the inode the write replaces, is a ``"conflict"``."""
+    try:
+        data = safe_read_file_bytes_nolink(
+            _share_as_drive(str(target)), within_root=str(root), max_bytes=STEERING_FILE_MAX_BYTES
+        )
+        moved = src_fd is not None and not os.path.samestat(os.fstat(src_fd), target.lstat())
+    except FileTooLargeError as exc:
+        return f"toolarge:{exc.size if exc.size is not None else f'>{STEERING_FILE_MAX_BYTES}'}"
+    except OSError:
+        return "notfound"
+    if data is None:
+        return "notfound"
+    return None if not moved and _content_hash(data) == base_hash else "conflict"
+
+
+def _update_file_blocking(
+    target: Path, content: str, base: tuple[Path, str] | None = None
+) -> str | None:
     """Overwrite *target* with *content* atomically; return an error token or None.
 
     The write goes through ``atomic_write()`` (unique temp file in the same
@@ -909,7 +1104,16 @@ def _update_file_blocking(target: Path, content: str) -> str | None:
     it cannot follow a symlink raced into place after the check below — and no
     truncate happens at all, which is why this needs no descriptor-identity
     check of its own.
+
+    With *base* (root, ``base_hash``), a file changed since that read is kept (``"conflict"``),
+    and one the read refuses gets its refusal.
     """
+    with _STEERING_WRITE_LOCK:
+        return _update_file_locked(target, content, base)
+
+
+def _update_file_locked(target: Path, content: str, base: tuple[Path, str] | None) -> str | None:
+    """The body of :func:`_update_file_blocking`, run under its lock."""
     try:
         pre = target.lstat()
     except OSError:
@@ -975,6 +1179,8 @@ def _update_file_blocking(target: Path, content: str) -> str | None:
         mode = stat.S_IMODE(os.fstat(src_fd).st_mode) if src_fd is not None else (
             stat.S_IMODE(pre.st_mode)
         )
+        if base is not None and (refusal := _base_refusal(target, *base, src_fd)) is not None:
+            return refusal
         atomic_write(
             target,
             content,
@@ -1053,11 +1259,22 @@ def _apply_declaration(content: str, body: dict[str, Any]) -> str:
     except ValueError as exc:
         raise _DeclarationError(str(exc), "steering_field_unrepresentable") from exc
 
+    # The edit may change only the fields it names. Removing a key can hand the
+    # line kept below it to a block scalar above, which then reads it as content.
+    # Checked against the RESULT, like the pattern check below.
+    fields, _ = split_frontmatter(out, STEERING_LOADER)
+    before, _ = split_frontmatter(content, STEERING_LOADER)
+    unnamed = (before.keys() | fields.keys()) - updates.keys()
+    if any(before.get(k) != fields.get(k) for k in unnamed):
+        raise _DeclarationError(
+            "this edit would also change another front-matter field",
+            "steering_edit_changes_other_field",
+        )
+
     # A fileMatch document with no pattern can never match, so it would be
     # withheld forever with nothing to explain why. Checked against the RESULT,
     # so a request that only flips the mode passes when the document already
     # carries a pattern.
-    fields, _ = split_frontmatter(out, STEERING_LOADER)
     resolved = _INCLUSION_CANONICAL.get(fields.get("inclusion", "").strip().lower(), "")
     if resolved == "fileMatch" and not fields.get("fileMatchPattern", "").strip():
         raise _DeclarationError(
@@ -1114,6 +1331,24 @@ def _delete_file_blocking(target: Path) -> str | None:
     return None
 
 
+def _save_blocking(
+    key: str, project_dir: Path | None, content: str, base_hash: str | None
+) -> str | None:
+    """One steering update, run whole on the write pool: resolve, find its root, write.
+
+    Every step stats paths that can wait on a slow mount, so none of them takes a
+    discovery worker a read needs.
+    """
+    target = _resolve_blocking(key, project_dir, False)
+    if target is None:
+        return "notfound"
+    root = next((p for s, p in steering_roots(project_dir) if s == key.split("/", 1)[0]), None)
+    if base_hash is not None and root is None:
+        return "notfound"
+    base = None if base_hash is None or root is None else (root, base_hash)
+    return _update_file_blocking(target, content, base)
+
+
 def _resolve_blocking(key: str, project_dir: Path | None, for_write: bool = False) -> Path | None:
     """Positional wrapper so ``resolve_steering_file`` can go through ``_offload``.
 
@@ -1131,11 +1366,22 @@ def _offload(fn: Any, *args: Any) -> Any:
 
 async def api_steering(request: web.Request) -> web.Response:
     """GET /api/steering — list the effective steering files (both roots)."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "steering.list")
+    if owner_denied is not None:
+        return owner_denied
     state: DashboardState = request.app["state"]
     project_dir, project_state = active_project_state(state, _read_session_key(request))
-    # rglob + per-file stat/head-read over two roots is browser-triggerable
+    # A tree walk + per-file stat/head-read over two roots is browser-triggerable
     # blocking FS work: keep it off the event loop (same pool as /api/skills).
     result = await _offload(list_steering_blocking, project_dir)
+    # Kiro cloud's documents, list-only. Added here and not in the scan above: that
+    # scan also feeds the per-chat steering list, whose rows a chat can switch off.
+    # Under a bound of their own, so a full local listing never hides them.
+    cloud_files, truncated = await _offload(list_cloud_steering_blocking, STEERING_MAX_FILES)
+    result["cloud_truncated"] = truncated
+    result["files"] += cloud_files
     # Why there is no project, not just that there isn't one: the tab disables
     # workspace scope either way, but "no project set" and "your open chats are
     # on different projects" are different problems, and a UI told only ``None``
@@ -1186,7 +1432,13 @@ async def api_steering_create(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "content is required", "code": "content_required"}, status=400
         )
-    if len(content.encode("utf-8")) > STEERING_FILE_MAX_BYTES:
+    encoded = _utf8_or_none(content)
+    if encoded is None:
+        return web.json_response(
+            {"error": "content is not valid UTF-8 text", "code": "content_not_encodable"},
+            status=400,
+        )
+    if len(encoded) > STEERING_FILE_MAX_BYTES:
         return web.json_response(
             {
                 "error": f"content too large (cap {STEERING_FILE_MAX_BYTES} bytes)",
@@ -1353,6 +1605,12 @@ def _project_precondition(
 
 async def api_steering_detail(request: web.Request) -> web.Response:
     """GET/PUT/DELETE /api/steering/{key} — read, update, or delete one file."""
+    if request.method == "GET":
+        from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+        owner_denied = await require_owner_for_dashboard_caller(request, "steering.read")
+        if owner_denied is not None:
+            return owner_denied
     state: DashboardState = request.app["state"]
     key = request.match_info["key"]
     project_dir = active_project_dir(state, _read_session_key(request))
@@ -1376,17 +1634,10 @@ async def api_steering_detail(request: web.Request) -> web.Response:
         # Resolve + read as ONE offloaded transaction: the read needs the
         # steering root to pass as ``within_root``, and splitting them would
         # widen the check-to-use window between resolution and open.
-        content, display, err = await _offload(_resolve_and_read_blocking, key, project_dir)
+        content, display, err, digest = await _offload(_resolve_and_read_blocking, key, project_dir)
         if err and err.startswith("toolarge:"):
             _audit("too_large")
-            size = err.split(":", 1)[1]
-            return web.json_response(
-                {
-                    "error": f"file too large ({size} bytes; cap {STEERING_FILE_MAX_BYTES})",
-                    "code": "file_too_large",
-                },
-                status=413,
-            )
+            return _too_large(err)
         if err is not None:
             if err == "readfailed":
                 # The descriptor gate refused the bytes (or the read failed)
@@ -1403,14 +1654,14 @@ async def api_steering_detail(request: web.Request) -> web.Response:
         # Content is returned verbatim, NOT credential-redacted, and that is
         # deliberate: this response populates the editor and is written straight
         # back on save, so redacting here would overwrite the user's own file
-        # with [REDACTED] markers — a data-loss bug traded for no real
-        # confidentiality gain, since the recipient is the same local OS user who
-        # owns the file. Same reasoning (and same behavior) as api_skill_detail.
+        # with [REDACTED] markers. Only the owner or an admitted teammate gets
+        # here (the gate at the top). Same reasoning as api_skill_detail.
         # Listing metadata IS redacted — see _redact_meta().
         return web.json_response(
             {
                 "key": key,
                 "content": content,
+                "hash": digest,
                 "path": display,
                 "source": key.split("/", 1)[0],
             }
@@ -1484,7 +1735,13 @@ async def api_steering_detail(request: web.Request) -> web.Response:
         content = _apply_declaration(content, body)
     except _DeclarationError as exc:
         return web.json_response({"error": str(exc), "code": exc.code}, status=400)
-    if len(content.encode("utf-8")) > STEERING_FILE_MAX_BYTES:
+    encoded = _utf8_or_none(content)
+    if encoded is None:
+        return web.json_response(
+            {"error": "content is not valid UTF-8 text", "code": "content_not_encodable"},
+            status=400,
+        )
+    if len(encoded) > STEERING_FILE_MAX_BYTES:
         return web.json_response(
             {
                 "error": f"content too large (cap {STEERING_FILE_MAX_BYTES} bytes)",
@@ -1492,12 +1749,26 @@ async def api_steering_detail(request: web.Request) -> web.Response:
             },
             status=413,
         )
-    target = await _offload(_resolve_blocking, key, project_dir, False)
-    if target is None:
-        return _not_found()
-    err = await _offload(_update_file_blocking, target, content)
+    # Optional edit base, as in the skill editor: a save presenting the GET's ``hash`` is
+    # refused (409) when the file changed since. A save without one writes as before.
+    base_hash = body.get("base_hash")
+    if "base_hash" in body and (
+        not isinstance(base_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", base_hash)
+    ):
+        return web.json_response(
+            {"error": "malformed base_hash", "code": "base_hash_required"}, status=400
+        )
+    err = await asyncio.get_running_loop().run_in_executor(
+        await _write_pool_off_loop(), _save_blocking, key, project_dir, content, base_hash
+    )
     if err == "notfound":
         return _not_found()
+    if err and err.startswith("toolarge:"):
+        return _too_large(err)
+    if err == "conflict":
+        return web.json_response(
+            {"error": "file changed since it was read", "code": "content_conflict"}, status=409
+        )
     if err is not None:
         return web.json_response({"error": "write failed", "code": "write_failed"}, status=500)
     _sel().log_api_access(
@@ -1517,6 +1788,8 @@ async def api_steering_detail(request: web.Request) -> web.Response:
         {
             "ok": True,
             "content": content,
+            # Of the bytes written: the update encodes UTF-8 with no newline translation.
+            "hash": _content_hash(content.encode("utf-8")),
             "inclusion": _INCLUSION_CANONICAL.get(declared.lower(), STEERING_INCLUSION_DEFAULT),
             "inclusion_declared": declared[:_STEERING_META_MAX_CHARS],
             "file_match_pattern": fields.get("fileMatchPattern", "").strip()[

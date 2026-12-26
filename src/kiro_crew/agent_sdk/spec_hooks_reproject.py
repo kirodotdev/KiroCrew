@@ -25,7 +25,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+if TYPE_CHECKING:
+    from kiro_crew.agent_sdk.spec_hooks import StaleProjectionError
 
 logger = logging.getLogger("kiro_crew.agent_sdk.spec_hooks")
 
@@ -157,14 +160,52 @@ async def reproject_claimed_session(
     :data:`_MAX_REPROJECTIONS` resets, rather than running the turn on a batch
     that would auto-approve a call a hook covers.
     """
-    from kiro_crew.agent_sdk.spec_hooks import StaleProjectionError
-
     claimed, stale = await _reproject(sessions, session_key, agent_id, claimed, claim)
     if stale:
-        raise StaleProjectionError(
-            f"agent {agent_id!r}: the session could not be re-projected for the "
-            "PreToolUse hooks now in place; the turn was not run"
+        raise stale_turn_refusal(agent_id)
+    return claimed
+
+
+def stale_turn_refusal(agent_id: str) -> StaleProjectionError:
+    """The refusal of a turn whose claimed session is still stale for *agent_id*.
+
+    A dashboard chat, a sub-agent and a task step raise it at their claim
+    (:func:`reproject_claimed_session`), and a cron run before its prompt
+    (``cron_service.turn_hooks.CronTurnHooks.prepare``).
+    """
+    from kiro_crew.agent_sdk.spec_hooks import StaleProjectionError
+
+    return StaleProjectionError(
+        f"agent {agent_id!r}: the session could not be re-projected for the "
+        "PreToolUse hooks now in place; the turn was not run"
+    )
+
+
+async def reproject_person_turn(
+    sessions: Any,
+    session_key: str,
+    agent_id: str,
+    claimed: tuple[Any, bool, bool],
+    claim: Callable[[], Awaitable[tuple[Any, bool, bool]]],
+    pending: Callable[[], Awaitable[bool]],
+) -> tuple[Any, bool, bool]:
+    """A person's claim of a scheduled-kind ``cron:`` batch, re-projected for them.
+
+    Called with the lease held, *claim* claiming under the person mark, and only
+    while no sub-agent work is *pending* (``kas_project_hooks.person_turn_reprojects``).
+    Never refuses the turn: a re-projection that does not land runs it as projected.
+    """
+    from kiro_crew.agent_sdk.kas_project_hooks import person_turn_reprojects
+
+    if await person_turn_reprojects(claimed[0], agent_id, pending):
+        logger.info(
+            "%s: re-projecting the scheduled run's session for a person's turn", session_key
         )
+        await sessions.reset(session_key)
+        claimed = await claim()
+        adopt = getattr(sessions, "adopt_turn", None)
+        if callable(adopt):
+            adopt(session_key)
     return claimed
 
 
@@ -175,8 +216,9 @@ class UnattendedClaim(NamedTuple):
     #: The replay gap was opened (a reset was attempted); the caller closes it
     #: after its release.
     reprojected: bool
-    #: Still stale after :data:`_MAX_REPROJECTIONS` resets: the caller keeps its
-    #: stale-batch fallback, it does not refuse the turn.
+    #: Still stale after :data:`_MAX_REPROJECTIONS` resets. This helper does not
+    #: refuse the turn: a cron turn's own hook check does (:func:`stale_turn_refusal`),
+    #: and a channel turn keeps its stale-batch fallback.
     still_stale: bool
     #: A hard Stop replaced the claimed session with a successor another turn
     #: owns during the staleness probe: nothing was reset or re-claimed, and the
@@ -191,6 +233,8 @@ async def reproject_unattended_claim(
     claimed: tuple[Any, bool, bool],
     claim: Callable[[], Awaitable[tuple[tuple[Any, bool, bool], Any]]],
     token: ClaimToken,
+    *,
+    scheduled: bool = False,
 ) -> UnattendedClaim:
     """A cron or channel claim, re-projected when its KAS batch is stale.
 
@@ -206,30 +250,49 @@ async def reproject_unattended_claim(
     The replay gap opens before the first reset, so a Stop while the key has no
     session is still recorded and every other claim on the key waits for this
     turn (``SessionManager.open_replay_gap``); the caller closes it after its
-    release. A reset or claim that raises closes the gap here.
+    release. A reset or claim that raises closes the gap here, unless the gap was
+    already open when this turn reached it: that hold is its opener's to end.
+
+    *scheduled* (a scheduled cron fire) also re-projects a batch a person's turn
+    projected that recorded withholding what the scheduled turn auto-approves
+    (``kas_project_hooks.scheduled_turn_reprojects``); the re-claim is scheduled-kind.
     """
+    from kiro_crew.agent_sdk.kas_project_hooks import scheduled_turn_reprojects
     from kiro_crew.agent_sdk.spec_hooks import _MAX_REPROJECTIONS, hook_projection_stale
 
+    async def _stale(provider: Any) -> bool:
+        if await hook_projection_stale(provider, agent_id):
+            return True
+        return scheduled and scheduled_turn_reprojects(provider)
+
     opened = False
+    # Whether the gap this turn holds is one it opened. A gap already open on the
+    # key is its opener's hold, and only its opener closes it: a cron run's ACP
+    # retry holds one across its re-run, a channel replay across its reset.
+    owns_gap = False
     superseded = False
     still_stale = False
     expect = token.entry if token.entry is not None else _NO_FENCE
 
     def _open_gap() -> None:
         # Probed: a session stand-in may predate the gap.
-        nonlocal opened
+        nonlocal opened, owns_gap
+        probe = getattr(sessions, "has_open_replay_gap", None)
+        held = callable(probe) and probe(session_key) is True
         opener = getattr(sessions, "open_replay_gap", None)
         if callable(opener):
             opener(session_key)
         opened = True
+        owns_gap = not held
 
     try:
         for _ in range(_MAX_REPROJECTIONS):
-            if not await hook_projection_stale(claimed[0], agent_id):
+            if not await _stale(claimed[0]):
                 break
             logger.info(
                 "agent %r: the claimed session auto-approves a capability a PreToolUse "
-                "hook now covers; re-projecting it before the turn runs",
+                "hook now covers, or was projected for another turn kind; "
+                "re-projecting it before the turn runs",
                 agent_id,
             )
             if not opened:
@@ -257,21 +320,60 @@ async def reproject_unattended_claim(
             # every other claim, so the caller's recapture is this turn's.
             expect = fresh_entry if fresh_entry is not None else _NO_FENCE
         else:
-            still_stale = await hook_projection_stale(claimed[0], agent_id)
+            still_stale = await _stale(claimed[0])
     except BaseException:
-        # The caller learns of no re-projection, so it closes no gap: this does.
+        # The caller learns of no re-projection, so it closes no gap: this does,
+        # when the gap is this turn's own.
         closer = getattr(sessions, "close_replay_gap", None)
-        if opened and callable(closer):
+        if owns_gap and callable(closer):
             closer(session_key)
         raise
     if still_stale:
         logger.warning(
-            "agent %r: the session is still stale after %d re-projections; this "
-            "turn keeps the stale-batch fallback",
+            "agent %r: the session is still stale after %d re-projections; a cron "
+            "turn is refused, a channel turn keeps the stale-batch fallback",
             agent_id,
             _MAX_REPROJECTIONS,
         )
     return UnattendedClaim(claimed, opened, still_stale, superseded)
+
+
+async def replace_stale_shared_session(
+    provider: Any,
+    agent_id: str,
+    recreate: Callable[[], Awaitable[Any]],
+) -> Any:
+    """*provider*, or a replacement for it when its batch is already stale.
+
+    For a session a run creates and owns outright (a subagent's session on its
+    parent's shared runtime), where no other turn can hold it: a stale one is shut
+    down and *recreate* registers a fresh batch. Raises
+    :class:`StaleProjectionError` when it is still stale after
+    :data:`_MAX_REPROJECTIONS` replacements.
+    """
+    from kiro_crew.agent_sdk.spec_hooks import (
+        _MAX_REPROJECTIONS,
+        StaleProjectionError,
+        hook_projection_stale,
+    )
+
+    for _ in range(_MAX_REPROJECTIONS):
+        if not await hook_projection_stale(provider, agent_id):
+            return provider
+        logger.info(
+            "agent %r: the new shared session auto-approves a capability a "
+            "PreToolUse hook now covers; replacing it before the run",
+            agent_id,
+        )
+        await provider.shutdown()
+        provider = await recreate()
+    if await hook_projection_stale(provider, agent_id):
+        await provider.shutdown()
+        raise StaleProjectionError(
+            f"agent {agent_id!r}: the shared session could not be re-projected for "
+            "the PreToolUse hooks now in place; the run was not started"
+        )
+    return provider
 
 
 def close_reprojection_gap(sessions: Any, session_key: str) -> None:

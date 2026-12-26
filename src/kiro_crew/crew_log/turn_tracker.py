@@ -127,6 +127,17 @@ class SweptCall(NamedTuple):
     step: int
 
 
+class _OpenCall(NamedTuple):
+    """An open call's opener, kept until its closer. ``began`` is on the tracker's clock."""
+
+    began: float
+    name: str
+    server: str
+    call_index: int
+    step: int
+    turn: int
+
+
 class TurnTracker:
     """The live-turn records and every memo keyed to them. Thread-safe.
 
@@ -162,16 +173,13 @@ class TurnTracker:
         #: eviction rule, which needs the question answered per SESSION: a handle is per
         #: session, while a step ordinal is per turn.
         self._pinned: "dict[str, int]" = {}
-        #: (session, call_id) -> (began, name, server, call_index, step, turn). The
-        #: completion frame repeats none of this, so the call frame's identity, its
-        #: position among the turn's calls and the model call it belonged to are all
-        #: remembered here and filled in when it closes. The TURN is part of the value
-        #: because a closer must name the turn the call was OPENED in: a call left open by
-        #: one turn and closed under the next one's ordinal is a false statement about a
-        #: turn that never used the tool.
-        self._open_calls: "OrderedDict[tuple[str, str], tuple[float, str, str, int, int, int]]" = (
-            OrderedDict()
-        )
+        #: (session, call_id) -> its opener. The completion frame repeats none of this,
+        #: so the call frame's identity, its position among the turn's calls and the
+        #: model call it belonged to are all remembered here and filled in when it
+        #: closes. The TURN is part of the value because a closer must name the turn the
+        #: call was OPENED in: a call left open by one turn and closed under the next
+        #: one's ordinal is a false statement about a turn that never used the tool.
+        self._open_calls: "OrderedDict[tuple[str, str], _OpenCall]" = OrderedDict()
         #: (session, call_id) -> the turn the call was settled in. A tool call settles
         #: exactly ONCE: the first terminal frame writes its closer, and a later frame for
         #: the same id must add nothing. Both update parsers can emit a status-only result
@@ -436,13 +444,13 @@ class TurnTracker:
     ) -> None:
         """Remember an open call's identity, position and start time until it closes."""
         with self._lock:
-            self._open_calls[(session_id, call_id)] = (
-                self._clock(),
-                name,
-                server,
-                call_index,
-                step,
-                int(turn),
+            self._open_calls[(session_id, call_id)] = _OpenCall(
+                began=self._clock(),
+                name=name,
+                server=server,
+                call_index=call_index,
+                step=step,
+                turn=int(turn),
             )
             self._trim_locked(
                 self._open_calls, self._max_open_calls, lambda k: k[0], "pending tool calls"
@@ -486,7 +494,7 @@ class TurnTracker:
             stale = [
                 (call_id, self._open_calls.pop((sid, call_id)))
                 for (sid, call_id), started in list(self._open_calls.items())
-                if sid == session_id and started[5] == int(turn)
+                if sid == session_id and started.turn == int(turn)
             ]
             for call_id, _ in stale:
                 self._settled[(session_id, call_id)] = int(turn)
@@ -548,7 +556,7 @@ class TurnTracker:
             for key in [
                 k
                 for k, rec in self._open_calls.items()
-                if k[0] == session_id and (session_id, rec[5]) not in self._live
+                if k[0] == session_id and (session_id, rec.turn) not in self._live
             ]:
                 self._open_calls.pop(key, None)
             for key in [

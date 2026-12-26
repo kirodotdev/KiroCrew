@@ -98,8 +98,8 @@ class _Run:
 
 _lock = threading.Lock()
 _runs: OrderedDict[str, _Run] = OrderedDict()
-#: run_id -> (trace id, span id) of the turn that launched it.
-_launchers: OrderedDict[str, tuple[str, str]] = OrderedDict()
+#: run_id -> the turn that launched it.
+_launchers: OrderedDict[str, runs.SpanRef] = OrderedDict()
 #: turn id -> the run that completion turn took, for a retry of it (:func:`recovery_meta`).
 _taken: OrderedDict[str, str] = OrderedDict()
 
@@ -299,7 +299,7 @@ def pin_launcher(run_id: str, session_key: str) -> None:
     if tool is not None:
         tool.set_attributes(correlation.clean({"kirocrew.launched_workflow_run_id": run_id}))
     context = (tool or turn.turn_span).get_span_context()
-    _put(_launchers, run_id, (f"{context.trace_id:032x}", f"{context.span_id:016x}"))
+    _put(_launchers, run_id, runs.SpanRef(f"{context.trace_id:032x}", f"{context.span_id:016x}"))
 
 
 class _Cause:

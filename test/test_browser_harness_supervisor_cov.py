@@ -26,7 +26,13 @@ from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
 from kiro_crew.browser_harness import HARNESS_VERSION, chromium, credentials, discover, supervisor
 from kiro_crew.browser_harness.supervisor import HarnessSupervisor
-from kiro_crew.testing.wait import await_until, finished
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.wait import async_wait_until, await_until, finished, until_parked
+
+try:
+    from kiro_crew.browser_harness import user_browser_proof
+except ImportError:  # prove.py's run with the fix reverted
+    user_browser_proof = None  # type: ignore[assignment]
 
 POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="pipe fds and AF_UNIX are POSIX")
 
@@ -50,6 +56,8 @@ class _Relay:
         self._fail = fail_close_targets
         self.start_gate: asyncio.Event | None = None
         self.started = asyncio.Event()
+        self.ended: list[int] = []
+        self.end_call = self.ended.append
 
     async def start(self, upstream: Any) -> str:
         self.started.set()
@@ -67,6 +75,12 @@ class _Relay:
 
     def agent_targets(self) -> list[str]:
         return []
+
+    def session_context_ids(self) -> list[str]:
+        return []
+
+    def opening(self) -> bool:
+        return False
 
 
 class _Provider:
@@ -251,7 +265,7 @@ async def test_status_reads_current_choice_after_a_failed_chromium_start(
     assert status["connection"] == supervisor.ERROR and "not downloaded" in status["detail"]
 
 
-@pytest.mark.parametrize("lifecycle", ["connected", "dead_daemon", "starting"])
+@pytest.mark.parametrize("lifecycle", ["connected", "dead_daemon", "starting", "direct_start"])
 @pytest.mark.asyncio
 async def test_status_keeps_the_held_browser_choice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lifecycle: str
@@ -265,6 +279,9 @@ async def test_status_keeps_the_held_browser_choice(
     if lifecycle == "starting":
         task = asyncio.create_task(asyncio.Event().wait())
         monkeypatch.setattr(sup, "_ensure_task", task)
+    elif lifecycle == "direct_start":
+        # A helper call's own ensure() is starting a browser, with no background task.
+        sup._starts_running = 1
     else:
         sup._handle = _handle(daemon=_Proc(None if lifecycle == "connected" else 1))
         sup._handle.choice = sup._choice
@@ -364,6 +381,7 @@ async def test_call_reuses_a_live_worker_discards_a_fatal_one_and_raises_failure
     sup = HarnessSupervisor(tmp_path, config_reader=lambda: {})
     first = _Proc()
     live = _handle(daemon=_Proc(), worker=first)
+    sup._handle = live
     replacements: list[_Proc] = []
     sent: list[dict[str, Any]] = []
     replies: list[dict[str, Any]] = [
@@ -392,10 +410,101 @@ async def test_call_reuses_a_live_worker_discards_a_fatal_one_and_raises_failure
     with pytest.raises(supervisor.HelperError, match="timed out"):
         await sup.call("wait_for_load", timeout=5)
     assert live.worker is None and stopped == [first]
+    assert live.relay.ended == [sent[1]["id"]], "what that call attached is let go of"
     with pytest.raises(supervisor.HelperError, match="helper failed"):
         await sup.call("current_tab")
     assert sent[2]["proc"] is replacements[0], "the next call starts a fresh worker"
     assert [b["id"] for b in sent] == sorted({b["id"] for b in sent})
+
+
+def _stand_in_children(
+    sup: HarnessSupervisor, monkeypatch: pytest.MonkeyPatch, stopped: list[Any]
+) -> list[str]:
+    """Stand-ins for a teardown over ``_Proc`` children: a stop kills (``returncode``)
+    and records; the daemon's IPC answers nothing; every helper request is recorded."""
+    requests: list[str] = []
+
+    async def _stop(proc: Any) -> None:
+        if proc is not None and proc.returncode is None:
+            proc.returncode = -15
+            stopped.append(proc)
+
+    async def _request(proc: Any, body: dict[str, Any], timeout: float) -> dict[str, Any]:
+        requests.append(body["helper"])
+        return {"id": body["id"], "ok": True, "result": []}
+
+    async def _no_ipc() -> None:
+        return None
+
+    monkeypatch.setattr(supervisor, "_stop_process", _stop)
+    monkeypatch.setattr(supervisor, "_worker_request", _request)
+    sup._ipc_shutdown = _no_ipc  # type: ignore[method-assign]
+    return requests
+
+
+@pytest.mark.asyncio
+async def test_a_call_queued_behind_a_helper_is_refused_once_a_rebuild_stop_retires_its_handle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stop kills the worker without the call lock, which frees the call queued
+    behind it: that call must not start a worker from the venv the install clears."""
+    sup = HarnessSupervisor(tmp_path, config_reader=lambda: {})
+    worker = _Proc()
+    sup._handle = _handle(daemon=_Proc(), worker=worker)
+    stopped: list[Any] = []
+    requests = _stand_in_children(sup, monkeypatch, stopped)
+    started: list[Any] = []
+
+    async def _start_worker(handle: Any) -> Any:
+        started.append(_Proc())
+        return started[-1]
+
+    sup._start_worker = _start_worker  # type: ignore[method-assign]
+    await sup._call_lock.acquire()  # the helper in flight
+    try:
+        queued = asyncio.ensure_future(sup.call("list_tabs", include_chrome=False))
+        await until_parked(sup._call_lock)
+        rebuild = asyncio.ensure_future(sup.stop_for_harness_rebuild())
+        await async_wait_until(lambda: worker in stopped, describe=lambda: stopped)
+    finally:
+        sup._call_lock.release()
+    with pytest.raises(supervisor.BrowserRestarted):
+        await await_until(queued, what="the queued call")
+    await await_until(rebuild, what="the rebuild stop")
+    assert started == [] and requests == [] and sup._handle is None
+
+
+@pytest.mark.asyncio
+async def test_a_worker_started_as_a_rebuild_stop_retires_the_handle_is_stopped_before_it_returns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The call passed the handle check and is spawning a worker when the stop runs:
+    that worker is stopped, and the rebuild stop, after which the install clears the
+    venv, returns only once it is."""
+    sup = HarnessSupervisor(tmp_path, config_reader=lambda: {})
+    daemon, fresh = _Proc(), _Proc()
+    sup._handle = _handle(daemon=daemon)  # its last worker was discarded
+    order: list[Any] = []
+    requests = _stand_in_children(sup, monkeypatch, order)
+    start_entered = asyncio.Event()
+
+    async def _start_worker(handle: Any) -> Any:
+        start_entered.set()
+        await async_wait_until(lambda: daemon in order)  # the spawn lands mid-teardown
+        return fresh
+
+    async def _rebuild() -> None:
+        await sup.stop_for_harness_rebuild()
+        order.append("rebuild returned")
+
+    sup._start_worker = _start_worker  # type: ignore[method-assign]
+    call = asyncio.ensure_future(sup.call("page_info"))
+    await await_until(start_entered, what="the call starting a worker")
+    rebuild = asyncio.ensure_future(_rebuild())
+    with pytest.raises(supervisor.BrowserRestarted):
+        await await_until(call, what="the call")
+    await await_until(rebuild, what="the rebuild stop")
+    assert requests == [] and order == [daemon, fresh, "rebuild returned"]
 
 
 # ── _choose / _start ──
@@ -456,7 +565,7 @@ async def test_a_start_cancelled_after_launch_stops_the_browser_and_closes_the_r
     monkeypatch.setattr(supervisor, "CdpRelay", lambda: relay)
     browser = _Proc()
 
-    async def _launch(choice: Any, state: Any) -> Any:
+    async def _launch(choice: Any, state: Any, names: Any = frozenset()) -> Any:
         return browser, "ws://127.0.0.1:1/devtools/browser/x"
 
     monkeypatch.setattr(sup, "_launch_chromium", _launch)
@@ -671,12 +780,45 @@ async def test_user_browser_url_names_what_the_person_must_do(
         return answers.pop(0)
 
     monkeypatch.setattr(supervisor, "_devtools_ws_url", _url)
+    if user_browser_proof is not None:
+        monkeypatch.setattr(user_browser_proof, "listener_refusal", lambda url, timeout: "")
     with pytest.raises(supervisor.BrowserUnavailable, match="Chrome is not accepting"):
         await sup._user_browser_ws_url(_choice("user_chrome", tmp_path))
     assert sup._connection == supervisor.DISCONNECTED
     assert sup._detail == "turn on Chrome's remote debugging"
     url = await sup._user_browser_ws_url(_choice("user_chrome", tmp_path))
     assert url == "ws://127.0.0.1:9/devtools/browser/a"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moved_port", [None, "refused"])
+async def test_an_inactive_moved_profile_does_not_hide_the_running_chrome(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moved_port: str | None
+) -> None:
+    """The gateway's own variable names a directory with no port that may be attached."""
+    moved, live = tmp_path / "xdg/google-chrome", tmp_path / "home/.config/google-chrome"
+    moved.mkdir(parents=True)
+    live.mkdir(parents=True)
+    monkeypatch.setattr(discover, "_SYSTEM_ROOT", tmp_path / "root")
+    monkeypatch.setattr(discover.shutil, "which", lambda name: str(tmp_path / "bin" / name))
+    env = {"DISPLAY": ":0", "XDG_CONFIG_HOME": str(tmp_path / "xdg")}
+    facts = discover.probe_host("linux", home=tmp_path / "home", env=env)
+    choice = discover.choose_browser({}, "linux", facts=facts)
+    ports = {moved: moved_port, live: "live"}
+
+    async def _url(profile: Path) -> str | None:
+        return ports[profile]
+
+    monkeypatch.setattr(supervisor, "_devtools_ws_url", _url)
+    if user_browser_proof is not None:
+        monkeypatch.setattr(
+            user_browser_proof, "listener_refusal", lambda url, _timeout: url == "refused"
+        )
+    sup = HarnessSupervisor(tmp_path / "data", config_reader=lambda: {"choice": "auto"})
+    assert await sup._auto_falls_back(choice) is False
+    assert await sup._user_browser_ws_url(choice) == "live"
+    ports[live] = None
+    assert await sup._auto_falls_back(choice) is True
 
 
 # ── Kiro's Chromium launchers ──
@@ -697,11 +839,17 @@ async def test_launch_chromium_refuses_without_a_download_and_adapts_to_root_and
         seen.append(("pipe", argv))
         return _Proc(), "pipe"
 
+    async def _io_pipes(self: Any, argv: list[str], profile: Path) -> Any:
+        seen.append(("io_pipes", argv))
+        return _Proc(), "pipe"
+
     async def _port(self: Any, argv: list[str], profile: Path) -> Any:
         seen.append(("port", argv))
         return _Proc(), "ws://127.0.0.1:1/x"
 
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_pipe", _pipe)
+    # ``raising=False``: prove.py runs this against the base, which has no such method.
+    monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_io_pipes", _io_pipes, raising=False)
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_port", _port)
     monkeypatch.setattr(supervisor.platform_compat, "effective_uid", lambda: 0)
     monkeypatch.setattr(supervisor.platform_compat, "IS_WINDOWS", False)
@@ -710,8 +858,8 @@ async def test_launch_chromium_refuses_without_a_download_and_adapts_to_root_and
     assert seen[-1][0] == "pipe" and supervisor._NO_SANDBOX_ARG in seen[-1][1]
     monkeypatch.setattr(supervisor.platform_compat, "effective_uid", lambda: 501)
     monkeypatch.setattr(supervisor.platform_compat, "IS_WINDOWS", True)
-    _proc, url = await sup._launch_chromium(_choice(), state)
-    assert seen[-1][0] == "port" and url == "ws://127.0.0.1:1/x"
+    _proc, upstream = await sup._launch_chromium(_choice(), state)
+    assert seen[-1][0] == "io_pipes" and upstream == "pipe", "Windows starts on the pipe first"
     assert supervisor._NO_SANDBOX_ARG not in seen[-1][1]
 
 
@@ -789,9 +937,10 @@ async def test_the_port_launcher_clears_a_stale_port_file_and_reads_the_new_one(
 
 
 @pytest.mark.asyncio
-async def test_the_port_launcher_gives_up_when_chromium_exits_first(
+async def test_the_port_launcher_reports_the_exit_code_when_chromium_exits_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stopped: list[Any]
 ) -> None:
+    """A browser that died is told apart from one that is only slow to open its port."""
     sup = HarnessSupervisor(tmp_path, base_env={})
     exited = _Proc(returncode=21)
 
@@ -803,8 +952,9 @@ async def test_the_port_launcher_gives_up_when_chromium_exits_first(
 
     sup._spawn = _spawn  # type: ignore[method-assign]
     monkeypatch.setattr(supervisor, "_devtools_ws_url", _no_url)
-    with pytest.raises(supervisor.BrowserUnavailable, match="did not open its debugging port"):
+    with pytest.raises(supervisor.BrowserUnavailable) as raised:
         await sup._launch_chromium_port(["chromium"], tmp_path)
+    assert str(raised.value) == "Kiro's Chromium exited with code 21"
     assert stopped == [exited]
 
 
@@ -819,9 +969,12 @@ async def test_the_daemon_start_returns_once_the_daemon_answers_its_ping(
     daemon = _Proc()
     pings = [False, True]
     envs: list[dict[str, str]] = []
+    stdins: list[bytes] = []
 
     async def _spawn(argv: list[str], **kw: Any) -> Any:
         envs.append(kw["env"])
+        if kw["stdin"] != subprocess.DEVNULL:
+            stdins.append(os.read(kw["stdin"], 4096))
         return daemon
 
     async def _ping() -> bool:
@@ -833,9 +986,14 @@ async def test_the_daemon_start_returns_once_the_daemon_answers_its_ping(
     sup._spawn = _spawn  # type: ignore[method-assign]
     sup._ipc_ping = _ping  # type: ignore[method-assign]
     sup._shutdown_stray_daemon = _no_stray  # type: ignore[method-assign]
-    sup._daemon_env = lambda url: {"BU_CDP_URL": url}  # type: ignore[method-assign]
+    sup._daemon_env = lambda: {"PATH": "/usr/bin"}  # type: ignore[method-assign]
     assert await sup._start_daemon(Path("python"), "http://relay") is daemon
-    assert envs == [{"BU_CDP_URL": "http://relay"}] and pings == [] and stopped == []
+    if supervisor.platform_compat.IS_LINUX:
+        # The relay URL reaches the daemon on its stdin, never in its environment.
+        assert envs == [{"PATH": "/usr/bin"}] and stdins == [b"http://relay\n"]
+    else:
+        assert envs == [{"PATH": "/usr/bin", "BU_CDP_URL": "http://relay"}] and stdins == []
+    assert pings == [] and stopped == []
 
 
 @pytest.mark.asyncio
@@ -853,7 +1011,7 @@ async def test_the_daemon_start_gives_up_past_its_deadline_and_stops_the_daemon(
 
     sup._spawn = _spawn  # type: ignore[method-assign]
     sup._shutdown_stray_daemon = _no_stray  # type: ignore[method-assign]
-    sup._daemon_env = lambda url: {}  # type: ignore[method-assign]
+    sup._daemon_env = lambda: {}  # type: ignore[method-assign]
     monkeypatch.setattr(supervisor, "DAEMON_START_TIMEOUT_SECS", 0)
     with pytest.raises(supervisor.BrowserUnavailable, match="did not start in time"):
         await sup._start_daemon(Path("python"), "http://relay")
@@ -865,7 +1023,7 @@ async def test_the_worker_start_checks_install_ping_and_isolation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stopped: list[Any]
 ) -> None:
     sup = HarnessSupervisor(tmp_path, base_env={})
-    sup._daemon_env = lambda url: {"BU_CDP_URL": url}  # type: ignore[method-assign]
+    sup._daemon_env = lambda: {"PATH": "/usr/bin"}  # type: ignore[method-assign]
     states = [_installed(tmp_path, python=None)]
     monkeypatch.setattr(supervisor.install, "install_state", lambda home: states[0])
     with pytest.raises(supervisor.HarnessNotInstalled):
@@ -896,7 +1054,7 @@ async def test_the_worker_start_checks_install_ping_and_isolation(
     assert argv[:2] == [str(Path("/venv/bin/python")), "-I"] and argv[2].endswith(
         "helper_worker.py"
     )
-    assert kw["pipes"] is True and kw["env"] == {"BU_CDP_URL": "http://127.0.0.1:1/s"}
+    assert kw["pipes"] is True and kw["env"] == {"PATH": "/usr/bin"}
 
 
 # ── the one spawn ──
@@ -1026,20 +1184,101 @@ async def test_a_stray_daemon_is_shut_down_and_its_runtime_files_removed(
     (runtime / supervisor._PORT_FILE).write_text("{}", encoding="utf-8")
     # A directory where the socket should be: unlink fails, and that is tolerated.
     (runtime / supervisor._SOCK_FILE).mkdir()
-    pings = [True, True, False]
+    # A reply with no pid: the wait is on the socket alone.
+    pings: list[Any] = [{"pong": True}, {"pong": True}, None]
     shutdowns: list[int] = []
 
-    async def _ping() -> bool:
+    async def _request(body: dict[str, Any]) -> Any:
+        assert body == {"meta": "ping"}
         return pings.pop(0)
 
     async def _shutdown() -> None:
         shutdowns.append(1)
 
-    sup._ipc_ping = _ping  # type: ignore[method-assign]
+    sup._ipc_request = _request  # type: ignore[method-assign]
     sup._ipc_shutdown = _shutdown  # type: ignore[method-assign]
     await sup._shutdown_stray_daemon()
     assert shutdowns == [1] and pings == []
     assert not (runtime / supervisor._PORT_FILE).exists()
+
+
+@POSIX_ONLY
+@pytest.mark.asyncio
+async def test_a_daemon_on_the_0_1_13_socket_name_is_shut_down_too(short_dir: Path) -> None:
+    sup = HarnessSupervisor(short_dir)
+    _point_runtime_at(sup, short_dir)
+    received: list[dict[str, Any]] = []
+    stopped = asyncio.Event()
+
+    async def _serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        body = json.loads(await reader.readline())
+        received.append(body)
+        if body == {"meta": "shutdown"}:
+            stopped.set()
+        writer.write(b'{"pong": true}\n' if body == {"meta": "ping"} else b'{"ok": true}\n')
+        await writer.drain()
+        writer.close()
+
+    legacy = short_dir / supervisor._LEGACY_SOCK_FILE
+    server = await asyncio.start_unix_server(_serve, path=str(legacy))
+    shutdown = asyncio.create_task(sup._shutdown_stray_daemon())
+    try:
+        await await_until(stopped, what="the shutdown request")
+    finally:
+        server.close()
+        await server.wait_closed()
+    await await_until(shutdown, what="the stray-daemon stop")
+    assert received[:2] == [{"meta": "ping"}, {"meta": "shutdown"}]
+    assert not legacy.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_stray_daemon_is_waited_for_until_its_process_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # It stops answering before it exits: its shutdown cleanup still runs from the venv.
+    sup = HarnessSupervisor(tmp_path)
+    _point_runtime_at(sup, tmp_path)
+    sent: list[dict[str, Any]] = []
+    alive = [True, True, False]
+
+    async def _request(body: dict[str, Any]) -> Any:
+        sent.append(body)
+        return {"pong": True, "pid": 4242} if len(sent) == 1 else None
+
+    def _pid_exists(pid: int) -> bool:
+        assert pid == 4242
+        return alive.pop(0)
+
+    sup._ipc_request = _request  # type: ignore[method-assign]
+    monkeypatch.setattr(supervisor.platform_compat, "pid_exists", _pid_exists)
+    with caplog.at_level(logging.DEBUG, logger=supervisor.__name__):
+        await sup._shutdown_stray_daemon()
+    assert sent[1] == {"meta": "shutdown"} and alive == []
+    stops = [r for r in caplog.records if r.getMessage().startswith("child stop:")]
+    assert len(stops) == 1 and stops[0].levelno == logging.DEBUG
+    assert "what=browser_daemon pid=4242 outcome=exited waited=" in stops[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_a_stray_daemon_alive_past_the_grace_is_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    sup = HarnessSupervisor(tmp_path)
+    _point_runtime_at(sup, tmp_path)
+
+    async def _request(body: dict[str, Any]) -> Any:
+        return {"pong": True, "pid": UNALLOCATABLE_PID}
+
+    sup._ipc_request = _request  # type: ignore[method-assign]
+    monkeypatch.setattr(supervisor, "_STOP_GRACE_SECS", 0.0)
+    monkeypatch.setattr(supervisor.platform_compat, "pid_exists", lambda pid: True)
+    with caplog.at_level(logging.DEBUG, logger=supervisor.__name__):
+        await sup._shutdown_stray_daemon()
+    stops = [r for r in caplog.records if r.getMessage().startswith("child stop:")]
+    assert len(stops) == 1 and stops[0].levelno == logging.WARNING
+    expected = f"what=browser_daemon pid={UNALLOCATABLE_PID} outcome=still_running"
+    assert expected in stops[0].getMessage()
 
 
 @pytest.mark.asyncio
@@ -1049,11 +1288,11 @@ async def test_no_stray_check_without_a_runtime_dir(tmp_path: Path) -> None:
     def _refused() -> Path:
         raise supervisor.BrowserUnavailable("too deep")
 
-    async def _ping() -> bool:
+    async def _request(_body: dict[str, Any]) -> Any:
         raise AssertionError("no runtime dir, nothing to ping")
 
     sup.runtime_dir = _refused  # type: ignore[method-assign]
-    sup._ipc_ping = _ping  # type: ignore[method-assign]
+    sup._ipc_request = _request  # type: ignore[method-assign]
     await sup._shutdown_stray_daemon()
 
 
@@ -1130,7 +1369,7 @@ def test_fd_at_or_above_keeps_an_fd_already_above_the_floor_and_makes_it_inherit
     read_fd, write_fd = os.pipe()
     try:
         assert not os.get_inheritable(read_fd)
-        assert supervisor._fd_at_or_above(read_fd, read_fd) == read_fd
+        assert supervisor.fd_at_or_above(read_fd, read_fd) == read_fd
         assert os.get_inheritable(read_fd)
     finally:
         os.close(read_fd)
@@ -1139,7 +1378,7 @@ def test_fd_at_or_above_keeps_an_fd_already_above_the_floor_and_makes_it_inherit
 
 @pytest.mark.asyncio
 async def test_stop_process_tolerates_a_dead_pipe_and_a_child_that_will_not_die(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     reaped: list[Any] = []
 
@@ -1154,11 +1393,44 @@ async def test_stop_process_tolerates_a_dead_pipe_and_a_child_that_will_not_die(
     monkeypatch.setattr(supervisor.platform_compat, "terminate_and_reap", _reap)
     child = _Proc()
     child.stdin = _BadPipe()
-    await supervisor._stop_process(child)
+    with caplog.at_level(logging.DEBUG, logger=supervisor.__name__):
+        await supervisor._stop_process(child)
     assert reaped == [child]
     await supervisor._stop_process(_Proc(returncode=0))
     await supervisor._stop_process(None)
     assert reaped == [child], "a finished child and no child are not signalled"
+    stops = [r.getMessage() for r in caplog.records if r.getMessage().startswith("child stop:")]
+    assert len(stops) == 1
+    assert "what=browser_child pid=None outcome=error:ProcessLookupError" in stops[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exits", "outcome", "level"),
+    [(True, "exited", logging.DEBUG), (False, "still_running", logging.WARNING)],
+)
+async def test_stop_process_records_the_pid_and_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    exits: bool,
+    outcome: str,
+    level: int,
+) -> None:
+    async def _reap(proc: Any, *, grace: float) -> None:
+        if exits:
+            proc.returncode = -15
+
+    monkeypatch.setattr(supervisor.platform_compat, "terminate_and_reap", _reap)
+    child = _Proc()
+    child.pid = UNALLOCATABLE_PID  # type: ignore[attr-defined]
+    with caplog.at_level(logging.DEBUG, logger=supervisor.__name__):
+        await supervisor._stop_process(child)
+    stops = [r for r in caplog.records if r.getMessage().startswith("child stop:")]
+    assert len(stops) == 1 and stops[0].levelno == level
+    assert (
+        f"what=browser_child pid={UNALLOCATABLE_PID} outcome={outcome} waited="
+        in stops[0].getMessage()
+    )
 
 
 class _Stdin:
@@ -1259,7 +1531,7 @@ def test_fd_at_or_above_moves_a_low_fd_up_even_with_free_slots_below_the_floor()
     low, spare = r, w
     floor = max(r, w) + 40
     os.close(spare)  # a second free slot below the floor, next to *low*
-    moved = supervisor._fd_at_or_above(low, floor)
+    moved = supervisor.fd_at_or_above(low, floor)
     assert moved >= floor
     assert os.get_inheritable(moved)
     with pytest.raises(OSError):
@@ -1286,6 +1558,57 @@ async def test_no_start_launches_kiros_chromium_while_a_redownload_replaces_it(
     with pytest.raises(supervisor.BrowserUnavailable, match="being redownloaded"):
         await sup._start()
     assert sup.status()["detail"] == supervisor.CHROMIUM_REPLACING_DETAIL
+
+
+@pytest.mark.asyncio
+async def test_no_start_runs_while_the_harness_venv_is_being_reinstalled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reinstall empties the venv in place: a start then would spawn a missing
+    interpreter, so it is refused with what is going on instead."""
+    sup = HarnessSupervisor(tmp_path, config_reader=lambda: {})
+    monkeypatch.setattr(
+        supervisor.install, "install_state", lambda home: _installed(home, python=Path("py"))
+    )
+    monkeypatch.setattr(sup, "runtime_dir", lambda: tmp_path / "run")
+    monkeypatch.setattr(sup, "_choose", lambda state: _choice("kiro_chromium"))
+
+    async def _must_not_spawn(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("a start spawned during the harness reinstall")
+
+    monkeypatch.setattr(sup, "_spawn", _must_not_spawn)
+    monkeypatch.setattr(sup, "_launch_chromium", _must_not_spawn)
+    sup.installing_harness = True
+    with pytest.raises(supervisor.HarnessNotInstalled, match="being reinstalled"):
+        await sup._start()
+    assert sup.status()["detail"] == supervisor.HARNESS_REINSTALLING_DETAIL
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("which", ["daemon", "worker"])
+async def test_an_interpreter_gone_at_spawn_reads_as_a_reinstall_not_an_errno(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, which: str
+) -> None:
+    """The venv can be emptied between the install read and the spawn: the person
+    sees the reinstall, not ``[Errno 2] ... venv/bin/python``."""
+    sup = HarnessSupervisor(tmp_path, base_env={})
+    gone = tmp_path / "venv" / "bin" / "python"
+    monkeypatch.setattr(
+        supervisor.install, "install_state", lambda home: _installed(home, python=gone)
+    )
+    sup._daemon_env = lambda: {}  # type: ignore[method-assign]
+
+    async def _no_stray() -> None:
+        return None
+
+    sup._shutdown_stray_daemon = _no_stray  # type: ignore[method-assign]
+    with pytest.raises(Exception) as raised:
+        if which == "daemon":
+            await sup._start_daemon(gone, "http://relay")
+        else:
+            await sup._start_worker(_handle())
+    assert isinstance(raised.value, supervisor.HarnessNotInstalled), repr(raised.value)
+    assert "being reinstalled" in str(raised.value)
 
 
 def test_runs_kiro_chromium_reads_the_live_handle_not_the_configured_choice(

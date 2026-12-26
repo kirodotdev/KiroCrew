@@ -3,8 +3,8 @@ title: Living UI — style-neutral motion, focus and readout rules plus a small 
 status: implemented
 author: iamwhatever
 created: 2026-10-18
-last-audited: 2026-10-21
-audited-at: 0b89e0c6f7
+last-audited: 2026-11-19
+audited-at: fc89562d69
 doc-pr: 21797
 implementation-prs: [21897, 21840, 22107, 22225, 22441, 22093, 22240, 21874, 22117, 22091, 22231]
 tracking-issues: [21796]
@@ -162,13 +162,13 @@ the visible readout and the accessible value. The readout reads where parts *are
 (the eased value), not where they are going, and takes a phase word and its number
 from the same instant.
 
-**F — Focus is one thing.** Exactly one element is lit, using the theme's
-`--accent`. Every other element steps down one tone (lower opacity, or the muted
-theme variable). Hover, keyboard and the tour all move that one focus.
+**F — Focus follows the story.** The part the figure is about right now is lit,
+using the theme's `--accent`. The rest steps down a tone and stays readable.
+Hover, keyboard and the tour move the focus.
 
-**W — Words stay out of the drawing.** Title, hint and live readout sit in fixed
-corners of the card. Legend and caption sit below it. The drawing holds no
-labels, except at most one small label on a part.
+**W — Words sit still.** Title, hint and live readout sit in fixed spots on the
+card, never on a moving part. A still part may carry its name beside it, never
+on a line. Legend and caption sit below the card.
 
 **L — Life without nagging.**
 - Explainers may run an idle tour: start about 1.4 s after the figure is in view,
@@ -377,8 +377,8 @@ already exist.
    shot, a 390 px shot, a hover or key shot, a reduced-motion shot, and three or
    four shots at `?slow=0.05` as a contact sheet. Every frame stays under the
    2000 px cap that `web-verify` sets.
-3. **Look** at each frame against a short checklist: one lit element; no words in
-   the drawing; the readout matches the parts; nothing clipped at 390 px; light and
+3. **Look** at each frame against a short checklist: the focus reads first; no
+   label on a line or a moving part; the readout matches the parts; nothing clipped at 390 px; light and
    dark both read; the reduced-motion frame is complete.
 
 When no browser backend exists, the agent says it checked the code and not the

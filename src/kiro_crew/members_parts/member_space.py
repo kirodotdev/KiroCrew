@@ -69,6 +69,16 @@ RULES_DIR_NAME = "member-rules"
 #: document would drop rules.
 MEMBER_RULES_MAX_CHARS = 4000
 
+#: Per-member SOUL: the owner-written text of who this Bot is and how it talks.
+#: Under the gateway-only ``member-records/`` leaf beside the rules, so each Bot
+#: has its own (a project ``SOUL.md`` is shared by every Bot working in that
+#: folder) and nothing the Bot runs can rewrite it. Only the dashboard soul
+#: endpoint (a human action) writes it.
+SOUL_DIR_NAME = "member-soul"
+
+#: Hard cap on a member's Soul text, refused on write like the rules cap.
+MEMBER_SOUL_MAX_CHARS = 4000
+
 #: Per-member self-maintained briefing (the member-owned layer of the member
 #: system prompt: current priorities, pointers to its own scripts and notes).
 #: Lives in the member's OWN directory — deliberately agent-writable, since
@@ -517,6 +527,10 @@ def member_dir(slug: str) -> Path:
     """Absolute path to one member's directory, containment-checked.
 
     Does NOT create the directory; :func:`record_activity` creates it on demand.
+
+    Read-only site: the link at ``members`` is resolved by name here and nothing is
+    written. Code that writes under ``members`` opens
+    :func:`kiro_crew.member_folder.open_member_folder` and keeps to the held folder.
     """
     validate_slug(slug)
     root = members_root().resolve()

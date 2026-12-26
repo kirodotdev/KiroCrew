@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react'
+import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 
 /**
  * Which surface shows an ask's sheet, and whether the person folded it away.
@@ -77,6 +78,7 @@ class AskUi {
 }
 
 export const askUi = new AskUi()
+registerModuleStateReset(() => askUi.__resetForTests())
 
 /** This surface's view of the ask: hidden, the hint, or the open sheet. */
 export function useAskSurface(instanceId: string, askId: string | null, priority: number): 'none' | 'hint' | 'sheet' {

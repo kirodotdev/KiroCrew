@@ -235,6 +235,284 @@ class TestMapResponse:
         assert api._map_response(data)["plan"] == "X" * 100
 
 
+class TestPlanWithoutLimit:
+    """A used amount and no credit limit anywhere: no reading, and the fact is reported."""
+
+    @pytest.mark.parametrize(
+        "pools",
+        [
+            # Two CREDIT pools, neither with a limit (an organization-managed plan).
+            [{"resourceType": "CREDIT", "currentUsage": 15.45, "usageLimit": 0},
+             {"resourceType": "CREDIT", "currentUsage": 2}],
+            # No limit field at all; the precision used amount alone.
+            [{"resourceType": "CREDIT", "currentUsageWithPrecision": 3.5}],
+            # A legacy untyped plan pool with a null limit.
+            [{"currentUsage": 3, "usageLimit": None, "usageLimitWithPrecision": None}],
+            # A zero sent as a string reads as zero, as it does for a reading.
+            [{"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": "0"}],
+        ],
+    )
+    def test_reported_when_no_pool_has_a_limit(self, pools):
+        data = {"usageBreakdownList": pools}
+        assert api._map_response(data) is None
+        assert api._plan_without_limit(data) is True
+
+    @pytest.mark.parametrize(
+        "pools",
+        [
+            # A limit-less CREDIT pool listed ahead of one that has a limit.
+            [{"resourceType": "CREDIT", "currentUsage": 5},
+             {"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": 50}],
+            # No used amount: a malformed answer, not a limit-less plan.
+            [{"resourceType": "CREDIT", "usageLimit": 0}],
+            [{"resourceType": "CREDIT"}],
+            # A limit this module cannot read is not proof there is none.
+            [{"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": api._MAX_CREDITS + 1}],
+            [{"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": "n/a"}],
+            [{"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": float("inf")}],
+            [{"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": "-1"}],
+            [{"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": True}],
+            # A zero precision limit beside a positive legacy one.
+            [{"resourceType": "CREDIT", "currentUsage": 3,
+              "usageLimitWithPrecision": 0, "usageLimit": 100}],
+            # A limit anywhere else in the answer: a grant nested in the plan pool,
+            # a trial pool, another quota.
+            [{"resourceType": "CREDIT", "currentUsage": 3,
+              "bonuses": [{"displayName": "Welcome", "currentUsage": 1, "usageLimit": 500}]}],
+            [{"resourceType": "CREDIT", "currentUsage": 3,
+              "bonuses": [{"status": "EXPIRED", "currentUsage": 1, "usageLimit": 500}]}],
+            [{"resourceType": "CREDIT", "currentUsage": 3,
+              "freeTrialInfo": {"usageLimitWithPrecision": 50, "currentUsage": 0}}],
+            [{"resourceType": "CREDIT", "currentUsage": 3},
+             {"resourceType": "FREE_TRIAL", "currentUsage": 0, "usageLimit": 50}],
+            [{"resourceType": "CREDIT", "currentUsage": 3},
+             {"resourceType": "TOKEN", "currentUsage": 9, "usageLimit": 1000}],
+            # A typed non-CREDIT quota is never the plan.
+            [{"resourceType": "TOKEN", "currentUsage": 3}],
+            [],
+        ],
+    )
+    def test_not_reported_otherwise(self, pools):
+        assert api._plan_without_limit({"usageBreakdownList": pools}) is False
+
+    def test_a_limit_outside_the_breakdown_list_keeps_the_generic_message(self):
+        pools = [{"resourceType": "CREDIT", "currentUsage": 3}]
+        data = {"usageBreakdownList": pools, "overageConfiguration": {"usageLimit": 100}}
+        assert api._plan_without_limit(data) is False
+
+    def test_a_readable_plan_is_unchanged(self):
+        data = {"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 5, "usageLimit": 100},
+            {"resourceType": "CREDIT", "currentUsage": 1},
+        ]}
+        out = api._map_response(data)
+        assert (out["credits_used"], out["credits_plan"]) == (5.0, 100.0)
+        assert api._plan_without_limit(data) is False
+
+    def test_two_pool_warning_records_each_pool_shape_only(self, caplog):
+        data = {"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 1545, "usageLimit": 0},
+            {"resourceType": "CREDIT", "usageLimit": 777},
+        ]}
+        with caplog.at_level("WARNING", logger=api.logger.name):
+            api._map_response(data)
+        msg = next(r.getMessage() for r in caplog.records if "CREDIT-typed pools" in r.getMessage())
+        assert "no limit [True, False], used amount [True, False]" in msg
+        assert "1545" not in msg and "777" not in msg
+
+
+class TestSharedPoolWithoutLimit:
+    """A shared credit pool's user with no personal limit: the used amount is a reading."""
+
+    @pytest.mark.parametrize(
+        "pool",
+        [
+            # The service's no-limit placeholder, as Kiro's own docs name it.
+            {"resourceType": "CREDIT", "currentUsage": 12, "usageLimit": 999999},
+            {"resourceType": "CREDIT", "currentUsageWithPrecision": 12.5,
+             "usageLimitWithPrecision": 999999.0, "usageLimit": 999999},
+            # The user's own share, tagged NON_POOLED, with no limit.
+            {"resourceType": "CREDIT", "currentUsage": 12, "usageLimit": 0, "dimensionType": "NON_POOLED"},
+            {"resourceType": "CREDIT", "currentUsage": 12, "dimensionType": "NON_POOLED"},
+        ],
+    )
+    def test_the_used_amount_is_the_reading(self, pool):
+        out = api._map_response({"usageBreakdownList": [pool], "nextDateReset": 1798761600})
+        assert out is not None
+        assert out["credits_no_limit"] is True
+        assert out["credits_used"] in (12.0, 12.5)
+        assert "credits_plan" not in out and "percentage" not in out
+        assert out["resets"] == "2027-01-01"
+
+    @pytest.mark.parametrize(
+        "pool",
+        [
+            # Untagged and no placeholder: the strict no-limit rule still holds.
+            {"resourceType": "CREDIT", "currentUsage": 12, "usageLimit": 0},
+            # The pool's own entry alone is never read as the user's.
+            {"resourceType": "CREDIT", "currentUsage": 900, "usageLimit": 1500, "dimensionType": "POOLED"},
+            # No used amount: nothing to show.
+            {"resourceType": "CREDIT", "usageLimit": 999999},
+            {"resourceType": "CREDIT", "dimensionType": "NON_POOLED"},
+        ],
+    )
+    def test_no_reading_otherwise(self, pool):
+        assert api._map_response({"usageBreakdownList": [pool]}) is None
+
+    @pytest.mark.parametrize(
+        "pool",
+        [
+            # A limit the reader cannot interpret is never read as "no personal limit".
+            {"resourceType": "CREDIT", "currentUsage": 12, "usageLimit": "-1", "dimensionType": "NON_POOLED"},
+            {"resourceType": "CREDIT", "currentUsage": 12, "usageLimitWithPrecision": "abc",
+             "dimensionType": "NON_POOLED"},
+            {"resourceType": "CREDIT", "currentUsage": 12, "usageLimit": 999999,
+             "usageLimitWithPrecision": "-1"},
+        ],
+    )
+    def test_an_unreadable_limit_is_not_no_limit(self, pool):
+        out = api._map_response({"usageBreakdownList": [pool]})
+        assert out is None or "credits_no_limit" not in out
+
+    def test_the_pool_entry_does_not_raise_the_ambiguity_warning(self, caplog):
+        with caplog.at_level("WARNING", logger=api.logger.name):
+            api._map_response({"usageBreakdownList": [
+                {"resourceType": "CREDIT", "currentUsage": 900, "usageLimit": 1500, "dimensionType": "POOLED"},
+                {"resourceType": "CREDIT", "currentUsage": 12, "usageLimit": 999999, "dimensionType": "NON_POOLED"},
+            ]})
+        assert "CREDIT-typed pools" not in caplog.text
+
+    def test_the_users_share_is_read_when_the_pool_entry_comes_first(self):
+        out = api._map_response({"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 900, "usageLimit": 1500, "dimensionType": "POOLED"},
+            {"resourceType": "CREDIT", "currentUsage": 12, "usageLimit": 999999, "dimensionType": "NON_POOLED"},
+        ]})
+        assert out["credits_used"] == 12.0 and out["credits_no_limit"] is True
+        assert "credits_plan" not in out
+        # The pool's own entry is shown as the organization's pool, beside the user's figure.
+        assert out["credit_pool"] == {"used": 900.0, "total": 1500.0}
+
+    @pytest.mark.parametrize(
+        ("pool_entry", "expected"),
+        [
+            ({"currentUsage": 900, "usageLimit": 999999}, {"used": 900.0}),
+            ({"currentUsage": 900}, {"used": 900.0}),
+            ({"currentUsageWithPrecision": 900.5, "usageLimitWithPrecision": 1500.0}, {"used": 900.5, "total": 1500.0}),
+            ({"usageLimit": 1500}, None),
+            # A zero precision limit never hides the legacy limit the service still sends.
+            ({"currentUsage": 900, "usageLimitWithPrecision": 0, "usageLimit": 1500}, {"used": 900.0, "total": 1500.0}),
+        ],
+    )
+    def test_the_organization_pool(self, pool_entry, expected):
+        out = api._map_response({"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 12, "usageLimit": 999999, "dimensionType": "NON_POOLED"},
+            {"resourceType": "CREDIT", "dimensionType": "POOLED", **pool_entry},
+            # A non-CREDIT quota is never the organization's credit pool.
+            {"resourceType": "TOKEN", "dimensionType": "POOLED", "currentUsage": 5, "usageLimit": 10},
+        ]})
+        assert out.get("credit_pool") == expected
+
+    def test_no_organization_pool_without_a_pooled_entry(self):
+        out = api._map_response({"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 12, "usageLimit": 999999},
+        ]})
+        assert "credit_pool" not in out
+
+    def test_a_pooled_user_with_a_personal_limit_keeps_the_plan(self):
+        out = api._map_response({"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 900, "usageLimit": 1500, "dimensionType": "POOLED"},
+            {"resourceType": "CREDIT", "currentUsage": 5, "usageLimit": 100, "dimensionType": "NON_POOLED"},
+        ]})
+        assert (out["credits_used"], out["credits_plan"]) == (5.0, 100.0)
+        assert "credits_no_limit" not in out
+
+    def test_a_zero_precision_plan_falls_back_to_the_legacy_limit(self):
+        out = api._map_response({"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 5, "usageLimitWithPrecision": 0, "usageLimit": 100},
+        ]})
+        assert (out["credits_used"], out["credits_plan"]) == (5.0, 100.0)
+        assert "credits_no_limit" not in out
+
+    def test_purchased_packs_are_listed(self):
+        out = api._map_response({"usageBreakdownList": [{
+            "resourceType": "CREDIT", "currentUsage": 3, "usageLimit": 999999,
+            "overageCredits": [
+                {"currentUsage": 40, "usageLimit": 1000, "expiresAt": 1830000000},
+                {"currentUsage": 0, "usageLimit": 500},
+                # Malformed packs are dropped.
+                {"currentUsage": 1, "usageLimit": 0},
+                {"usageLimit": 10},
+                {"currentUsage": 1, "usageLimit": 10, "expiresAt": float("inf")},
+                "x",
+            ],
+        }]})
+        # 960 + 500 + 9 left of 1000 + 500 + 10; the malformed packs are dropped.
+        assert out["add_on_credits"] == {"left": 1469.0, "total": 1510.0}
+
+    def test_packs_listed_on_both_entries_are_counted_once(self):
+        packs = [{"currentUsage": 1, "usageLimit": 100}]
+        out = api._map_response({"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 9, "dimensionType": "POOLED", "overageCredits": packs},
+            {"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": 999999,
+             "dimensionType": "NON_POOLED", "overageCredits": packs},
+        ]})
+        assert out["add_on_credits"] == {"left": 99.0, "total": 100.0}
+
+    def test_packs_on_the_pool_entry_alone_are_listed(self):
+        out = api._map_response({"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": 999999, "dimensionType": "NON_POOLED"},
+            {"resourceType": "CREDIT", "currentUsage": 9, "dimensionType": "POOLED",
+             "overageCredits": [{"currentUsage": 2, "usageLimit": 50}]},
+        ]})
+        assert out["add_on_credits"] == {"left": 48.0, "total": 50.0}
+
+    def test_a_non_credit_quota_lends_no_packs(self):
+        out = api._map_response({"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": 999999},
+            {"resourceType": "TOKEN", "currentUsage": 9, "usageLimit": 1000,
+             "overageCredits": [{"currentUsage": 1, "usageLimit": 100}]},
+        ]})
+        assert "add_on_credits" not in out
+
+    def test_packs_ride_a_plan_reading_too(self):
+        out = api._map_response({"usageBreakdownList": [{
+            "resourceType": "CREDIT", "currentUsage": 3, "usageLimit": 50,
+            "overageCredits": [{"currentUsage": 1, "usageLimit": 100}],
+        }]})
+        assert out["credits_plan"] == 50.0
+        assert out["add_on_credits"] == {"left": 99.0, "total": 100.0}
+
+    def test_every_pack_is_summed(self):
+        packs = [{"currentUsage": 0, "usageLimit": 1}] * 55
+        out = api._map_response({"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": 999999, "overageCredits": packs},
+        ]})
+        assert out["add_on_credits"] == {"left": 55.0, "total": 55.0}
+
+    def test_an_untyped_pool_entry_is_never_the_users_reading(self):
+        out = api._map_response({"usageBreakdownList": [
+            {"currentUsage": 900, "usageLimit": 999999, "dimensionType": "POOLED"},
+        ]})
+        assert out is None or "credits_used" not in out
+
+    def test_an_untyped_pool_entry_is_the_organization_pool(self):
+        out = api._map_response({"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 12, "usageLimit": 999999, "dimensionType": "NON_POOLED"},
+            {"currentUsage": 900, "usageLimit": 1500, "dimensionType": "POOLED"},
+        ]})
+        assert out["credits_used"] == 12.0
+        assert out["credit_pool"] == {"used": 900.0, "total": 1500.0}
+
+    def test_a_shared_pool_reading_is_a_reading_to_publish(self):
+        from kiro_crew.dashboard.handlers.kiro_usage_fields import has_reading, names_reading
+
+        out = api._map_response({"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": 999999},
+        ]})
+        assert has_reading(out) and names_reading(out)
+        assert not has_reading({"credits_no_limit": True})
+
+
 class TestParseIso:
     def test_handles_nanosecond_precision(self):
         # kiro-cli emits 9 fractional digits; fromisoformat accepts <=6.
@@ -1033,6 +1311,24 @@ class TestAuthStateClassification:
             out = api.fetch_usage_limits(expected_arn=self.ARN)
         assert out.usage is None
         assert out.auth_state == api.AUTH_OTHER
+        assert out.plan_without_limit is False
+
+    def test_a_used_amount_with_no_limit_is_reported(self, caplog):
+        body = {"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 15.45, "usageLimit": 0},
+            {"resourceType": "CREDIT", "currentUsage": 2},
+        ]}
+        with patch.object(api, "_candidate_tokens", return_value=[_cand("tok")]), \
+             patch.object(api, "_list_profile_arn", return_value=self.ARN), \
+             patch.object(api, "_post", return_value=_resp(200, body)), \
+             patch.object(api, "_API_DEGRADED_WARNED", False), \
+             caplog.at_level("WARNING", logger=api.logger.name):
+            out = api.fetch_usage_limits(expected_arn=self.ARN)
+        # The API-health warning names the shape, so a diagnostics bundle shows it.
+        assert any("credits used and no credit limit" in r.getMessage() for r in caplog.records)
+        assert out.usage is None
+        assert out.auth_state == api.AUTH_OTHER
+        assert out.plan_without_limit is True
 
     def test_token_acquisition_error_is_not_reported_as_no_credential(self):
         # The enumeration did not finish, so "there is no live credential" was

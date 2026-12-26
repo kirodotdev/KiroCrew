@@ -3,7 +3,9 @@
      never edit them on their own, only when a human explicitly asks. Every
      section from "What changed" down is rewritten to match the current diff.
      Omit a section only when it is genuinely not applicable, and say so
-     (e.g. "N/A — ..."). Every claim here must be supported by the diff. -->
+     (e.g. "N/A — ..."). Every claim here must be supported by the diff:
+     before saving, read each one ("unchanged", "removes nothing", "every
+     path") and each comment the diff edits against the diff. -->
 
 ## Problem / Motivation
 
@@ -47,9 +49,12 @@
        `implemented`; an RFC shipped in this PR, or
        whose status this PR flips, does not count. Without one the First
        Principles lane BLOCKs until a maintainer records the decision with
-       `/ai-review override first-principles <head-sha> <class>: <reason>`.
+       `/ai-review override first-principles <head-sha> owner-decision: <decision>, <link to the maintainer's decision comment>`.
        Any other non-large change (see CONTRIBUTING.md) that makes an RFC or design doc stale updates that
-       doc in this same PR; no separate RFC PR is needed. -->
+       doc in this same PR; no separate RFC PR is needed.
+     - An RFC PR: set the front matter `status:` and its README index row to
+       what is true at merge -- `accepted` with a link to the maintainer's
+       sign-off, or `draft` with a line here saying it lands as a draft. -->
 
 ## Backwards compatibility
 
@@ -104,6 +109,11 @@
      docs/system-specs/common/testing-conventions.md § Real-machine verification.
      Never paste a credential here. A diff that runs nothing (docs, comments)
      writes: N/A -- <what in the diff runs nothing>
+     After names the head being merged. A later push that changes what runs
+     re-runs After with the same machine and command, and moves its sha; a
+     push of tests or docs only may keep it. Outside a flaky-test fix, a
+     pytest or vitest run is the Tests proof: this run drives the changed
+     path on a real gateway, dashboard, CLI or device.
 
        Machine: <EC2 type or your computer>, <OS + version>, <arch>, <vCPU / memory>
        Before (main <sha12>): `<command>` -> <failing output; a flaky test: the forced condition red, and the repeats>
@@ -126,7 +136,10 @@
      surface.
 
      - Show each affected surface in its meaningful variants (e.g. desktop vs
-       browser, empty vs populated, light vs dark).
+       browser, empty vs populated, light vs dark). Capture the full application
+       chrome -- nav/sidebar and the whole page or dialog with the surface in
+       context -- not a cropped element shot, which draws a UX "not the real
+       pane" finding.
      - Prefer a short video/GIF when the change involves motion or a multi-step
        flow (animations, transitions, interactions) — a still image cannot
        prove those.
@@ -143,14 +156,24 @@
        Limits: 10 MB per image/GIF, 100 MB per video.
      - WITHOUT write access on this repository (a fork PR), `--attach` is not
        available to you: the upload endpoint answers read permission with a
-       404 (cli/cli#14302). Either drag the file into this box in the web UI,
-       which works with read access, or commit it -- `git add -f
-       temp-screenshots/<topic>/after.png`, forced because that directory is
-       gitignored -- and reference the repository-relative path here. The
-       review lanes read committed media the same way they read an attachment,
-       with ONE limit for a committed file: 10 MB, video included -- a bigger
-       file is skipped, not reviewed. A recording over 10 MB goes into this
-       box via the web UI, where the 100 MB video limit above applies.
+       404 (cli/cli#14302). You can still upload PROGRAMMATICALLY through your
+       own fork, where you are admin: `gh issue create --repo <you>/<fork>
+       --attach <file>` (enable issues first with `gh api -X PATCH
+       repos/<you>/<fork> -f has_issues=true`) mints account-scoped
+       `github.com/user-attachments/assets/<uuid>` URLs that render cross-repo;
+       embed those here and keep that issue as a reusable upload holder (GitHub
+       retains unlinked media only ~30 days and whether deleting the source
+       issue orphans the asset is undocumented, so keep the holder). Dragging
+       the file into this box in the web
+       UI works too, but is not always available -- device, network, or
+       application-managed policy can block a browser upload. Committing is the
+       last resort -- `git add -f temp-screenshots/<topic>/after.png`, forced
+       because that directory is gitignored -- and reference the
+       repository-relative path here. The review lanes read committed media the
+       same way they read an attachment, with ONE limit for a committed file:
+       10 MB, video included -- a bigger file is skipped, not reviewed. A
+       recording over 10 MB goes into this box via the web UI, where the 100 MB
+       video limit above applies.
        Know the cost: a committed file merges into main's history for good;
        the maintainer removes it from the tip afterwards, the blob stays.
      - Non-media evidence is neither attached with --attach nor committed.
@@ -160,7 +183,11 @@
        UI (25 MB max; it becomes a permanent user-attachments/files URL).
        Link that comment's permalink from any spec that cites it.
      - Put the two or three most telling shots inline; fold full-page context
-       into a <details> block. -->
+       into a <details> block.
+     - Caption each frame block with the head it shows, `head <sha12>`. When a
+       later push recaptures, this head's frames go first and older ones fold
+       into <details>. Capture before you open the PR: a "to follow" or TBD
+       line here is not evidence. -->
 
 ## Related Issues
 

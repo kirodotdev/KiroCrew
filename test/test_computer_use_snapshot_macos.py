@@ -47,16 +47,15 @@ helpers live in ``computer_use_snapshot_macos_helpers.py``.
 
 from __future__ import annotations
 
-import os
-import sys
-
 # Reuse the harness rather than forking a second set of fakes: a divergent copy
 # would drift from the real symbol table and quietly stop proving anything.
 import pytest
+from computer_use_point_guard_helpers import point_facts_fixture  # noqa: F401 -- by name
 from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture is requested by name
     _APP,
     _req,
     _stage_element,
+    _stage_scroll_bar,
     _stage_window,
     fakes_fixture,
 )
@@ -120,8 +119,28 @@ class _SlowClock:
         self.now += self.step
         return self.now
 
-    def sleep(self, secs: float) -> None:  # pragma: no cover - not exercised here
+    def sleep(self, secs: float) -> None:
         self.now += secs
+
+
+class _RestagesOnSleep(_SlowClock):
+    """A still clock whose every sleep gives *window* the next child list in *trees*.
+
+    The Electron retry sleeps before each re-walk, so each entry is what one re-walk sees."""
+
+    def __init__(self, fakes: _Fakes, window: int, trees: list[list[dict]]) -> None:
+        super().__init__(step=0.0)
+        self._fakes = fakes
+        self._window = window
+        self._trees = list(trees)
+        self.polls = 0
+
+    def sleep(self, secs: float) -> None:
+        self.now += secs
+        self.polls += 1
+        if self._trees:
+            children = [_stage_element(self._fakes, spec) for spec in self._trees.pop(0)]
+            self._fakes.ax.attrs[(self._window, "AXChildren")] = self._fakes.new_array(children)
 
 
 class TestBuildSnapshot:
@@ -230,6 +249,40 @@ class TestElectronOptIn:
         ]
         assert len(sets) == 1
 
+    def test_a_secure_field_only_a_smaller_retry_walk_saw_is_reported(
+        self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The retry keeps its largest walk for the tree, but a password field that
+        only a smaller walk saw must still suppress the screenshot."""
+        window = _stage_window(fakes, children=[{"role": "AXGroup"}])
+        monkeypatch.setattr(macos_ffi, "ELECTRON_OPT_IN_WAIT_SECS", 1.0)  # flake-ok: faked clock
+        monkeypatch.setattr(macos_ffi, "ELECTRON_OPT_IN_POLL_SECS", 0.5)  # flake-ok: faked clock
+        password = {"role": "AXTextField", "subrole": "AXSecureTextField", "title": "Password"}
+        buttons = [{"role": "AXButton", "title": f"b{i}"} for i in range(10)]
+        clock = _RestagesOnSleep(fakes, window, [[password], buttons])
+        monkeypatch.setattr(snapshot_macos, "time", clock)
+
+        snap = snapshot_macos.build_snapshot(_APP, _req())
+
+        assert clock.polls == 2
+        assert not [rec for rec in snap.elements if rec.secure]  # the tree is the larger walk
+        assert snap.has_secure is True
+
+    def test_a_secure_field_only_the_walk_before_the_retry_saw_is_reported(
+        self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A stub window can hold a password prompt that is gone by the time the
+        retry re-walks it; the screenshot must still be suppressed."""
+        password = {"role": "AXTextField", "subrole": "AXSecureTextField", "title": "Password"}
+        window = _stage_window(fakes, children=[password])
+        buttons = [{"role": "AXButton", "title": f"b{i}"} for i in range(30)]
+        monkeypatch.setattr(snapshot_macos, "time", _RestagesOnSleep(fakes, window, [buttons]))
+
+        snap = snapshot_macos.build_snapshot(_APP, _req())
+
+        assert not [rec for rec in snap.elements if rec.secure]
+        assert snap.has_secure is True
+
     def test_implausibly_small_tree_also_triggers_the_opt_in(self, fakes: _Fakes):
         """The finding an error-only check would have missed.
 
@@ -245,6 +298,273 @@ class TestElectronOptIn:
             and args[1] == macos_ffi.AX_MANUAL_ACCESSIBILITY
         ]
         assert sets, "a tiny tree should have prompted the opt-in retry"
+
+
+_CHROME = AppRef(name="Google Chrome", pid=4242, bundle_id="com.google.Chrome", window_id=77)
+_BROWSER_UI_TITLES = [f"tab {i}" for i in range(30)]
+# The one opt-in attribute Chrome reads, spelled as Chrome spells it.
+_ENHANCED_UI = "AXEnhancedUserInterface"
+
+
+class TestChromiumWebContentOptIn:
+    """Chrome on macOS 14+ answers a client with its own UI and no page.
+
+    It ignores ``AXManualAccessibility`` and turns page content on only for
+    ``AXEnhancedUserInterface``. The browser UI alone is far above the Electron stub
+    threshold, so these windows never trip the Electron retry.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _clock(self, _floor_monkeypatch: pytest.MonkeyPatch) -> _SlowClock:
+        """Every sleep advances a fake clock, so the debounce and poll cost nothing."""
+        clock = _SlowClock(step=0.0)
+        _floor_monkeypatch.setattr(snapshot_macos, "time", clock)
+        # The fake pid is not a real process, so its start identity is pinned rather
+        # than read off the host.
+        _floor_monkeypatch.setattr(
+            snapshot_macos, "_browser_process", lambda pid: (pid, "start-1"), raising=False
+        )
+        return clock
+
+    @staticmethod
+    def _writes(fakes: _Fakes, attribute: str) -> list:
+        return [
+            args
+            for (name, args) in fakes.ax.calls
+            if name == "AXUIElementSetAttributeValue" and args[1] == attribute
+        ]
+
+    @staticmethod
+    def _page(fakes: _Fakes) -> int:
+        return _stage_element(
+            fakes,
+            {
+                "role": "AXWebArea",
+                "title": "Dogma",
+                "children": [{"role": "AXButton", "title": "Create"}],
+            },
+        )
+
+    def _browser_window(
+        self, fakes: _Fakes, *, with_page: bool = False, page_last: bool = False
+    ) -> tuple[int, list[int]]:
+        """Stage a browser window: thirty toolbar buttons, and a page only if asked."""
+        window = _stage_window(fakes)
+        ui = [
+            _stage_element(fakes, {"role": "AXButton", "title": title})
+            for title in _BROWSER_UI_TITLES
+        ]
+        children = list(ui)
+        if with_page:
+            page = self._page(fakes)
+            children = [*ui, page] if page_last else [page, *ui]
+        fakes.ax.attrs[(window, "AXChildren")] = fakes.new_array(children)
+        return window, ui
+
+    def _page_appears_on_opt_in(self, fakes: _Fakes, window: int, ui: list[int]) -> None:
+        """Make the opt-in put a page in *window*, as Chrome does once it settles."""
+        set_attr = fakes.ax.AXUIElementSetAttributeValue
+        page = self._page(fakes)
+
+        def write(elem, key, value):
+            result = set_attr(elem, key, value)
+            if fakes.heap.payload(key) == _ENHANCED_UI:
+                fakes.ax.attrs[(window, "AXChildren")] = fakes.new_array([page, *ui])
+            return result
+
+        fakes.ax.AXUIElementSetAttributeValue = _FakeFn(write)
+
+    def test_a_browser_without_its_page_is_opted_in_and_the_page_returned(self, fakes: _Fakes):
+        window, ui = self._browser_window(fakes)
+        self._page_appears_on_opt_in(fakes, window, ui)
+
+        snap = snapshot_macos.build_snapshot(_CHROME, _req())
+
+        assert len(self._writes(fakes, _ENHANCED_UI)) == 1
+        assert [rec.title for rec in snap.elements if rec.role == "AXWebArea"] == ["Dogma"]
+        assert "Create" in [rec.title for rec in snap.elements]
+        assert not self._writes(fakes, macos_ffi.AX_MANUAL_ACCESSIBILITY)
+
+    def test_a_browser_already_showing_its_page_is_left_alone(self, fakes: _Fakes):
+        self._browser_window(fakes, with_page=True)
+
+        snapshot_macos.build_snapshot(_CHROME, _req())
+
+        assert not self._writes(fakes, _ENHANCED_UI)
+
+    def test_a_page_past_the_report_budget_still_counts_as_present(self, fakes: _Fakes):
+        """The model chooses ``max_tree_nodes``; a small one must not trigger the opt-in."""
+        self._browser_window(fakes, with_page=True, page_last=True)
+
+        snap = snapshot_macos.build_snapshot(_CHROME, _req(max_nodes=5))
+
+        assert snap.truncated is True
+        assert not [rec for rec in snap.elements if rec.role == "AXWebArea"]
+        assert not self._writes(fakes, _ENHANCED_UI)
+
+    def test_an_app_that_is_not_a_listed_browser_is_never_opted_in(self, fakes: _Fakes):
+        self._browser_window(fakes)
+
+        snapshot_macos.build_snapshot(_APP, _req())
+
+        assert not self._writes(fakes, _ENHANCED_UI)
+
+    def test_a_page_that_never_appears_keeps_the_browser_ui_and_leaks_nothing(self, fakes: _Fakes):
+        self._browser_window(fakes)
+        before = len(fakes.heap.live)
+
+        snap = snapshot_macos.build_snapshot(_CHROME, _req())
+
+        assert len(self._writes(fakes, _ENHANCED_UI)) == 1
+        assert [rec.title for rec in snap.elements if rec.role == "AXButton"] == _BROWSER_UI_TITLES
+        assert len(fakes.heap.live) == before, "the opt-in's re-walks leaked a reference"
+
+    def test_a_walk_cut_short_by_its_time_budget_is_not_opted_in(
+        self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A walk that ran out of time may not have reached the page; re-walking an
+        app that slow would only spend another budget."""
+        self._browser_window(fakes)
+        monkeypatch.setattr(snapshot_macos, "time", _SlowClock(step=1.0))
+
+        snap = snapshot_macos.build_snapshot(_CHROME, _req())
+
+        assert snap.truncated is True
+        assert not self._writes(fakes, _ENHANCED_UI)
+
+    def test_a_secure_field_that_appears_during_the_wait_is_reported(self, fakes: _Fakes):
+        """The opt-in's re-walks are the newest view of the window: a password prompt
+        that opened during the wait must suppress the screenshot even though the page
+        never appeared."""
+        window, ui = self._browser_window(fakes)
+        set_attr = fakes.ax.AXUIElementSetAttributeValue
+        password = _stage_element(fakes, {"role": "AXTextField", "subrole": "AXSecureTextField"})
+
+        def write(elem, key, value):
+            result = set_attr(elem, key, value)
+            if fakes.heap.payload(key) == _ENHANCED_UI:
+                fakes.ax.attrs[(window, "AXChildren")] = fakes.new_array([*ui, password])
+            return result
+
+        fakes.ax.AXUIElementSetAttributeValue = _FakeFn(write)
+
+        snap = snapshot_macos.build_snapshot(_CHROME, _req())
+
+        assert snap.has_secure is True
+
+    def test_a_secure_field_only_the_first_walk_saw_is_still_reported(self, fakes: _Fakes):
+        """The opt-in keeps its last re-walk as the tree, but a password prompt that
+        closed during the wait was on screen once: the screenshot stays suppressed."""
+        window, ui = self._browser_window(fakes)
+        password = _stage_element(fakes, {"role": "AXTextField", "subrole": "AXSecureTextField"})
+        fakes.ax.attrs[(window, "AXChildren")] = fakes.new_array([*ui, password])
+        set_attr = fakes.ax.AXUIElementSetAttributeValue
+
+        def write(elem, key, value):
+            result = set_attr(elem, key, value)
+            if fakes.heap.payload(key) == _ENHANCED_UI:
+                fakes.ax.attrs[(window, "AXChildren")] = fakes.new_array(list(ui))
+            return result
+
+        fakes.ax.AXUIElementSetAttributeValue = _FakeFn(write)
+
+        snap = snapshot_macos.build_snapshot(_CHROME, _req())
+
+        assert len(self._writes(fakes, _ENHANCED_UI)) == 1
+        assert not [rec for rec in snap.elements if rec.secure]
+        assert snap.has_secure is True
+
+    def test_a_refused_write_is_retried_only_after_a_cooldown(
+        self, fakes: _Fakes, _clock: _SlowClock
+    ):
+        """A failed write may be transient, so it must not pin the browser at its UI
+        for good; retrying on every snapshot would slow every action instead."""
+        self._browser_window(fakes)
+        set_attr = fakes.ax.AXUIElementSetAttributeValue
+
+        def refuse(elem, key, value):
+            result = set_attr(elem, key, value)
+            if fakes.heap.payload(key) == _ENHANCED_UI:
+                return macos_ffi.AX_ERR_CANNOT_COMPLETE
+            return result
+
+        fakes.ax.AXUIElementSetAttributeValue = _FakeFn(refuse)
+
+        snapshot_macos.build_snapshot(_CHROME, _req())
+        snapshot_macos.build_snapshot(_CHROME, _req())
+        assert len(self._writes(fakes, _ENHANCED_UI)) == 1
+
+        _clock.now += 61.0
+        snapshot_macos.build_snapshot(_CHROME, _req())
+        assert len(self._writes(fakes, _ENHANCED_UI)) == 2
+
+    def test_a_new_browser_that_reuses_the_pid_is_opted_in_again(
+        self, fakes: _Fakes, _floor_monkeypatch: pytest.MonkeyPatch
+    ):
+        """The record names one process, not one pid number: macOS hands a freed pid
+        to a later process, and that browser has never been opted in."""
+        self._browser_window(fakes)
+
+        snapshot_macos.build_snapshot(_CHROME, _req())
+        _floor_monkeypatch.setattr(
+            snapshot_macos, "_browser_process", lambda pid: (pid, "start-2"), raising=False
+        )
+        snapshot_macos.build_snapshot(_CHROME, _req())
+
+        assert len(self._writes(fakes, _ENHANCED_UI)) == 2
+
+    def test_a_window_with_no_page_pays_the_opt_in_once_per_process(
+        self, fakes: _Fakes, _clock: _SlowClock
+    ):
+        """Every action re-walks the window to check its fingerprint, so a Task
+        Manager or picture-in-picture window must not wait on each of them. An
+        accepted write is pinned for the process, not just for the retry cooldown."""
+        self._browser_window(fakes)
+
+        snapshot_macos.build_snapshot(_CHROME, _req())
+        _clock.now += snapshot_macos.CHROMIUM_OPT_IN_RETRY_SECS + 1.0
+        snapshot_macos.build_snapshot(_CHROME, _req())
+
+        assert len(self._writes(fakes, _ENHANCED_UI)) == 1
+
+    def test_the_first_re_walk_waits_out_chromes_debounce(
+        self, fakes: _Fakes, _clock: _SlowClock, _floor_monkeypatch: pytest.MonkeyPatch
+    ):
+        """Chrome builds the page only once the attribute has held still for its
+        debounce, so a re-walk any sooner sees the browser UI again."""
+        window, ui = self._browser_window(fakes)
+        page = self._page(fakes)
+        set_attr = fakes.ax.AXUIElementSetAttributeValue
+        written_at: list[float] = []
+
+        def write(elem, key, value):
+            if fakes.heap.payload(key) == _ENHANCED_UI:
+                written_at.append(_clock.now)
+            return set_attr(elem, key, value)
+
+        fakes.ax.AXUIElementSetAttributeValue = _FakeFn(write)
+        real_sleep = _clock.sleep
+
+        def sleep(secs: float) -> None:
+            real_sleep(secs)
+            debounce = snapshot_macos.CHROMIUM_OPT_IN_DEBOUNCE_SECS
+            if written_at and _clock.now >= written_at[0] + debounce:
+                fakes.ax.attrs[(window, "AXChildren")] = fakes.new_array([page, *ui])
+
+        _floor_monkeypatch.setattr(_clock, "sleep", sleep)
+        real_walk = snapshot_macos._walk
+        walked_at: list[float] = []
+
+        def walk(*args, **kwargs):
+            walked_at.append(_clock.now)
+            return real_walk(*args, **kwargs)
+
+        _floor_monkeypatch.setattr(snapshot_macos, "_walk", walk)
+
+        snap = snapshot_macos.build_snapshot(_CHROME, _req())
+
+        assert [rec.title for rec in snap.elements if rec.role == "AXWebArea"] == ["Dogma"]
+        assert walked_at[1] >= written_at[0] + 2.0
 
 
 def _copy_of_the_app_element(fakes: _Fakes) -> int:
@@ -394,18 +714,7 @@ class TestPermissions:
         assert json.loads(json.dumps(permissions.probe_dict())) == {
             permissions.KEY_ACCESSIBILITY: probe.accessibility,
             permissions.KEY_SCREEN_RECORDING: probe.screen_recording,
-            permissions.KEY_RESPONSIBLE_HINT: probe.responsible_hint,
         }
-
-    def test_settings_urls_are_empty_off_macos(self, monkeypatch: pytest.MonkeyPatch):
-        monkeypatch.setattr(permissions.platform_compat, "IS_MACOS", False, raising=False)
-        assert permissions.settings_urls() == {}
-
-    def test_settings_urls_are_deep_links_on_macos(self, monkeypatch: pytest.MonkeyPatch):
-        monkeypatch.setattr(permissions.platform_compat, "IS_MACOS", True, raising=False)
-        urls = permissions.settings_urls()
-        assert urls
-        assert all(url.startswith("x-apple.systempreferences:") for url in urls.values())
 
     def test_never_requests_screen_capture_access(self):
         """``CGRequestScreenCaptureAccess`` pops a system dialog from a background
@@ -421,99 +730,6 @@ class TestPermissions:
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
         }
         assert "CGRequestScreenCaptureAccess" not in called
-
-
-class TestResponsibleProcessWalk:
-    """The ancestor walk, driven over a FAKE process tree rather than the host's.
-
-    Driving the real ancestry makes the coverage of these branches a property of the
-    machine, not of the code: a container whose chain is deeper than the 8-level
-    bound never executes the termination ``break`` at all, so the same source line is
-    covered on one runner and uncovered on another. Injecting the tree makes each
-    branch a statement about the walk instead.
-    """
-
-    @staticmethod
-    def _tree(monkeypatch: pytest.MonkeyPatch, *, chain: list[str]):
-        """Install a fake ancestry whose first pid is this process's REAL pid.
-
-        Keying on the real pid keeps ``os.getpid`` untouched: swapping it on the
-        stdlib module is process-wide, and coverage names its data file and xdist
-        identifies its worker from that same call. *chain* lists the bundle display
-        name per level outward, ``""`` for a level with no bundle.
-        """
-        from kiro_crew.computer_use import apps_macos
-
-        pids = [os.getpid()] + [90 - 10 * i for i in range(len(chain) - 1)]
-        names = dict(zip(pids, chain))
-        parents = dict(zip(pids, pids[1:] + [1]))
-        monkeypatch.setattr(
-            apps_macos,
-            "resolve_identity",
-            lambda pid: apps_macos.AppIdentity(display_name=names.get(pid, "")),
-            raising=False,
-        )
-        monkeypatch.setattr(
-            permissions.platform_compat,
-            "get_ppid",
-            lambda pid: parents.get(pid, 0),
-            raising=False,
-        )
-
-    def test_reports_the_outermost_named_ancestor_not_the_nearest(
-        self, monkeypatch: pytest.MonkeyPatch
-    ):
-        """macOS grants TCC to the process it considers responsible, which is the
-        OUTERMOST identifiable ancestor -- so a nearer name must be overwritten by a
-        further one, not kept."""
-        self._tree(monkeypatch, chain=["python3", "kiro-cli", "Kiro Crew"])
-        assert permissions.responsible_process_name() == "Kiro Crew"
-
-    def test_the_walk_terminates_at_init(self, monkeypatch: pytest.MonkeyPatch):
-        """Reaching pid 1 ends the walk. Without this the loop would keep asking the
-        OS about pid 1's parent, which on Linux answers 0 forever."""
-        self._tree(monkeypatch, chain=["Kiro Crew"])
-        assert permissions.responsible_process_name() == "Kiro Crew"
-
-    def test_a_self_referential_parent_does_not_spin(self, monkeypatch: pytest.MonkeyPatch):
-        """An unusual or hostile tree can report itself as its own parent."""
-        from kiro_crew.computer_use import apps_macos
-
-        monkeypatch.setattr(
-            apps_macos,
-            "resolve_identity",
-            lambda pid: apps_macos.AppIdentity(display_name="Kiro Crew"),
-            raising=False,
-        )
-        monkeypatch.setattr(permissions.platform_compat, "get_ppid", lambda pid: pid, raising=False)
-        assert permissions.responsible_process_name() == "Kiro Crew"
-
-    def test_a_failing_ppid_lookup_keeps_the_name_found_so_far(
-        self, monkeypatch: pytest.MonkeyPatch
-    ):
-        """Diagnostic-only: a raising ``get_ppid`` must stop the walk, not the page."""
-        from kiro_crew.computer_use import apps_macos
-
-        monkeypatch.setattr(
-            apps_macos,
-            "resolve_identity",
-            lambda pid: apps_macos.AppIdentity(display_name="Kiro Crew"),
-            raising=False,
-        )
-
-        def _boom(pid: int) -> int:
-            raise OSError("no such process")
-
-        monkeypatch.setattr(permissions.platform_compat, "get_ppid", _boom, raising=False)
-        assert permissions.responsible_process_name() == "Kiro Crew"
-
-    def test_an_unidentifiable_chain_falls_back_to_the_executable(
-        self, monkeypatch: pytest.MonkeyPatch
-    ):
-        """A bare venv launch resolves no bundle anywhere; naming the interpreter is
-        still more useful to an operator than a generic phrase."""
-        self._tree(monkeypatch, chain=[""])
-        assert permissions.responsible_process_name() == os.path.basename(sys.executable)
 
 
 class TestMacOSDriverErrorDiscipline:
@@ -589,40 +805,6 @@ class TestMacOSDriverHappyPaths:
         posted = [a for (n, a) in fakes.cg.calls if n == "CGEventPostToPid"]
         assert posted, "no key event reached the target pid"
 
-    @staticmethod
-    def _posted(fakes: _Fakes) -> list:
-        return [a for (n, a) in fakes.cg.calls if n == "CGEventPostToPid"]
-
-    def test_cmd_shortcut_to_a_background_app_is_sent_with_a_caveat(self, fakes: _Fakes):
-        """macOS may ignore a Cmd shortcut sent to a background app: Cmd+A posted to a
-        background TextEdit selected nothing while the tool answered "sent cmd+a"."""
-        fakes.ax.attrs[(_H_ELEMENT, "AXFrontmost")] = fakes.new_bool(False)
-        result = macos_driver.MacOSBackend().press_key(_APP, None, "cmd+a")
-        assert result.ok is True
-        assert self._posted(fakes)
-        assert "not the frontmost app" in result.text
-        assert "may ignore" in result.text
-
-    def test_cmd_shortcut_counts_an_unreadable_frontmost_state_as_background(self, fakes: _Fakes):
-        result = macos_driver.MacOSBackend().press_key(_APP, None, "cmd+a")
-        assert result.ok is True
-        assert self._posted(fakes)
-        assert "may ignore" in result.text
-
-    def test_cmd_shortcut_to_the_frontmost_app_carries_no_caveat(self, fakes: _Fakes):
-        fakes.ax.attrs[(_H_ELEMENT, "AXFrontmost")] = fakes.new_bool(True)
-        result = macos_driver.MacOSBackend().press_key(_APP, None, "cmd+a")
-        assert result.ok is True
-        assert result.text == "sent cmd+a"
-
-    def test_a_plain_key_to_a_background_app_carries_no_caveat(self, fakes: _Fakes):
-        """Only Cmd shortcuts were measured to need the frontmost app."""
-        fakes.ax.attrs[(_H_ELEMENT, "AXFrontmost")] = fakes.new_bool(False)
-        result = macos_driver.MacOSBackend().press_key(_APP, None, "return")
-        assert result.ok is True
-        assert self._posted(fakes)
-        assert result.text == "sent return"
-
     def test_type_text_posts_unicode_rather_than_keycodes(self, fakes: _Fakes):
         backend, rec, _ = self._staged(fakes)
         result = backend.type_text(_APP, rec, "héllo")
@@ -677,7 +859,7 @@ class TestMacOSDriverHappyPaths:
         result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 1.0)
         assert result.ok is True
         assert "wheel" in result.text
-        assert "not confirmed" in result.text
+        assert result.effect is None
         assert [a for (n, a) in fakes.cg.calls if n == "CGEventPostToPid"]
         located = [args[1] for (n, args) in fakes.cg.calls if n == "CGEventSetLocation"]
         assert located == [(300.0, 350.0)]
@@ -694,107 +876,13 @@ class TestMacOSDriverHappyPaths:
         assert "pagedown" in result.text
         assert not [a for (n, a) in fakes.cg.calls if n == "CGEventPostToPid"]
 
-    def _staged_scroll_bar(
-        self,
-        fakes: _Fakes,
-        monkeypatch: pytest.MonkeyPatch,
-        *,
-        position: float,
-        enabled: bool = True,
-        moves: bool = True,
-        stale_reads: int = 0,
-        max_moves: int = 99,
-    ):
-        """A TextEdit-shaped scroll area: its AX scroll action is refused, and its
-        vertical bar exposes both page areas. Each accepted increment press moves the
-        bar 0.6 toward the end when *moves*, so a long request reaches the bottom.
-        The bar's AXValue keeps reporting the old position for *stale_reads* reads
-        after each press, as an animated scroll does on a real Mac."""
-        monkeypatch.setattr(macos_driver, "_SCROLL_SETTLE_INTERVAL_SECS", 0.0)
-        area, bar = fakes.new_element(), fakes.new_element()
-        increment, decrement = fakes.new_element(), fakes.new_element()
-        _stage_window(
-            fakes,
-            children=[
-                {
-                    "handle": area,
-                    "role": "AXScrollArea",
-                    "frame": (100.0, 200.0, 400.0, 300.0),
-                    "children": [
-                        {
-                            "handle": bar,
-                            "role": "AXScrollBar",
-                            "children": [
-                                {
-                                    "handle": increment,
-                                    "role": "AXButton",
-                                    "subrole": "AXIncrementPage",
-                                },
-                                {
-                                    "handle": decrement,
-                                    "role": "AXButton",
-                                    "subrole": "AXDecrementPage",
-                                },
-                            ],
-                        }
-                    ],
-                }
-            ],
-            bounds=(50.0, 60.0, 800.0, 600.0),
-        )
-        fakes.ax.attrs[(area, "AXVerticalScrollBar")] = bar
-        fakes.ax.attrs[(bar, "AXEnabled")] = fakes.new_bool(enabled)
-        fakes.ax.attrs[(bar, "AXValue")] = fakes.new_number(position)
-        for action in ("AXScrollDownByPage", "AXScrollUpByPage"):
-            fakes.ax.perform_results[(area, action)] = macos_ffi.AX_ERR_ATTRIBUTE_UNSUPPORTED
-        presses: list[int] = []
-        pending: dict[str, float | int] = {}
-        perform = fakes.ax.AXUIElementPerformAction
-        copy_attr = fakes.ax.AXUIElementCopyAttributeValue
-
-        def press(elem, name_ref):
-            result = perform(elem, name_ref)
-            identity = fakes.heap.identity(elem)
-            if identity in (increment, decrement) and moves:
-                presses.append(identity)
-                if len(presses) > max_moves:
-                    return result
-                current = fakes.heap.payload(fakes.ax.attrs[(bar, "AXValue")])
-                value = (
-                    min(1.0, current + 0.6) if identity == increment else max(0.0, current - 0.6)
-                )
-                pending.update(value=value, stale=stale_reads)
-            return result
-
-        def read(elem, key, out_ref):
-            if (
-                fakes.heap.identity(elem) == bar
-                and fakes.heap.payload(key) == "AXValue"
-                and pending
-            ):
-                if pending["stale"]:
-                    pending["stale"] -= 1
-                else:
-                    fakes.ax.attrs[(bar, "AXValue")] = fakes.new_number(pending.pop("value"))
-                    pending.clear()
-            return copy_attr(elem, key, out_ref)
-
-        fakes.ax.AXUIElementPerformAction = _FakeFn(press)
-        fakes.ax.AXUIElementCopyAttributeValue = _FakeFn(read)
-        rec = next(
-            r
-            for r in snapshot_macos.build_snapshot(_APP, _req()).elements
-            if r.role == "AXScrollArea"
-        )
-        return rec, presses
-
     def test_scroll_presses_the_scroll_bar_page_area_and_confirms_it_moved(
         self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
     ):
         """TextEdit refuses AXScrollDownByPage (-25205) and ignores a wheel event
         aimed at its centre. Its scroll bar's page area does scroll, and the bar's
         position confirms it, so no wheel event is posted."""
-        rec, presses = self._staged_scroll_bar(fakes, monkeypatch, position=0.0)
+        rec, presses = _stage_scroll_bar(fakes, monkeypatch, position=0.0)
         result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 20.0)
         assert result.ok is True
         assert "2 of 20 page(s)" in result.text
@@ -808,7 +896,7 @@ class TestMacOSDriverHappyPaths:
     ):
         """TextEdit disables the bar while the text fits. Posting a wheel event then
         would report a scroll that cannot happen."""
-        rec, presses = self._staged_scroll_bar(fakes, monkeypatch, position=0.0, enabled=False)
+        rec, presses = _stage_scroll_bar(fakes, monkeypatch, position=0.0, enabled=False)
         result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 1.0)
         assert result.ok is False
         assert "already fits" in result.text
@@ -818,7 +906,7 @@ class TestMacOSDriverHappyPaths:
     def test_scroll_at_the_end_says_so_without_pressing(
         self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
     ):
-        rec, presses = self._staged_scroll_bar(fakes, monkeypatch, position=1.0)
+        rec, presses = _stage_scroll_bar(fakes, monkeypatch, position=1.0)
         result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 3.0)
         assert result.ok is True
         assert "already at the bottom" in result.text
@@ -836,7 +924,7 @@ class TestMacOSDriverHappyPaths:
         direction: str,
         end: str,
     ):
-        rec, presses = self._staged_scroll_bar(fakes, monkeypatch, position=position)
+        rec, presses = _stage_scroll_bar(fakes, monkeypatch, position=position)
         result = macos_driver.MacOSBackend().scroll(_APP, rec, direction, 1.0)
         assert result.ok is True
         assert f"reaching the {end}" in result.text
@@ -849,7 +937,7 @@ class TestMacOSDriverHappyPaths:
         """A press animates the scroll, so the bar still reads its old position right
         after it. Read at once, the press looks like a no-op and the tool falls
         through to a 20-page wheel scroll."""
-        rec, presses = self._staged_scroll_bar(fakes, monkeypatch, position=0.0, stale_reads=3)
+        rec, presses = _stage_scroll_bar(fakes, monkeypatch, position=0.0, stale_reads=3)
         result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 20.0)
         assert result.ok is True
         assert "2 of 20 page(s)" in result.text
@@ -861,7 +949,7 @@ class TestMacOSDriverHappyPaths:
         self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
     ):
         """A last press that moved nothing is not a page scrolled."""
-        rec, presses = self._staged_scroll_bar(fakes, monkeypatch, position=0.0, max_moves=1)
+        rec, presses = _stage_scroll_bar(fakes, monkeypatch, position=0.0, max_moves=1)
         result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 3.0)
         assert result.ok is True
         assert "1 of 3 page(s)" in result.text
@@ -872,9 +960,9 @@ class TestMacOSDriverHappyPaths:
         self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
     ):
         """An unchanged position is not success: the press reached nothing."""
-        rec, _ = self._staged_scroll_bar(fakes, monkeypatch, position=0.0, moves=False)
+        rec, _ = _stage_scroll_bar(fakes, monkeypatch, position=0.0, moves=False)
         result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 1.0)
-        assert "not confirmed" in result.text
+        assert "wheel" in result.text and result.effect is None
         assert [a for (n, a) in fakes.cg.calls if n == "CGEventPostToPid"]
 
     def test_scroll_rejects_an_unknown_direction(self, fakes: _Fakes):
@@ -920,18 +1008,30 @@ class TestMacOSPointerPaths:
     """
 
     @pytest.fixture(autouse=True)
-    def _owns_the_point(self, monkeypatch):
+    def _owns_the_point(self, _floor_monkeypatch):
         """Satisfy the real-pointer confinement precondition for this class.
 
         The ``global`` path refuses a point that is not inside the resolved app's own
         window (that is what stops an allowed app plus coordinates over a denied one
         from clicking the denied one). These cases are about the DELIVERY mechanics —
         warp-before-post, which post symbol is reached — so ownership is granted
-        here; the refusal itself is pinned in ``TestReviewerFoundRegressions``.
+        here; the refusal itself is pinned in ``TestReviewerFoundRegressions``. The
+        app-scoped routes are held to the window's rect, which is staged around every
+        point used here with no other window above it, and to a toolkit that takes a
+        background point (this one does); those refusals are pinned in their own modules.
         """
-        from kiro_crew.computer_use import apps_macos
+        from kiro_crew.computer_use import apps_macos, pointer_toolkit_macos
 
-        monkeypatch.setattr(apps_macos, "pid_owns_point", lambda pid, x, y: True)
+        _floor_monkeypatch.setattr(
+            apps_macos, "point_verdict", lambda *_: apps_macos.PointVerdict(True)
+        )
+        _floor_monkeypatch.setattr(
+            apps_macos, "window_bounds", lambda *_: (0.0, 0.0, 4000.0, 4000.0)
+        )
+        _floor_monkeypatch.setattr(
+            apps_macos, "window_above_target", lambda *_: apps_macos.PointVerdict(True)
+        )
+        _floor_monkeypatch.setattr(pointer_toolkit_macos, "pointer_toolkit", lambda *_: None)
 
     def _events(self, fakes: _Fakes) -> list[tuple]:
         return [a for (n, a) in fakes.cg.calls if n == "CGEventCreateMouseEvent"]
@@ -1003,8 +1103,8 @@ class TestMacOSPointerPaths:
         assert self._events(fakes)[0][1] == expected_down
 
     def test_a_double_click_sets_the_click_state_field(self, fakes: _Fakes):
-        """A double click is a pair whose ``kCGMouseEventClickState`` is 2, NOT two
-        independent pairs — AppKit reads ``NSEvent.clickCount`` from that field."""
+        """A double click is two pairs whose ``kCGMouseEventClickState`` counts 1 then 2:
+        AppKit reads ``NSEvent.clickCount`` from that field."""
         macos_driver.MacOSBackend().click(
             _APP, None, ClickRequest(method=CLICK_METHOD_APP_POST, point=(4.0, 4.0), count=2)
         )
@@ -1406,17 +1506,18 @@ class TestReviewerFoundRegressions:
         from kiro_crew.computer_use import apps_macos, macos_driver
         from kiro_crew.computer_use.types import ClickRequest
 
-        monkeypatch.setattr(apps_macos, "pid_owns_point", lambda pid, x, y: False)
+        refused = apps_macos.PointVerdict(False, "a mouse button is held", (10.0, 10.0))
+        monkeypatch.setattr(apps_macos, "point_verdict", lambda pid, points, window_id: refused)
         result = macos_driver.MacOSBackend().click(
             _APP,
             None,
             ClickRequest(point=(10.0, 10.0), method="global", button="left", count=1),
         )
         assert result.ok is False
-        assert "not inside" in result.text
+        assert "not confirmed to reach the 'Fixture' window; a mouse button is held," in result.text
         assert "app_post" in result.text  # names the recovery
 
-    def test_point_ownership_takes_the_TOPMOST_window(self, fakes: _Fakes, monkeypatch):
+    def test_point_ownership_takes_the_TOPMOST_window(self, fakes, monkeypatch, point_facts):
         """ "Any window of mine contains it" would permit a click on an overlapper."""
         from kiro_crew.computer_use import apps_macos
 
@@ -1440,11 +1541,11 @@ class TestReviewerFoundRegressions:
         # Window-list order IS front-to-back z-order.
         monkeypatch.setattr(macos_ffi, "window_list", lambda: [front, behind])
         # The point is inside BOTH rects; the front window belongs to someone else.
-        assert apps_macos.pid_owns_point(mine, 50.0, 50.0) is False
-        assert apps_macos.pid_owns_point(theirs, 50.0, 50.0) is True
+        assert apps_macos.point_verdict(mine, [(50.0, 50.0)]).granted is False
+        assert apps_macos.point_verdict(theirs, [(50.0, 50.0)]).granted is True
 
     def test_point_ownership_fails_closed_when_bounds_are_unreadable(
-        self, fakes: _Fakes, monkeypatch
+        self, fakes: _Fakes, monkeypatch, point_facts
     ):
         from kiro_crew.computer_use import apps_macos
 
@@ -1457,13 +1558,14 @@ class TestReviewerFoundRegressions:
             bounds=None,
         )
         monkeypatch.setattr(macos_ffi, "window_list", lambda: [unreadable])
-        assert apps_macos.pid_owns_point(4242, 10.0, 10.0) is False
+        assert apps_macos.point_verdict(4242, [(10.0, 10.0)]).granted is False
 
 
+@pytest.mark.usefixtures("point_facts")
 class TestOverlayWindowsBlockPointerClicks:
     """A non-normal window over the target must REFUSE, not be skipped.
 
-    If ``pid_owns_point`` skipped non-layer-0 entries, a notification banner or an
+    If ``point_verdict`` skipped non-layer-0 entries, a notification banner or an
     open menu sitting on top of the authorized app would be ignored and the app
     UNDERNEATH would grant permission — for a click the overlay actually swallows.
 
@@ -1491,7 +1593,7 @@ class TestOverlayWindowsBlockPointerClicks:
             bounds=(0.0, 0.0, 100.0, 100.0),
         )
         monkeypatch.setattr(macos_ffi, "window_list", lambda: [banner, mine])
-        assert apps_macos.pid_owns_point(4242, 50.0, 50.0) is False
+        assert apps_macos.point_verdict(4242, [(50.0, 50.0)]).granted is False
 
     def test_the_same_app_still_owns_an_uncovered_point(self, fakes: _Fakes, monkeypatch):
         """The inverse, so the rule cannot refuse everything."""
@@ -1515,7 +1617,7 @@ class TestOverlayWindowsBlockPointerClicks:
         )
         monkeypatch.setattr(macos_ffi, "window_list", lambda: [banner, mine])
         # Outside the banner, inside my window.
-        assert apps_macos.pid_owns_point(4242, 120.0, 120.0) is True
+        assert apps_macos.point_verdict(4242, [(120.0, 120.0)]).granted is True
 
     def test_an_unplaceable_window_refuses_rather_than_looking_past_it(
         self, fakes: _Fakes, monkeypatch
@@ -1540,4 +1642,4 @@ class TestOverlayWindowsBlockPointerClicks:
             bounds=(0.0, 0.0, 200.0, 200.0),
         )
         monkeypatch.setattr(macos_ffi, "window_list", lambda: [unknown, mine])
-        assert apps_macos.pid_owns_point(4242, 50.0, 50.0) is False
+        assert apps_macos.point_verdict(4242, [(50.0, 50.0)]).granted is False

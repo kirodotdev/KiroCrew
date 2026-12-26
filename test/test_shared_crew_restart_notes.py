@@ -14,6 +14,8 @@ every wait is an explicit event, nothing sleeps.
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -31,7 +33,7 @@ from kiro_crew.shared_crew.admission import (
 )
 from kiro_crew.shared_crew.contracts import ACTOR_REQUEST_KEY, ActorContext, Principal, Transport
 from kiro_crew.shared_crew.work_store import WorkStore
-from kiro_crew.taskq.store import TaskStore
+from kiro_crew.taskq.store import TaskStore, TaskStoreUnavailable
 from kiro_crew.testing.clock import ManualClock
 
 S = OperationState
@@ -183,7 +185,7 @@ async def test_a_session_the_crash_left_unopened_opens_with_its_prompt_and_note(
 async def test_a_recovered_card_row_keeps_its_card_marker(tmp_path, dash_state):
     """A crash after a Dashboard card's prompt was admitted but before its row was
     saved: the recovered user row carries CARD_ORIGIN_META_KEY (it rides the accepted
-    payload), so latest_user_row_is_card stays true and a later Continue is untrusted.
+    payload), so request_marks still finds a card and a later Continue is untrusted.
     Without the marker on the payload/row it would run as a trusted owner turn.
     """
     from chat_test_helpers import _make_state
@@ -317,3 +319,53 @@ async def test_chat_send_payload_keeps_the_normalized_user_row_identity(
     finally:
         release.set()
         await asyncio.wait_for(drain_background_tasks(dash_state), BOUND)
+
+
+def _damaged(work_id: str):
+    return json.loads("{damaged")
+
+
+def _unavailable(work_id: str):
+    raise TaskStoreUnavailable("task store read failed: disk I/O error")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "read, error",
+    [(_unavailable, "TaskStoreUnavailable"), (_damaged, "JSONDecodeError"), (None, None)],
+)
+async def test_a_payload_read_that_fails_at_reconcile_is_logged(
+    tmp_path, clock, monkeypatch, caplog, read, error
+):
+    path = tmp_path / "t.db"
+    svc = _service(_open(path, clock), clock)
+
+    async def _current():
+        return svc
+
+    monkeypatch.setattr(ag, "current_service", _current)
+    running = await admission_entry.admit_chat_turn(
+        _request(), session_key="dashboard:l-run", slot_key="l-run", message=PROMPT
+    )
+    svc._store.advance_sync(
+        running.work, S.RUNNING, runtime=RuntimeOwnershipRef(running.work.work_id)
+    )
+    svc._store.tasks.close()
+    store = _open(path, clock)
+    monkeypatch.setattr(store, "payload_sync", read or (lambda work_id: None))
+    svc2 = _service(store, clock)
+    told: list = []
+    svc2.set_reconcile_listener(lambda work, payload: told.append((work, payload)))
+    with caplog.at_level(logging.WARNING):
+        await svc2.ensure_ready()
+    [(work, payload)] = told
+    assert work.state is S.UNKNOWN_OUTCOME and payload is None
+    lines = [r for r in caplog.records if "could not read its payload" in r.getMessage()]
+    if error is None:
+        assert lines == []
+        return
+    [line] = lines
+    assert line.levelno == logging.WARNING and line.exc_info is not None
+    message = line.getMessage()
+    assert running.work.work_id in message and f"({error})" in message
+    assert PROMPT not in message and ALICE.id not in message

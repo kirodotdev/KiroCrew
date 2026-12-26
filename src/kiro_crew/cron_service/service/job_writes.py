@@ -11,20 +11,27 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_jobs``.
+Instance fields written: ``_changed_script_pending``, ``_jobs``, ``_timeout_alerts``.
+
+Instance fields read: ``_changed_script_alert``, ``_history``, ``_push_refresh``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import logging
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import milestones
-from kiro_crew.cron_service.fields import validate_managed_by
-from kiro_crew.cron_service.identity import bind_cron_memory
+from kiro_crew.cron_service.fields import (
+    _validate_cron_string_fields,
+    check_delivery_pin,
+    validate_managed_by,
+)
+from kiro_crew.cron_service.identity import agent_sequence_dispatches, bind_cron_memory
 from kiro_crew.cron_service.model import CronJob
 
 if TYPE_CHECKING:
@@ -54,14 +61,18 @@ def add_job(
     member_id: str = "",
     model: str = "",
     silent: bool = False,
+    header: str | None = None,
     timezone: str = "",
     skip_dates: list[str] | None = None,
     strict_schedule: bool = False,
+    wait_for_host_sign_in: bool = True,
     hide_in_chat: bool = False,
     new_chat_per_run: bool = False,
+    notify_only: bool = False,
     on_tab_close: str = "resume",
     folder_id: str = "",
     chat_folder_id: str = "",
+    target_session_key: str = "",
     project_path: str = "",
     command: str = "",
     script: str = "",
@@ -75,8 +86,12 @@ def add_job(
     auto_pause_after_failures: int | None = None,
     alert_after_failures: int | None = None,
     person_owner: bool = False,
+    owner_grant: tuple[str, str] = ("", ""),
 ) -> CronJob:
     """Add a new job. Provide one of ``every_secs``, ``at_ts``, or ``cron_expr``.
+
+    ``owner_grant`` is ``(member_id, mode)`` of the Bot that made the job through
+    ``cron_add`` (``cron_service.owner_grant.creator_grant``); only that tool knows it.
 
     ``enabled=False`` creates the job already paused (``user_paused=True``,
     as :meth:`enable_job` does) in the FIRST persist, so no crash or
@@ -108,14 +123,18 @@ def add_job(
         member_id=member_id,
         model=model,
         silent=silent,
+        header=header,
         timezone=timezone,
         skip_dates=skip_dates,
         strict_schedule=strict_schedule,
+        wait_for_host_sign_in=wait_for_host_sign_in,
         hide_in_chat=hide_in_chat,
         new_chat_per_run=new_chat_per_run,
+        notify_only=notify_only,
         on_tab_close=on_tab_close,
         folder_id=folder_id,
         chat_folder_id=chat_folder_id,
+        target_session_key=target_session_key,
         project_path=project_path,
         command=command,
         script=script,
@@ -132,6 +151,7 @@ def add_job(
     # Only MCP ``cron_add`` knows this. A key, not a flag: a moved session_key voids it.
     if person_owner:
         job.person_owner_key = job.session_key
+    job.owner_member_id, job.owner_approval_mode = owner_grant
     self._persist_add_locked(job)
     self._arm_timer()
     logger.info("Added cron job '%s' (%s)", name, job.id)
@@ -344,11 +364,14 @@ async def add_job_async(
     timezone: str = "",
     skip_dates: list[str] | None = None,
     strict_schedule: bool = False,
+    wait_for_host_sign_in: bool = True,
     hide_in_chat: bool = False,
     new_chat_per_run: bool = False,
+    notify_only: bool = False,
     on_tab_close: str = "resume",
     folder_id: str = "",
     chat_folder_id: str = "",
+    target_session_key: str = "",
     project_path: str = "",
     command: str = "",
     script: str = "",
@@ -363,6 +386,9 @@ async def add_job_async(
     alert_after_failures: int | None = None,
     source_preset: str = "",
     source_template_prompt: str = "",
+    channel_type: str = "",
+    target_id: str = "",
+    crew_api_conversation: str = "",
 ) -> CronJob:
     """Event-loop-safe :meth:`add_job`: the lock+save runs off the loop.
 
@@ -396,11 +422,14 @@ async def add_job_async(
         timezone=timezone,
         skip_dates=skip_dates,
         strict_schedule=strict_schedule,
+        wait_for_host_sign_in=wait_for_host_sign_in,
         hide_in_chat=hide_in_chat,
         new_chat_per_run=new_chat_per_run,
+        notify_only=notify_only,
         on_tab_close=on_tab_close,
         folder_id=folder_id,
         chat_folder_id=chat_folder_id,
+        target_session_key=target_session_key,
         project_path=project_path,
         command=command,
         script=script,
@@ -424,6 +453,14 @@ async def add_job_async(
     if source_preset:
         job.source_preset = source_preset
         job.source_template_prompt = source_template_prompt
+    # Dashboard-only too: the Schedule page is the one surface that picks a
+    # channel destination, so it is set here the same way.
+    _validate_cron_string_fields({"channel_type": channel_type, "target_id": target_id})
+    check_delivery_pin(channel, channel_type, target_id)
+    job.channel_type, job.target_id = channel_type, target_id
+    # A Crew API schedule's conversation (``crew_api_schedules``), set the same way.
+    _validate_cron_string_fields({"crew_api_conversation": crew_api_conversation})
+    job.crew_api_conversation = crew_api_conversation
     await asyncio.to_thread(self._persist_add_locked, job)
     self._arm_timer()
     logger.info("Added cron job '%s' (%s)", name, job.id)
@@ -436,7 +473,8 @@ def update_job(self: CronService, job_id: str, **kwargs: Any) -> CronJob | None:
     """Update fields on an existing job. Returns updated job or None if not found.
 
     Accepted kwargs: name, message, every_secs, cron_expr, agent_id, channel,
-    approval_mode, silent, skip_dates, timezone, thread_ts, model,
+    approval_mode, silent, header (None = the default caption, "" = none),
+    skip_dates, timezone, thread_ts, model,
     project_path ("" clears it; agent jobs only),
     timeout_secs (per-wake execution budget, 1..86400),
     auto_pause_after_failures (0..10000; 0 = never auto-pause),
@@ -493,17 +531,24 @@ def enable_job(
 
 
 async def enable_job_async(
-    self: CronService, job_id: str, enabled: bool = True, *, expected_owner: str | None = None
+    self: CronService,
+    job_id: str,
+    enabled: bool = True,
+    *,
+    expected_owner: str | None = None,
+    edits: dict[str, Any] | None = None,
 ) -> bool:
     """Event-loop-safe :meth:`enable_job`: the lock+save runs off the loop.
 
-    Raises :class:`CronStoreBusy` (retryable) on sustained contention.
+    *edits* (``name``, ``message``, ``every_secs``, ``cron_expr`` or ``timezone``
+    only) are saved in the same write as the pause or resume. Raises
+    :class:`CronStoreBusy` (retryable) on sustained contention.
     """
     ok = (
         await asyncio.to_thread(
-            self._enable_job_locked, job_id, enabled, expected_owner=expected_owner
+            self._enable_job_locked, job_id, enabled, expected_owner=expected_owner, edits=edits
         )
-        if expected_owner is not None
+        if expected_owner is not None or edits is not None
         else await asyncio.to_thread(self._enable_job_locked, job_id, enabled)
     )
     if ok:
@@ -511,22 +556,40 @@ async def enable_job_async(
     return ok
 
 
-def ack_job(self: CronService, job_id: str, summary: str, ack_id: str = "") -> bool:
+def ack_job(
+    self: CronService,
+    job_id: str,
+    summary: str,
+    ack_id: str = "",
+    *,
+    pending: Callable[[str], bool] | None = None,
+) -> bool:
     """Acknowledge a cron notification — stores summary for future context.
 
     *ack_id* names this entry so :meth:`unack_job` can take back exactly it.
-    Raises :class:`CronStoreBusy` on lock contention; see
+    With *pending*, the id is also saved as a receipt, so a repeat of it adds
+    nothing even after the entry aged out of the last 20. *pending* says whether
+    an id's notification still waits for its ack to settle; a receipt it answers
+    ``False`` for is dropped. It is called under the store's lock, on the thread
+    that saves. Raises :class:`CronStoreBusy` on lock contention; see
     :meth:`ack_job_async` for the event-loop-safe variant.
     """
-    return self._ack_job_locked(job_id, summary, ack_id)
+    return self._ack_job_locked(job_id, summary, ack_id, pending=pending)
 
 
-async def ack_job_async(self: CronService, job_id: str, summary: str, ack_id: str = "") -> bool:
+async def ack_job_async(
+    self: CronService,
+    job_id: str,
+    summary: str,
+    ack_id: str = "",
+    *,
+    pending: Callable[[str], bool] | None = None,
+) -> bool:
     """Event-loop-safe :meth:`ack_job`: the lock+save runs off the loop.
 
     Raises :class:`CronStoreBusy` (retryable) on sustained contention.
     """
-    ok = await asyncio.to_thread(self._ack_job_locked, job_id, summary, ack_id)
+    ok = await asyncio.to_thread(self._ack_job_locked, job_id, summary, ack_id, pending=pending)
     # ack itself changes no schedule. If the worker's _sync() reloaded an
     # external change, its _load() re-armed the timer thread-safely via the
     # bound loop (see _arm_timer) — no drain needed here.
@@ -560,12 +623,21 @@ def _aligned_ack_ids(job: CronJob) -> list[str]:
     return [i if isinstance(i, str) else "" for i in ids]
 
 
-def _ack_job_locked(self: CronService, job_id: str, summary: str, ack_id: str = "") -> bool:
+def _ack_job_locked(
+    self: CronService,
+    job_id: str,
+    summary: str,
+    ack_id: str = "",
+    *,
+    pending: Callable[[str], bool] | None = None,
+) -> bool:
     """Lock/reload/mutate/save core of :meth:`ack_job`."""
     with self._file_lock():
         self._sync_for_write()
         for job in self._jobs:
             if job.id == job_id:
+                if ack_id and (ack_id in job.ack_receipts or ack_id in _aligned_ack_ids(job)):
+                    return True  # the job already took this ack (a repeat of it)
                 before = job.acked_items
                 before_ids = job.acked_item_ids
                 before_digest = job.acked_item_ids_digest
@@ -574,7 +646,11 @@ def _ack_job_locked(self: CronService, job_id: str, summary: str, ack_id: str = 
                 items = [*job.acked_items, summary[:500]][-20:]
                 ids = [*_aligned_ack_ids(job), ack_id][-20:]
                 digest = _acked_items_digest(items)
+                before_receipts = receipts = job.ack_receipts
+                if ack_id and pending is not None:
+                    receipts = [*filter(pending, receipts), ack_id]
                 job.acked_items, job.acked_item_ids, job.acked_item_ids_digest = items, ids, digest
+                job.ack_receipts = receipts
                 # Restore the list a failed save never persisted: the mutated
                 # object is the one ``list_jobs`` already handed out, so a
                 # rejected ack must not linger in the live cache.
@@ -584,6 +660,7 @@ def _ack_job_locked(self: CronService, job_id: str, summary: str, ack_id: str = 
                     job.acked_items = before
                     job.acked_item_ids = before_ids
                     job.acked_item_ids_digest = before_digest
+                    job.ack_receipts = before_receipts
                     raise
                 return True
     return False
@@ -644,3 +721,192 @@ def _unack_job_locked(self: CronService, job_id: str, ack_id: str | None = None)
                     raise
                 return True
     return False
+
+
+async def record_continued_run_async(
+    self: CronService, job_id: str, result: str, ended_at: float
+) -> bool:
+    """Record *result* as the outcome of a failed run a person finished with Continue.
+
+    The dashboard calls this when a Continue in the job's own tab finishes a run
+    that ended without a result (``dashboard/cron_run_ending.py``); *ended_at* is
+    the time on the marker of that run's ending row. The job record only: no
+    history row, delivery or tab write. Returns whether it wrote. Raises
+    :class:`CronStoreBusy` (retryable) on sustained contention, and
+    :class:`OSError` when the job's run history cannot be read.
+    """
+    wrote = await asyncio.to_thread(self._record_continued_run_locked, job_id, result, ended_at)
+    if wrote and self._push_refresh:
+        self._push_refresh("crons")
+    return wrote
+
+
+def _record_continued_run_locked(
+    self: CronService, job_id: str, result: str, ended_at: float
+) -> bool:
+    """Lock/reload/mutate/save core of :meth:`record_continued_run_async`.
+
+    A run whose history row started after *ended_at* is a later run, and the job's
+    outcome is that run's, so nothing is written. Every run's row starts at its
+    claim, which comes before its own ending is written.
+    """
+    with self._file_lock():
+        self._sync_for_write()
+        job = next((j for j in self._jobs if j.id == job_id), None)
+        if (
+            job is None
+            or job.script
+            or job.command
+            or agent_sequence_dispatches(job.agent_sequence)
+            or not job.persistent_session
+            or job.new_chat_per_run
+            or job.hide_in_chat
+            or job.last_status != "error"
+            or job.last_error_kind in ("never_started", "host_sign_in_held")
+            or job.auto_paused
+            or self.is_running(job_id)
+        ):
+            return False
+        newest, _total = self._history._get_job_history_sync(job_id, 0, 1)
+        if newest and newest[0].get("started_at", 0.0) > ended_at:
+            return False
+        before = copy.copy(job)
+        job.set_run_result(result)
+        job.last_status = "ok"
+        job.last_error = None
+        job.last_error_kind = ""
+        job.record_success()
+        # Restore the job a failed save never persisted (see :meth:`_ack_job_locked`).
+        try:
+            self._save()
+        except BaseException:
+            vars(job).update(vars(before))
+            raise
+        return True
+
+
+async def record_crew_api_stop_async(
+    self: CronService, job_id: str, response_id: str, ended_at: float, started_at: float
+) -> bool:
+    """Make a stopped Crew API schedule run the schedule's last run, status ``error``.
+
+    For a run that Cancel run or the reaper ended: they file its terminal record
+    themselves, so the run's own merge never lands its outcome (``crew_api_response``
+    *response_id*, ``""`` when none was kept, and ``crew_api_run_at`` *ended_at*).
+    Nothing is written over an outcome stamped after *started_at*, when this run was
+    claimed. One stamped at that same instant is taken as the run before it, since a
+    clock that steps coarsely can give both the same time.
+    Returns whether it wrote. Raises :class:`CronStoreBusy` (retryable) on sustained
+    contention.
+    """
+    wrote = await asyncio.to_thread(
+        self._record_crew_api_stop_locked, job_id, response_id, ended_at, started_at
+    )
+    if wrote and self._push_refresh:
+        self._push_refresh("crons")
+    return wrote
+
+
+def _record_crew_api_stop_locked(
+    self: CronService, job_id: str, response_id: str, ended_at: float, started_at: float
+) -> bool:
+    """Lock/reload/mutate/save core of :meth:`record_crew_api_stop_async`."""
+    with self._file_lock():
+        self._sync_for_write()
+        job = next((j for j in self._jobs if j.id == job_id), None)
+        # Never over an outcome stamped after this run was claimed.
+        if job is None or job.crew_api_run_at > started_at:
+            return False
+        before = job.crew_api_response, job.crew_api_run_at, job.crew_api_status
+        job.crew_api_response, job.crew_api_run_at, job.crew_api_status = (
+            response_id,
+            ended_at,
+            "error",
+        )
+        # Restore the job a failed save never persisted (see :meth:`_ack_job_locked`).
+        try:
+            self._save()
+        except BaseException:
+            job.crew_api_response, job.crew_api_run_at, job.crew_api_status = before
+            raise
+        return True
+
+
+async def report_changed_script_async(self: CronService, job_ids: list[str], reason: str) -> None:
+    """The fire-time denial of a changed script, found outside a run: written on the
+    enabled jobs *job_ids* (one file) under the store lock, then one alert through the
+    gateway's hook (:meth:`set_changed_script_alert`) after the lock, then its dedup
+    hash kept, so the same change on the same job is not sent again. Nothing runs.
+
+    shortcut: the hash is the alert text's, which names no digest, so a second, other
+    change of the same job inside the reminder window is not told again; and a gateway
+    that dies between the denial and the alert leaves only the denial in Schedule.
+    """
+    first = await asyncio.to_thread(self._deny_changed_script_locked, job_ids, reason)
+    alert = self._changed_script_alert
+    if first is None or alert is None or first.id in self._changed_script_pending:
+        return  # an alert for this job is already on its way
+    self._changed_script_pending.add(first.id)
+
+    async def _tell(job: CronJob, send: Any) -> None:
+        try:
+            await send(job, reason)
+            await asyncio.to_thread(self._keep_failure_dedup_locked, job)
+        finally:
+            self._changed_script_pending.discard(job.id)
+
+    # Off the caller's path (an apply holds its page lock): tracked with the other
+    # alerts in flight, as a timed-out run's is.
+    task = asyncio.get_running_loop().create_task(_tell(first, alert))
+    self._timeout_alerts.add(task)
+    task.add_done_callback(self._timeout_alerts.discard)
+
+
+#: What an out-of-run changed-script denial writes on a job: the outcome fields a
+#: Schedule row shows, so none of them is left from the run before it.
+_DENIAL_FIELDS = ("last_status", "last_error", "last_error_kind", "fire_time_denied", "last_result")
+
+
+def _deny_changed_script_locked(
+    self: CronService, job_ids: list[str], reason: str
+) -> CronJob | None:
+    with self._file_lock():
+        self._sync_for_write()
+        hit = [j for j in self._jobs if j.id in job_ids and j.enabled]
+        before = [tuple(getattr(j, f) for f in _DENIAL_FIELDS) for j in hit]
+        for job in hit:
+            # Nothing ran: no earlier run's output, and no earlier error kind (a usage
+            # limit hold, a throttle) that would describe this error as something else.
+            # The result's time stays, as a result-less run leaves it.
+            for field, value in zip(_DENIAL_FIELDS, ("error", reason, "", True, "")):
+                setattr(job, field, value)
+        if hit:
+            try:
+                self._save()
+            except BaseException:
+                for job, old in zip(hit, before):
+                    for field, value in zip(_DENIAL_FIELDS, old):
+                        setattr(job, field, value)
+                raise
+        return copy.copy(hit[0]) if hit else None
+
+
+def _keep_failure_dedup_locked(self: CronService, told: CronJob) -> None:
+    with self._file_lock():
+        self._sync_for_write()
+        for job in self._jobs:
+            # Only over the denial that was told: a newer outcome keeps its own hash.
+            if job.id == told.id and (job.last_status, job.last_error) == (
+                "error",
+                told.last_error,
+            ):
+                before = job.last_failure_hash, job.last_failure_at
+                job.last_failure_hash, job.last_failure_at = (
+                    told.last_failure_hash,
+                    told.last_failure_at,
+                )
+                try:
+                    self._save()
+                except BaseException:
+                    job.last_failure_hash, job.last_failure_at = before
+                    raise

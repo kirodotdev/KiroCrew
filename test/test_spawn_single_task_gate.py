@@ -17,6 +17,7 @@ one-task spawns are steered by prompt defaults instead. These tests pin that:
 
 from __future__ import annotations
 
+import json
 import types
 from types import SimpleNamespace
 from typing import Any
@@ -58,6 +59,19 @@ def test_spawn_run_description_states_the_single_task_default() -> None:
     assert "[Subagent completion event]" in desc
     assert "capacity is a ceiling, not a target" in desc
     assert "Keep dependent tasks for a later batch" in desc
+
+
+def test_spawn_run_states_the_process_cost_once() -> None:
+    """The dedicated-process cost is one fact about the whole call: the tool
+    description states it once, and the fields that can force that path point at
+    it without repeating the figures."""
+    t = _tools()["spawn_run"]
+    assert json.dumps(t).count("0.55 GB") == 1
+    assert "0.55 GB" in t["description"] and "~3-5s" in t["description"]
+    props = t["inputSchema"]["properties"]
+    for name in ("model", "reasoning_effort"):
+        assert "dedicated-process path" in props[name]["description"], name
+        assert "0.55 GB" not in props[name]["description"], name
 
 
 def test_single_task_contract_bans_only_unjustified_transfer() -> None:

@@ -3,8 +3,8 @@ title: Adaptive warm session pool -- hold one pre-started session while the user
 status: draft
 author: iamwhatever, with kirocrew-worker
 created: 2026-10-24
-last-audited: 2026-10-24
-audited-at: 24d4604c45
+last-audited: 2026-11-20
+audited-at: fc89562d69
 doc-pr: null
 implementation-prs: []
 tracking-issues: [23822]
@@ -14,7 +14,8 @@ superseded-by: []
 
 # RFC: Adaptive warm session pool
 
-- Status: draft. Nothing built. Acceptance by the maintainer (iamwhatever)
+- Status: draft. Nothing built (checked at `fc89562d69`: no `PoolFit`,
+  `miss_stale` or `pool_mode` on main). Acceptance by the maintainer (iamwhatever)
   comes before the first implementation pull request (section 9).
 - Tracking issue: [#23822](https://github.com/kirodotdev/KiroCrew/issues/23822).
 - Code read at `24d4604c45`. Code is cited by symbol name; every symbol is as of that commit.
@@ -296,7 +297,7 @@ target  = 0 while the start queue is busy or the host is under memory pressure
 - Memory cap: `resource_status.prewarm_allowance()` maps the host's memory
   posture to how many idle pre-starts it can afford. Today that number bounds
   only the eager-spawn registry (`_prewarm_allowance` in
-  `dashboard/chat_turn/eager_spawn.py`). The pool takes what is left of it
+  `dashboard/chat_turn/prewarm_allowance.py`). The pool takes what is left of it
   after the live unclaimed eager-spawn entries, so the two together never
   hold more idle processes than the allowance.
 - Load backoff: a fill takes the shared start semaphore at background

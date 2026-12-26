@@ -57,9 +57,11 @@ import asyncio
 import logging
 import time
 import weakref
-from itertools import islice
 from typing import TYPE_CHECKING, Any, Iterable
 
+from kiro_crew.chat_names import ClearedName
+from kiro_crew.dashboard import restored_rows
+from kiro_crew.dashboard.channel_close_rules import _close_stands, _close_time  # noqa: F401
 from kiro_crew.dashboard.channel_folders import (
     CHANNEL_CONFIG_SECTIONS,
     configured_folder_name,
@@ -72,17 +74,23 @@ from kiro_crew.dashboard.chat_utils import (
     effective_session_key,
     slot_history_key,
 )
+from kiro_crew.dashboard.slack_session_list import auto_folder_id as slack_auto_folder_id
 from kiro_crew.dashboard.slot_persistence.message_entries import remember_unknown_row_fields
 from kiro_crew.dashboard.state import (
+    _TRANSIENT_ROLES,
     _normalize_slot_key,
     durable_row_count,
     note_crew_log_class,
     row_mid,
 )
+from kiro_crew.dashboard.tab_marks import CHANNEL_MARK_READERS, seed_tab_marks
 from kiro_crew.dashboard.transcript_binding import (
+    agent_holders,
     bind_transcript,
+    live_model_outranks_disk,
     seed_autocompact_from_disk,
     seed_project_from_disk,
+    seed_surfaced_unit,
     seed_turn_timeout_from_disk,
 )
 from kiro_crew.history import HUMAN_TURN_META_KEY, carry_provenance, is_incognito_transcript
@@ -91,6 +99,7 @@ from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.messaging.link import channel_namespace_of, is_channel_session_key
 from kiro_crew.messaging.upload_gate import live_dashboard_slot
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.session_directive import default_row_cls
 from kiro_crew.shared_crew.attribution import Principal, stamp_principal_author
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -185,8 +194,8 @@ def project_channel_turn_live(
 
     This is loop-side by contract: user then assistant append without an await between
     them, so the live window observes one ordered pair. ``broadcast_user`` is explicit
-    because Telegram has no optimistic dashboard copy for its channel-originated row,
-    while Discord's established projection path does not broadcast that row.
+    because a row typed in a channel has no optimistic dashboard copy: Discord and
+    Telegram pass ``True`` so the open tab draws the question before its reply.
     """
     slot = live_dashboard_slot(dashboard_state, session_key)
     if slot is None:
@@ -264,48 +273,6 @@ def project_channel_row_live(
         except Exception:
             logger.debug("channel turn projection: slot push failed", exc_info=True)
     return mid or None
-
-
-def _close_time(meta: dict[str, Any], file_mtime: float | None) -> float | None:
-    """Best-known epoch instant *meta*'s ``closed`` flag was written.
-
-    Prefers the explicit ``closed_at`` stamp (written alongside ``closed`` by
-    ``_save_slot_to_history``); falls back to the session file's mtime, which
-    the closing save set. ``None`` means the instant is unknowable — the
-    caller must treat the close as standing.
-    """
-    raw = meta.get("closed_at")
-    if raw is not None:
-        try:
-            return float(raw)
-        except (TypeError, ValueError):
-            pass
-    return file_mtime
-
-
-def _close_stands(
-    session: dict[str, Any],
-    meta: dict[str, Any],
-    mtimes: dict[str, float],
-) -> bool:
-    """True when the user's dismissal of this conversation is still in force.
-
-    A close is not permanent: channel-side activity strictly newer than the
-    close means the conversation came back to life after the user dismissed
-    it, so it re-qualifies for surfacing. The comparison is against the
-    session listing's ``modified`` (the channel file's last write). An unknown
-    close instant keeps the close standing, failing toward the user's explicit
-    action.
-
-    Only one flag to weigh: the tab and the channel share one transcript, so a
-    close is recorded once.
-    """
-    if not meta.get("closed"):
-        return False
-    closed_at = _close_time(meta, mtimes.get(session.get("key", "")))
-    if closed_at is None:
-        return True
-    return float(session.get("modified", 0) or 0) <= closed_at
 
 
 def eligible_channel_sessions(
@@ -538,9 +505,10 @@ def surface_channel_session(
         session_key = ""
     if not session_key:
         logger.info("channel surface: %s has no mapped session key; surfacing unbound", stem)
+    held = agent_holders(state)  # before the join, so the line's agent below does not count
     try:
         slot = state.get_or_create_slot(
-            name=slot_name,
+            name=ClearedName(slot_name),
             agent=meta.get("agent", "") or "",
             linked_session_key=session_key,
             channel_origin=True,
@@ -579,16 +547,16 @@ def surface_channel_session(
     # Model and reasoning_effort go through the shared restore helper so this
     # path validates them exactly like the persistence loaders and History
     # resume (non-string model dropped, deprecated name mapped, effort checked
-    # against the known values). No restore config is loaded here -- that would
-    # be I/O on the event loop -- so cfg=None skips provider canonicalization.
-    # *effort_marker* is the caller's off-loop ``_has_validated_effort_marker``
-    # read, so a backend-advertised level (e.g. ``minimal``) survives a restart
-    # that runs this pass before any session has re-advertised it. Local import:
-    # chat_persistence imports from this module, so a module-level import
-    # would be circular.
+    # against the known values), unless a live tab beside it holds a chosen one.
+    # No restore config is loaded here (I/O on the loop), so cfg=None skips
+    # provider canonicalization. *effort_marker* is the caller's off-loop
+    # ``_has_validated_effort_marker`` read, so a backend-advertised level (e.g.
+    # ``minimal``) survives a restart that runs this pass before any session has
+    # re-advertised it. Local import: chat_persistence imports from this module.
     from kiro_crew.dashboard.chat_persistence import _restore_model_fields
 
-    _restore_model_fields(slot, meta, cfg=None, effort_marker=effort_marker)
+    if not live_model_outranks_disk(state, slot):
+        _restore_model_fields(slot, meta, cfg=None, effort_marker=effort_marker)
     # `jev_route` is deliberately NOT read back here, for the reason the two
     # persistence loaders state: it records an owner pick that spends money, and
     # this file is editable by the agent's own tools.
@@ -620,29 +588,31 @@ def surface_channel_session(
     # the persisted tombstone. Local import for the same circular-import reason
     # as _validate_autocompact_pct above.
     from kiro_crew.dashboard.chat_persistence import _restore_dismissed_source_links
+    from kiro_crew.dashboard.slot_persistence import metadata_values as mv
 
     _restore_dismissed_source_links(slot, meta.get("dismissed_source_links"))
-    if meta.get("workspace"):
-        slot.workspace = meta["workspace"]
-    if meta.get("memory_store"):
-        slot.memory_store = str(meta["memory_store"])
+    if meta:  # the chips-off switch too; a line this pass did not observe stays on disk
+        mv._restore_source_links_off(slot, meta)
+    else:
+        mv._mark_source_links_off_unread(slot)
+    seed_surfaced_unit(slot, meta, held)
     seed_project_from_disk(state, slot, meta.get("project") or "", meta.get("project_picked"))
     if meta.get("channel_folder_filed"):
         slot._channel_folder_filed = True
     # Persisted tags are applied on EVERY surface, not just first filing: the
     # filing write stores the inherited tags atomically with the filing marker
     # (see reconcile), so a restore after a crash — where the marker exists but
-    # the slot never saved — recovers them from here. Validation is the shared
-    # authority-aware helper, matching the three sibling restore paths: it
-    # fails OPEN when the vocabulary is unreadable (_tags_authoritative=False),
-    # because pruning against an unknown vocabulary would drop every id, the
-    # next save would persist the loss, and the sticky filing marker blocks
-    # re-inheritance forever. Imported locally to avoid the module cycle
-    # through chat_persistence (chat_tags → chat_persistence → this module).
-    from kiro_crew.dashboard.chat_tags import validate_folder_tag_ids
+    # the slot never saved — recovers them from here. The line is a persisted
+    # value, read like a dashboard chat's (`metadata_codec._read_tags`): an id
+    # the vocabulary does not list (a stale or restored tags.json) is hidden,
+    # not dropped, and the next save writes it back; an unreadable vocabulary
+    # hides nothing. Dropping it would make the loss permanent, since the
+    # sticky filing marker blocks re-inheritance.
+    from kiro_crew.dashboard.tag_vocabulary_read import known_tag_ids, split_tag_ids
 
+    shown_tags, slot._hidden_tag_ids = split_tag_ids(meta.get("tags"), known_tag_ids(state))
     tags_changed = False
-    for tid in validate_folder_tag_ids(meta.get("tags"), state):
+    for tid in shown_tags:
         if tid not in slot.tags:
             slot.tags.append(tid)
             tags_changed = True
@@ -674,8 +644,7 @@ def surface_channel_session(
         bump_revision = getattr(slot, "bump_tags_revision", None)
         if callable(bump_revision):
             bump_revision()
-    if meta.get("pinned"):
-        slot.pinned = True
+    seed_tab_marks(state, slot, meta, readers=CHANNEL_MARK_READERS)
 
     # Same shape as restore_recent_sessions: window the tail, count the rest as
     # the frozen prefix a save never rewrites, and redact assistant content at
@@ -716,23 +685,18 @@ def _rebuild_window(slot: "_ChatSlot", messages: list[dict[str, Any]]) -> None:
     """
     slot.messages.clear()
     slot._pending.clear()
-    older_cut = max(0, len(messages) - _RESTORE_WINDOW)
-    slot._disk_older_count = older_cut
-    # Durable-only view of the same prefix (transient-role lines excluded),
-    # recomputed from the transcript on every rebuild — the base absolute
-    # message positions are built over. ``islice`` avoids copying the whole
-    # prefix. See ``init_transcript_fields`` in dashboard/state_parts/slot_transcript.py.
-    slot._disk_older_durable_count = durable_row_count(islice(messages, older_cut))
+    # With the base absolute message positions are built over, recounted on every
+    # rebuild. See ``init_transcript_fields`` in dashboard/state_parts/slot_transcript.py.
+    restored_rows.set_frozen_prefix(slot, messages, max(0, len(messages) - _RESTORE_WINDOW))
     for msg in messages[-_RESTORE_WINDOW:]:
         role = msg.get("role", "assistant")
-        cls = msg.get("cls") or ("msg msg-u" if role == "user" else "msg msg-a")
         content = msg.get("content", "")
         if role != "user":
             content = _redact_assistant(content)
         slot.append(
             role,
             content,
-            cls,
+            msg.get("cls") or default_row_cls(role),
             ts=msg.get("ts", ""),
             broadcast=False,
             meta=(msg["meta"] if isinstance(msg.get("meta"), dict) else None),
@@ -749,14 +713,15 @@ def _rebuild_window(slot: "_ChatSlot", messages: list[dict[str, Any]]) -> None:
     slot.drain()
     slot._resumed_count = len(slot.messages)
     slot._disk_window_len = len(slot.messages)
-    # Every line came from the file a save would write back.
+    # From the file a save writes back: nothing to write, and no cached foreign copy to re-emit.
     slot._dirty = False
+    slot._frozen_prefix_cache = None
 
 
 def _window_matches_disk(slot: "_ChatSlot", messages: list[dict[str, Any]]) -> bool:
     """True when *slot*'s window is still the transcript slice it claims to be.
 
-    The counters say the window is ``messages[_disk_older_count:][:len(window)]``.
+    The counters say the window's durable rows are ``messages[_disk_older_count:][:len(window)]``.
     Rotation breaks that without necessarily changing the file's LENGTH — it
     archives the head, and new turns can bring the count back to where it was —
     so the offsets shift while the arithmetic still adds up. Comparing content is
@@ -768,11 +733,10 @@ def _window_matches_disk(slot: "_ChatSlot", messages: list[dict[str, Any]]) -> b
     it reached disk.
     """
     older = slot._disk_older_count
-    window = slot.messages
+    window = [m for m in slot.messages if m.get("role") not in _TRANSIENT_ROLES]
     if older + len(window) > len(messages):
         return False
-    expected = messages[older : older + len(window)]
-    for mem, disk in zip(window, expected):
+    for mem, disk in zip(window, messages[older : older + len(window)]):
         if (
             mem.get("role") != disk.get("role")
             or mem.get("ts", "") != disk.get("ts", "")
@@ -791,7 +755,7 @@ def refresh_channel_window(slot: "_ChatSlot", messages: list[dict[str, Any]], mt
     that has moved on without it.
 
     Returns the number of messages appended. The slot represents exactly
-    ``_disk_older_count + len(slot.messages)`` lines of the file, so anything
+    ``_disk_older_count + durable_row_count(slot.messages)`` lines of the file, so anything
     beyond that is new; the messages come from the very file a save would write
     back, which is why the window counters advance rather than the slot being
     marked dirty.
@@ -799,7 +763,7 @@ def refresh_channel_window(slot: "_ChatSlot", messages: list[dict[str, Any]], mt
     Callers MUST NOT call this for a slot with a turn in flight or unflushed
     edits — see :func:`_window_refresh_is_safe`.
     """
-    represented = slot._disk_older_count + len(slot.messages)
+    represented = slot._disk_older_count + durable_row_count(slot.messages)
     if not _window_matches_disk(slot, messages):
         # The transcript rotated: ``ConversationLog`` caps file size and archives
         # the head, so the lines the slot's counters point at are no longer the
@@ -830,14 +794,13 @@ def refresh_channel_window(slot: "_ChatSlot", messages: list[dict[str, Any]], mt
         return 0
     for msg in fresh:
         role = msg.get("role", "assistant")
-        cls = msg.get("cls") or ("msg msg-u" if role == "user" else "msg msg-a")
         content = msg.get("content", "")
         if role != "user":
             content = _redact_assistant(content)
         slot.append(
             role,
             content,
-            cls,
+            msg.get("cls") or default_row_cls(role),
             ts=msg.get("ts", ""),
             # These lines came from the channel, not from this dashboard's
             # composer, so nothing has rendered them optimistically -- ask for
@@ -853,9 +816,8 @@ def refresh_channel_window(slot: "_ChatSlot", messages: list[dict[str, Any]], mt
     slot.drain()
     slot._resumed_count = len(slot.messages)
     slot._disk_window_len = len(slot.messages)
-    # Everything appended came from the file itself, so there is nothing to
-    # write back.
     slot._dirty = False
+    slot._frozen_prefix_cache = None
     slot._channel_window_mtime = mtime
     return len(fresh)
 
@@ -1052,7 +1014,7 @@ async def refresh_linked_channel_slot(state: Any, session_key: str) -> int:
         slot = linked_channel_slot(state, session_key)
         if slot is None or not _window_refresh_is_safe(slot):
             return 0
-        messages = await asyncio.to_thread(log.read_messages, session_key)
+        messages = await asyncio.to_thread(restored_rows.read, log, session_key, chained=False)
         # Re-checked after the read: the tab may have closed, or a turn started
         # on it, while the file was being read.
         if linked_channel_slot(state, session_key) is not slot or not _window_refresh_is_safe(slot):
@@ -1287,7 +1249,7 @@ async def _reconcile_channel_slots_locked(
             if key in out:
                 continue
             try:
-                out[key] = log.read_messages(key)
+                out[key] = restored_rows.read(log, key, chained=False)
             except Exception:
                 # Omit the key rather than storing an empty list: a failed read
                 # must not look like "the file is empty" and advance a watermark
@@ -1364,6 +1326,11 @@ async def _reconcile_channel_slots_locked(
         ns = channel_namespace_of(key)
         if ns and ns not in folder_ids:
             folder_ids[ns] = await lookup_channel_folder(state, ns)
+            if ns == "slack" and not folder_ids[ns]:
+                # Listed Slack conversations with no ``slack.session_folder``
+                # file into a "Slack" folder made on first use, in one locked
+                # store transaction (see ``slack_session_list.auto_folder_id``).
+                folder_ids[ns] = await slack_auto_folder_id(state)
 
     # Folder tags are deliberately NOT read here: the raw ids are read fresh
     # under ``tags_write_lock`` immediately before validation and the filing
@@ -1946,8 +1913,7 @@ async def surface_channel_state(state: object | None, dashboard_cfg: object) -> 
     call :func:`surface_dispatcher_session`, but Slack drives its turns through
     ``handle_message_transport`` with no dispatcher to hand over -- which is why
     it was the only transport with no dashboard hook at all, leaving the
-    30-second reconciler as the sole path by which a Slack turn reached an open
-    tab.
+    30-second reconciler as the sole path for a Slack turn to reach an open tab.
     """
     if state is None:
         return
@@ -1981,8 +1947,9 @@ async def _reconcile_pass(state: "DashboardState", window_minutes: int) -> bool:
 
 
 async def channel_slot_reconciler(state: "DashboardState", window_minutes: int) -> None:
-    """Reconcile now and every interval, clearing the partial label once complete."""
+    """Reconcile now and every interval; the first pass, complete or not, ends the restore."""
     while True:
         if await _reconcile_pass(state, window_minutes):
             state.finish_slot_list_rebuild()
+        state.end_restore_progress()  # nothing to end after the first pass
         await asyncio.sleep(RECONCILE_INTERVAL_SECS)

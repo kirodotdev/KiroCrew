@@ -109,6 +109,7 @@ def _manager(
     raises: Exception | None = None,
     interrupt: Exception | None = None,
     interrupt_after: int = -1,
+    restarting: bool = False,
 ):
     """A manager whose ``proxy_request`` is an async CM, as the real one is.
 
@@ -129,11 +130,17 @@ def _manager(
             status, _Content(body, interrupt=interrupt, interrupt_after=interrupt_after)
         )
 
-    return SimpleNamespace(proxy_request=_proxy_request, calls=calls, params=params)
+    return SimpleNamespace(
+        proxy_request=_proxy_request,
+        calls=calls,
+        params=params,
+        restart_in_progress=lambda _instance_id: restarting,
+    )
 
 
-def _state(mgr, slots: dict[str, _ChatSlot] | None = None):
-    return SimpleNamespace(instances_manager=mgr, _slots=slots or {})
+def _state(mgr, slots: dict[str, _ChatSlot] | None = None, registered=("nobita",)):
+    registry = SimpleNamespace(get=lambda i: object() if i in registered else None)
+    return SimpleNamespace(instances_manager=mgr, instances_registry=registry, _slots=slots or {})
 
 
 def _remote_slot(key: str = "chat-1", *, instance_id: str = "nobita", remote: str = "peer-chat-9"):
@@ -180,7 +187,11 @@ class TestRelayArchivesHideNoPeerRow:
         data = await _body(await hi.api_instances_chat_slots(_request(state)))
 
         assert data == [
-            {"running": False, "pending_approval": False, "needs_input": False},
+            {
+                "running": False,
+                "pending_approval": False,
+                "needs_input": False,
+            },
             {
                 "key": "peer-chat-9",
                 "running": False,
@@ -280,6 +291,7 @@ class TestPeerTextIsRedactedAndAllowlisted:
             "workspace": "/Users/someone/secret-project",
             "source_links": [{"url": "https://internal.example"}],
             "messages": 42,
+            "needs_full_chat": True,
             "unknown_future_field": "surprise",
             # A citation is forwarded, but only its two keys: a peer cannot ride
             # extra content in on the parent object either.
@@ -409,6 +421,28 @@ class TestPeerTextIsRedactedAndAllowlisted:
         }
 
     @pytest.mark.asyncio
+    async def test_a_peer_nest_edge_keeps_via_nest_and_nothing_else_does(self, monkeypatch):
+        """The sidebar tells an owner-named parent from a creator by ``via``."""
+        _enable_instances(monkeypatch)
+        rows = [
+            {"key": "h1", "parent": {"slot": "lead", "key": "lead", "via": "nest"}},
+            {"key": "h2", "parent": {"slot": "gone", "key": None, "via": "nest"}},
+            {"key": "h3", "parent": {"slot": "lead", "key": "lead", "via": "creator"}},
+            {"key": "h4", "parent": {"slot": "lead", "key": "lead", "via": ["nest"]}},
+            {"key": "h5", "parent": {"via": "nest"}},
+        ]
+        mgr = _manager(body=json.dumps(rows).encode())
+
+        data = await _body(await hi.api_instances_chat_slots(_request(_state(mgr))))
+
+        by_key = {r["key"]: r for r in data}
+        assert by_key["h1"]["parent"] == {"slot": "lead", "key": "lead", "via": "nest"}
+        assert by_key["h2"]["parent"] == {"slot": "gone", "via": "nest"}
+        assert by_key["h3"]["parent"] == {"slot": "lead", "key": "lead"}
+        assert by_key["h4"]["parent"] == {"slot": "lead", "key": "lead"}
+        assert "parent" not in by_key["h5"]
+
+    @pytest.mark.asyncio
     async def test_lineage_pending_is_forwarded_only_when_literally_true(self, monkeypatch):
         """The lane tests PRESENCE to skip a provisional frame when it records what
         the user has opened. ``"yes"`` or ``1`` must not read as a settled flag, and
@@ -488,7 +522,14 @@ class TestPeerTextIsRedactedAndAllowlisted:
         _enable_instances(monkeypatch)
         mgr = _manager(
             body=json.dumps(
-                [{"key": "p1", "running": "no", "pending_approval": 1, "needs_input": "yes"}]
+                [
+                    {
+                        "key": "p1",
+                        "running": "no",
+                        "pending_approval": 1,
+                        "needs_input": "yes",
+                    }
+                ]
             ).encode()
         )
 
@@ -825,6 +866,33 @@ class TestCarrierFailures:
         assert resp.status == 502
         assert (await _body(resp))["code"] == "proxy_request_failed"
 
+    async def test_a_crew_this_hub_is_restarting_that_does_not_answer_is_503_restarting(
+        self, monkeypatch
+    ):
+        """The hub's own Update or Restart is not a fault the sidebar should journal.
+
+        Both ways the crew fails to answer get the one code; a refusal during the
+        same window keeps its own.
+        """
+        _enable_instances(monkeypatch)
+        unreachable = ProxyRequestError(
+            "proxy_peer_unreachable", "peer did not answer (ClientOSError)", http_status=502
+        )
+        no_token = ProxyRequestError("proxy_no_credential", "no token", http_status=503)
+        cut = aiohttp.ClientPayloadError()
+        for mgr, expected in (
+            (_manager(raises=unreachable, restarting=True), (503, "proxy_peer_restarting")),
+            (
+                _manager(body=_rows("peer-1"), interrupt=cut, restarting=True),
+                (503, "proxy_peer_restarting"),
+            ),
+            (_manager(raises=unreachable), (502, "proxy_peer_unreachable")),
+            (_manager(raises=no_token, restarting=True), (503, "proxy_no_credential")),
+        ):
+            resp = await hi.api_instances_chat_slots(_request(_state(mgr)))
+
+            assert (resp.status, (await _body(resp))["code"]) == expected
+
     async def test_no_instances_manager_is_a_503(self, monkeypatch):
         """A gateway built without the feature answers "unavailable", not 500."""
         _enable_instances(monkeypatch)
@@ -834,6 +902,17 @@ class TestCarrierFailures:
 
         assert resp.status == 503
         assert (await _body(resp))["code"] == "instances_manager_unavailable"
+
+    async def test_an_unregistered_crew_is_a_404_and_never_reaches_a_peer(self, monkeypatch):
+        """An id naming no crew is not a crew that is down: 404, no tunnel call."""
+        _enable_instances(monkeypatch)
+        mgr = _manager()
+
+        resp = await hi.api_instances_chat_slots(_request(_state(mgr), instance_id="ghost"))
+
+        assert resp.status == 404
+        assert (await _body(resp))["code"] == "instance_not_found"
+        assert mgr.calls == []
 
 
 @pytest.mark.asyncio

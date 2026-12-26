@@ -7,12 +7,15 @@ canned output in the shapes the RFC names (rfc-builtin-eval.md §3.2, §12.4).
 from __future__ import annotations
 
 import json
+import os
+import shlex
 import sys
 
 import pytest
 
 from kiro_crew.eval import arms
 from kiro_crew.eval.arms import ARMS, Caps
+from kiro_crew.testing.wait import wait_until
 
 CAPS = Caps(
     timeout_s=1200, credits=30, usd=3
@@ -67,6 +70,43 @@ def test_claude_code_runs_dont_ask_with_only_the_case_tools_and_no_mcp(monkeypat
     assert "--strict-mcp-config" in argv and "--mcp-config" not in argv
     assert _flag(argv, "--max-budget-usd") == "3"
     assert "bypassPermissions" not in argv and "--dangerously-skip-permissions" not in argv
+
+
+def test_claude_code_runs_on_the_pinned_model_at_the_batchs_effort():
+    import copy
+
+    arm = copy.copy(ARMS["claude-code"])
+    assert "--effort" not in arm.argv("fix it", "/repo", CAPS, "", TOOLS)
+    arm.effort = "xhigh"
+    argv = arm.argv("fix it", "/repo", CAPS, arms.CLAUDE_MODEL, TOOLS)
+    assert (_flag(argv, "--model"), _flag(argv, "--effort")) == ("claude-opus-5-5", "xhigh")
+    # A resumed round asks for the same model and effort.
+    stream = json.dumps({"type": "result", "session_id": "s-1"})
+    again = arm.followup_argv("more", stream, "/repo", CAPS, arms.CLAUDE_MODEL, TOOLS)
+    assert (_flag(again, "--model"), _flag(again, "--effort")) == ("claude-opus-5-5", "xhigh")
+
+
+@pytest.mark.parametrize(
+    ("pin", "served", "ok"),
+    [
+        ("claude-opus-5.5", ["claude-opus-5.5"], True),
+        ("claude-opus-5-5", ["global.anthropic.claude-opus-5-5"], True),
+        ("claude-opus-5-5", ["anthropic.claude-opus-5-5"], True),
+        ("claude-opus-5-5", ["global.anthropic.claude-opus-5-5[1m]"], True),
+        ("claude-opus-5-5[1m]", ["claude-opus-5-5[1m]"], True),
+        ("global.anthropic.claude-opus-5-5[1m]", ["global.anthropic.claude-opus-5-5[1m]"], True),
+        ("claude-opus-5-5[1m]", ["global.anthropic.claude-opus-5-5"], True),
+        ("auto", ["auto"], False),  # an alias is never a match, even for itself
+        ("claude-opus-5.5", ["auto"], False),
+        ("claude-opus-5.5", [""], False),
+        ("claude-opus-5.5", [], False),
+        ("claude-opus-5.5", ["claude-opus-5.5", "claude-sonnet-5.5"], False),
+        ("claude-opus-5-5", ["xanthropic.claude-opus-5-5"], False),
+        ("", [], True),  # no pin: nothing to hold the run to
+    ],
+)
+def test_a_run_must_serve_its_pinned_model_on_every_turn(pin, served, ok):
+    assert (arms.model_fault(pin, served) == "") is ok
 
 
 @pytest.mark.parametrize("name", ["kiro-cli-v3", "codex"])
@@ -126,6 +166,20 @@ def test_other_crew_endings_are_scored(status):
     assert ARMS["crew-chat"].parse(4, _crew_json(status=status)).status == status
 
 
+def test_a_crew_error_before_the_agent_answered_is_void():
+    refused = "RuntimeError: POST /api/chat/slots: HTTP 409 agent_choice_unavailable"
+    out = ARMS["crew-conductor"].parse(1, _crew_json(status="error", started=False, error=refused))
+    assert (out.status, out.note) == ("void", refused)
+    # An error after the agent ran is scored, and so is one from a CLI without the field.
+    assert (
+        ARMS["crew-conductor"].parse(1, _crew_json(status="error", started=True)).status == "error"
+    )
+    assert ARMS["crew-conductor"].parse(1, _crew_json(status="error")).status == "error"
+    # Only an error: a run that timed out before answering is still scored.
+    out = ARMS["crew-conductor"].parse(4, _crew_json(status="timeout", started=False))
+    assert out.status == "timeout"
+
+
 def test_crew_output_without_a_json_result_is_an_error():
     out = ARMS["crew-chat"].parse(1, "Traceback ...\n")
     assert out.status == "error" and "exit 1" in out.note
@@ -150,7 +204,7 @@ def test_claude_result_line_gives_cost_and_done():
     assert (out.status, out.asks, out.cost, out.cost_unit) == ("done", 0, 0.42, "usd")
 
 
-def test_claude_denials_and_question_tools_are_asks():
+def test_claude_question_tools_are_asks_and_a_denial_is_not():
     text = _stream(
         {
             "type": "assistant",
@@ -166,8 +220,34 @@ def test_claude_denials_and_question_tools_are_asks():
         },
     )
     out = ARMS["claude-code"].parse(0, text)
-    assert out.asks == 2
-    assert [e["kind"] for e in out.ask_events] == ["question", "approval"]
+    # dontAsk refuses WebFetch on the spot and nobody is waited on: not an ask.
+    assert out.asks == 1
+    assert [e["kind"] for e in out.ask_events] == ["question"]
+    assert out.denials == [{"tool": "WebFetch"}]
+
+
+def test_a_run_of_only_denials_has_no_asks():
+    text = _stream(
+        {
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "total_cost_usd": 0.6,
+            "permission_denials": [{"tool_name": "Bash"}, {"tool_name": "Bash"}],
+        }
+    )
+    out = ARMS["claude-code"].parse(0, text)
+    assert (out.status, out.asks, out.ask_events) == ("done", 0, [])
+    assert out.denials == [{"tool": "Bash"}, {"tool": "Bash"}]
+
+
+def test_a_crew_run_that_left_chats_open_has_no_known_cost():
+    # Cut mid-turn and unable to close its chats: the counted credits are a floor.
+    cut = ARMS["crew-conductor"].parse(
+        1, _crew_json(status="error", credits=0.0, unclosed=["chat-2", "chat-1"])
+    )
+    assert (cut.cost, cut.cost_floor, cut.status) == (None, 0.0, "error")
+    assert ARMS["crew-chat"].parse(0, _crew_json(unclosed=[])).cost == 4.5
 
 
 def test_claude_budget_stop_and_missing_result():
@@ -181,3 +261,135 @@ def test_claude_budget_stop_and_missing_result():
     )
     assert ARMS["claude-code"].parse(1, budget).status == "budget"
     assert ARMS["claude-code"].parse(1, "not json\n").status == "error"
+
+
+# ---------- --use-operator-credentials ----------
+def _script(path, code, line="no login"):
+    path.write_text(f"#!/bin/sh\necho '{line}' >&2\nexit {code}\n")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fakes are POSIX scripts")
+def test_operator_checks_run_whoami_and_say_ok(monkeypatch, tmp_path):
+    from kiro_crew import kiro_cli
+
+    seen = tmp_path / "kiro_home"
+    good = tmp_path / "good-kiro-cli"
+    good.write_text(f'#!/bin/sh\nprintf %s "$KIRO_HOME" > {shlex.quote(str(seen))}\nexit 0\n')
+    good.chmod(0o755)
+    bad = _script(tmp_path / "bad-kiro-cli", 1, "Not logged in")
+    crew = ARMS["crew-chat"]
+    found = {"bin": str(good)}
+    monkeypatch.setattr(kiro_cli, "resolve_kiro_cli", lambda environ=None: found["bin"])
+    # A Crew arm's gateway never reads kiro-cli's sign-in, so operator mode is refused
+    # whatever kiro-cli says, and no kiro-cli runs.
+    for found["bin"] in (str(good), str(bad), None):
+        refusal = crew.operator_check({"PATH": "/bin", "KIRO_HOME": "/real"})
+        assert "--use-operator-credentials is not supported" in refusal
+    assert not seen.exists()
+    cc = arms.ClaudeCodeArm()
+    claude = {"bin": str(_script(tmp_path / "claude-ok", 0))}
+    monkeypatch.setattr(cc, "binary", lambda: claude["bin"])
+    assert cc.operator_check({"PATH": "/bin"}) == ""
+    claude["bin"] = str(_script(tmp_path / "claude-bad", 2, "auth"))
+    assert cc.operator_check({"PATH": "/bin"}) == '`claude-bad -p "say ok"` failed (exit 2): auth'
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privilege on Windows")
+def test_under_operator_credentials_a_claude_shim_is_kept_as_found(monkeypatch, tmp_path):
+    real = tmp_path / "real-claude"
+    real.write_text("")
+    shim = tmp_path / "claude"
+    shim.symlink_to(real)
+    monkeypatch.setattr(arms.shutil, "which", lambda name: str(shim))
+    cc = arms.ClaudeCodeArm()
+    assert cc.binary() == str(real.resolve())
+    cc.operator_credentials = True
+    assert cc.binary() == str(shim)
+    # A relative PATH entry (./node_modules/.bin) still names an absolute file: the
+    # arm starts in the task repo.
+    monkeypatch.setattr(arms.shutil, "which", lambda name: "node_modules/.bin/claude")
+    assert cc.binary() == os.path.abspath("node_modules/.bin/claude")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX here")
+def test_a_probe_that_hangs_is_killed_with_everything_it_started(monkeypatch, tmp_path):
+    import os
+
+    pid_file = tmp_path / "child.pid"
+    wrapper = tmp_path / "claude"
+    wrapper.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > {shlex.quote(str(pid_file))}\nwait\n")
+    wrapper.chmod(0o755)
+    monkeypatch.setattr(arms, "_PROBE_TIMEOUT_S", 1.0)  # flake-ok: the cap under test
+    assert arms._probe([str(wrapper)], ["-p", "say ok"], {"PATH": "/bin:/usr/bin"}) == (
+        '`claude -p "say ok"` did not answer within 1 s'
+    )
+    child = int(pid_file.read_text())
+
+    def running(pid: int) -> bool:
+        """Alive and not a zombie: a killed child no init has reaped yet counts as gone."""
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        stat = f"/proc/{pid}/stat"
+        try:
+            with open(stat, encoding="utf-8") as fh:
+                return fh.read().rsplit(")", 1)[1].split()[0] != "Z"
+        except OSError:
+            return not os.path.isdir("/proc")  # no /proc (macOS): kill(0) is the answer
+
+    wait_until(lambda: not running(child), describe=lambda: "the forked child outlived the probe")
+
+
+# ---------- a case's later rounds ----------
+@pytest.mark.parametrize("name", ["crew-chat", "crew-conductor"])
+def test_a_crew_round_with_another_to_come_keeps_its_chat_open(name):
+    assert "--keep-open" in ARMS[name].argv("fix it", "/repo", CAPS, "", TOOLS, keep_open=True)
+    assert "--keep-open" not in ARMS[name].argv("fix it", "/repo", CAPS, "", TOOLS)
+
+
+@pytest.mark.parametrize("name", ["crew-chat", "crew-conductor"])
+def test_a_crew_followup_continues_the_chat_the_round_before_left_open(name):
+    arm = ARMS[name]
+    previous = "noise\n" + json.dumps({"status": "done", "slot": "chat-3-1800000003"}) + "\n"
+    left = Caps(
+        timeout_s=900, credits=12.5, usd=3
+    )  # flake-ok: a cap rendered into argv, never waited on
+    argv = arm.followup_argv("round two", previous, "/repo", left, "m1", TOOLS)
+    assert argv[argv.index("--headless") + 1 :][:2] == ["-m", "round two"]
+    assert _flag(argv, "--continue-slot") == "chat-3-1800000003"
+    assert (_flag(argv, "--timeout"), _flag(argv, "--budget")) == ("900", "12.5")
+    assert "--json" in argv and "--keep-open" not in argv
+    # The chat keeps the project, model and Trust its first round set.
+    assert not {"--cwd", "--approval-mode", "--model"} & set(argv)
+    assert ("--mode" in argv) == (name == "crew-conductor")
+    more = arm.followup_argv("r2", previous, "/repo", left, "", TOOLS, keep_open=True)
+    assert "--keep-open" in more
+    with pytest.raises(ValueError, match="no chat to continue"):
+        arm.followup_argv("round two", '{"status": "done"}', "/repo", left, "", TOOLS)
+
+
+def test_a_claude_followup_resumes_the_session_the_round_before_ran(monkeypatch, tmp_path):
+    claude = tmp_path / "claude"
+    claude.write_text("#!/bin/sh\n")
+    claude.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    previous = "\n".join(
+        [
+            json.dumps({"type": "system", "subtype": "init", "session_id": "s-1"}),
+            json.dumps({"type": "result", "subtype": "success", "session_id": "s-1"}),
+        ]
+    )
+    argv = ARMS["claude-code"].followup_argv("round two", previous, "/repo", CAPS, "", TOOLS)
+    assert _flag(argv, "-p") == "round two" and _flag(argv, "--resume") == "s-1"
+    assert _flag(argv, "--permission-mode") == "dontAsk"
+    assert ARMS["claude-code"].cumulative_cost and not ARMS["crew-chat"].cumulative_cost
+    with pytest.raises(ValueError, match="no Claude Code session"):
+        ARMS["claude-code"].followup_argv("r", '{"type": "result"}', "/repo", CAPS, "", TOOLS)
+
+
+def test_an_arm_not_built_cannot_continue():
+    with pytest.raises(ValueError, match="cannot continue"):
+        ARMS["codex"].followup_argv("r", "", "/repo", CAPS, "", TOOLS)

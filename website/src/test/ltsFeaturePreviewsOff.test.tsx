@@ -8,7 +8,7 @@
  *   write is refused (nothing sent to the gateway);
  * - a key flipped in the browser (Developer > Storage, devtools) turns nothing on;
  * - the Feature Previews page keeps its sub-tab and its other cards but draws no
- *   preview card and no "See what it looks like" intro;
+ *   preview card;
  * - Debug tools leaves the rail, its old link lands on the first page, and the
  *   scroll inspector stays off;
  * - Settings search offers no preview card;
@@ -28,7 +28,7 @@ import { applyConfigLocks } from '../hooks/usePreviewFlagServerSync'
 import { INSPECTOR_KEYS, inspectorOn } from '../dev/scrollInspector'
 import { SLOW_FRAME_LOG_KEYS, slowFrameSnapshot } from '../dev/slowFrameLog'
 import {
-  PREVIEW_FLAGS, PREVIEW_WEBHOOKS, cachePreviewFlag, previewFlagConfigPath, readPreviewFlag, setPreviewFlag, setPreviewFlagPersister,
+  PREVIEW_ARTIFACT_DEPLOY, PREVIEW_FLAGS, cachePreviewFlag, previewFlagConfigPath, readPreviewFlag, setPreviewFlag, setPreviewFlagPersister,
 } from '../utils/previewFlags'
 import { LOCKED_CONTROLS_CACHE_KEY, LOCKED_DEBUG_TOOLS, LOCKED_FEATURE_PREVIEWS, __resetLockedControlsForTests, __setFeaturePreviewLockKnownForTests, applyLockedControls, controlLocked, whenFeaturePreviewLockKnown } from '../utils/editionLocks'
 import { PREVIEW_FLAG_SETTING_IDS, settingEntryOffered, type SettingsSearchGovernance } from '../components/commandPalette/settingsSearchCore'
@@ -121,8 +121,8 @@ describe('LTS: Feature Previews off', () => {
   })
 
   it('turns an open switch off the moment the lock arrives', () => {
-    localStorage.setItem(PREVIEW_WEBHOOKS, '1')
-    render(<FlagProbe flag={PREVIEW_WEBHOOKS} />)
+    localStorage.setItem(PREVIEW_ARTIFACT_DEPLOY, '1')
+    render(<FlagProbe flag={PREVIEW_ARTIFACT_DEPLOY} />)
     expect(screen.getByTestId('flag').textContent).toBe('on')
     act(() => lockLts())
     expect(screen.getByTestId('flag').textContent).toBe('off')
@@ -130,61 +130,60 @@ describe('LTS: Feature Previews off', () => {
 
   it('a key flipped in Developer > Storage or devtools turns nothing on', () => {
     lockLts()
-    render(<FlagProbe flag={PREVIEW_WEBHOOKS} />)
+    render(<FlagProbe flag={PREVIEW_ARTIFACT_DEPLOY} />)
     act(() => {
-      localStorage.setItem(PREVIEW_WEBHOOKS, '1')
-      window.dispatchEvent(new StorageEvent('storage', { key: PREVIEW_WEBHOOKS, newValue: '1' }))
+      localStorage.setItem(PREVIEW_ARTIFACT_DEPLOY, '1')
+      window.dispatchEvent(new StorageEvent('storage', { key: PREVIEW_ARTIFACT_DEPLOY, newValue: '1' }))
     })
     expect(screen.getByTestId('flag').textContent).toBe('off')
-    expect(readPreviewFlag(PREVIEW_WEBHOOKS)).toBe(false)
+    expect(readPreviewFlag(PREVIEW_ARTIFACT_DEPLOY)).toBe(false)
   })
 
   it('deleting the lock cache in Developer > Storage does not unlock the page', () => {
     lockLts()
-    localStorage.setItem(PREVIEW_WEBHOOKS, '1')
+    localStorage.setItem(PREVIEW_ARTIFACT_DEPLOY, '1')
     render(<LocalStorageDebug />)
     const row = screen.getByText(LOCKED_CONTROLS_CACHE_KEY).closest('[role="button"]') as HTMLElement
     fireEvent.click(within(row).getByRole('button', { name: i18nT('pages.localStorageDebug.delete_key') }))
     expect(localStorage.getItem(LOCKED_CONTROLS_CACHE_KEY)).toBeNull()
-    expect(readPreviewFlag(PREVIEW_WEBHOOKS)).toBe(false)
+    expect(readPreviewFlag(PREVIEW_ARTIFACT_DEPLOY)).toBe(false)
   })
 
-  it('keeps the sub-tab and its other cards, without a preview card or intro', async () => {
-    localStorage.setItem(PREVIEW_WEBHOOKS, '1')
+  it('keeps the sub-tab and its other cards, without a preview card', async () => {
+    localStorage.setItem(PREVIEW_ARTIFACT_DEPLOY, '1')
     lockLts()
     await renderPanel()
     expect(screen.getByRole('option', { name: 'Feature Previews' })).toBeInTheDocument()
     expect(await screen.findByRole('switch', { name: /automatic cards for all sessions/i })).toBeInTheDocument()
-    expect(screen.queryByRole('switch', { name: 'Webhooks' })).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Artifact Deploy' })).toBeNull()
     expect(screen.queryByRole('switch', { name: 'Chat on a crew' })).toBeNull()
     expect(screen.queryByRole('switch', { name: 'Explore' })).toBeNull()
-    expect(screen.queryByText('See what it looks like')).toBeNull()
-    expect(screen.queryByText('Open Webhooks')).toBeNull()
+    expect(screen.queryByText('Open Artifact Deploy')).toBeNull()
   })
 
   it('clears a browser key still saying on, so a cleared lock cache shows nothing', () => {
-    localStorage.setItem(PREVIEW_WEBHOOKS, '1')
+    localStorage.setItem(PREVIEW_ARTIFACT_DEPLOY, '1')
     lockLts()
-    expect(localStorage.getItem(PREVIEW_WEBHOOKS)).toBeNull()
+    expect(localStorage.getItem(PREVIEW_ARTIFACT_DEPLOY)).toBeNull()
   })
 
   it('lifting the lock puts each reader back on its own value', () => {
     lockLts()
-    render(<FlagProbe flag={PREVIEW_WEBHOOKS} />)
+    render(<FlagProbe flag={PREVIEW_ARTIFACT_DEPLOY} />)
     expect(screen.getByTestId('flag').textContent).toBe('off')
     // The same origin now answered by an oss gateway that holds the switch on.
-    localStorage.setItem(PREVIEW_WEBHOOKS, '1')
+    localStorage.setItem(PREVIEW_ARTIFACT_DEPLOY, '1')
     act(() => lockOss())
     expect(screen.getByTestId('flag').textContent).toBe('on')
   })
 
   it('reads the preview lock from the config schema, not the config body', () => {
     // The body alone (debug_tools only) does not lock previews.
-    localStorage.setItem(PREVIEW_WEBHOOKS, '1')
+    localStorage.setItem(PREVIEW_ARTIFACT_DEPLOY, '1')
     applyConfigLocks(LTS_BODY, OSS_SCHEMA)
-    expect(readPreviewFlag(PREVIEW_WEBHOOKS)).toBe(true)
+    expect(readPreviewFlag(PREVIEW_ARTIFACT_DEPLOY)).toBe(true)
     applyConfigLocks(LTS_BODY, LTS_SCHEMA)
-    expect(readPreviewFlag(PREVIEW_WEBHOOKS)).toBe(false)
+    expect(readPreviewFlag(PREVIEW_ARTIFACT_DEPLOY)).toBe(false)
   })
 
   it('a read that has not answered yet keeps the lock the other read set', () => {
@@ -204,6 +203,34 @@ describe('LTS: Feature Previews off', () => {
     const entries = SETTINGS_REGISTRY.filter(e => PREVIEW_FLAG_SETTING_IDS.has(e.id))
     lockLts()
     for (const entry of entries) expect(settingEntryOffered(entry, GOVERNANCE)).toBe(false)
+  })
+
+  it('Settings search offers no Give each bot its own Slack app and full Slack tools card', () => {
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.give-each-bot-its-own-slack-app-and-full-slack-tools')
+    expect(entry).toBeDefined()
+    lockLts()
+    expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
+  })
+
+  it('Settings search offers no Worker status under the reply card', () => {
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.worker-status-under-the-reply')
+    expect(entry).toBeDefined()
+    lockLts()
+    expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
+  })
+
+  it('Settings search offers no Artifacts via Crew API card', () => {
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.artifacts-via-crew-api')
+    expect(entry).toBeDefined()
+    lockLts()
+    expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
+  })
+
+  it('Settings search offers no Visual refresh card', () => {
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.visual-refresh')
+    expect(entry).toBeDefined()
+    lockLts()
+    expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
   })
 
   it('keeps conductor mode off, though it is on with no preview in the oss edition', () => {
@@ -286,7 +313,7 @@ describe('LTS: Debug tools hidden', () => {
     lockLts()
     await renderPanel()
     const names = within(screen.getByRole('listbox', { name: 'Developer' })).getAllByRole('option').map(o => o.textContent?.trim())
-    expect(names).toEqual(['Feature Previews', 'Logs', 'System', 'Telemetry', 'Storage', 'Memory', 'Config', 'Archive'])
+    expect(names).toEqual(['Feature Previews', 'Logs', 'System', 'Telemetry', 'Storage', 'Config', 'Archive'])
   })
 
   it('its page path heals to the first page', async () => {
@@ -332,10 +359,10 @@ describe('LTS: Debug tools hidden', () => {
 
 describe('oss edition: unchanged', () => {
   it('a body without locked_controls locks nothing', () => {
-    localStorage.setItem(PREVIEW_WEBHOOKS, '1')
+    localStorage.setItem(PREVIEW_ARTIFACT_DEPLOY, '1')
     lockOss()
-    expect(readPreviewFlag(PREVIEW_WEBHOOKS)).toBe(true)
-    expect(setPreviewFlag(PREVIEW_WEBHOOKS, false)).toBe(true)
+    expect(readPreviewFlag(PREVIEW_ARTIFACT_DEPLOY)).toBe(true)
+    expect(setPreviewFlag(PREVIEW_ARTIFACT_DEPLOY, false)).toBe(true)
     expect(localStorage.getItem(LOCKED_CONTROLS_CACHE_KEY)).toBeNull()
   })
 
@@ -343,7 +370,7 @@ describe('oss edition: unchanged', () => {
     lockOss()
     await renderPanel()
     expect(screen.getByRole('option', { name: 'Debug tools' })).toBeInTheDocument()
-    expect(screen.getByRole('switch', { name: 'Webhooks' })).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Artifact Deploy' })).toBeInTheDocument()
   })
 
   it('the scroll inspector still follows its key', () => {

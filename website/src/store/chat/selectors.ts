@@ -3,7 +3,7 @@
  *  Continue / Resume predicates that mirror the backend's `_is_interrupted` /
  *  `is_turn_interrupted`. */
 import type { RootState } from '../index'
-import type { ChatMessage, ToolActivity } from '../../types'
+import type { ChatMessage, ChatSlot, PendingApproval, ToolActivity } from '../../types'
 import { slotIsRemoteBound } from '../dashboardSlice'
 import { isSystemNoticeKind } from '../../lib/systemNotice'
 import { isStopEvent } from '../../lib/stopEvent'
@@ -11,15 +11,22 @@ import { isModelUnavailable } from '../../lib/modelUnavailable'
 import type { InjectKind } from '../../pages/chat/RecoveryCard'
 import type { SendAttempt, SlotState } from './state'
 import { safeKey } from './wire'
-import { isPendingCoordinatorApproval } from './coordinatorApprovals'
+import { rowSendIds } from '../../utils/rowSendIds'
+import { mcpIdentityFromTitle } from '../../utils/toolCallTitle'
+import { cardOutlivesTurn } from './coordinatorApprovals'
+import { unconfirmedSendOf } from './transcript'
 import { selectSlotSubagentsActive } from './subagents'
 import { slotRowByKey } from '../slotIndex'
+import { gatewayStripStart, isGatewaySpace } from '../../app-sdk/protocol/gatewayText'
 
 /** Path B selectors: read a slot's messages / stream-state, falling back to the
  *  global active mirror when the slot IS the currently-active one. */
 const EMPTY_MESSAGES: ChatMessage[] = []
 export const selectSlotMessages = (state: RootState, slot: string): ChatMessage[] =>
-  slot === state.chat.activeSlot ? state.chat.messages : (state.chat.slotMessages[slot] ?? EMPTY_MESSAGES)
+  slot === state.chat.activeSlot
+    ? state.chat.messages
+    // Own keys only: a chat named `__proto__` or `toString` must not read a prototype member.
+    : (Object.prototype.hasOwnProperty.call(state.chat.slotMessages, slot) ? state.chat.slotMessages[slot] : undefined) ?? EMPTY_MESSAGES
 /** Whether `slot`'s newest turn was opened by a background wake, not by the
  *  user: a monitor loop's cycle row (`nudge`) or a worker's completion row
  *  (`subagent`). The first such row, a user row or a dispatching inject row
@@ -46,14 +53,15 @@ const EMPTY_SEND_ATTEMPTS: SendAttempt[] = []
 /** The prompts this tab submitted in `slot`, oldest first (see `ChatState.sendAttempts`). */
 export const selectSendAttempts = (state: RootState, slot: string | null | undefined): SendAttempt[] =>
   (slot ? state.chat.sendAttempts?.[safeKey(slot)] : undefined) ?? EMPTY_SEND_ATTEMPTS
+const rowCarriesSend = (m: ChatMessage, sendId: string): boolean => rowSendIds(m.meta).includes(sendId)
 /** Only a server-confirmed row for THIS send proves delivery, even if the POST
  *  subsequently fails. An optimistic bubble or identical text proves nothing. */
 export const selectSendConfirmed = (state: RootState, slot: string, sendId: string): boolean =>
-  selectSlotMessages(state, slot).some(m => m.role === 'user' && m.meta?.sendId === sendId && !m.meta?.optimistic)
+  selectSlotMessages(state, slot).some(m => m.role === 'user' && rowCarriesSend(m, sendId) && !m.meta?.optimistic)
 /** Queue custody is confirmed acceptance, but does not prove a turn started. */
 export const selectSendAccepted = (state: RootState, slot: string, sendId: string): boolean =>
   selectSendConfirmed(state, slot, sendId) || selectSlotMessages(state, slot).some(m =>
-    m.role === 'queued' && m.meta?.sendId === sendId && !m.meta?.optimistic)
+    m.role === 'queued' && rowCarriesSend(m, sendId) && !m.meta?.optimistic)
 export const selectSlotStreamState = (state: RootState, slot: string): SlotState =>
   slot === state.chat.activeSlot ? state.chat.slotState : (state.chat.slotRun?.[slot]?.state ?? 'idle')
 /** The turn-start count for `slot` (see `ChatState.runEpoch`): the identity a
@@ -64,6 +72,13 @@ export const selectSlotRunEpoch = (state: RootState, slot: string): number =>
  *  screen (`pendingTurnSlot`) or not (its run entry's `pendingTurn`). */
 export const selectPendingTurn = (state: RootState, slot: string): boolean =>
   state.chat.pendingTurnSlot === slot || !!state.chat.slotRun?.[safeKey(slot)]?.pendingTurn
+/** Whether the chat page's transcript for `slot`, the active chat, is its
+ *  loaded page: no switch to it is in flight and its last open did not fail.
+ *  A failed open leaves an empty pane that a retry's page fills later, and
+ *  reads loaded once a live row reaches that pane first. */
+export const selectPageLoaded = (state: RootState, slot: string): boolean =>
+  !state.chat.slotLoading && state.chat.slotSwitchTarget !== slot &&
+  (state.chat.slotOpenFailed !== slot || state.chat.messages.length > 0)
 
 const EMPTY_TOOLLOG: ToolActivity[] = []
 /** Per-slot tool log, falling back to the global active mirror. */
@@ -73,22 +88,46 @@ export const selectSlotToolLog = (state: RootState, slot: string | null): ToolAc
 /** Per-slot pending tool-approval (unresolved permission after the slot's last
  *  user message) — slot-aware version of ChatInput's old selectPendingApproval,
  *  so each grid pane's approval bar reflects ITS slot, not the global active one.
- *  A coordinator-registry card counts wherever it sits: it waits on the
- *  registry, not on the chat's turn, so a later send does not end it. */
+ *  A card that outlives its turn (`cardOutlivesTurn`) counts wherever it sits,
+ *  also when it is older than the loaded page: the chat's row then names it. */
 export const selectSlotPendingApproval = (state: RootState, slot: string | null): ChatMessage | null => {
   const msgs = slot ? selectSlotMessages(state, slot) : state.chat.messages
   // Find the last NON-steer user message — steered messages don't start a new
-  // turn, so they must not hide a pending approval bar (#1667).
+  // turn, so they must not hide a pending approval bar (#1667). Nor does a send
+  // the gateway never received (`unconfirmedSendOf`).
   let lastUserIdx = -1
-  for (let i = msgs.length - 1; i >= 0; i--) { if (msgs[i].role === 'user' && !msgs[i].meta?.steer && !msgs[i].meta?.responsiveSend) { lastUserIdx = i; break } }
+  for (let i = msgs.length - 1; i >= 0; i--) { if (msgs[i].role === 'user' && !msgs[i].meta?.steer && !msgs[i].meta?.responsiveSend && !unconfirmedSendOf(msgs[i])) { lastUserIdx = i; break } }
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i]
     if (i > lastUserIdx
       ? m.role === 'permission' && !m.meta?.resolved && m.meta?.approval_id
-      : isPendingCoordinatorApproval(m)) return m
+      : cardOutlivesTurn(m)) return m
   }
-  return null
+  return slot ? cardAbovePage(slotRowByKey(state.dashboard?.slots ?? NO_ROWS, slot)?.pending_approval_info, msgs) : null
 }
+
+const NO_ROWS: ChatSlot[] = []
+const cardsAbovePage = new WeakMap<PendingApproval, ChatMessage>()
+/** The open card the chat's row names, when no loaded row is that card. One object
+ *  per row snapshot, so a selector that returns it stays stable. */
+function cardAbovePage(info: PendingApproval | null | undefined, msgs: readonly ChatMessage[]): ChatMessage | null {
+  if (!info || info.outlives_turn !== '1' || !info.request_mid) return null
+  if (msgs.some(m => m.meta?.mid === info.request_mid)) return null
+  let card = cardsAbovePage.get(info)
+  if (!card) {
+    const { tool, request_id, request_mid } = info
+    card = { role: 'permission', content: tool, cls: '', meta: { ...info.card, approval_id: request_id, mid: request_mid } }
+    cardsAbovePage.set(info, card)
+  }
+  return card
+}
+
+/** Whether `slot`'s own turn is running, sub-agents aside. A composer send
+ *  while only sub-agents run still starts a turn (the gateway exempts it from
+ *  their hold), so this, not `selectComposerBusy`, says whether Stop may cancel
+ *  it. */
+export const selectSlotTurnRunning = (state: RootState, slot: string): boolean =>
+  selectSlotStreamState(state, slot) !== 'idle' || (slot === state.chat.activeSlot && state.chat.slotRunning)
 
 /**
  * Single source of truth for "is this slot's composer busy" — the signal that
@@ -104,8 +143,7 @@ export const selectSlotPendingApproval = (state: RootState, slot: string | null)
  */
 export const selectComposerBusy = (state: RootState, slot: string | null): boolean => {
   if (!slot) return state.chat.slotRunning
-  if (selectSlotStreamState(state, slot) !== 'idle') return true
-  if (slot === state.chat.activeSlot && state.chat.slotRunning) return true
+  if (selectSlotTurnRunning(state, slot)) return true
   if (selectSlotSubagentsActive(state, slot)) return true
   const dashSlot = slotRowByKey(state.dashboard.slots, slot)
   return !!dashSlot?.subagents_running
@@ -135,12 +173,17 @@ export const selectProjectChipLocked = (state: RootState, slot: string | null): 
 const TURN_INJECT_DISPATCHED: Readonly<Record<InjectKind, boolean>> = {
   cron: true,
   mcp_app: true,
+  resource: true,
   recovery: true,
   synthesis: true,
   user_replay: true,
   automation_notice: true,
   workflow: true,
   heartbeat: true,
+  subagent_health: true,
+  terminal_run: true,
+  approval_answered: true,
+  webhook: true,
 }
 const TURN_INJECT_KINDS: ReadonlySet<unknown> = new Set<string>(
   (Object.keys(TURN_INJECT_DISPATCHED) as InjectKind[]).filter((k) => TURN_INJECT_DISPATCHED[k]),
@@ -181,11 +224,13 @@ export const selectActiveSlotProject = (state: RootState): string | undefined =>
  * a stop in flight, an optimistic local turn, a running subagent, or a queued
  * message the runner is about to pick up itself.
  *
- * Computed locally on purpose: `messages`, `slotRunning`, `slotStopping` and the
- * queue are all already in this store, so no server field is needed to decide
- * what to SHOW. The server re-checks under the slot lock when the button is
- * actually pressed — this view is a lagging WS snapshot, so it cannot be the
- * authority for dispatching a turn.
+ * Computed locally: `messages`, `slotRunning`, `slotStopping` and the queue are
+ * all already in this store. One case needs the server: when the loaded rows hold
+ * no floor (a long turn's tool rows fill them), the slot row's `has_conversation`
+ * decides, since the server's guard reads rows this tab has not loaded. The
+ * server re-checks under the slot lock when the button is actually pressed —
+ * this view is a lagging WS snapshot, so it cannot be the authority for
+ * dispatching a turn.
  *
  * An empty transcript returns false, which keeps a brand-new chat's send button
  * disabled exactly as it is today.
@@ -215,6 +260,8 @@ export const selectContinuable = (state: RootState, slot?: string | null): boole
   if (slotIsRemoteBound(dashSlot)) return false
   const msgs = other ? selectSlotMessages(state, other) : c.messages
   if (!msgs.length) return false
+  // As `continue_slot_turn`: a sign-in put-back at the queue head lets Resume past the whole queue.
+  const putBackHead = msgs.find(m => m.role === 'queued')?.meta?.withdrawable === true
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i]
     // A pending queued message means the backend is about to run the thread on
@@ -226,14 +273,14 @@ export const selectContinuable = (state: RootState, slot?: string | null): boole
     // messages and ignores queued rows (they are in CONTINUE_SCAN_SKIP
     // for that scan), so the two functions stay in sync.
     if (m.role === 'queued') {
-      // Only a restored queue entry (loaded from disk, meta.restored===true) is
+      // Only a restored entry (meta.restored), or any entry behind a put-back head, is
       // safe to skip — the runner never auto-drains restored entries on boot, so
       // Resume would not double-fire. A live entry (no restored flag, including a
       // synthetic recovery entry inserted by the first Resume press) returns false
       // here, matching the backend's case 1b refusal in continue_slot_turn.
       // selectTurnInterrupted guards the non-interrupted case: a restored entry
       // on a settled (user→assistant) slot must not expose Resume either.
-      if ((m.meta as { restored?: boolean } | undefined)?.restored && selectTurnInterrupted(state, key)) continue
+      if ((m.meta?.restored === true || putBackHead) && selectTurnInterrupted(state, key)) continue
       return false
     }
     // A heartbeat prompt delivered to an unused chat is the only request there,
@@ -248,21 +295,21 @@ export const selectContinuable = (state: RootState, slot?: string | null): boole
       return true
     }
   }
-  return false
+  // The loaded rows hold no floor: a long turn's tool rows can fill every row
+  // this tab loaded, or the server's whole window. The server's own guard has
+  // seen more of the transcript, so its answer decides.
+  return dashSlot?.has_conversation === true
 }
 
-/** The characters Python's no-argument `str.split()` splits on. JS `\s` is NOT
- *  the same set: it adds U+FEFF and lacks U+0085 and U+001C-001F, so a `\s`
- *  scan of the same content can produce a different first token than the
- *  backend's `content.split()[0]` -- the rule `is_turn_interrupted` and the
- *  runner's `user_requested_compaction` key on. */
-const PYTHON_WHITESPACE_RE = /[\t\n\v\f\r\u001c-\u001f \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/
-
 /** First whitespace-separated token by PYTHON's splitting rule, or undefined
- *  for all-whitespace content. Mirrors `content.split()[:1]` in
- *  `src/kiro_crew/dashboard/state_parts/transcript_rows.py`. */
-const firstPythonToken = (content: string): string | undefined =>
-  content.split(PYTHON_WHITESPACE_RE).find(Boolean)
+ *  for all-whitespace content. Mirrors the backend's `content.split()[:1]`, the
+ *  rule `is_turn_interrupted` and the runner's `user_requested_compaction` key on. */
+function firstPythonToken(content: string): string | undefined {
+  const rest = gatewayStripStart(content)
+  let end = 0
+  while (end < rest.length && !isGatewaySpace(rest[end])) end++
+  return end > 0 ? rest.slice(0, end) : undefined
+}
 
 /**
  * True when the transcript SHOWS the last turn ending without the assistant
@@ -304,6 +351,22 @@ export const isQuietEndRow = (m: ChatMessage): boolean => {
   // A refused call carries no flag; a present identity half that names
   // something else refuses the row too.
   return meta?.ends_turn === true && absentOr(meta.tool_name, QUIET_END_TOOL) && absentOr(meta.mcp_server, QUIET_END_SERVER)
+}
+
+/**
+ * A finished `nothing_to_do` call the gateway did NOT apply: a person opened
+ * the turn, so the applier refused the quiet end, or the applier failed. Such a
+ * row carries no `meta.ends_turn`, and its output is the applier's own result,
+ * which starts with `Error` on both paths, while an applied call's output starts
+ * with the quiet-end outcome line, ahead of the model's note. The identity is the
+ * backend's halves when present, else the `@server/tool` title, and must name
+ * both the tool and Kiro Crew's server, so a third-party tool of that name or a
+ * row with no identity keeps the ordinary look.
+ */
+export const isRefusedQuietEnd = (row: { toolName: string; mcpServer: string; title: string; endsTurn: unknown; output: string }): boolean => {
+  if (row.endsTurn === true || !/^Error\b/.test(row.output.trimStart())) return false
+  const fromTitle = mcpIdentityFromTitle(row.title)
+  return (row.toolName || fromTitle?.tool) === QUIET_END_TOOL && (row.mcpServer || fromTitle?.server) === QUIET_END_SERVER
 }
 
 /** `meta.kind` of the notice row an agent harness's advisory is shown as: text the

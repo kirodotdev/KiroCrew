@@ -31,7 +31,7 @@ from _clock_isolation import assert_clock_is_private
 from spawn_test_helpers import strip_spawn_shim
 
 from kiro_crew import _spawn_exec_shim as shim
-from kiro_crew import sandbox
+from kiro_crew import sandbox, sandbox_rlimit, supervised_tree
 from kiro_crew.sandbox import (
     RLIMIT_PROFILE_BUILD,
     RLIMIT_PROFILE_EXTRACTOR,
@@ -100,9 +100,7 @@ def _clear_shim_cache():
     sandbox._SHIM_ARGV_CACHE.clear()
 
 
-# --------------------------------------------------------------------------
 # The shim's own argv contract
-# --------------------------------------------------------------------------
 
 
 class TestShimSpecParsing:
@@ -305,8 +303,132 @@ class TestShimArgvContract:
             shim.main(["--oom-bias", "--", "/bin/true"])
             assert biased == [True]
 
+    def test_nice_only_when_requested_and_after_the_limits(self):
+        order: list[str] = []
+        with (
+            patch.object(shim, "_apply_rlimits", lambda _p: order.append("limits")),
+            patch.object(shim, "_bias_oom_score", lambda: order.append("oom")),
+            patch.object(shim, "_lower_cpu_priority", lambda n: order.append(f"nice{n}")),
+            patch.object(
+                shim.os,
+                "execv",
+                lambda *_a: order.append("exec") or (_ for _ in ()).throw(OSError(13, "x")),
+            ),
+        ):
+            shim.main(["--", "/bin/true"])
+            assert order == ["limits", "exec"]
+            order.clear()
+            shim.main(["--oom-bias", "--nice=10", "--", "/bin/true"])
+            assert order == ["limits", "oom", "nice10", "exec"]
+
+    def test_a_malformed_nice_is_refused_rather_than_ignored(self, capsys):
+        execs: list[tuple] = []
+        with patch.object(shim.os, "execv", lambda *args: execs.append(args)):
+            assert shim.main(["--nice=high", "--", "/bin/true"]) == 127
+            assert "bad --nice=" in capsys.readouterr().err
+            assert shim.main(["--nice=-5", "--", "/bin/true"]) == 127
+            assert "bad --nice=" in capsys.readouterr().err
+        assert execs == []
+
+    def test_lowering_cpu_priority_never_raises(self):
+        def refuse(_n):
+            raise OSError(1, "nope")
+
+        with patch.object(shim.os, "nice", refuse, create=True):
+            shim._lower_cpu_priority(10)
+        calls: list[int] = []
+        with patch.object(shim.os, "nice", calls.append, create=True):
+            shim._lower_cpu_priority(0)
+        assert calls == []
+
 
 @posix_only
+class TestShimPosixSpawnFlags:
+    """``--setsid``, ``--chdir=`` and ``--close-fds``: Popen's fork-child jobs, in-process."""
+
+    @staticmethod
+    def _stop_exec(*_args):
+        raise OSError(13, "stop here")
+
+    def test_the_three_jobs_run_in_popens_order_before_exec(self, tmp_path):
+        order: list[str] = []
+        with (
+            patch.object(shim.os, "setsid", lambda: order.append("setsid")),
+            patch.object(shim.os, "chdir", lambda path: order.append(f"chdir {path}")),
+            patch.object(shim, "_close_inherited_fds", lambda: order.append("close")),
+            patch.object(shim, "_apply_rlimits", lambda _p: order.append("limits")),
+            patch.object(shim.os, "execv", lambda *_a: order.append("exec") or self._stop_exec()),
+        ):
+            shim.main(
+                [
+                    "--rlimits=RLIMIT_NOFILE:1024",
+                    "--setsid",
+                    f"--chdir={tmp_path}",
+                    "--close-fds",
+                    "--",
+                    "/bin/true",
+                ]
+            )
+        assert order == ["setsid", f"chdir {tmp_path}", "close", "limits", "exec"]
+
+    def test_an_existing_session_leader_still_execs(self):
+        execs: list[tuple] = []
+
+        def already_leader():
+            raise PermissionError(1, "Operation not permitted")
+
+        with (
+            patch.object(shim.os, "setsid", already_leader),
+            patch.object(shim.os, "execv", lambda *a: execs.append(a) or self._stop_exec()),
+        ):
+            shim.main(["--setsid", "--", "/bin/true"])
+        assert len(execs) == 1
+
+    def test_an_unenterable_working_directory_never_reaches_exec(self, tmp_path, capsys):
+        execs: list[tuple] = []
+        with patch.object(shim.os, "execv", lambda *a: execs.append(a)):
+            rc = shim.main([f"--chdir={tmp_path / 'missing'}", "--", "/bin/true"])
+        assert rc == 127
+        assert execs == []
+        assert "cannot enter" in capsys.readouterr().err
+
+    def test_inherited_descriptors_above_stderr_are_closed(self):
+        closed: list[int] = []
+        with (
+            patch.object(shim.os, "listdir", lambda _d: ["0", "1", "2", "5", "9", "x"]),
+            patch.object(shim.os, "close", closed.append),
+        ):
+            shim._close_inherited_fds()
+        assert closed == [5, 9]
+
+    def test_a_close_failure_does_not_stop_the_others(self):
+        closed: list[int] = []
+
+        def close(fd):
+            closed.append(fd)
+            raise OSError(9, "Bad file descriptor")
+
+        with (
+            patch.object(shim.os, "listdir", lambda _d: ["4", "7"]),
+            patch.object(shim.os, "close", close),
+        ):
+            shim._close_inherited_fds()
+        assert closed == [4, 7]
+
+    def test_without_a_descriptor_listing_it_closes_by_range(self):
+        ranges: list[tuple[int, int]] = []
+
+        def no_listing(_d):
+            raise OSError(2, "No such file or directory")
+
+        with (
+            patch.object(shim.os, "listdir", no_listing),
+            patch.object(shim.os, "closerange", lambda lo, hi: ranges.append((lo, hi))),
+        ):
+            shim._close_inherited_fds()
+        assert len(ranges) == 1 and ranges[0][0] == 3 and ranges[0][1] > 3
+
+
 class TestShimRetryEndToEnd:
     @pytest.mark.asyncio
     async def test_target_appearing_inside_the_retry_window_is_executed(self, tmp_path):
@@ -341,16 +463,16 @@ class TestShimRetryEndToEnd:
         assert rc == 0
 
 
-# --------------------------------------------------------------------------
 # Parent side: the argv prefix and the profiles
-# --------------------------------------------------------------------------
 
 
 @posix_only
 class TestSpawnShimArgv:
     def test_prefix_is_an_isolated_interpreter_running_captured_source(self):
         prefix = spawn_shim_argv()
-        assert prefix[0] == sys.executable
+        # The program this process runs: ``/proc/self/exe`` on Linux, never a virtual
+        # environment's ``bin/python``; ``sys.executable`` where there is no ``/proc``.
+        assert prefix[0] == supervised_tree.supervisor_interpreter()
         # -I keeps env/user-site out; -S additionally skips site, so a
         # sitecustomize dropped into site-packages cannot run ahead of the shim.
         assert prefix[1:4] == ("-I", "-S", "-c")
@@ -373,6 +495,20 @@ class TestSpawnShimArgv:
         prefix = spawn_shim_argv(RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST)
         assert "--rlimits=RLIMIT_NOFILE:hard" in prefix
         assert "--oom-bias" in prefix
+
+    def test_only_a_session_host_with_no_cpu_weight_yields_cpu(self):
+        # No cgroup CPUWeight over the tree (no scope, or a scope without the cpu
+        # controller): nice is the only CPU share left.
+        nice_flag = f"--nice={sandbox_rlimit._UNBOUNDED_SESSION_HOST_NICE}"
+        unweighted = sandbox_rlimit.RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST
+        for profile in (RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST, unweighted):
+            prefix = spawn_shim_argv(profile)
+            assert nice_flag in prefix, profile
+            assert prefix.index(nice_flag) < prefix.index("--")
+        # The scope's memory.max bounds that tree, so it is not an OOM target.
+        assert "--oom-bias" not in spawn_shim_argv(unweighted)
+        for profile in (RLIMIT_PROFILE_SESSION_HOST, RLIMIT_PROFILE_TOOL, RLIMIT_PROFILE_BUILD):
+            assert not any(a.startswith("--nice=") for a in spawn_shim_argv(profile)), profile
 
     def test_unbounded_session_host_fallback_keeps_the_session_host_preexec(self):
         # A shim-less install drops the bias but must keep the descriptor
@@ -409,9 +545,7 @@ class TestSpawnShimArgv:
         assert preexec is sandbox.extractor_resource_limit_preexec()
 
 
-# --------------------------------------------------------------------------
 # Parent side: the wrapper
-# --------------------------------------------------------------------------
 
 
 @posix_only
@@ -888,9 +1022,7 @@ class TestCreateSubprocessLimited:
         assert kwargs["start_new_session"] is True
 
 
-# --------------------------------------------------------------------------
 # Descriptor-pinned working directory (macOS workspace binding)
-# --------------------------------------------------------------------------
 
 
 @posix_only
@@ -1005,9 +1137,7 @@ class TestDescriptorPinnedWorkingDirectory:
         assert stdout.decode().strip() == "closed"
 
 
-# --------------------------------------------------------------------------
 # The synchronous siblings
-# --------------------------------------------------------------------------
 
 
 @posix_only
@@ -1274,9 +1404,7 @@ class TestSyncRealChild:
         assert run_limited([sys.executable, "-c", "raise SystemExit(42)"]).returncode == 42
 
 
-# --------------------------------------------------------------------------
 # End to end against a real child
-# --------------------------------------------------------------------------
 
 
 @posix_only
@@ -1383,3 +1511,39 @@ class TestRealChild:
             scores[profile] = tuple(int(v) for v in out.decode().split())
         assert scores[RLIMIT_PROFILE_SESSION_HOST] == (own, own)
         assert scores[RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST] == (1000, 1000)
+
+    @pytest.mark.asyncio
+    async def test_unbounded_session_host_lowers_what_its_harness_runs(self):
+        # Like the OOM bias, the nice value has to reach a GRANDCHILD (the
+        # harness's own shell commands and builds), not just the host.
+        own = os.nice(0)
+        step = sandbox_rlimit._UNBOUNDED_SESSION_HOST_NICE
+        grandchild_bound = default_timeout() / 2
+        probe = (
+            "import os,subprocess,sys;"
+            "print(os.nice(0),"
+            " subprocess.run([sys.executable,'-c','import os;print(os.nice(0))'],"
+            f" capture_output=True,text=True,timeout={grandchild_bound}).stdout.strip())"
+        )
+        levels = {}
+        for profile in (RLIMIT_PROFILE_SESSION_HOST, RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST):
+            proc = await create_subprocess_limited(
+                sys.executable,
+                "-c",
+                probe,
+                profile=profile,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                out, err = await finished(proc.communicate(), f"the {profile} probe's output")
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await finished(proc.wait(), f"the killed {profile} probe")
+            assert proc.returncode == 0, err.decode()
+            levels[profile] = tuple(int(v) for v in out.decode().split())
+        # The kernel clamps at 19, so a runner already near it still passes.
+        lowered = min(own + step, 19)
+        assert levels[RLIMIT_PROFILE_SESSION_HOST] == (own, own)
+        assert levels[RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST] == (lowered, lowered)

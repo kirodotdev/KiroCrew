@@ -41,6 +41,7 @@ from kiro_crew.constants import MAX_BANNER_CHARS
 from kiro_crew.dashboard.handlers import autonudge as autonudge_handler
 from kiro_crew.monitoring.models import (
     MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS,
+    MONITOR_REPLACE_IN_FLIGHT,
     MonitorOutcome,
     MonitorState,
 )
@@ -121,9 +122,7 @@ def broken_sel(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(autonudge_authz, "sel", _raise)
 
 
-# --------------------------------------------------------------------------- #
 # authorize_and_update_nudge
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -502,9 +501,7 @@ async def test_clear_monitor_maps_closed_admission_to_503(
     assert audits[-1]["outcome"] == "denied"
 
 
-# --------------------------------------------------------------------------- #
 # authorize_and_add_nudge — guard clauses
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -1735,7 +1732,7 @@ async def test_legacy_add_cannot_replace_a_structured_wake_in_flight(
     )
 
     assert loop is None and status == 409
-    assert error == "existing monitor cannot be replaced while a wake is in flight"
+    assert error == MONITOR_REPLACE_IN_FLIGHT
     assert svc.added == []
     assert svc.get_by_slot("chat-1-1") is existing
 

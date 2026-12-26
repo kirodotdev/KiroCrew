@@ -23,6 +23,7 @@ import { join, relative } from 'node:path'
 import * as facade from '../pages/ChatSidebar'
 import * as collision from '../pages/chat-sidebar/dnd/collision'
 import * as board from '../pages/chat-sidebar/board'
+import * as interruptedRowLabel from '../pages/chat-sidebar/interruptedRowLabel'
 
 const PAGES = join(__dirname, '..', 'pages')
 const OWNER_DIR = join(PAGES, 'chat-sidebar')
@@ -108,19 +109,22 @@ describe('chat-sidebar owners', () => {
 describe('the facade composition', () => {
   // The owner hooks in the order the facade calls them. Each sits where its block sat
   // before the owners were extracted, which is what keeps React's effect order.
+  // `useRowStatusSelect` and `useActiveRowAmong` are the body's narrow reads of the
+  // row-status store; the outer layer (`useStableKeySet`, `useRowStatusStore`) owns it.
   const CALL_ORDER = [
-    'useSessionSources', 'useDebouncedSessionSearchState', 'useSessionRename', 'useSessionAutoTitle', 'useSessionSort', 'useSidebarLane',
-    'useSessionFilterState', 'useSessionStatusFilters', 'useSharedCrewListView', 'useHistoryPane', 'useSessionCleanup', 'useBulkModelSwitch', 'useResumeAll', 'usePinnedSessionOrder',
-    'useManualSessionOrder',
-    'useStaleCollapse', 'useFolderSort', 'useUnfiledAboveFolders', 'useFolderRename', 'useSidebarTags',
+    'useRowStatusSelect', 'useSearchScopeState', 'useSessionSources', 'useDebouncedSessionSearchState', 'useSessionRename', 'useSessionAutoTitle', 'useSessionSort', 'useSidebarLane',
+    'useSessionFilterState', 'useSessionStatusFilters', 'useSharedCrewListView', 'useHistoryPane', 'useRowStatusSelect', 'useSessionCleanup', 'useBulkModelSwitch', 'useResumeAll', 'usePinnedSessionOrder',
+    'useNativeSessionDrag', 'useRowStatusSelect', 'useUnreadFirst', 'useManualSessionOrder',
+    'useStaleCollapse', 'useFolderSort', 'useUnfiledAboveFolders', 'useFolderRename', 'useSearchScope', 'useSidebarTags',
     'useSidebarModels', 'useSidebarCreators', 'useBoardColumns', 'useSidebarResize', 'useFullTitlesOnScrollSetting', 'useNeedsMeHoverCardSetting', 'usePinnedOrderAuthority', 'useColumnPopover', 'useBoardColumnMutations',
-    'useColumnMatches', 'useFolderVisibility', 'useStaleMoveWatcher', 'useNativeSessionDrag', 'useSearchMatches',
-    'useCollapsedCrews', 'useCollapsedCrewSpaces', 'useCrewEnable', 'useHoverHold', 'useLineageAvailable', 'useHoverPinLiveness', 'useStaleNarrowBridge',
+    'useColumnMatches', 'useFolderVisibility', 'useStaleMoveWatcher', 'useSearchMatches',
+    'useRowStatusSelect', 'useCollapsedCrews', 'useCollapsedCrewSpaces', 'useCrewEnable', 'useHoverHold', 'useLineageAvailable', 'useHoverPinLiveness', 'useStaleNarrowBridge',
     'useFolderFilterReveal', 'useConductorLane', 'useLaneCycle', 'useSidebarScrollPeek', 'useShortcutOrder',
     'useFolderFilterRows', 'useFolderMutations', 'useHoldPinnedHeaderOnCollapse', 'useRowAnimSettled', 'useBoardFolderCollapse',
     'useFolderDropOps',
-    'useFolderTree', 'useSidebarReveal', 'useSidebarMoveUndo', 'useSidebarDragHandlers',
-    'useFolderChatCreate', 'useSessionCreate', 'usePinnedKeyboardReorder', 'useManualKeyboardReorder', 'useRootFolderLanes',
+    'useFolderTree', 'useSidebarReveal', 'useSidebarMoveUndo', 'useRowStatusSelect', 'useSidebarDragHandlers',
+    'useFolderChatCreate', 'useSessionCreate', 'usePinnedKeyboardReorder', 'useManualKeyboardReorder', 'useActiveRowAmong',
+    'useRootFolderLanes', 'useStableKeySet', 'useStableKeySet', 'useRowStatusStore',
   ]
 
   it('calls every owner hook once, in the pinned order', () => {
@@ -136,6 +140,7 @@ describe('the facade composition', () => {
     expect(facade.sidebarCollision).toBe(collision.sidebarCollision)
     expect(facade.isFolderNestBand).toBe(collision.isFolderNestBand)
     expect(facade.boardSidebarWidth).toBe(board.boardSidebarWidth)
+    expect(facade.useInterruptedRowLabel).toBe(interruptedRowLabel.useInterruptedRowLabel)
   })
 })
 

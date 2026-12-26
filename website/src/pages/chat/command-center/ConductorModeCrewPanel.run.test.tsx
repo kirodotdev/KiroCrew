@@ -159,7 +159,7 @@ describe('Conductor mode run line', () => {
   })
 
   it('says Waiting for you over a settled verdict when an item asks the person', async () => {
-    const ask = ITEM({ item_id: 'it_q', state: 'open', status: 'question', reason: 'needs_human', terminal: false, alive: 'idle', awaits_person: true, outstanding: true, closed_at: null })
+    const ask = ITEM({ item_id: 'it_q', state: 'open', status: 'question', reason: 'needs_human', terminal: false, alive: 'idle', awaits_person: true, outstanding: true, closed_at: null, ask: { what: 'Pick one', why: '', options: [], pick: '', pick_why: '', written_at: '2026-10-30T00:06:00Z' } })
     api.crewBoard.mockResolvedValue({ ...BOARD, items: [ask], run: RUN({ settled: 'stopped', open: 1, accepted: 0 }) })
     renderPanel()
     expect(await runLine()).toHaveAttribute('data-state', 'waiting')
@@ -174,6 +174,7 @@ describe('Conductor mode run line', () => {
     const ask = ITEM({
       state: 'open', status, reason: 'needs_human', terminal: false, verdict: null,
       alive: 'running', awaits_person: true, outstanding: true, closed_at: null,
+      ask: { what: 'Pick a region', why: '', options: [], pick: '', pick_why: '', written_at: '2026-10-30T00:06:00Z' },
     })
     const background: CrewWorker = {
       key: 'worker-1', title: 'Worker', agent: 'kirocrew-worker', status: pendingApproval ? 'needs_approval' : 'working',
@@ -253,7 +254,7 @@ describe('Conductor mode run line', () => {
   })
 
   it("a failed reopen from an ask row is reported once, in that row, not again by the run line", async () => {
-    const ask = ITEM({ item_id: 'it_q', state: 'open', status: 'question', reason: 'needs_human', terminal: false, alive: 'idle', awaits_person: true, outstanding: true, closed_at: null })
+    const ask = ITEM({ item_id: 'it_q', state: 'open', status: 'question', reason: 'needs_human', terminal: false, alive: 'idle', awaits_person: true, outstanding: true, closed_at: null, ask: { what: 'Pick one', why: '', options: [], pick: '', pick_why: '', written_at: '2026-10-30T00:06:00Z' } })
     api.crewBoard.mockResolvedValue({ ...BOARD, items: [ask], run: RUN({ settled: '', open: 1, accepted: 0 }) })
     api.resumeChatSlot.mockResolvedValue({ ok: false })
     renderPanel('w-1', [{ key: 'w-1', title: 'Worker', crew_root: 'root-1' }])
@@ -329,6 +330,13 @@ describe('Conductor mode run line', () => {
     act(() => { store.dispatch(setQuestionCard({ slot: 'root-1', card_id: 'recap-question', questions: [{ question: 'Which environment?' }] })) })
     expect(screen.getByTestId('conductor-mode-main-question')).toHaveTextContent('Which environment?')
     expect(screen.getByTestId('conductor-mode-recap')).toHaveTextContent('a question for you waits on you')
+    // A long question is cut to one line; its whole text shows in the tip on
+    // keyboard focus, never in a native title.
+    const line = within(screen.getByTestId('conductor-mode-main-question')).getByText('Which environment?')
+    expect(line).toHaveAttribute('title', '')
+    expect(line).toHaveAttribute('tabindex', '0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Which environment?')
   })
 
   it('Recap keeps root background work from being described as quiet', async () => {

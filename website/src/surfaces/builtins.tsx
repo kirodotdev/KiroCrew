@@ -7,7 +7,7 @@
  * Order in this file = order in the rail (within each group). Add new
  * built-in surfaces here; do not add hardcoded badge logic to `App.tsx`.
  */
-import { MessageSquare, Bell, Component, CalendarDays, Settings, Compass, Webhook, BookOpen, Library, MessageSquareText, Workflow, ScrollText, Bot, Server } from 'lucide-react'
+import { MessageSquare, Bell, Component, CalendarDays, Settings, Compass, Webhook, BookOpen, Library, MessageSquareText, Workflow, ScrollText, Bot, Server, Zap } from 'lucide-react'
 import type { ReactElement } from 'react'
 import { createSelector } from '@reduxjs/toolkit'
 import AppIcon from '../components/AppIcon'
@@ -16,8 +16,9 @@ import { CrewMemberMark } from '../components/CrewMemberMark'
 import { registerBuiltinSurface } from './registry'
 import { BUILTIN_SURFACE_NAV, CAPABILITY_SUB_ITEM_NAV, capabilitySubItemNav } from './surfaceData'
 import { selectSubagentActivityCount } from '../store/chatSlice'
-import { isSilencedNote } from '../store/notificationsSlice'
+import { noteCountsUnread, waitingNoteCount } from '../components/notifications/notificationInboxCount'
 import type { RootState } from '../store'
+import type { SurfaceCountInputs } from './registry'
 
 /** Task Runner's rail mark: a theme-painted SVG, inlined by `AppIcon` like an app's. */
 const TASK_RUNNER_ICON_URL = '/app-assets/projects/icon.svg'
@@ -35,9 +36,20 @@ const CHANNELS_ICON_URL = '/app-assets/channels/icon.svg'
 // a `(n)` in the title that no surface the user can open accounts for: the bell
 // omits it and the feed keeps silenced rows behind the muted disclosure, so
 // there is nothing to click that would clear it.
-const selectUnacknowledgedNotificationCount = createSelector(
+//
+// With Smart notification on it counts only what waits (waiting
+// notes and live approval rows), so unread notes from before the preview was
+// turned on hold no number up. The setting comes in as `inputs`, from a host
+// subscribed to it: read here, a flip would leave the count stale until some
+// unrelated dispatch, since this selector answers the same root state from cache.
+export const selectUnacknowledgedNotificationCount = createSelector(
   (s: RootState) => s.notifications.items,
-  items => items.filter(n => !n.acked && !isSilencedNote(n)).length,
+  (s: RootState) => s.notifications.retiredApprovals,
+  (s: RootState) => s.notifications.dismissFailed,
+  (_s: RootState, inputs: SurfaceCountInputs) => inputs.smartNotification,
+  (items, retiredApprovals, dismissFailed, inbox) => inbox
+    ? waitingNoteCount(items, { retiredApprovals, dismissFailed })
+    : items.filter(n => noteCountsUnread(n, false)).length,
 )
 
 // ── Main ───────────────────────────────────────────────────────────────────
@@ -47,6 +59,7 @@ registerBuiltinSurface({
   icon: <MessageSquare size={16} />,
   badgeLabel: 'unread conversations',
   badgeLabelKey: 'nav.badge_unread_conversations',
+  badgeCountKey: 'nav.badge_unread_conversations_count',
   // Expanded-rail activity stays separate from unread attention: sub-agents
   // in flight are not unread conversations, and folding them into that count
   // would corrupt both the number and the tab-title attention sum. The
@@ -68,6 +81,7 @@ registerBuiltinSurface({
   icon: <CrewMemberMark />,
   badgeLabel: 'unread member threads',
   badgeLabelKey: 'nav.badge_unread_member_threads',
+  badgeCountKey: 'nav.badge_unread_member_threads_count',
 })
 
 registerBuiltinSurface({
@@ -91,9 +105,10 @@ registerBuiltinSurface({
   // (global task-gate approval count) comes from a React Query result that
   // lives outside Redux; shell/nav/railBadges.ts mirrors it into `appBadges['projects']`
   // and `NavBadge` picks it up via the appBadges fallback. The label here
-  // is what the fallback path's aria-label uses.
+  // is the badge's tooltip; `badgeCountKey` names it for screen readers.
   badgeLabel: 'approvals needed',
   badgeLabelKey: 'nav.badge_approvals_needed',
+  badgeCountKey: 'nav.badge_approvals_needed_count',
 })
 
 registerBuiltinSurface({
@@ -107,28 +122,9 @@ registerBuiltinSurface({
   icon: <CalendarDays size={16} />,
 })
 
-// Inbound webhooks: token store, registered contexts, and run history for
-// POST /api/hooks/agent. Carries BOTH gates because they answer different
-// questions:
-//
-//   previewFlag    — WHETHER to advertise it at all. The page works but is not
-//                    polished enough to release, so nothing surfaces it until
-//                    the operator enables it in Settings > Developer > Feature Previews.
-//   hiddenFromNav  — WHERE it lives once advertised. It is operator
-//                    configuration touched once at setup, not a daily
-//                    destination, and a top-level rail slot overstated it next
-//                    to Sessions and Schedule, so it is reached from
-//                    Settings → Webhooks instead.
-//
-// Because `hiddenFromNav` already drops the surface from `getBuiltinSurfaces()`,
-// the rail and palette never see it and cannot apply the preview gate
-// themselves. The two places that DO surface it — the Settings tab
-// (`SettingsPage`) and the palette entry (`pagesProvider` EXTRA_PAGES) — read
-// PREVIEW_WEBHOOKS directly, so the Settings > Developer > Feature Previews toggle still controls
-// visibility end to end. Dropping `previewFlag` to release means dropping it in
-// those two readers and the PREVIEW_SURFACES row too.
-//
-// The route stays registered either way, so a bookmark still resolves.
+// The Advanced webhooks page: the tokens that start isolated runs, the registered
+// contexts and the full run history. It is setup, touched once, so it has no rail row: Settings > Webhooks opens
+// it, and Search Everywhere lists it through `pagesProvider`'s EXTRA_PAGES.
 registerBuiltinSurface({
   ...BUILTIN_SURFACE_NAV.webhooks,
   icon: <Webhook size={16} />,
@@ -209,6 +205,7 @@ const CAPABILITY_SUB_ITEM_ICONS: Record<string, ReactElement> = {
   steering: <ScrollText size={16} />,
   hooks: <Webhook size={16} />,
   workflows: <Workflow size={16} />,
+  automations: <Zap size={16} />,
 }
 
 for (const s of CAPABILITY_SUB_ITEM_NAV) {
@@ -230,9 +227,11 @@ registerBuiltinSurface({
   icon: <KiroGhostMark size={16} />,
   // Stub surface, like Projects: shell/nav/railBadges.ts mirrors the count of
   // shared servers waiting for an approval into `appBadges['capabilities']`,
-  // because MCP Servers is a Customize tab. The key here is what the fallback
-  // path's aria-label and tooltip read.
+  // because MCP Servers is a Customize tab. The key here is the badge's
+  // tooltip; `badgeCountKey` names it for screen readers with that tab
+  // badge's own string, the same count under one name.
   badgeLabelKey: 'nav.mcp_servers_waiting_badge',
+  badgeCountKey: 'pages.capabilitiesPage.mcp_servers_waiting',
 })
 
 registerBuiltinSurface({

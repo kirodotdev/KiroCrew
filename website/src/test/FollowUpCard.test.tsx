@@ -34,6 +34,10 @@ function setup(props: Partial<React.ComponentProps<typeof FollowUpCard>> = {}) {
   return { onAddToSession, onStartInWorktree, onStartInNewChat, onSkip, ...utils }
 }
 
+/** A Start click marks its row busy until the start settles; wait for that to clear. */
+const startSettled = () =>
+  waitFor(() => expect(screen.queryByText(/creating the copy|opening chat/i)).not.toBeInTheDocument())
+
 describe('FollowUpCard', () => {
   it('renders the title, description and all three actions', () => {
     setup()
@@ -44,11 +48,11 @@ describe('FollowUpCard', () => {
     expect(screen.getByRole('button', { name: /skip/i })).toBeInTheDocument()
   })
 
-  it('pre-fills by default: the footer says nothing is sent and Start shows no send glyph', () => {
+  it('pre-fills by default: the footer says where the prompt goes and Start shows no send glyph', () => {
     const { container } = setup()
     const start = screen.getByRole('button', { name: /start in a separate copy/i })
     // The worktree footer says what the copy is, so the label needs no git term.
-    expect(start).toHaveAccessibleDescription(/^Start in a separate copy opens a new session on a fresh copy of this project, in a new folder next to it, with the prompt in its message box\. Your current files and this session stay as they are\..*Nothing is sent until you press send\.$/)
+    expect(start).toHaveAccessibleDescription(/^Start in a separate copy opens a new session on a fresh copy of this project, in a new folder next to it, with the prompt in its message box\. Your current files and this session stay as they are\. Add to this session puts the prompt in your message box\.$/)
     expect(container.querySelector('.lucide-send')).toBeNull()
     expect(screen.queryByText(/sends the prompt/i)).not.toBeInTheDocument()
   })
@@ -102,14 +106,16 @@ describe('FollowUpCard', () => {
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
 
-  it('passes the mode the footer described to Start', () => {
+  it('passes the mode the footer described to Start', async () => {
     const off = setup()
     fireEvent.click(screen.getByRole('button', { name: /start in a separate copy/i }))
     expect(off.onStartInWorktree).toHaveBeenCalledWith(item(), 0, 'prefill')
+    await startSettled()
     off.unmount()
     const on = setup({ startSends: true })
     fireEvent.click(screen.getByRole('button', { name: /run in a separate copy/i }))
     expect(on.onStartInWorktree).toHaveBeenCalledWith(item(), 0, 'send')
+    await startSettled()
   })
 
   it('shows a short prompt in full with no toggle', () => {
@@ -205,7 +211,7 @@ describe('FollowUpCard', () => {
     expect(onSkip).toHaveBeenCalledWith(1)
   })
 
-  it('keeps the worktree action and label in a git repository, with the worktree footer', () => {
+  it('keeps the worktree action and label in a git repository, with the worktree footer', async () => {
     const { onStartInWorktree, onStartInNewChat } = setup({ projectIsRepo: true })
     // The label says what it is in plain words; the git term is in the tooltip.
     const worktree = screen.getByRole('button', { name: 'Start in a separate copy' })
@@ -215,9 +221,10 @@ describe('FollowUpCard', () => {
     fireEvent.click(worktree)
     expect(onStartInWorktree).toHaveBeenCalledWith(item(), 0, 'prefill')
     expect(onStartInNewChat).not.toHaveBeenCalled()
+    await startSettled()
   })
 
-  it('offers an enabled "Start in new chat" when the session has no project dir', () => {
+  it('offers an enabled "Start in new chat" when the session has no project dir', async () => {
     const { onStartInWorktree, onStartInNewChat } = setup({ projectDir: undefined })
     expect(screen.queryByRole('button', { name: /start in a separate copy/i })).not.toBeInTheDocument()
     const newChat = screen.getByRole('button', { name: /start in new chat/i })
@@ -229,11 +236,12 @@ describe('FollowUpCard', () => {
     fireEvent.click(newChat)
     expect(onStartInNewChat).toHaveBeenCalledWith(item(), 0, 'prefill')
     expect(onStartInWorktree).not.toHaveBeenCalled()
+    await startSettled()
   })
 
   it('keeps the standard footer for an unscoped session, with no git terms', () => {
     setup({ projectDir: undefined })
-    expect(screen.getByText('Start and Add to this session both put the prompt in a message box. Nothing is sent until you press send.')).toBeInTheDocument()
+    expect(screen.getByText('Start and Add to this session both put the prompt in a message box.')).toBeInTheDocument()
     expect(screen.queryByText(/unavailable|worktree|git/i)).not.toBeInTheDocument()
   })
 
@@ -256,7 +264,7 @@ describe('FollowUpCard', () => {
     fireEvent.click(newChat)
     await waitFor(() => expect(onStartInNewChat).toHaveBeenCalledWith(item(), 0, 'prefill'))
     expect(onStartInWorktree).not.toHaveBeenCalled()
-    expect(screen.getByText(/nothing is sent until you press send\. The new chat opens in this session's project directory/i)).toBeInTheDocument()
+    expect(screen.getByText(/message box\. The new chat opens in this session's project directory/i)).toBeInTheDocument()
     expect(screen.queryByText(/unavailable|worktree|git/i)).not.toBeInTheDocument()
   })
 
@@ -311,6 +319,7 @@ describe('FollowUpCard', () => {
     fireEvent.click(btn)
     expect(onStartInNewChat).toHaveBeenCalledTimes(1)
     release?.()
+    await startSettled()
   })
 
   it('keeps the worktree action enabled while the repo probe is unresolved', () => {
@@ -340,6 +349,7 @@ describe('FollowUpCard', () => {
     fireEvent.click(btn)
     expect(onStartInWorktree).toHaveBeenCalledTimes(1)
     release?.()
+    await startSettled()
   })
 
   it('ignores a worktree failure that lands after the items changed', async () => {

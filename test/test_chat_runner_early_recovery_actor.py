@@ -95,6 +95,23 @@ class TestSetupFailureReachesRecoveryWithoutCrashing:
         assert "UnboundLocalError" not in caplog.text
         assert "prompt refused" in caplog.text
 
+    @pytest.mark.asyncio
+    async def test_an_image_rejection_during_setup_reports_itself_not_a_name_error(
+        self, tmp_path, caplog
+    ) -> None:
+        """The retained-image arm reads the prompt the turn sent, and a turn that fails
+        during setup never assembled one, so the ACP error is what surfaces."""
+        state, slot, _client = _state_and_slot(tmp_path)
+        rejected = AcpError("The model could not process an image", transient=False)
+        rejected.structural_terminal = True
+        rejected.image_format_unsupported = True
+        state.sessions.get_or_create = AsyncMock(side_effect=rejected)
+        with caplog.at_level("DEBUG"):
+            await _run_chat(state, slot, "test message")
+
+        assert "UnboundLocalError" not in caplog.text
+        assert "could not process an image" in caplog.text
+
     @pytest.mark.parametrize("background", [False, True])
     @pytest.mark.asyncio
     async def test_a_retry_keeps_the_background_start_its_turn_asked_for(

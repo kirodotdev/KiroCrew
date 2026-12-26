@@ -24,8 +24,14 @@ kirocrew restore --list-components                    # show component names
 
 Stop the gateway before restoring. `kirocrew restore` refuses to run while a
 gateway is listening, because a live gateway holds the memory database open and
-would write over what was just restored. Pass `--force` only if you know the
-gateway on that port is not this instance.
+would write over what was just restored. The port it checks is the one every
+client command talks to: `KIROCREW_PORT` if set, else `KIROCREW_BOUND_PORT`, else
+the port written in `dashboard.url`, else, on Linux and macOS, the running
+gateway's verified run marker, else 5476; so a gateway on the port your config
+names is seen without exporting `KIROCREW_PORT`. When that port is not the
+default, the guard also checks the default (5476, or `KIROCREW_PORT` as read when
+the command started), so a gateway still on the default port is seen too. Pass
+`--force` only if you know the gateway on those ports is not this instance.
 
 Both commands refuse to run on a platform that cannot open a directory relative to a file descriptor, because every component would then be re-opened by name and an ancestor swapped mid-walk could redirect the copy into a credential store. `--allow-unpinned-staging` accepts that by-name traversal instead; a snapshot taken that way records the weaker staging mode in its `MANIFEST.json`.
 
@@ -51,30 +57,112 @@ declares more than the free space where it extracts.
 | Component | Files |
 |-----------|-------|
 | memory | `memory.db`, `memory_index.db`, `workspace/memory/`, `workspace/knowledge/`, `memory_stores/` |
-| crons | `crons.json` |
-| config | `config.json`, `config.local.json`, `session_map.json`, `hooks.json`, `ui-prefs.json` (the dashboard's browser-held settings), `notification_settings.json` (notification mutes and priorities), `project_dir`, `workspace_dir` |
-| skills | `skills/` directory |
+| crons | `cron-store/crons.json` (named `crons.json` inside the bundle) |
+| config | `config.json`, `config.local.json`, `session_map.json`, `hooks.json`, `ui-prefs.json` (the dashboard's browser-held settings), `notification_settings.json` (notification mutes and priorities), `mcp.json` (the servers added on the MCP Servers page), `project_dir`, `workspace_dir` |
+| skills | `skills/` directory, `skill-usage.json` (when each skill was last used; a replace installs it, and a bundle without one leaves this install's) |
 | crew-teams | `crew-teams/teams.json` (the Bot team list) |
 | workspace | `workspace/`, `plan_memory/` directories |
-| notifications | `notifications.jsonl` |
+| notifications | `notifications.jsonl`, without the notes of Incognito and Temporary chats (notes an earlier version stored still travel) |
+| dashboard | `folders.json` (sidebar folders), `tags.json` (the tag list), `tag_boards.json`, `recent_projects.json` — a merge installs each only where this install has none |
 | security | `telemetry_salt` |
 | artifacts | `artifacts/` directory — `--mode replace` only (folder assignments not captured yet) |
 | uploads | `uploads/` directory — `--mode replace` only |
+| members | `members/` directory: each Bot's `briefing.md` and Dashboard tab — `--mode replace` only |
+| app-data | each installed app's `apps/<name>/data/` folder (its items, settings and records; not the app's code) — an app the target has not installed keeps its folder until it is. A data folder holding files Kiro Crew hides from its agents (AWS Control's, a folder with an app's declared credential files) is not carried and a restore leaves it as it is; copy it by hand |
+| named-workspaces | named workspace folders at `workspace-<name>/` in the data home — **opt-in**: only when `--components` names it |
+| *(not included)* | a named workspace folder placed anywhere else (an absolute `dir`, or a relative one not named `workspace-<name>`) — copy by hand, see below |
+
+**Named workspace folders ride only when you ask.** A workspace made with `kirocrew
+workspace create <name>` keeps its files in `workspace-<name>/` under the data home. One
+folder can be gigabytes, so a default snapshot (and a nightly backup) leaves them out
+rather than risk the 4 GiB limit. Name the component to carry them, together with the
+rest of a complete snapshot:
+
+```bash
+kirocrew snapshot --components memory,crons,config,skills,crew-teams,workspace,notifications,dashboard,security,artifacts,uploads,members,app-data,named-workspaces
+```
+
+It carries each workspace in `config.json` whose folder is `workspace-<name>/` directly
+under the data home. A folder there that is a link (kept on another disk) is left out and
+recorded in `MANIFEST.json` as skipped, as a linked `members/` is. A workspace placed
+anywhere else is not carried: `kirocrew snapshot` names each one it leaves out, with its
+path. The component carries every such folder or none, and a Bot's own workspace can be
+several GiB, so a run that names it may meet the 4 GiB limit; raise it with
+`--max-archive-gib` (see above). A git worktree's `.git` is a file that names an absolute
+path on the source machine, so a restored worktree folder does not work as a repository
+on the new host until you recreate the worktree there.
+The workspace entry itself rides in `config`. To move one, copy the folder to the
+same place on the new machine, for example:
+
+```bash
+rsync -a ~/my-projects/big-repo/ newhost:my-projects/big-repo/
+```
+
+A workspace whose folder sits inside a tree this snapshot carries (the default
+`workspace/`, unless `--components` leaves it out) is in the bundle and is not named.
+
+On restore, a bundle that carries `named-workspaces` restores the `workspace-<name>/`
+folders it holds, to the same place under this data home and nowhere else. Replace swaps
+each carried folder whole (the previous one is kept in the pre-restore backup) and leaves
+a live `workspace-<name>/` the bundle does not carry alone; merge adds the files a folder
+is missing. A bundle without the component, or one from before it existed, restores no
+such folder. The bundle's agent config inside those folders is held back exactly as for
+`workspace/` (below). The folders land under this data home whatever `workspace_dir`
+said on the source machine, and this install's `workspace_dir` is kept.
 
 No component carries chat history (`sessions/*.jsonl`, the dashboard's chats).
-Restoring `config` prints a warning that chats from the source machine will not
-appear.
+Creating a bundle that carries `config` prints a notice that chat history is not
+in it, while the source machine is still there, and restoring `config` prints a
+warning that chats from the source machine will not appear.
 
-Crew agent templates in `<kiro home>/agents` (`~/.kiro/agents`) are not carried
-either, by `kirocrew snapshot` or by the dashboard export. The dashboard names
-the templates your crews use that the export leaves out, and on import names the
-ones this machine is missing.
+A chat an app's schedule opened belongs to that app and schedule, by name, so the
+same schedule reaches it on another machine where the app's install gave it a new id.
+Chats from before this release record the schedule's id instead. A restore that
+includes `crons` gives each such chat in this machine's `sessions/` back to its app,
+using the ids in the bundle's `crons.json`, so unpack a sessions archive there before
+you run `kirocrew restore`. A chat whose id names a different schedule on this
+machine keeps it.
+
+An app's schedule is known by its name, so renaming one an app owns is refused. A new
+name for the job in the app's own `app.json` makes a new schedule, which does not reach
+the chats the old one opened.
+
+`kirocrew snapshot` does not carry the crew agent templates in `<kiro home>/agents`
+(`~/.kiro/agents`) either. The dashboard export carries the ones your crews use when
+its "Include agent templates" box is on. Keys and passwords in their tool settings
+(environment values, headers, sign-in secrets) are blanked out, so fill them in after
+you import; anything inside a command or web address is copied as is. After an
+export the dashboard names the templates your crews use that it left out (all of
+them with the box off), and on import it names the ones this machine is missing.
+On import, each template you can tick shows, in full, the MCP servers, hooks and
+tool approvals it sets, with invisible and text-direction characters shown as visible
+escapes: once ticked, its servers and hooks run on this machine when its agent
+starts, so read them before you tick one from an archive someone else made.
+If they are too large to show, or not plain JSON, the card says so and names the
+template's file in the archive to read first. For a template that sets none, it says so.
+A memory-only export carries none and names none.
+
+The servers you add on the MCP Servers page are kept in `mcp.json` in the data
+home, which rides in `config`. The dashboard export does not carry that file, and
+neither tool carries `~/.kiro/settings/mcp.json`, the MCP list Kiro CLI also reads.
 
 `memory` is self-contained: it names the markdown half of memory (preferences,
 projects, history) and the knowledge base explicitly, so `--components memory`
 restores your recall without also restoring every unrelated working file in
 `workspace/`. Selections may overlap — asking for both `memory` and `workspace`
 stages the shared paths once.
+
+Restoring `workspace`, `memory` (which installs `workspace/memory/` and
+`workspace/knowledge/`) or `named-workspaces` never installs the bundle's agent config
+found anywhere in the `workspace/` trees or the `workspace-<name>/` folders it installs,
+in Replace or Merge: `.claude/`, `.mcp.json`, `.kiro/`, `.codex/`, `.goose/`,
+`.goosehints`, `.opencode/`, `opencode.json(c)`, `.pi/` and `.mimocode/`, `mimocode.json(c)`.
+An agent session started in `workspace/` or one of its project folders reads them, and a
+bundle can come from someone else. Your own copies are kept, and the result names what was
+left out. Notes (`CLAUDE.md`, `AGENTS.md`) restore as usual, and the result names each one
+it installed so you can read it. The crewmate skills under `workspace/.kiro/skills` are
+held back the same way, so a restore onto a fresh home does not bring them back; copy them
+from the archive by hand after reading them.
 
 `artifacts` carries the artifact library — every report, log and generated file
 saved from a session. `uploads` carries the files handed to the product from your own
@@ -102,6 +190,34 @@ and keeps your previous one in the pre-restore backup directory.
 So `kirocrew restore --mode merge` says these two were skipped and imports the rest, and
 refuses outright if they are all you asked for. Merging a library artifact by artifact
 needs a rule for when two artifacts are the same artifact; that is follow-up work.
+
+`members` carries each Bot's own folder, `members/<id>/`: its `briefing.md`, its
+Dashboard tab under `dashboard/`, and whatever else the Bot keeps there, such as
+`drafts/`. A Bot that works in its own folder can make it large, and all of it counts
+toward the bundle's 4 GiB limit. The Bot itself rides in `config`, its memory in
+`memory` and its team in `crew-teams`. **Some Bot state does not ride:** its permanent
+rules and DM binding (`member-records/`) and its activity history (`crew-log/`) are in
+no component, and the folder's legacy `activity.jsonl` files are left out on purpose. A
+restored Bot keeps its briefing, dashboard, memory and team, and starts with no rules,
+no DM thread and an empty activity history. `members` is `--mode replace` only for the
+same reason as the library: a folder is named by the Bot's slug, two machines can give
+one slug to different Bots, and the files in a folder describe each other.
+
+Two consequences of a replace that carries `members`:
+
+- It swaps this machine's `members/` for the bundle's, so a legacy `activity.jsonl` this
+  machine had not yet folded into its activity history is gone from the live folder. Only
+  the pre-restore backup directory still holds it.
+- A Bot that still owed its first welcome on the source machine carries
+  `welcome_owed.json`, so it greets you on the restored machine as if it were new there.
+
+**A `members/` that is a link is not followed.** Kiro Crew supports keeping the Bot
+folders in a folder outside the data home through a link at `members/`; a link that
+leads to the data home, a folder above it or a folder inside it is refused. A snapshot records that link as skipped in
+its `MANIFEST.json` and still writes the rest of the bundle; copy the folder the link names
+by hand. The bundle counts as incomplete: `--strict` exits 3, and `--keep` keeps the last
+bundle that still holds the Bot folders. A restore whose bundle carries no `members/` leaves the link alone, and a replace
+that does carry one refuses before changing anything, rather than write through the link.
 
 `workspace/hygiene_data/` and `workspace/insert_facts*.py` are excluded: they are
 large and regenerable.
@@ -188,6 +304,8 @@ When it is on:
   that restores complete.
 - Databases are rewritten value-by-value through SQL rather than over their bytes, and
   every outbound database is rebuilt afterwards so no old value survives in page slack.
+- A Python cache file (`.pyc`) is left out when its script stands beside its folder. It
+  is not text, and Python writes it again. The report says how many were left out.
 - A pass that cannot complete **refuses the send**. "Could not redact" never falls through
   to "send it unredacted", so a redaction failure costs you that upload, not your secrets.
 - Content that cannot be proven safe is refused rather than shipped: a file whose bytes are
@@ -204,6 +322,14 @@ Two consequences worth knowing before you turn it on:
   The shape is complete and the databases are valid; the fields that authenticate are not.
   Re-enter them after restoring. The restore prints what was redacted, so you are told
   rather than left to discover it.
+- **A backup that an app made can go without some files.** A picture or another file that
+  Kiro Crew cannot check for credentials is not in it. The restore names those files. On a
+  new computer they are missing. On the same computer a Replace stops while one of them is
+  still there, because it would remove it. Close the programs that use them, move all the
+  files it names out of the Kiro Crew home, run the Replace, and put them back. `--mode merge`
+  removes nothing, but it does not bring uploads, artifacts and Bot folders.
+  A file or folder whose name holds a key or another credential stops such a backup. The app
+  shows where it is, with the credential hidden. Rename it, then back up again.
 - **Redaction is pattern-based, so it can over-reach.** A note holding something that
   merely looks like a key can lose that text in the off-host copy. The local archive is
   unaffected, and the per-path replacement counts are printed at upload and again at
@@ -239,18 +365,50 @@ In `replace` mode the state being overwritten is saved first. Named stores go
 into `memory_stores/.member-backups/pre-restore-<timestamp>/` inside the data home,
 where agents cannot read them. Other components go into `pre-restore-<timestamp>/`
 at the data-home root. The saved paths are printed, so a wrong-snapshot restore
-is recoverable. If rollback cannot finish, the failure report names both locations.
+is recoverable. A core database such as `memory.db` moves aside together with its
+`-wal`, `-shm` and `-journal` files, so the installed copy is never replayed over by
+the old database's log; rollback removes any such file the failed run left and puts
+the saved ones back. If rollback cannot finish, the failure report names both locations.
 A replace refused while the state is still being saved changes nothing and removes
 its partial saved copy; if that copy cannot be removed, its path is printed.
 Rollback restores only paths whose mutation actually began. A phase-one copy of a
 later, untouched tree is not written back over live data that arrived while an earlier
 component was being replaced.
 
+A replace keeps this install's live `config.json`, `config.local.json` and
+`hooks.json` unless you pass `--include-config`, because a running gateway applies
+them within seconds (`agent.approval_mode`, `agent.jail` and
+`agent.dangerously_skip_permissions` need a restart). The command prints which of the
+three it kept; `--dry-run` prints the same notice. A file that does not exist yet is
+still installed from the bundle, and the notice names it, except `config.local.json`
+while `config.json` is kept: that overlay outranks `config.json`, so the notice names it
+as not installed. With `--include-config` the
+three files are overwritten after the old ones are saved. Whenever any of the three is
+installed, picked or not, hooks that run commands and command or script cron jobs come
+back disabled or paused, and the
+command warns that the bundle may not come from this install and that its config can
+change sandbox, approval and channel settings. The dashboard import says the same in its
+result.
+
+A restored `mcp.json` (a replace, or a merge into an install that has none) comes back
+with every server entry that can run a command, connect to a URL or change a server
+another file declares switched off. The command
+names them; turn each one back on from the MCP Servers page after reading it. A server
+you already have with the same settings stays on or off as it is, so on a new computer
+every server comes back switched off, and on the same one only what changed. The restore can
+also replace a file that such a server runs, for example a script in your workspace, so the
+result names each server that is still on: check the ones that run a file of yours. The
+dashboard import does the same when a replace installs the file and lists the names in
+`disabled_mcp_servers`. If switching a server off would discard comments or trailing
+commas, the restore or import refuses the bundle before installing it.
+
 ### What merge does per component
 
 - **Memory**: existing entries win, new keys are added
 - **Crons**: deduplicated by job name. Existing jobs are kept; new jobs are
   imported with fresh IDs. If either cron file has a JSON shape the merger cannot use, the cron merge is skipped.
+  A job in the snapshot that the scheduler cannot load, or that has no name, is left out and reported. A replace,
+  or a merge into an install with no cron file, also leaves out and names a job that cannot load, and restores the rest.
 - **Notifications**: deduplicated by timestamp. On a platform without
   `O_NOFOLLOW` (native Windows), a merge into an existing `notifications.jsonl`
   is skipped with a message and no `✅ notifications` tick; the dashboard import
@@ -270,14 +428,15 @@ component was being replaced.
   `ui-prefs.json` or `notification_settings.json` that its own store would read
   as empty, or refuse, stops the restore before anything is installed. A replace
   always checks it; a merge checks it only where the destination lacks that file,
-  because only then would the merge install it. A restored `config.json`, `config.local.json` or `ui-prefs.json` is
+  because only then would the merge install it. A restored `config.json`, `config.local.json`, `ui-prefs.json` or `mcp.json` is
   installed owner-only, as its own writer creates it. A bundle's `config.local.json` is never installed by a merge, even
   where the receiving install has none: that overlay outranks `config.json`, so
   it is reported (`↩️  config.local.json: not applied ...`) instead. To take the
-  bundle's settings, re-run with `--mode replace --components config`, which
-  saves the current files in the pre-restore backup first.
+  bundle's settings, re-run with `--mode replace --components config
+  --include-config`, which saves the current files in the pre-restore backup first.
 - **Workspace and skills**: only files that do not exist at the destination are
-  copied
+  copied. `skill-usage.json` is merged per skill instead: each keeps its later last
+  use and its larger use count, so neither machine's last use of a skill is lost
 - **Crew teams**: `teams.json` is installed only where the destination has none.
   A replace from a bundle with no `crew-teams/` tree removes the live team
   document (saved to the pre-restore backup first), unless the bundle's
@@ -290,7 +449,7 @@ So a merge never destroys anything on the receiving machine. If you want the
 snapshot to win, use `--mode replace`.
 
 **The dashboard's import follows the same rule for settings.** The import on
-Settings > Import / Export (a `.zip` from the dashboard's export) defaults to
+Settings > General > Back up & restore configuration (a `.zip` from the dashboard's export) defaults to
 Merge too, and its Merge never overwrites a settings document: `config.json`,
 `ui-prefs.json` (the browser-held settings) and `notification_settings.json` are
 installed only where this install has none, and one this install already has is
@@ -298,16 +457,40 @@ kept exactly as it is. Like `kirocrew restore`, it never installs the archive's
 `config.local.json`, even where this install has none, because that overlay
 outranks `config.json`. The result names every settings file it kept, so a Merge
 that brought none of your settings back says so. To restore the archive's
-settings over this install's, choose Replace in the mode menu and import again:
-Replace installs all four files, saving the ones it replaces to
-`pre-restore-<timestamp>/` first. Replace also leaves `session_map.json` alone,
+settings over this install's, choose Replace in the mode menu, tick the box that also
+replaces `config.json` and `hooks.json`, and import again. Replace always restores
+`ui-prefs.json` and `notification_settings.json`; `config.json`, `config.local.json`
+and `hooks.json` replace this install's files only with the box ticked (the dialog
+says so and, when ticked, warns that the archive's config can change your sandbox, approval
+and channel settings), and
+the files it replaces are saved to `pre-restore-<timestamp>/` first. A file that does
+not exist yet is installed either way, except `config.local.json` while `config.json` is
+kept: that overlay would outrank the kept file, so it is named as not installed. Replace also leaves `session_map.json` alone,
 and installs the archive's `workspace_dir` only when it is a plain folder under
 this home (not the home itself, the data home or a folder holding it, or a
 protected folder); otherwise this install's copy stays and the result names it.
 A settings file in the archive that is not
 usable is named in the result and never installed, in either mode.
-Memory, crons, workspace files and skills follow the never-overwrite rules
-above in both tools.
+Memory, crons and workspace files follow the never-overwrite rules above in
+both tools. Skills do not: a dashboard Merge installs none of the archive's
+skills, even ones this install lacks, and the result names the skills it held
+back. Only the dashboard's Replace, or `kirocrew restore`, installs them.
+
+**Restore only a bundle you made.** The settings files a restore installs are the
+bundle's own, with its approval, hook and sandbox settings, such as the tools and
+sources it approves without asking. Replace installs the bundle's `config.json` and,
+if it has one, its `config.local.json`. If the bundle has no `config.local.json`,
+this install's own one stays, and its settings still win over the restored ones. A
+merge installs the bundle's `config.json` only where this install has no
+`config.json` yet, which in practice is a home where
+Kiro Crew has never run (`kirocrew setup`, which the installer runs, and the first
+start each write one). The restore does not pause scheduled jobs that only send the
+agent a message, so one that is on runs at its next time under the settings then in
+effect; it pauses a job that runs a command or a script. On a running gateway, the
+tools and sources the bundle approves without asking take effect when the gateway
+reloads the restored settings, with no restart; a setting that needs a restart, such
+as `agent.dangerously_skip_permissions` (approve every tool), applies from the next
+start.
 
 The dashboard export also carries your chat folders (`folders.json`). The
 import adds every folder this install does not have, matched by its id, and
@@ -320,8 +503,40 @@ and prompt). Its tags, steering folders, and any app, crew member or channel
 it belonged to stay behind. A folder is not added where its parent already
 holds one of the same name, and one that would land inside a crew member's
 home goes to the top level. At most 500 folders are kept, and the import warns
-with how many folders it did not add. Installed apps and their data are not
-carried yet.
+with how many folders it did not add. With the sidebar's folder order on
+**Custom** (the default), the folders it adds show after this install's own, in
+the order you dragged them into on the old computer.
+
+Installed apps and their data are not carried. Once the download starts, the
+dashboard export names every app that is on and every app you installed
+yourself, so you can install it again or turn it back on on the other machine;
+an app's data stays on this one. A built-in app that is off is not named,
+because every install starts with it switched off, and its data, if it has
+any, is not carried either. A memory-only export names none.
+
+The archive lists the apps the export named. On the other machine, the import
+names each one that machine does not have, or has off though it was on where
+you exported, and installs none of them. An app that was off there and is
+installed here is not named. No app's data is in the archive, so an app that
+is already on here keeps only the data this machine has. The list holds at
+most 200 apps; the import says how many more the other machine had, which it
+could not check. An archive from an older version lists no apps, and its import
+names none.
+
+The dashboard export is a backup of this install. It leaves out Kiro Crew's own
+credential files (`.env`, `.local_secret`, `sel_hmac.key`, `telemetry_salt`)
+wherever they sit, and never reads the secrets vault. The match is by exact
+file name, so other credential files in your workspace folder, such as
+`.env.local`, `.aws/credentials` or `.ssh/id_rsa`, go into the archive.
+Your settings, memory, the files in `workspace/`, `plan_memory/` and
+`skills/`, and the cron and hook lists are copied as written: a token typed
+into a setting, a cron job's `env` values and anything written into a job's
+or a hook's command go into the archive. To
+keep a script job's secret out of it, save the secret in
+**Settings → Secrets** and approve the job's request for it on the Schedule page
+(`secret_env`). The grant holds only the secret's name. Approving it does not
+remove a value the job already holds in its `env` map, and the archive still
+carries that value, so take it out of the job as well.
 
 The dashboard export leaves out folders that tools rebuild inside your
 workspace folder (`node_modules`, `.venv`, `venv` and tool caches such as
@@ -431,6 +646,11 @@ whose bucket held it.
 Other `.db` files inside a restored folder are only checked when they open as a
 database at all, so a file that was never SQLite — a Windows `Thumbs.db`, say —
 does not block a restore.
+
+On Windows a file that names one of the databases above in another case, such as
+`workspace/knowledge/KNOWLEDGE.DB` or `memory_stores/Alpha/memory.db`, is checked
+as that database, because Windows opens it under that name. On Linux and macOS
+only the lower-case name is checked this way.
 
 `merge` mode validates its own source before importing rows and skips a component
 whose incoming database is unsound, rather than failing the whole command: a merge

@@ -70,7 +70,7 @@ _BASE_NAMES = frozenset("""
         LINK_PATTERN_URL_MAX_LEN MODEL_ID_RE NamedTuple OutboundFile Path PdfExtraction
         PurePath SNIFF_BYTES TypeVar VALID_MEMORY_MODES ValidationError WorkspaceConfig
         WorkspaceDirUnusable ZipInventoryRejected _ALLOWED_AUDIO_EXT _ALLOWED_DOC_EXT
-        _ALLOWED_IMAGE_EXT _ALLOWED_TEXT_EXT _ALLOWED_VIDEO_EXT _AUDIO_EXT_MIME
+        _ALLOWED_IMAGE_EXT _ALLOWED_VIDEO_EXT _AUDIO_EXT_MIME
         _BLOCK_STRUCTURAL_KEYS _CONTROL_CHARS_RE _CheckedFile _DocSegments
         _FILE_READ_BINARY_EXTS _FILE_READ_CAP _FILE_READ_SNIFF_BYTES _GIT_FILTER_KEY_RE
         _GIT_PANEL_STDOUT_CAP _GIT_PROBE_STDERR_CAP _GIT_ROOT_WALK_LIMIT _GREP_DOC_EXTS
@@ -79,7 +79,7 @@ _BASE_NAMES = frozenset("""
         _GREP_MIN_QUERY_CHARS _GREP_PPTX_SLIDE_RE _GREP_PREVIEW_CHARS
         _GREP_RG_MAX_RECORD_BYTES _GREP_RG_OVERSIZE _GREP_RG_POLL_SECS
         _GREP_RG_QUEUE_LINES _GREP_RG_TEARDOWN_SECS _GREP_ROW_DEADLINE_STRIDE
-        _GREP_TIME_BUDGET_SECS _HEAD_READ_LIMIT _HEIC_HINT_EXT _HEIF_BRANDS _HIDDEN_TOOL_DIRS
+        _GREP_TIME_BUDGET_SECS _HEAD_READ_LIMIT _HEIF_BRANDS _HIDDEN_TOOL_DIRS
         _INLINE_DISPOSITION_PREFIXES _MACOS_TEMP_PROJECT_PREFIX_RE _MAGIC_PREFIXES
         _MAX_UPLOAD_BYTES _MAX_UPLOAD_FILES _MAX_VIDEO_UPLOAD_BYTES _MEDIA_EXT_MIME
         _MEDIA_MAGIC _OFFICE_PREVIEWABLE_EXT _OFFICE_PREVIEW_CAP _OpenDenied
@@ -93,7 +93,7 @@ _BASE_NAMES = frozenset("""
         _SHEET_MAX_EXPANDED_BYTES _SHEET_MAX_MEMBERS _SHEET_MAX_ROWS _SHEET_MAX_SHEETS
         _SHEET_MAX_TEXT_CHARS _STREAM_CHUNK_BYTES _STREAM_MAX_BYTES
         _STREAM_TEXT_PROBE_BYTES _SUBAGENT_SESSION_PREFIX _SheetRefusal _TextRead
-        _UPLOAD_DIR _VIDEO_EXT_MIME _VIDEO_HINT_EXT _WALK_MAX_DIRS_VISITED
+        _UPLOAD_DIR _VIDEO_EXT_MIME _WALK_MAX_DIRS_VISITED
         _WALK_MAX_SCAN_SCOPED _WALK_MAX_SCAN_UNSCOPED _WALK_SKIP_DIRS _WIN_DRIVE_ROOT_RE
         _WorkspaceConflict _ZIP_CONTAINER_EXTS _audit_file_search_exit _audit_file_send
         _body_err_code _browse_dirs_sync _browse_drives_sync _browse_entry_is_dir
@@ -190,7 +190,8 @@ _OWNER_DEFS: dict[str, tuple[str, ...]] = {
 _OWNER_CONSTANTS = {"git_panel": ("_GIT_PANEL_STDOUT_CAP",)}
 
 #: Definitions that stay in the facade file: the seams the owners share -- the SEL
-#: accessor, the file-send audit, the sub-agent session mapping and the request-body
+#: accessor, the Slack post sender (``slack.sent_log`` loaded on first use, not at
+#: boot), the file-send audit, the sub-agent session mapping and the request-body
 #: error code -- the search walk's clock, the file viewer's owner-view verdict, whose
 #: body-scope ``source_providers`` import is the sibling-gate idiom the handlers
 #: package's modules cite by this file's name, and the two directory-picker routes,
@@ -198,10 +199,14 @@ _OWNER_CONSTANTS = {"git_panel": ("_GIT_PANEL_STDOUT_CAP",)}
 _FACADE_DEFS = (
     "_subagent_parent_session_key",
     "_sel",
+    "_slack_post_sender",
     "_audit_file_send",
     "_body_err_code",
     "_walk_monotonic",
     "_owner_view_bypasses_credential_pass",
+    "_file_view_redactor",
+    "_owner_view_redactor",
+    "_owner_view_pass",
     "api_browse_dirs",
     "api_browse_files",
 )
@@ -454,10 +459,12 @@ _IMPORTED_BY_NAME = {
     "_get_config_lock": "kiro_crew.dashboard.handlers.agents",
     "browse_denied_async": "kiro_crew.browser_harness.governance",
     "denied_sides": "kiro_crew.decisions.capability",
-    "is_host_owner_dashboard_request": "kiro_crew.dashboard.handlers.source_providers",
     "owner_view_for_request": "kiro_crew.dashboard.handlers.source_providers",
     "publish_session_card_chips_now": "kiro_crew.dashboard.handlers.source_providers",
     "is_tracked_channel": "kiro_crew.slack.handler",
+    "surface": "kiro_crew.slack.code_channels",
+    "active_binding": "kiro_crew.slack.code_channels.binding",
+    "channel_session": "kiro_crew.slack.code_channels.binding",
     "SLACK_MSG_LIMIT": "kiro_crew.slack.format",
     "TELEGRAM_MAX_CAPTION": "kiro_crew.telegram.client",
     "DISCORD_MAX_TEXT": "kiro_crew.discord.client",
@@ -1276,7 +1283,7 @@ def test_no_owner_captures_a_name_tests_rebind_on_the_facade() -> None:
 #: out of the guard's sight, so each stays in exactly its homes.
 _GUARDED_CONSTRUCT_HOMES: dict[str, frozenset[str]] = {
     r"script-src 'none'; style-src 'unsafe-inline'": frozenset({"editor"}),
-    r"owner_view(?:_scope)?\(|redact_owner_view_via_context": frozenset({"files", "editor"}),
+    r"owner_view(?:_scope)?\(|redact_owner_view_via_context": frozenset({"files"}),
     r"(?m)^\s+_git = \[": frozenset({"editor"}),
     r"create_subprocess_exec\(": frozenset({"desktop"}),
 }

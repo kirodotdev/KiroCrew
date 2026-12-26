@@ -38,11 +38,14 @@ if TYPE_CHECKING:
         _kick_config_watch,
         _kick_connections_warm_scavenge,
         _kick_display_verdicts,
+        _kick_driver_removal,
+        _kick_kiro_cli_carry_over,
         _kick_local_decision_model,
         _kick_owner_only_sweep,
         _kick_pinned_order_load,
         _kick_session_search_index,
         _kick_workflow_initialization,
+        _load_notifications,
         _make_csrf_middleware,
         _make_deny_audit_middleware,
         _make_host_validation_middleware,
@@ -61,11 +64,11 @@ if TYPE_CHECKING:
         _register_stt_hooks,
         _register_unix_socket_cleanup,
         _register_workflow_lifecycle,
+        _reserve_dashboard_port,
         _resolve_tailnet_trust,
         _resolved_bound_host,
         _resolved_bound_port,
         _start_secondary_loopback_site,
-        _start_site,
         _start_unix_site,
         _tailnet_origin_enabled,
         _write_instance_credentials,
@@ -105,6 +108,7 @@ async def start_api_server(
     conversation_log: Any = None,
     schedule_memory_preparation: "Callable[[], asyncio.Task[None] | None] | None" = None,
     context_builder: ContextBuilder | None = None,
+    gateway_approval_mode: str = "",  # --approval, else agent.approval_mode
 ) -> tuple[web.AppRunner, DashboardState]:
     """Start a minimal API-only server for MCP tool transport (no UI).
 
@@ -135,9 +139,16 @@ async def start_api_server(
         # position and every click on it was honoured, however stale.
         conversation_log=conversation_log,
         context_builder=context_builder,
+        # Off-loop: a file no trim has reached can be far past its cap.
+        notifications=await asyncio.to_thread(_load_notifications),
     )
+    # Before the runner serves a request: a workflow start the model asks for reads it.
+    state.gateway_approval_mode = gateway_approval_mode
     state._hook_store = ScriptHookStore()
     set_global_hook_store(state._hook_store)
+    from kiro_crew.dashboard.handlers._shared import install_hook_scope_projects
+
+    install_hook_scope_projects(state)
 
     # API-only gateways share the orchestrator's context builder. Standalone
     # callers may omit it; try the task runner's loader before reporting a miss.
@@ -180,6 +191,10 @@ async def start_api_server(
     # whichever thread happens to arrive first.
     state.bind_serving_loop(asyncio.get_running_loop())
     crewmate_feed.start(state)  # the goal and waiting folds a crewmate's page reads
+    # The hosts apps launched are removed once their lifetime passes in this mode too.
+    from kiro_crew.dashboard import cloud_app_hosts_sweep
+
+    cloud_app_hosts_sweep.start(state)
     # Voice settings live in slack/handler's module state and are otherwise
     # loaded only on the Slack startup path (set_orch_cfg) — without this a
     # dashboard-only gateway (no Slack tokens) resets TTS to defaults on
@@ -250,6 +265,16 @@ async def start_api_server(
     # back-fill / seed) which fsyncs on the event loop; a large tags.json —
     # including preserved-but-malformed rows — must not stall startup.
     await asyncio.to_thread(state.load_tags)
+    # A gateway with no dashboard keeps YOLO across an exit the user did not choose
+    # too, and records its own grant transitions, so a grant it ends is not restored
+    # by a later boot (``kept_yolo``). Fire-and-forget, off the boot path: an owner's
+    # pick made while it runs wins at its commit, and the recorder it arms syncs the
+    # live grant first.
+    from kiro_crew import kept_yolo
+
+    app["kept_yolo_restore"] = asyncio.get_running_loop().create_task(
+        asyncio.to_thread(kept_yolo.restore_at_boot)
+    )
     app["port"] = port
 
     _precompute_telemetry(state)
@@ -259,6 +284,15 @@ async def start_api_server(
     # chain must be too. Host-allowlist source of truth is shared with the CSRF
     # Origin check via build_allowed_origins/build_allowed_hosts (see origin.py).
     _cfg = KiroCrewConfig.load()
+    if _cfg.dashboard.entry_port:
+        # The entry port opens only beside the dashboard app (start_dashboard), so
+        # an owner who set it is told it stays closed here rather than finding out
+        # from a proxy that cannot connect.
+        logger.warning(
+            "dashboard.entry_port %s is set, but the API-only server does not open the "
+            "entry port; it opens with the regular or the headless kirocrew gateway",
+            _cfg.dashboard.entry_port,
+        )
     _ts_cfg = _cfg.dashboard.tailscale
     _tailnet_host = await tailnet.resolve_tailnet_host(_ts_cfg.enabled)
     # Same identity-trust value as start_dashboard, via the same shared helper
@@ -269,6 +303,7 @@ async def start_api_server(
         local_only,
         configured_host,
         tailnet_host=_tailnet_host,
+        tailnet_https_port=_ts_cfg.https_port,
     )
     # Stashed for the same reason as in start_dashboard, and set here too even
     # though /api/tailnet/status is registered on the dashboard app: leaving one of
@@ -289,6 +324,7 @@ async def start_api_server(
         enabled=_ts_cfg.enabled,
         initial_host=_tailnet_host,
         load_enabled=_tailnet_origin_enabled,
+        https_port=_ts_cfg.https_port,
     )
 
     # Per-session internal secret for machine-to-machine (mcp-core, cron) auth.
@@ -352,6 +388,10 @@ async def start_api_server(
         tailnet_direct_listener.prepare_access_set(_cfg)
         lifecycle.install(app)
         start_shared_crew_maintenance = lifecycle.install_lifecycle(app)
+    # What only the Crew's owner may do, as on the dashboard (shared_crew.teammate_rules).
+    from kiro_crew.shared_crew import teammate_gate
+
+    teammate_gate.install(app)
     _register_mcp_routes(app)
 
     # Probe parity with the full dashboard server. Headless gateways are often
@@ -385,8 +425,16 @@ async def start_api_server(
     # The headless gateway serves the ``browser`` tool too, so its browser plane
     # stops with it and a stray daemon is reclaimed at its start, as on the dashboard.
     _register_browser_harness_lifecycle(app, state)
+    # Computer Use's driver child and private desktop stop with the gateway.
+    from kiro_crew.computer_use import lifecycle_hooks as _cu_lifecycle_hooks
+
+    _cu_lifecycle_hooks.register(app)
     _register_connections_warm_lifecycle(app, state)
     _register_workflow_lifecycle(app, state)
+    # Slack KAS sessions reach the registry loopback site too, as on the dashboard.
+    from kiro_crew.dashboard import registry_loopback_boot as registry_loopback
+
+    registry_loopback.register_shutdown(app)
 
     # Unix-socket cleanup hook — same holder pattern as start_dashboard,
     # registered before runner.setup freezes the signal lists.
@@ -403,15 +451,24 @@ async def start_api_server(
     # container override honored inside bind_address_for). Without this the
     # documented `gateway --slack-only` container path would silently bind
     # loopback and be unreachable through a published Docker port.
-    bind_addr = bind_address_for(local_only)
-    site = web.TCPSite(runner, bind_addr, port)
-    await _start_site(site, port)
+    bind_addr = state._bind_asked = bind_address_for(local_only)
+    # Same reserved socket as start_dashboard: on Windows it holds the port
+    # exclusively, so no other process can bind 127.0.0.1 on it beside a
+    # widened bind.
+    _api_sock = await _reserve_dashboard_port(bind_addr, port)
+    try:
+        site = web.SockSite(runner, _api_sock)
+        await site.start()
+    except BaseException:
+        _api_sock.close()
+        raise
     # After the bind, never on the boot path (no-new-work-on-gateway-boot-path):
     # from here an app cron naming a missing folder creates it through the
     # dashboard's own folder service. Boot-time registration stays read-only.
-    from kiro_crew.dashboard.handlers.cron_board import wire_app_cron_folder_creator
+    from kiro_crew.dashboard.handlers.cron import wire_app_cron_folder_creator
 
     wire_app_cron_folder_creator(state)
+    await registry_loopback.start_if_declared(_cfg)
     # Same listener guard as start_dashboard: a headless gateway loses its
     # listener to a failed accept() exactly the same way.
     _arm_listener_guard(state, runner, site)
@@ -493,6 +550,14 @@ async def start_api_server(
     _kick_local_decision_model(state)
     _kick_owner_only_sweep(state)
     _kick_display_verdicts(state)
+    _kick_driver_removal(state)
+    _kick_kiro_cli_carry_over(state)
+    # Parity with start_dashboard: a start with no engine for this pin installs it.
+    from kiro_crew.agent_sdk import kas_bundle as _kas_bundle
+
+    _engine_task = asyncio.create_task(asyncio.to_thread(_kas_bundle.ensure_engine_at_startup))
+    state._background_tasks.add(_engine_task)
+    _engine_task.add_done_callback(state._background_tasks.discard)
     # Parity with start_dashboard's post-bind restore: build fair admission's
     # service (and probe containment) before any channel turn can arrive, so a
     # headless gateway enforces the configured limits too. Never raises.

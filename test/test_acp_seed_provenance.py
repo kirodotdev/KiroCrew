@@ -22,6 +22,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from acp_seed_provenance_helpers import _empty_claude_settings_tiers  # noqa: F401
 from acp_seed_provenance_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_seed_provenance_helpers import isolated_records  # noqa: F401
 from acp_seed_provenance_helpers import (
@@ -37,7 +38,9 @@ from acp_seed_provenance_helpers import (
     _the_owning_process_died,
     _write_durable_holder,
 )
+from windows_sim import builtin_open_sharing_violation, read_sharing_violation
 
+from kiro_crew import atomic_write
 from kiro_crew import model_registry as mr
 from kiro_crew.acp import client as acp_client
 from kiro_crew.acp import seed_provenance as sp
@@ -604,6 +607,31 @@ class TestProvenanceRecord:
         sp._load()  # must not raise
         assert sp.recorded(tmp_path / "settings.local.json", _OWNER) is None
 
+    def test_a_sidecar_that_cannot_be_read_is_not_written_over(self, tmp_path, monkeypatch):
+        held = tmp_path / "other" / "settings.local.json"
+        held.parent.mkdir()
+        held.write_text("foreign-bytes", encoding="utf-8")
+        foreign = _pin_holder_identities(monkeypatch, foreign_live=True)
+        _write_durable_holder(
+            held, "foreign-bytes", kind=sp._HOLDER_OWNERS, owner="foreign-owner", identity=foreign
+        )
+        before = sp._sidecar_path().read_bytes()
+        monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+        path = tmp_path / "settings.local.json"
+        # Held open by another program for longer than the read retry waits.
+        name = sp._sidecar_path().name
+        with (
+            read_sharing_violation(match=name, times=10_000),
+            builtin_open_sharing_violation(match=name, times=10_000),
+        ):
+            assert sp.record(path, "our-bytes", _OWNER) is False
+        assert sp._sidecar_path().read_bytes() == before
+        # Once the hold ends, the record lands beside the other process's lease.
+        assert sp.record(path, "our-bytes", _OWNER) is True
+        seeds = sp._read_disk_seeds()
+        assert set(seeds) == {os.fspath(held), os.fspath(path)}
+        assert set(seeds[os.fspath(held)]["holders"][sp._HOLDER_OWNERS]) == {"foreign-owner"}
+
     def test_a_malformed_entry_is_skipped_not_trusted(self, tmp_path, monkeypatch):
         path = tmp_path / "settings.local.json"
         sp._sidecar_path().parent.mkdir(parents=True, exist_ok=True)
@@ -923,7 +951,7 @@ class TestCrossSessionAdoption:
 
         data = _seed(tmp_path)
         assert data["availableModels"] == _SERVED
-        assert data["model"] == "global.anthropic.claude-opus-5[1m]"
+        assert "model" not in data
         assert second._claude_settings_authored is True
 
     def test_a_user_authored_file_is_still_left_untouched(self, tmp_path, monkeypatch):
@@ -1119,7 +1147,8 @@ class TestPostCaptureModelResolution:
         client = _client(tmp_path, model="claude-opus-5")
         client._model = mr.resolve_wire_model_id(client._model, "claude_code")
         await client._reseed_after_capture()
-        assert _seed(tmp_path)["model"] == "global.anthropic.claude-opus-5[1m]"
+        assert _seed(tmp_path)["availableModels"] == _SERVED
+        assert "model" not in _seed(tmp_path)
 
     def test_the_reseed_rides_an_existing_adapter_only_branch(self):
         """Harness parity (AUTOSDE H13): the KIRO path must not gain the step.
@@ -1196,26 +1225,24 @@ class TestPostCaptureModelResolution:
             assert between.count("await ") == 1
             assert "if self._uses_advertised_model_selection:" in between
 
-    def test_the_written_model_id_is_folded_by_the_writer_itself(self):
-        """No ordering coupling to ``_apply_startup_model``.
+    def test_the_writer_never_writes_the_sessions_pin(self):
+        """A settings ``model`` key makes Claude Code fold that family into one row.
 
-        The re-seed runs before the startup model apply, so it folds the id itself. A
-        bare id missing from ``availableModels`` silently resolves to 200K.
+        The pin is pushed live by ``_apply_startup_model``; the only ``model`` the
+        payload carries is the adopted substitute.
         """
         import inspect
 
-        # The payload is rendered by ``_render_claude_settings_payload`` (split out
-        # so the shared-reader check can compare bytes before deciding to write);
-        # the fold lives there, on the write path itself either way.
         source = inspect.getsource(ClaudeAcpClient._render_claude_settings_payload)
         assert 'data["model"] = self._model' not in source
-        assert "resolve_wire_model_id" in source
+        assert "resolve_wire_model_id" not in source
+        assert 'data["model"] = adopted' in source
 
     def test_the_cold_seed_becomes_coherent_after_the_capture(self, tmp_path, monkeypatch):
         """Cold seed, then ``session/new`` warms the cache, then re-seed.
 
-        The file must name a model that is in the list beside it; otherwise the pick
-        resolves to 200K.
+        The list must name the pin's advertised spelling, or the live push of it is
+        refused; the file itself names no model.
         """
         # Another settings source defines availableModels, so the warm cache is written.
         monkeypatch.setattr(
@@ -1235,8 +1262,9 @@ class TestPostCaptureModelResolution:
         client._write_claude_local_settings()  # step 6: after the capture
 
         data = _seed(tmp_path)
-        assert data["model"] == "global.anthropic.claude-opus-5[1m]"
-        assert data["model"] in data["availableModels"]
+        assert "model" not in data
+        assert client._model == "global.anthropic.claude-opus-5[1m]"
+        assert client._model in data["availableModels"]
 
     def test_the_seed_never_ships_a_base_window_sibling(self, tmp_path, monkeypatch):
         # Another settings source defines availableModels, so the warm cache is written.

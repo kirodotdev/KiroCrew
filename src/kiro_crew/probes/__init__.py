@@ -8,7 +8,7 @@ dedupe, the coalescing window, and the consecutive-failure backstop.
 
 Probes live here rather than beside a driver because a probe outlives its
 drivers. The gh-pr probe is driven in-process by the auto-nudge scheduler, and
-it refuses the retired script-cron driver (``GhPrProbe.identity``); a probe owned
+it refuses the retired script-cron driver (``PrWatchProbe.identity``); a probe owned
 by one driver would have to be copied for a second, and two copies of a
 classifier drift.
 """
@@ -39,11 +39,16 @@ WORK_LEDGER = "work-ledger"
 #: Terminal observation keys that mean the subject finished WELL, across every kind.
 #: A driver records success or blocked from the probe's own keys -- that is what
 #: ``irq.Verdict.keys`` is for -- so the vocabulary must be declared per kind rather
-#: than assumed to be the pull-request one. ``merged`` is the gh-pr probe's. The
-#: work-ledger probe has none: every item closed is a wake, not the end of the
-#: watch, so a work-ledger watch only reaches a terminal verdict when its subject
-#: cannot be named, and that is not a success.
-_TERMINAL_SUCCESS_KEYS = frozenset({"merged"})
+#: than assumed to be the pull-request one. ``merged`` is the gh-pr probe's.
+#: ``all-accepted`` is the work-ledger probe's: its watch ends once every item is
+#: closed and accepted and the conductor's turn is over.
+#: Literals, for :data:`WORK_LEDGER`'s reason; ``test_probe_work_ledger.py`` holds
+#: them equal to ``work_ledger.ACCEPTED_KEY`` / ``CLOSED_KEY``.
+_TERMINAL_SUCCESS_KEYS = frozenset({"merged", "all-accepted"})
+
+#: Terminal keys of a work ledger whose every item is closed. The conductor sent its
+#: final report in the turn that closed the last item.
+LEDGER_FINISHED_KEYS = frozenset({"all-accepted", "all-closed"})
 
 
 def terminal_succeeded(keys: object) -> bool:
@@ -66,6 +71,7 @@ def build(
     worker_closed: Callable[[str], bool] | None = None,
     worker_looping: Callable[[str], bool] | None = None,
     worker_loop_held: Callable[[str], bool] | None = None,
+    worker_background: Callable[[str], float | None] | None = None,
 ) -> "Probe | None":
     """Return a fresh probe for *kind*, or ``None`` when nothing observes it.
 
@@ -73,7 +79,7 @@ def build(
     probe must degrade to whatever schedule its driver already had, never to
     silence. The caller decides that; this function only reports capability.
 
-    Still a branch rather than a registration API, now with two kinds. A registry
+    A branch rather than a registration API, for two kinds. A registry
     pays for itself when a kind arrives from OUTSIDE this package -- a plugin, a
     separately shipped app -- because then no single file can name them all. Both
     kinds live here, no caller outside ``kiro_crew`` adds one, and
@@ -81,8 +87,8 @@ def build(
     only effect is to move this mapping somewhere a reader has to search for.
     Revisit at the third kind, or at the first one shipped from elsewhere.
 
-    ``worker_running``, ``worker_closed``, ``worker_looping`` and ``worker_loop_held``
-    are consumed only by the work-ledger probe (see :mod:`kiro_crew.probes.work_ledger`
+    ``worker_running``, ``worker_closed``, ``worker_looping``, ``worker_loop_held`` and
+    ``worker_background`` are consumed only by the work-ledger probe (see :mod:`kiro_crew.probes.work_ledger`
     for why it takes them as values).
     They are accepted here rather than at the call site so the kind-to-probe mapping
     stays in ONE place: a driver that constructed one probe itself and asked this
@@ -101,5 +107,6 @@ def build(
             worker_closed=worker_closed,
             worker_looping=worker_looping,
             worker_loop_held=worker_loop_held,
+            worker_background=worker_background,
         )
     return None

@@ -64,7 +64,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     queue_persist_signature,
 )
 from kiro_crew.dashboard.slot_registry import SlotRegistry
-from kiro_crew.dashboard.system_notices import is_system_notice
+from kiro_crew.dashboard.system_notices import is_system_notice, newest_first_past_file_changes_row
 from kiro_crew.dashboard.websocket_hub import SLOT_PATCH_WS_FLAG, WebSocketHub, WsPayload
 from kiro_crew.deny_guidance import remediation_for
 from kiro_crew.deny_notice import (  # noqa: F401 -- re-exported for dashboard importers
@@ -150,10 +150,15 @@ import sys as _sys  # noqa: E402
 
 from kiro_crew import _facade_mirror  # noqa: E402
 from kiro_crew.dashboard.state_parts.bot_worker_cap import (  # noqa: E402,F401 -- re-exported; see state_parts
+    bot_max_workers,
+    bot_member,
+    bot_worker_cap_refusal,
     count_restored_workers,
+    note_bot_session,
     note_new_worker,
     own_worker_member,
     read_worker_execution,
+    refresh_bot_session,
     worker_cap_refusal,
 )
 from kiro_crew.dashboard.state_parts.chat_slot import (  # noqa: E402,F401 -- re-exported; see state_parts
@@ -179,6 +184,7 @@ from kiro_crew.dashboard.state_parts.dashboard_state import (  # noqa: E402,F401
 )
 from kiro_crew.dashboard.state_parts.injected_turns import (  # noqa: E402,F401 -- re-exported; see state_parts
     _REDIRECT_TARGET_RE,
+    APPROVAL_ANSWERED_RECOVERY_PREFIX,
     BUSY_RECOVERY_PREFIX,
     COMPACTION_RECOVERY_PREFIX,
     CONN_RECOVERY_PREFIX,
@@ -201,6 +207,8 @@ from kiro_crew.dashboard.state_parts.injected_turns import (  # noqa: E402,F401 
     SUBAGENT_SYNTHESIS_PREFIX,
     SUBAGENT_SYNTHESIS_PROMPT,
     TOOL_STALL_RECOVERY_PREFIX,
+    WEBHOOK_WAKE_END,
+    WEBHOOK_WAKE_PREFIX,
     build_infra_retry_prompt,
     build_refusal_recovery_prompt,
     build_stale_recovery_prompt,
@@ -225,6 +233,7 @@ from kiro_crew.dashboard.state_parts.notification_log import (  # noqa: E402,F40
     _redact_note_value,
     _rewrite_notifications,
     _servable_note,
+    hold_file_to_ring,
     sweep_expired_notifications,
 )
 from kiro_crew.dashboard.state_parts.session_events import (  # noqa: E402,F401 -- re-exported; see state_parts
@@ -240,6 +249,7 @@ from kiro_crew.dashboard.state_parts.session_events import (  # noqa: E402,F401 
     _RESTART_MEMORY_TAIL,
     _SESSION_RECYCLED_NOTICE,
     _STUCK_TURN_NOTICE,
+    _displaying_slot,
     _record_crew_log_class,
     note_crew_log_class,
     stuck_turn_notice,
@@ -266,6 +276,8 @@ from kiro_crew.dashboard.state_parts.slot_directory import (  # noqa: E402,F401 
     NATIVE_SUBAGENT_OUTPUT_TAIL,
     NATIVE_SUBAGENT_TERMINAL_KEEP,
     NATIVE_SUBAGENT_TERMINAL_TTL_SECS,
+    SlackChannelAgentMismatch,
+    SlackThreadTaken,
     SlotOrigin,
     _ascii_slot_key,
     _is_genuine_slack_link,
@@ -276,6 +288,10 @@ from kiro_crew.dashboard.state_parts.slot_directory import (  # noqa: E402,F401 
     max_slots_per_creator,
     native_subagent_output_tail,
     request_slot_origin,
+)
+from kiro_crew.dashboard.state_parts.slot_ladder import (  # noqa: E402,F401 -- re-exported; see state_parts
+    init_ladder_fields,
+    retry_wait,
 )
 from kiro_crew.dashboard.state_parts.slot_list_hold import (  # noqa: E402,F401 -- re-exported; see state_parts
     _SLOT_LIST_PARTIAL_DEADLINE_S,
@@ -307,6 +323,7 @@ from kiro_crew.dashboard.state_parts.slot_transcript import (  # noqa: E402,F401
     _on_event_loop,
     _parse_options,
     _redact,
+    live_choice,
     load_window_off_loop,
 )
 from kiro_crew.dashboard.state_parts.slot_turns import (  # noqa: E402,F401 -- re-exported; see state_parts
@@ -331,6 +348,7 @@ from kiro_crew.dashboard.state_parts.slots_frame import (  # noqa: E402,F401 -- 
     _expected_binding,
     _lineage_seed_lock,
     _link_label,
+    _live_roster_of,
     _mirror_link_nonce,
     _published_queued_by_slot,
     _redacted_link_target,
@@ -386,6 +404,7 @@ from kiro_crew.dashboard.state_parts.transcript_rows import (  # noqa: E402,F401
     chat_message_frame,
     chat_message_note,
     durable_row_count,
+    holds_conversation,
     is_interruption_stale,
     is_model_unavailable_row,
     is_quiet_end_row,
@@ -471,6 +490,7 @@ _BOUND_FOR_IMPORTERS = (
     mint_row_mid,
     mkdirs_owner_only,
     monotonic_transcript_ts,
+    newest_first_past_file_changes_row,
     normalize_note,
     os,
     owner_only_opener,

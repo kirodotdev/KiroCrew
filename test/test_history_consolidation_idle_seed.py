@@ -22,6 +22,7 @@ import pytest
 from kiro_crew import history as history_mod
 from kiro_crew.history import ConversationLog, HistoryConsolidator
 from kiro_crew.session_map import SessionMap
+from kiro_crew.testing.wait import await_until
 
 STEM = "dashboard_chat-left-behind"
 LIVE = "dashboard:chat-left-behind"
@@ -76,7 +77,7 @@ def _restarted(
 async def _sweep_after_seed(consolidator: HistoryConsolidator) -> list[str]:
     started: list[str] = []
 
-    async def fake_consolidate(key: str, include_history: bool = True) -> None:
+    async def fake_consolidate(key: str, include_history: bool = True, **_kw: object) -> None:
         started.append(key)
         consolidator._running.discard(key)
 
@@ -154,7 +155,7 @@ async def test_a_seeded_backlog_drains_a_few_per_sweep_without_starving(tmp_path
     def counts(key: str) -> tuple[int, int]:
         return (3, 3)
 
-    async def fake_consolidate(key: str, include_history: bool = True) -> None:
+    async def fake_consolidate(key: str, include_history: bool = True, **_kw: object) -> None:
         started.append(key)
         consolidator._running.discard(key)
 
@@ -243,7 +244,7 @@ async def test_a_refused_seed_waits_an_idle_window_and_is_kept(tmp_path):
     consolidator._last_activity[LIVE] = 0.0
     consolidator._seeded_keys.add(LIVE)
 
-    async def refuse(key: str, include_history: bool = True) -> object:
+    async def refuse(key: str, include_history: bool = True, **_kw: object) -> object:
         consolidator._running.discard(key)  # as the real ``finally`` does
         return _CONSOLIDATION_REFUSED
 
@@ -364,6 +365,12 @@ def _live(
     return log, consolidator
 
 
+async def _drain(consolidator: HistoryConsolidator) -> None:
+    """Wait out every tracked task, and the counts an idle sweep's stat thread starts."""
+    while pending := [t for t in consolidator._tasks if not t.done()]:
+        await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=30)
+
+
 async def _sweep(
     consolidator: HistoryConsolidator,
     log: ConversationLog,
@@ -377,9 +384,7 @@ async def _sweep(
     counts ``_live``'s turns started are drained first. *after_read* runs right after
     each read, in the worker thread, as a writer in another thread would.
     """
-    await asyncio.wait_for(
-        asyncio.gather(*list(consolidator._tasks), return_exceptions=True), timeout=30
-    )
+    await _drain(consolidator)
     reads: list[str] = []
     counts = consolidator._count_rows
 
@@ -396,9 +401,7 @@ async def _sweep(
         patch.object(consolidator, "_consolidate", fake),
     ):
         consolidator.check_idle_sessions()
-        await asyncio.wait_for(
-            asyncio.gather(*list(consolidator._tasks), return_exceptions=True), timeout=30
-        )
+        await _drain(consolidator)
     return reads, fake
 
 
@@ -441,7 +444,7 @@ async def test_a_row_written_after_a_clean_read_is_swept(tmp_path, writer):
     reads, fake = await _sweep(consolidator, log)
 
     assert reads == [key]
-    fake.assert_awaited_once_with(key, include_history=True)
+    fake.assert_awaited_once_with(key, include_history=True, defer_unattended=True)
 
 
 @pytest.mark.asyncio
@@ -456,7 +459,7 @@ async def test_a_row_that_lands_during_the_read_is_swept_next(tmp_path):
     reads, fake = await _sweep(consolidator, log)
 
     assert reads == [key]
-    fake.assert_awaited_once_with(key, include_history=True)
+    fake.assert_awaited_once_with(key, include_history=True, defer_unattended=True)
 
 
 @pytest.mark.asyncio
@@ -476,7 +479,7 @@ async def test_a_marker_reset_that_keeps_size_and_mtime_is_swept(tmp_path):
     reads, fake = await _sweep(consolidator, log)
 
     assert reads == [key]
-    fake.assert_awaited_once_with(key, include_history=True)
+    fake.assert_awaited_once_with(key, include_history=True, defer_unattended=True)
 
 
 @pytest.mark.asyncio
@@ -500,7 +503,7 @@ async def test_an_idle_session_with_rows_left_stays_tracked(tmp_path):
 
     first, fake = await _sweep(consolidator, log)  # the stub leaves its rows unconsolidated
     second, _ = await _sweep(consolidator, log)  # inside the pass's idle window: not counted
-    fake.assert_awaited_once_with(key, include_history=True)
+    fake.assert_awaited_once_with(key, include_history=True, defer_unattended=True)
     assert first == [key] and second == []
     assert key in consolidator._last_activity and key not in consolidator._idle_clean
 
@@ -509,7 +512,7 @@ async def test_an_idle_session_with_rows_left_stays_tracked(tmp_path):
     third, again = await _sweep(consolidator, log)
 
     assert third == [key]  # rows left: never stamped clean, so counted again
-    again.assert_awaited_once_with(key, include_history=True)
+    again.assert_awaited_once_with(key, include_history=True, defer_unattended=True)
 
 
 _IDLE_RECORDS = ("_last_activity", "_seeded_keys", "_history_consolidated", "_idle_clean")
@@ -569,9 +572,7 @@ async def test_a_deleted_session_is_forgotten_once_its_count_has_ended(tmp_path)
     undone by the count's own write and leave a stamp for a key no sweep visits again."""
     key = "dashboard:chat-counting"
     log, consolidator = _live(tmp_path, [key], consolidated=True)
-    await asyncio.wait_for(
-        asyncio.gather(*list(consolidator._tasks), return_exceptions=True), timeout=30
-    )
+    await _drain(consolidator)
     entered, release = threading.Event(), threading.Event()
     counts = consolidator._count_rows
 
@@ -588,12 +589,11 @@ async def test_a_deleted_session_is_forgotten_once_its_count_has_ended(tmp_path)
             stamp = consolidator._transcript_stamp(key)
             _delete(log, key)
             consolidator.check_idle_sessions()  # the transcript is gone, the count still runs
+            await await_until(consolidator._idle_probe, what="the second sweep's stat thread")
             assert key in consolidator._last_activity
         finally:
             release.set()
-        await asyncio.wait_for(
-            asyncio.gather(*list(consolidator._tasks), return_exceptions=True), timeout=30
-        )
+        await _drain(consolidator)
     assert consolidator._idle_clean.get(key) == stamp  # the count recorded its result
 
     await _sweep(consolidator, log)
@@ -629,15 +629,11 @@ async def test_a_count_that_reads_nothing_leaves_no_clean_stamp(tmp_path):
     refused by the retry deadline) proved nothing, so the next sweep counts again."""
     key = "dashboard:chat-unread"
     log, consolidator = _live(tmp_path, [key], consolidated=True)
-    await asyncio.wait_for(
-        asyncio.gather(*list(consolidator._tasks), return_exceptions=True), timeout=30
-    )
+    await _drain(consolidator)
 
     with patch.object(consolidator, "_count_rows", side_effect=OSError(errno.EIO, "I/O error")):
         consolidator.check_idle_sessions()
-        await asyncio.wait_for(
-            asyncio.gather(*list(consolidator._tasks), return_exceptions=True), timeout=30
-        )
+        await _drain(consolidator)
     assert key not in consolidator._idle_clean
 
     reads, _ = await _sweep(consolidator, log)
@@ -656,7 +652,7 @@ async def test_a_seed_with_nothing_left_still_goes_to_consolidate(tmp_path):
     reads, fake = await _sweep(consolidator, log)
 
     assert reads == []  # a seed is never read on the loop
-    fake.assert_awaited_once_with(LIVE, include_history=True)
+    fake.assert_awaited_once_with(LIVE, include_history=True, defer_unattended=True)
     assert LIVE in consolidator._last_activity  # only ``_consolidate`` drops a finished seed
 
 

@@ -1,17 +1,21 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders, renderHookWithProviders, createTestStore } from './helpers'
 import RelayCrewPaneHost from '../components/RelayCrewPaneHost'
+import { useTheme } from '../hooks/useTheme'
 import { RELAY_PANE_WARM_CAP, relayPaneBridge, relayPaneRect, useRelayTabs, type RelayPaneEvent } from '../lib/relayCrewPanes'
 import { openRelayCrewTab } from '../hooks/useRelayViewerCrews'
 import { NavItem } from '../shell/nav/navRow'
 import { localCovered, relayPaneOpened, setActiveId } from '../store/instancesSlice'
+import { setAgentSwitchNotice } from '../store/chatSlice'
+import { i18nT } from '../i18n/t'
 
 const RECT = { x: 236, y: 42, width: 700, height: 500 }
 
-function installBridge(openAnswer: { ok: boolean; error?: string; window?: boolean } = { ok: true }) {
+function installBridge(openAnswer: { ok: boolean; error?: string; window?: boolean } = { ok: true }, paneLoadEvents = true) {
   const listeners: Array<(e: RelayPaneEvent) => void> = []
   const api = {
+    paneLoadEvents,
     open: vi.fn(async () => ({ ok: true })),
     closeAll: vi.fn(async () => undefined),
     openPane: vi.fn(async () => openAnswer),
@@ -72,7 +76,7 @@ describe('relay Crew panes in the main window', () => {
     const { api } = installBridge()
     const store = createTestStore()
     expect(await openRelayCrewTab('r1', 'One', store.dispatch)).toEqual({ ok: true })
-    expect(api.openPane).toHaveBeenCalledWith('r1', RECT, { width: window.innerWidth, height: window.innerHeight })
+    expect(api.openPane).toHaveBeenCalledWith('r1', RECT, { width: window.innerWidth, height: window.innerHeight }, true)
     expect(api.open).not.toHaveBeenCalled()
     expect(store.getState().instances.relayTabs).toEqual([{ id: 'r1', name: 'One' }])
     expect(store.getState().instances.relayActive).toBe('r1')
@@ -103,6 +107,36 @@ describe('relay Crew panes in the main window', () => {
     await waitFor(() => expect(api.setPaneOverlay).toHaveBeenLastCalledWith('r2', false))
   })
 
+  it('while the pane hides under a local menu, <main> shows the Crew name instead of nothing, and the name goes when the menu does', async () => {
+    mountMain()
+    const { api, emit } = installBridge()
+    renderWithProviders(<RelayCrewPaneHost />, { store: storeWith(['r1'], 'r1') })
+    emit({ type: 'loaded', endpointId: 'r1', index: 0 })
+    await waitFor(() => expect(api.setPaneOverlay).toHaveBeenLastCalledWith('r1', false))
+    expect(screen.queryByTestId('relay-crew-under-overlay')).toBeNull()
+    const menu = document.createElement('div')
+    menu.setAttribute('data-test-overlay', '')
+    menu.setAttribute('role', 'menu')
+    await act(async () => { document.body.appendChild(menu); await new Promise(r => setTimeout(r, 0)) })
+    expect((await screen.findByTestId('relay-crew-under-overlay')).textContent).toBe('R1')
+    await act(async () => { menu.remove(); await new Promise(r => setTimeout(r, 0)) })
+    await waitFor(() => expect(screen.queryByTestId('relay-crew-under-overlay')).toBeNull())
+  })
+
+  it('a pane still connecting keeps its connecting cover under a menu', async () => {
+    mountMain()
+    const { api } = installBridge()
+    renderWithProviders(<RelayCrewPaneHost />, { store: storeWith(['r1'], 'r1') })
+    await waitFor(() => expect(api.setPaneOverlay).toHaveBeenLastCalledWith('r1', false))
+    const menu = document.createElement('div')
+    menu.setAttribute('data-test-overlay', '')
+    menu.setAttribute('role', 'menu')
+    await act(async () => { document.body.appendChild(menu); await new Promise(r => setTimeout(r, 0)) })
+    await screen.findByTestId('relay-crew-connecting')
+    expect(screen.queryByTestId('relay-crew-under-overlay')).toBeNull()
+    await act(async () => { menu.remove(); await new Promise(r => setTimeout(r, 0)) })
+  })
+
   it('a relay-only overlay outside <main> (the open notification sheet) hides the pane; an empty banner region does not', async () => {
     mountMain()
     const { api } = installBridge()
@@ -124,10 +158,134 @@ describe('relay Crew panes in the main window', () => {
     await waitFor(() => expect(api.setPaneOverlay).toHaveBeenLastCalledWith('r1', false))
   })
 
+  it('while the full screen hint is up the pane starts below it, and takes all of <main> again once it goes', async () => {
+    mountMain()
+    const { api } = installBridge()
+    const store = storeWith(['r1'], 'r1')
+    renderWithProviders(<RelayCrewPaneHost />, { store })
+    const viewport = { width: window.innerWidth, height: window.innerHeight }
+    await waitFor(() => expect(api.setPaneBounds).toHaveBeenLastCalledWith('r1', RECT, viewport))
+    // The page's notice banner, 14px below <main>'s top and 48px tall.
+    const banner = document.createElement('div')
+    banner.setAttribute('data-testid', 'agent-switch-notice')
+    Object.defineProperties(banner, { offsetTop: { value: RECT.y + 14 }, offsetHeight: { value: 48 } })
+    document.body.appendChild(banner)
+    onTestFinished(() => banner.remove())
+    act(() => { store.dispatch(setAgentSwitchNotice(i18nT('app.fullscreen_exit_hint'))) })
+    const top = RECT.y + 14 + 48 + 14
+    await waitFor(() => expect(api.setPaneBounds).toHaveBeenLastCalledWith('r1', { ...RECT, y: top, height: RECT.y + RECT.height - top }, viewport))
+    act(() => { store.dispatch(setAgentSwitchNotice(null)) })
+    await waitFor(() => expect(api.setPaneBounds).toHaveBeenLastCalledWith('r1', RECT, viewport))
+    // Any other notice is about the local page, which the pane covers, so the pane stays put.
+    const calls = api.setPaneBounds.mock.calls.length
+    act(() => { store.dispatch(setAgentSwitchNotice('Switched to the reviewer')) })
+    expect(api.setPaneBounds).toHaveBeenCalledTimes(calls)
+  })
+
+  it('the local top bar takes the mode of the relay Crew in front, unsaved, and drops it on Local (row 69)', async () => {
+    const { emit } = installBridge()
+    const setTitleBarOverlayTheme = vi.fn()
+    const setThemeAccent = vi.fn()
+    ;(window as unknown as { electronAPI?: unknown }).electronAPI = { setTitleBarOverlayTheme, setThemeAccent }
+    document.documentElement.style.setProperty('--accent', '#123456')
+    onTestFinished(() => {
+      delete (window as unknown as { electronAPI?: unknown }).electronAPI
+      document.documentElement.style.removeProperty('--accent')
+    })
+    mountMain()
+    const store = storeWith(['r1'], 'r1')
+    const Probe = () => <span data-testid="theme-probe">{useTheme().theme}</span>
+    renderWithProviders(<><RelayCrewPaneHost /><Probe /></>, { store })
+    const own = document.documentElement.dataset.mode
+    const flip = own === 'dark' ? false : true
+    // Before its page has drawn, the pane's colour is the boot page's: ignored.
+    emit({ type: 'theme', endpointId: 'r1', index: -1, dark: flip })
+    expect(document.documentElement.dataset.mode).toBe(own)
+    await act(async () => { await new Promise(r => requestAnimationFrame(() => r(null))) })
+    setThemeAccent.mockClear()
+    emit({ type: 'loaded', endpointId: 'r1', index: -1 })
+    await waitFor(() => expect(document.documentElement.dataset.mode).toBe(flip ? 'dark' : 'light'))
+    // Every reader of the context's mode (top-bar art) follows too, and so do the
+    // Windows caption buttons (#40254).
+    expect(setTitleBarOverlayTheme).toHaveBeenLastCalledWith(flip ? 'dark' : 'light')
+    expect(screen.getByTestId('theme-probe').textContent).toBe(flip ? 'dark' : 'light')
+    // The shell saves the accent for the next launch's splash: not the borrowed mode's.
+    await act(async () => { await new Promise(r => requestAnimationFrame(() => r(null))) })
+    expect(setThemeAccent).not.toHaveBeenCalled()
+    expect(localStorage.getItem('mc-theme')).toBeNull()
+    act(() => { store.dispatch(setActiveId(null)) })
+    await waitFor(() => expect(document.documentElement.dataset.mode).toBe(own))
+    expect(setTitleBarOverlayTheme).toHaveBeenLastCalledWith(own)
+    act(() => { store.dispatch(relayPaneOpened({ id: 'r1', name: 'R1' })) })
+    await waitFor(() => expect(document.documentElement.dataset.mode).toBe(flip ? 'dark' : 'light'))
+    emit({ type: 'closed', endpointId: 'r1', index: -1 })
+    await waitFor(() => expect(document.documentElement.dataset.mode).toBe(own))
+  })
+
+  it('with a Scheduled preference the shell is never handed the borrowed mode (row 69)', async () => {
+    localStorage.setItem('mc-theme', 'schedule')
+    onTestFinished(() => { localStorage.removeItem('mc-theme') })
+    const setThemeMode = vi.fn()
+    ;(window as unknown as { electronAPI?: unknown }).electronAPI = { setThemeMode }
+    onTestFinished(() => { delete (window as unknown as { electronAPI?: unknown }).electronAPI })
+    const { emit } = installBridge()
+    mountMain()
+    const store = storeWith(['r1'], 'r1')
+    renderWithProviders(<RelayCrewPaneHost />, { store })
+    await waitFor(() => expect(document.documentElement.dataset.modePref).toBe('schedule'))
+    const own = document.documentElement.dataset.mode as 'dark' | 'light'
+    const borrowed = own === 'dark' ? 'light' : 'dark'
+    emit({ type: 'loaded', endpointId: 'r1', index: -1 })
+    emit({ type: 'theme', endpointId: 'r1', index: -1, dark: borrowed === 'dark' })
+    await waitFor(() => expect(document.documentElement.dataset.mode).toBe(borrowed))
+    // The shell reads data-mode only under a Scheduled preference; it is told the own mode instead.
+    expect(document.documentElement.dataset.modePref).toBe(own)
+    expect(setThemeMode).not.toHaveBeenCalledWith(borrowed)
+    act(() => { store.dispatch(setActiveId(null)) })
+    await waitFor(() => expect(document.documentElement.dataset.modePref).toBe('schedule'))
+  })
+
+  it('shows the Crew name and Connecting… from the click until its page loads, and nothing after a refusal (row 73)', async () => {
+    let answer: (r: { ok: boolean; error?: string }) => void = () => {}
+    const { api, emit } = installBridge()
+    api.openPane.mockImplementation(() => new Promise(r => { answer = r }))
+    mountMain()
+    const store = createTestStore()
+    renderWithProviders(<RelayCrewPaneHost />, { store })
+    expect(screen.queryByTestId('relay-crew-connecting')).toBeNull()
+    let opened: Promise<unknown> = Promise.resolve()
+    act(() => { opened = openRelayCrewTab('r1', 'Team Lab', store.dispatch) })
+    const cover = await screen.findByTestId('relay-crew-connecting')
+    expect(cover.textContent).toContain('Team Lab')
+    // It fills its parent, which App.tsx makes exactly <main>'s box (not the docked terminal's).
+    expect(cover.className).toContain('absolute inset-0')
+    expect(cover.textContent).toContain('Connecting…')
+    await act(async () => { answer({ ok: true }); await opened })
+    expect(store.getState().instances.relayActive).toBe('r1')
+    expect(screen.getByTestId('relay-crew-connecting').textContent).toContain('Team Lab')
+    emit({ type: 'loaded', endpointId: 'r1', index: -1 })
+    await waitFor(() => expect(screen.queryByTestId('relay-crew-connecting')).toBeNull())
+    act(() => { opened = openRelayCrewTab('r2', 'Other', store.dispatch) })
+    expect((await screen.findByTestId('relay-crew-connecting')).textContent).toContain('Other')
+    await act(async () => { answer({ ok: false, error: 'CREW_OFFLINE' }); await opened })
+    expect(screen.queryByTestId('relay-crew-connecting')).toBeNull()
+    expect(store.getState().instances.relayActive).toBe('r1')
+  })
+
+  it('with a shell that sends no load event, the cover goes with the answer, not with a load that never comes', async () => {
+    installBridge({ ok: true }, false)
+    mountMain()
+    const store = createTestStore()
+    renderWithProviders(<RelayCrewPaneHost />, { store })
+    await act(async () => { await openRelayCrewTab('r1', 'Team Lab', store.dispatch) })
+    expect(store.getState().instances.relayActive).toBe('r1')
+    expect(screen.queryByTestId('relay-crew-connecting')).toBeNull()
+  })
+
   it('past the warm cap the least recent hidden pane closes and its tab goes with it, so no tab lacks a pane', async () => {
     mountMain()
     const { api, emit } = installBridge()
-    const ids = ['r1', 'r2', 'r3', 'r4'].slice(0, RELAY_PANE_WARM_CAP + 1)
+    const ids = Array.from({ length: RELAY_PANE_WARM_CAP + 1 }, (_, i) => `r${i + 1}`)
     const store = storeWith(ids, 'r1')
     renderWithProviders(<RelayCrewPaneHost />, { store })
     // Opened in order, then r1 again: r2 is the least recent hidden pane.
@@ -178,7 +336,7 @@ describe('relay pane windows, SSH Crews and the local Crew', () => {
     act(() => { store.dispatch(setActiveId('ssh-1')) })
     const opening = openRelayCrewTab('r1', 'One', store.dispatch)
     // The pane starts hidden, so the window's rect is enough until the host reports <main>'s.
-    expect(api.openPane).toHaveBeenCalledWith('r1', { x: 0, y: 0, ...VIEWPORT() }, VIEWPORT())
+    expect(api.openPane).toHaveBeenCalledWith('r1', { x: 0, y: 0, ...VIEWPORT() }, VIEWPORT(), true)
     expect(store.getState().instances.activeId).toBe('ssh-1')
     await answer(0, { ok: false, error: 'CREW_OFFLINE' })
     expect(await opening).toEqual({ ok: false, error: 'CREW_OFFLINE' })
@@ -234,14 +392,14 @@ describe('relay pane windows, SSH Crews and the local Crew', () => {
 
   it('a late answer past the warm cap is the one that closes, not a tab the person used', async () => {
     mountMain()
-    const store = storeWith(['r1', 'r2', 'r3'], 'r1')
+    const store = storeWith(Array.from({ length: RELAY_PANE_WARM_CAP }, (_, i) => `r${i + 1}`), 'r1')
     const { api, answer } = deferredBridge()
     renderWithProviders(<RelayCrewPaneHost />, { store })
-    const opening = openRelayCrewTab('r4', 'Four', store.dispatch)
+    const opening = openRelayCrewTab('late', 'Late', store.dispatch)
     act(() => { store.dispatch(relayPaneOpened({ id: 'r2', name: 'R2' })) })
     await answer(0)
     await opening
-    await waitFor(() => expect(api.closePane).toHaveBeenCalledWith('r4'))
+    await waitFor(() => expect(api.closePane).toHaveBeenCalledWith('late'))
     expect(api.closePane).toHaveBeenCalledTimes(1)
     expect(store.getState().instances.relayActive).toBe('r2')
   })

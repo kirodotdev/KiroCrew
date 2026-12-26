@@ -46,8 +46,10 @@ vi.mock('../../components/MarkdownPanel', () => ({ default: () => null }))
 vi.mock('../../components/ArtifactPanel', () => ({ default: () => null }))
 vi.mock('../../components/WebPreviewPanel', () => ({ default: () => null }))
 vi.mock('../../components/McpAppFrame', () => ({ default: () => null }))
-vi.mock('../../components/CliPanel', () => ({
+vi.mock('../../components/LazyCliPanel', () => ({
   default: () => null,
+}))
+vi.mock('../../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -78,6 +80,9 @@ vi.mock('react-router-dom', async (importOriginal) => {
 
 import { api } from '../../api/client'
 import MembersPage from './MembersPage'
+// Loaded up front: the page draws its side panel through LazySidePanel, and a
+// chunk already in the module graph resolves at once.
+import '../chat/SidePanel'
 
 const WIDE_WINDOW = 1440
 const NARROW_WINDOW = 700

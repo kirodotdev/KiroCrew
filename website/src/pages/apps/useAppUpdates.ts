@@ -16,17 +16,16 @@
  * weight (each success still announces, so the destination's data is fresh).
  *
  * Message DISPLAY stays in the pages: the hook reports outcomes through the
- * `setError` / `setSuccess` callbacks it is given, and each page renders (and
- * auto-dismisses) them in its own notice surface.
+ * `setError` / `setNotice` / `setSuccess` callbacks it is given, and each page
+ * renders them in its own notice surface (only success auto-dismisses).
  */
 
 import { useState } from 'react'
 import { api } from '../../api/client'
-import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { isMarketSourced, isRegistrySourced } from '../../components/appstore/types'
-import { isTrustDeniedError, localOnlyTrustRepository } from '../../components/appstore/TrustAppModal'
-import { backendRefusedNotice } from '../../components/appstore/backendRefused'
+import { isInvalidUpdateError, isTrustDeniedError, localOnlyTrustRepository } from '../../components/appstore/TrustAppModal'
+import { appActionNotice } from '../../components/appstore/backendRefused'
 import type { AppsData } from './useAppsData'
 
 type AppUpdatesInput = Pick<AppsData, 'apps' | 'updatables' | 'announceAppsChanged'> & {
@@ -36,6 +35,15 @@ type AppUpdatesInput = Pick<AppsData, 'apps' | 'updatables' | 'announceAppsChang
   setError: (msg: string) => void
   /** Show a transient success message (the page owns display + auto-dismiss). */
   setSuccess: (msg: string) => void
+  /**
+   * Report Update All's chat-control consent lines (the update landed but left
+   * the app disabled until the user consents) into a non-error notice that
+   * stays until dismissed, so the error notice carries only what failed or was
+   * refused. `''` clears it, as each new update does. A surface without such a
+   * notice leaves this unset and the lines join its error notice, so none is
+   * ever dropped.
+   */
+  setNotice?: (msg: string) => void
   /**
    * Consent hand-off for an in-place update refused with the execution-trust
    * code: the surface opens its trust modal instead of showing raw error
@@ -58,24 +66,39 @@ type AppUpdatesInput = Pick<AppsData, 'apps' | 'updatables' | 'announceAppsChang
   rowUpdatesInPlace?: boolean
 }
 
+/** One notice's text and the apps it sends to their details (see `trustHandoff`). */
+type TrustHandoff = { message: string; apps: { name: string; label: string; rerunUpdate: boolean }[] }
+
 export function useAppUpdates({
   apps, updatables, announceAppsChanged, updateApp, setError, setSuccess,
-  onTrustDenied, rowUpdatesInPlace = false,
+  setNotice = setError, onTrustDenied, rowUpdatesInPlace = false,
 }: AppUpdatesInput) {
   /** Sequential Update All progress, or null when no batch is running. */
   const [updatingAll, setUpdatingAll] = useState<{ done: number; total: number } | null>(null)
   /** Name of the app whose single in-place update is in flight, or null. */
   const [updatePending, setUpdatePending] = useState<string | null>(null)
   /**
-   * The last Update All notice that sent apps to their details (repository
-   * trust, or chat-control consent), with those apps, so the page can link
-   * each one there. `rerunUpdate` is true for a repository-trust app, whose
-   * detail page reruns the update and offers that trust; a consent app's
-   * update already landed, so its link only opens the page. Keyed on the
-   * notice text: the page shows the links only while that notice is its error.
+   * The last Update All notices that sent apps to their details (repository
+   * trust, or chat-control consent), each with those apps, so the page can
+   * link each one from the notice that names it. `rerunUpdate` is true for a
+   * repository-trust app, whose detail page reruns the update and offers that
+   * trust; a consent app's update already landed, so its link only opens the
+   * page. Keyed on the notice text: the page shows an entry's links only in
+   * the notice that is showing that exact text.
    */
-  const [trustHandoff, setTrustHandoff] = useState<{ message: string; apps: { name: string; label: string; rerunUpdate: boolean }[] } | null>(null)
+  const [trustHandoff, setTrustHandoff] = useState<TrustHandoff[]>([])
   const label = (name: string) => apps.find(a => a.name === name)?.displayName || name
+  /** The notice for an update whose new version fails validation: which app,
+   *  what to do, then the validator's own words for the app's maker. */
+  const invalidUpdateNotice = (name: string, e: unknown) => [
+    i18nT('pages.appsPage.update_invalid_version', { name: label(name) }),
+    (e as Error)?.message,
+  ].filter(Boolean).join('\n')
+  /** Clear both notices before a new update reports, so no earlier line outlives it. */
+  const clearNotices = () => {
+    setError('')
+    if (setNotice !== setError) setNotice('')
+  }
   /**
    * The `source` override for an update of *name*: the registry for a path
    * install that a same-named registry row offers a newer version of (it is in
@@ -133,7 +156,7 @@ export function useAppUpdates({
       updateApp(name)
       return
     }
-    const refused = backendRefusedNotice(label(name), updateResult)
+    const refused = appActionNotice(label(name), updateResult, 'update')
     if (refused) setError(refused)
     else setSuccess(i18nT('pages.appsPage.updated_app', { count: 1 }))
   }
@@ -154,7 +177,7 @@ export function useAppUpdates({
       return
     }
     setUpdatePending(name)
-    setError('')
+    clearNotices()
     try {
       const updateResult = await callUpdate(name)
       announceAppsChanged()
@@ -167,9 +190,10 @@ export function useAppUpdates({
       // version, so the card re-renders byte-identical and the dev cannot tell
       // whether new bytes landed. Reflect it the way `disable` already does.
       // A registry update's row leaves the worklist on refresh, so it gets the
-      // batch path's own success wording instead. A backend the host refused
-      // is a warning, not a success: the update landed but nothing runs.
-      const refused = backendRefusedNotice(target.displayName || name, updateResult)
+      // batch path's own success wording instead. A backend the host refused,
+      // or a gateway warning (a cron entry it did not schedule), is a warning,
+      // not a success: the update landed but not everything runs.
+      const refused = appActionNotice(target.displayName || name, updateResult, 'update')
       if (refused) setError(refused)
       else setSuccess(fromRegistry
         ? i18nT('pages.appsPage.updated_app', { count: 1 })
@@ -185,6 +209,7 @@ export function useAppUpdates({
       // not an error — hand it to the surface's trust modal when one is
       // wired, mirroring how the enable path branches on the same code.
       else if (onTrustDenied && isTrustDeniedError(e)) onTrustDenied(name, retryUpdate)
+      else if (isInvalidUpdateError(e)) setError(invalidUpdateNotice(name, e))
       else setError((e as Error)?.message || i18nT('pages.appsPage.failed_to_update', { names: name }))
     } finally {
       setUpdatePending(null)
@@ -197,14 +222,15 @@ export function useAppUpdates({
       .filter(a => { const target = apps.find(x => x.name === a.name); return !(target && isMarketSourced(target)) })
       .map(a => a.name)
     setUpdatingAll({ done: 0, total: targets.length })
-    setError('')
-    setTrustHandoff(null)
-    const failed: string[] = []
+    clearNotices()
+    setTrustHandoff([])
+    const failed: { name: string; reason?: string }[] = []
     const needsTrust: string[] = []
     let succeeded = 0
     const consentNeeded: string[] = []
     const trustNeeded: string[] = []
     const refusedNotices: string[] = []
+    const invalidNotices: string[] = []
     for (let i = 0; i < targets.length; i++) {
       try {
         const updateResult = await callUpdate(targets[i])
@@ -212,19 +238,21 @@ export function useAppUpdates({
         if (updateResult?.notice === 'session_approval_reconsent') {
           consentNeeded.push(targets[i])
         }
-        const refused = backendRefusedNotice(label(targets[i]), updateResult)
+        const refused = appActionNotice(label(targets[i]), updateResult, 'update')
         if (refused) refusedNotices.push(refused)
       } catch (e) {
-        // A grant that covers only the app's local folder is not a failure:
-        // the detail page offers to trust the repository. The batch keeps
-        // going and names the app afterwards instead of navigating mid-run.
+        // A grant that covers only the app's local folder is a refusal with a
+        // next step, not a bare failure: the detail page offers to trust the
+        // repository. The batch keeps going and names the app afterwards
+        // instead of navigating mid-run.
         if (localOnlyTrustRepository(e)) trustNeeded.push(targets[i])
         // A third-party app whose execution trust lapsed is not a failure with
         // no reason — the batch cannot open a trust modal per row, so name it
         // as needing trust (the per-row Update opens the dialog), mirroring the
         // branch `runUpdate` already takes. Anything else is a real failure.
         else if (isTrustDeniedError(e)) needsTrust.push(targets[i])
-        else failed.push(targets[i])
+        else if (isInvalidUpdateError(e)) invalidNotices.push(invalidUpdateNotice(targets[i], e))
+        else failed.push({ name: targets[i], reason: (e as Error)?.message })
       }
       setUpdatingAll({ done: i + 1, total: targets.length })
     }
@@ -236,37 +264,50 @@ export function useAppUpdates({
     // is carried by the {done}/{total} label, not by rows dropping early. A
     // run with zero successes changed nothing worth refreshing.
     if (succeeded > 0) announceAppsChanged()
-    // One notice for the whole batch. An update that newly asks for chat
-    // control leaves that app DISABLED pending consent, and an app trusted for
-    // its local folder only stays on its old version until its repository is trusted.
-    // Neither is a failure, but the user must hear about every such app, not
-    // be routed to the first.
-    const notices: string[] = []
-    if (failed.length) notices.push(i18nT('pages.appsPage.failed_to_update', { names: fmtList(failed.map(label), { style: 'narrow' }) }))
-    for (const name of needsTrust) {
-      notices.push(i18nT('pages.appsPage.update_needs_trust', { name: label(name) }))
+    // Two notices for the whole batch, and the user hears about every app in
+    // them, not just the first. A refused update (the app needs permission, or
+    // needs its repository trusted), a refused backend and a gateway warning
+    // are errors by where they come from (`errors-use-error-notice`), so they
+    // join the failures.
+    // An update that newly asks for chat control landed but left the app
+    // DISABLED pending consent: nothing failed, so that line is not an error.
+    const errors: string[] = []
+    // One line per failed app, then the gateway's own reason, the text
+    // `runUpdate` shows for that app alone.
+    for (const { name, reason } of failed) {
+      errors.push([i18nT('pages.appsPage.failed_to_update', { names: label(name) }), reason].filter(Boolean).join('\n'))
     }
-    for (const name of consentNeeded) {
-      notices.push(i18nT('pages.appsPage.updated_needs_session_approval_consent', { name: label(name) }))
+    for (const name of needsTrust) {
+      errors.push(i18nT('pages.appsPage.update_needs_trust', { name: label(name) }))
     }
     for (const name of trustNeeded) {
-      notices.push(i18nT('pages.appsPage.update_needs_repository_trust', { name: label(name) }))
+      errors.push(i18nT('pages.appsPage.update_needs_repository_trust', { name: label(name) }))
     }
-    notices.push(...refusedNotices)
-    // One line per fact: the notice surface is whitespace-pre-wrap, so a
+    errors.push(...invalidNotices, ...refusedNotices)
+    const consent = consentNeeded.map(name =>
+      i18nT('pages.appsPage.updated_needs_session_approval_consent', { name: label(name) }))
+    // One line per fact: both notice surfaces are whitespace-pre-wrap, so a
     // newline keeps "Docs failed" and "Crew Keyboard awaits consent" from
-    // reading as one sentence about each other.
-    if (notices.length) {
-      const message = notices.join('\n')
-      setError(message)
-      // The consent and trust lines tell the user to open each app's details,
-      // so the page offers that step for every app named.
-      const handoff = [
-        ...consentNeeded.map(name => ({ name, label: label(name), rerunUpdate: false })),
-        ...trustNeeded.map(name => ({ name, label: label(name), rerunUpdate: true })),
-      ]
-      if (handoff.length) setTrustHandoff({ message, apps: handoff })
-    } else setSuccess(i18nT('pages.appsPage.updated_app', { count: targets.length }))
+    // reading as one sentence about each other. A surface with no separate
+    // notice gets every line in its error notice, failures first. A notice
+    // that names a repository-trust or consent app carries those apps, so the
+    // page offers each one's details from the notice that names it.
+    const trustApps = trustNeeded.map(name => ({ name, label: label(name), rerunUpdate: true }))
+    const consentApps = consentNeeded.map(name => ({ name, label: label(name), rerunUpdate: false }))
+    const notices = setNotice === setError
+      ? [{ show: setError, lines: [...errors, ...consent], links: [...trustApps, ...consentApps] }]
+      : [{ show: setError, lines: errors, links: trustApps }, { show: setNotice, lines: consent, links: consentApps }]
+    const handoffs: TrustHandoff[] = []
+    for (const { show, lines, links } of notices) {
+      if (!lines.length) continue
+      const message = lines.join('\n')
+      show(message)
+      if (links.length) handoffs.push({ message, apps: links })
+    }
+    setTrustHandoff(handoffs)
+    if (!errors.length && !consent.length) {
+      setSuccess(i18nT('pages.appsPage.updated_app', { count: targets.length }))
+    }
   }
 
   return { updatingAll, updatePending, runUpdate, updateAll, trustHandoff }

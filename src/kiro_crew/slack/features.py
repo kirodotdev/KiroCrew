@@ -1,7 +1,8 @@
 """Slack Code: whether each Slack Code switch runs, and the code-channel defaults.
 
-The switches are the ones registered in :data:`kiro_crew.slack_manifest.FEATURE_SCOPES`
-(``agent_sessions``, ``code_channels``); everything here is keyed by that name, so registering
+The switches are the ones registered in :data:`kiro_crew.slack_manifest.FEATURES`
+(``agent_sessions``, ``code_channels``, and the manifest-only ``slack_mcp``, which has a
+toggle and nothing to run); everything here is keyed by that name, so registering
 a switch there is all this module needs. Two layers decide whether one runs, and
 both are read here so every caller answers "is it on?" the same way:
 
@@ -90,8 +91,10 @@ class CodeChannelDefaults:
     reasoning_effort: str | None = None
     #: ``trust_reads`` / ``trust``; ``None`` is ``ask`` (Normal).
     approval_mode: str | None = None
-    #: "Always use conductor mode" as stored; it applies only where conductor
-    #: mode is offered (:func:`code_channel_conductor_agent`).
+    #: "Always use conductor mode" as it reads for a new code channel
+    #: (``slack.conductor_mode``, or the earlier code-channel key while that is
+    #: unset); it applies only where conductor mode is offered
+    #: (:func:`code_channel_conductor_agent`).
     conductor_mode: bool = False
 
     @property
@@ -150,9 +153,10 @@ def toggle(cfg: Any, feature: str) -> bool:
     """A registered switch's toggle (``slack.<feature>``), capability aside.
 
     An unregistered name, a config without the field, and anything but a real
-    ``True`` all read as off.
+    ``True`` all read as off. ``slack_mcp`` has a toggle and no capability: it is
+    in ``slack_manifest.FEATURES`` and not in ``FEATURE_SCOPES``.
     """
-    if feature not in REQUIRED_SCOPE:
+    if feature not in slack_manifest.FEATURES:
         return False
     return getattr(_slack_section(cfg), feature, False) is True
 
@@ -369,6 +373,7 @@ def _opt_str(value: object) -> str | None:
 def code_channel_defaults(cfg: Any) -> CodeChannelDefaults:
     """``slack.code_channel_defaults`` as a frozen value, invalid fields unset."""
     raw = getattr(_slack_section(cfg), "code_channel_defaults", None)
+    chosen = always_conductor(cfg)
     effort = _opt_str(getattr(raw, "reasoning_effort", None))
     approval = _opt_str(getattr(raw, "approval_mode", None))
     if approval not in CODE_CHANNEL_APPROVAL_MODES or approval == CODE_CHANNEL_APPROVAL_ASK:
@@ -379,9 +384,32 @@ def code_channel_defaults(cfg: Any) -> CodeChannelDefaults:
         model=_opt_str(getattr(raw, "model", None)),
         reasoning_effort=effort if is_valid_effort(effort) else None,
         approval_mode=approval,
+        # "Always use conductor mode" once it is chosen; until then the earlier
+        # code-channel key, so an install that turned that on keeps its choice.
         # Only a real ``True``: a missing or malformed value reads as off.
-        conductor_mode=getattr(raw, "conductor_mode", None) is True,
+        conductor_mode=(getattr(raw, "conductor_mode", None) is True if chosen is None else chosen),
     )
+
+
+def always_conductor(cfg: Any) -> bool | None:
+    """``slack.conductor_mode`` ("Always use conductor mode") as chosen, ``None`` while unset.
+
+    Unset is not off: new code channels then follow the earlier
+    ``slack.code_channel_defaults.conductor_mode`` (:func:`code_channel_defaults`).
+    A malformed value reads as unset.
+    """
+    value = getattr(_slack_section(cfg), "conductor_mode", None)
+    return value if isinstance(value, bool) else None
+
+
+def conductor_threads_on(cfg: Any) -> bool:
+    """Whether a new Slack thread opens as a Conductor thread: "Always use conductor
+    mode" is on in *cfg* AND this build offers conductor mode.
+
+    The earlier code-channel key never counts here, so an install that only updates
+    opens no Conductor thread it did not choose.
+    """
+    return always_conductor(cfg) is True and conductor_mode_offered()
 
 
 def conductor_mode_offered() -> bool:
@@ -398,7 +426,7 @@ def conductor_mode_offered() -> bool:
 def code_channel_conductor_agent(cfg: Any, *, agent_cfg: Any = None) -> str | None:
     """The agent "Always use conductor mode" runs new code channels on, or ``None`` when off.
 
-    On only while ``code_channel_defaults.conductor_mode`` is ``True`` in *cfg* AND
+    On only while :func:`code_channel_defaults` reads it on in *cfg* AND
     this build offers conductor mode; then it is the conductor mode agent
     (:func:`kiro_crew.crew_mode.crew_mode_agent`, ``agent.crew_mode_agent``), read
     from *agent_cfg* when given (a caller whose *cfg* keeps only its own section

@@ -14,13 +14,14 @@ table.
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import os
 import re
 import subprocess
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
@@ -167,6 +168,30 @@ def _advance_lifecycle_locked(app_name: str, transition: str) -> tuple[int, str]
 
 
 _lock = threading.Lock()
+
+# The threads that are stopping a backend, whose process is out of the table. Under
+# `_lock`; `ports.known_backend_owner` gives no answer while it holds any.
+_in_motion: set[int] = set()
+
+
+def _moving_backend() -> None:
+    """Note that this thread is about to take a backend it stops out of the table."""
+    with _lock:
+        _in_motion.add(threading.get_ident())
+
+
+def _settles_backend[**P, T](function: Callable[P, T]) -> Callable[P, T]:
+    """End this thread's :func:`_moving_backend` note when *function* ends, in any way."""
+
+    @functools.wraps(function)
+    def settled(*args: P.args, **kwargs: P.kwargs) -> T:
+        try:
+            return function(*args, **kwargs)
+        finally:
+            with _lock:
+                _in_motion.discard(threading.get_ident())
+
+    return settled
 
 
 def _await_inflight_spawn(app_name: str, timeout: float = 20.0) -> AppProcess | None:

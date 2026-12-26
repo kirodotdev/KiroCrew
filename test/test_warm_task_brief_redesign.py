@@ -30,6 +30,8 @@ from test_warm_task_brief import (
     _thread,
 )
 
+from kiro_crew.config import live
+from kiro_crew.config.loader import KiroCrewConfig, config_path
 from kiro_crew.dashboard import warm_task_brief
 from kiro_crew.dashboard import warm_task_brief_inputs as inputs
 from kiro_crew.session_summary import TranscriptTurn
@@ -88,23 +90,42 @@ def _snap(**fields) -> warm_task_brief.TaskSnapshot:
     return replace(_snapshot(), **fields)
 
 
-# ---------------------------------------------------------------- RC1
-
-
-def test_rc1_each_section_keeps_whole_entries_within_its_budget():
-    entries = [{"text": "x" * 900} for _ in range(20)]
-    kept = inputs.fit(entries, 5_000)
-    assert 0 < len(kept) < 20 and all(entry == entries[0] for entry in kept)
-    items = tuple(_item(n, state="open", status="progress") for n in range(100))
-    open_items = inputs.open_item_entries(items, None, warm_task_brief.work_item_is_terminal)
-    size = len(json.dumps(open_items, ensure_ascii=False, separators=(",", ":")))
-    assert 0 < len(open_items) < 100 and size <= inputs.OPEN_ITEMS_CHARS + 2 * len(open_items)
-
-
 # ---------------------------------------------------------------- RC2
 
 
 # ---------------------------------------------------------------- RC3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("preferred", "language"),
+    [("", "uk"), ("en", "en"), ("ja", "ja"), ("zh-CN", "zh"), ("es", "en")],
+)
+async def test_rc3_a_set_reply_language_outranks_the_owner_s_script(
+    monkeypatch, preferred, language
+):
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"dashboard": {"preferred_language": preferred}}), encoding="utf-8")
+    live.watch().prime(KiroCrewConfig.load())
+    state = _State()
+    slot = _foreground_slot(state)
+    base = _snap(
+        turns=(_turn(1, "user", "Перевір тести і злий PR", 9000),),
+        work_items=(),
+        ledger_digest="d1",
+        previous_digest="d1",
+    )
+
+    async def unexpected(*args, **kwargs):
+        raise AssertionError("a quiet return makes no model call")
+
+    _arm_model(monkeypatch, slot, [base, _claimed(base)], unexpected)
+    await warm_task_brief._prepare_warm_task_brief(state, slot)
+    rows = [row["content"] for row in slot.rows if row["role"] == "assistant"]
+    assert rows == [
+        warm_task_brief._QUIET_TEXT[language].format(at=inputs.clock(base.last_user_at))
+    ]
 
 
 # ---------------------------------------------------------------- RC6

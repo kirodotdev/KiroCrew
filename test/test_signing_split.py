@@ -671,9 +671,13 @@ def _inputs(tmp_path: Path) -> "list[set[str]]":
 
 
 def _app_files(app: Path) -> "set[str]":
-    """The regular files of the app and its entitlements, named as in the tar."""
+    """The regular files of the app and both entitlements files sign.sh ships
+    (the app's own and the nested Ask app's), named as in the tar."""
     files = {f"{APP}/{rel}" for rel, v in _tree(app).items() if v[0] == "file"}
-    return files | {"SIGNING_METADATA/Entitlements.entitlements"}
+    return files | {
+        "SIGNING_METADATA/Entitlements.entitlements",
+        "SIGNING_METADATA/AskApp.entitlements",
+    }
 
 
 def test_a_manifest_under_the_limit_is_still_one_request_byte_for_byte(tmp_path):

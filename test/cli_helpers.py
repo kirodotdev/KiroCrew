@@ -125,6 +125,10 @@ def _pin_default_config(monkeypatch) -> None:
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: _pristine()))
     monkeypatch.setattr(KiroCrewConfig, "load_credentials", lambda self, **kw: {})
     monkeypatch.setattr(cli_doctor, "resolve_kiro_cli", lambda: "/usr/local/bin/kiro-cli")
+    # Every KAS role runs Kiro Crew's own engine, which no test host has installed,
+    # and a missing engine is always an issue. The KAS backend section is not the
+    # subject of these tests (test_cli_doctor_agent_auth.py covers it).
+    monkeypatch.setitem(cli_doctor._doctor.__globals__, "_doctor_kas", lambda issues: None)
 
 
 @pytest.fixture(autouse=True)
@@ -160,6 +164,44 @@ def _doctor_reads_current_tz_data(_floor_monkeypatch):
 
     _floor_monkeypatch.setattr(install, "_tz_probe_offset", lambda: install._TZ_PROBE_OFFSET)
     _floor_monkeypatch.setattr(install, "_tz_data_from_system", lambda: True)
+
+
+@pytest.fixture(autouse=True)
+def _doctor_reads_no_installed_service(_floor_monkeypatch):
+    """The doctor sees no installed gateway service, whatever the host runs.
+
+    ``installed_unit_path`` reads the fixed ``/etc/systemd/system/kirocrew.service``
+    (or the user unit, or the launchd plist), and the unit notes ask the host's
+    ``systemctl``. A host that runs the gateway as a service from an older build
+    adds "managed service definition is outdated" to the issues, so every
+    whole-report doctor test exits 1 there and 0 on CI, which has no unit. The
+    service rows themselves are covered by ``test_cli_doctor.py`` and
+    ``test_service.py``.
+    """
+    from kiro_crew.service import controller
+
+    _floor_monkeypatch.setattr(controller, "installed_unit_path", lambda: None)
+    _floor_monkeypatch.setattr(controller, "stale_unit_notes", lambda: [])
+    _floor_monkeypatch.setattr(controller, "restart_policy_notes", lambda: [])
+    _floor_monkeypatch.setattr(controller, "two_scope_unit_note", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _doctor_reads_roomy_temp_roots(_floor_monkeypatch):
+    """Every temp root the doctor measures reads as mostly free, whatever the host holds.
+
+    ``_doctor_runtime_tmpfs`` measures the host's real ``/tmp``, ``TMPDIR`` and sandbox
+    roots, and a root under 10% free adds "runtime tmpfs ... low on space" to the
+    issues, so every whole-report doctor test exits 1 on a nearly full disk and 0 on
+    CI. The section itself is covered by ``test_cli_doctor.py``.
+    """
+    from kiro_crew import resource_status
+
+    _floor_monkeypatch.setattr(
+        resource_status,
+        "temp_headroom",
+        lambda root: resource_status.TempHeadroom(root, 80.0, 90.0, 1_000_000),
+    )
 
 
 class _TestChatPermissionRequestHarness:
@@ -272,11 +314,13 @@ class _TestChatPermissionRequestHarness:
     @staticmethod
     def _gate():
         """A gate carrying the REAL HookManager: the built-in sensitive-path and
-        denied-command rules are the thing under test in several cases."""
-        import kiro_crew.cli_chat as cli_chat
-        from kiro_crew.hooks import HookManager, HooksConfig
+        denied-command rules are the thing under test in several cases. Every
+        built-in rule ships off, so the owner here turned them all on."""
+        from denied_builtins_on import manager_with_builtins_on
 
-        return cli_chat._ToolGate(hooks=HookManager(HooksConfig.from_dict({})), agent="cli-tester")
+        import kiro_crew.cli_chat as cli_chat
+
+        return cli_chat._ToolGate(hooks=manager_with_builtins_on(), agent="cli-tester")
 
     @staticmethod
     def _patch_env(monkeypatch, *, tty=True, trace=None, answer="d"):
@@ -291,6 +335,9 @@ class _TestChatPermissionRequestHarness:
 
         monkeypatch.setattr(sys.stdin, "isatty", lambda: tty, raising=False)
         monkeypatch.setattr(sys.stdout, "isatty", lambda: tty, raising=False)
+        # The terminal acts on escapes on every host, including a Windows runner
+        # whose real stdout handle is a pipe.
+        monkeypatch.setattr(cli_chat, "stdout_renders_escapes", lambda: tty)
         monkeypatch.setattr(
             cli_chat,
             "sel",

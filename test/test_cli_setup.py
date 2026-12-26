@@ -6,8 +6,11 @@ Slack-token ``.env`` written to, ``config_dir()``, the listener port ``logout`` 
 for, and which messaging channels ``setup`` configures.
 """
 
+import io
 import json
+import os
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -57,6 +60,163 @@ class TestSetupWorkspaceDir:
             _setup_workspace_dir()
         output = capsys.readouterr().out
         assert "Default:" in output
+
+    def test_a_default_that_cannot_be_probed_offers_home_workplace(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """The macOS /Volumes probe raises when /Volumes cannot be searched."""
+
+        def probe():
+            raise PermissionError(13, "Permission denied", "/Volumes/workplace")
+
+        ws_file = tmp_path / "no_such_file"
+        monkeypatch.setattr("kiro_crew.cli_setup._workspace_dir_file", lambda: ws_file)
+        monkeypatch.setattr("kiro_crew.cli_setup._default_workspace_base", probe)
+        with patch("builtins.input", return_value=str(tmp_path / "ws")):
+            from kiro_crew.cli_setup import _setup_workspace_dir
+
+            _setup_workspace_dir()
+        output = capsys.readouterr().out
+        assert str(Path.home() / "workplace" / "kirocrew-workspace") in output
+
+    @staticmethod
+    def _run_with_chat_config(
+        tmp_path,
+        monkeypatch,
+        default_project="",
+        workspace_folder="",
+        workspace_path=None,
+        session_folder_root="",
+        load=None,
+    ):
+        """Run the step against a ``dashboard.default_project`` and a workspace folder.
+
+        *workspace_folder* is what ``default_project_dir`` answers: ``""`` when the
+        default workspace's folder is missing or unusable. *workspace_path* is what
+        ``workspace_dir_for`` answers, an existing folder unless given.
+        """
+        cfg = SimpleNamespace(
+            dashboard=SimpleNamespace(
+                default_project=default_project, session_folder_root=session_folder_root
+            )
+        )
+        monkeypatch.setattr(
+            "kiro_crew.cli_setup_chat_folder.KiroCrewConfig",
+            SimpleNamespace(load=load or (lambda: cfg)),
+        )
+        monkeypatch.setattr(
+            "kiro_crew.cli_setup_chat_folder.default_project_dir",
+            lambda _workspace=None: workspace_folder,
+        )
+        monkeypatch.setattr(
+            "kiro_crew.cli_setup_chat_folder.workspace_dir_for",
+            lambda _workspace=None: workspace_path or tmp_path,
+        )
+        monkeypatch.setattr(
+            "kiro_crew.cli_setup._workspace_dir_file", lambda: tmp_path / "no_such_file"
+        )
+        with patch("builtins.input", return_value=str(tmp_path / "ws")):
+            from kiro_crew.cli_setup import _setup_workspace_dir
+
+            _setup_workspace_dir()
+
+    def test_names_the_folder_dashboard_chats_start_in(self, tmp_path, monkeypatch, capsys):
+        """The saved folder is not where dashboard chats run, so the step names both."""
+        chat_dir = str(tmp_path / "chat-workspace")
+        self._run_with_chat_config(tmp_path, monkeypatch, workspace_folder=chat_dir)
+        output = capsys.readouterr().out
+        assert f"Dashboard chats start in the default workspace's folder: {chat_dir}" in output
+        assert "workspaces.<name>.dir" in output
+        assert "KIROCREW_WORKSPACE" in output
+
+    def test_names_the_dashboard_default_project_when_it_applies(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """A usable ``dashboard.default_project`` is where a new chat starts, as slot create picks."""
+        project = tmp_path / "proj"
+        project.mkdir()
+        unused = str(tmp_path / "unused")
+        self._run_with_chat_config(
+            tmp_path, monkeypatch, default_project=str(project), workspace_folder=unused
+        )
+        output = capsys.readouterr().out
+        assert f"Dashboard chats start in: {os.path.realpath(project)}" in output
+        assert "set by `dashboard.default_project`" in output
+        assert unused not in output
+
+    def test_a_missing_dashboard_default_project_falls_back_to_the_workspace(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        chat_dir = str(tmp_path / "chat-workspace")
+        self._run_with_chat_config(
+            tmp_path,
+            monkeypatch,
+            default_project=str(tmp_path / "missing"),
+            workspace_folder=chat_dir,
+        )
+        output = capsys.readouterr().out
+        assert f"Dashboard chats start in the default workspace's folder: {chat_dir}" in output
+
+    def test_an_unusable_workspace_folder_is_named_as_no_project(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """Slot create leaves Project empty when the existing folder is refused, so setup names none."""
+        self._run_with_chat_config(tmp_path, monkeypatch)
+        output = capsys.readouterr().out
+        assert "Dashboard chats start with no project" in output
+        assert "Dashboard chats start in" not in output
+        assert "workspaces.<name>.dir" in output
+
+    def test_a_missing_folder_outside_the_base_is_named_as_no_project(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """The gateway creates only the base workspace folder, so a missing other one stays missing."""
+        missing = tmp_path / "not-yet"
+        self._run_with_chat_config(tmp_path, monkeypatch, workspace_path=missing)
+        output = capsys.readouterr().out
+        assert "Dashboard chats start with no project" in output
+        assert "created when the gateway first starts" not in output
+
+    def test_a_fresh_data_home_names_its_workspace_folder(self, tmp_path, monkeypatch, capsys):
+        """An empty data home has no ``workspace`` folder yet; setup still names it."""
+        home = tmp_path / "crew-home"
+        home.mkdir()
+        monkeypatch.setenv("KIROCREW_HOME", str(home))
+        monkeypatch.setattr(
+            "kiro_crew.cli_setup._workspace_dir_file", lambda: tmp_path / "no_such_file"
+        )
+        with patch("builtins.input", return_value=str(tmp_path / "ws")):
+            from kiro_crew.cli_setup import _setup_workspace_dir
+
+            _setup_workspace_dir()
+        output = capsys.readouterr().out
+        folder = home / "workspace"
+        assert f"Dashboard chats start in the default workspace's folder: {folder}" in output
+        assert "created when the gateway first starts" in output
+        assert "no project" not in output
+
+    def test_names_the_session_folder_root_when_set(self, tmp_path, monkeypatch, capsys):
+        """Slot create gives each new chat a folder under this root before any default."""
+        root = str(tmp_path / "sessions")
+        chat_dir = str(tmp_path / "chat-workspace")
+        self._run_with_chat_config(
+            tmp_path, monkeypatch, workspace_folder=chat_dir, session_folder_root=root
+        )
+        output = capsys.readouterr().out
+        assert f"a folder of its own under: {root}" in output
+        assert "dashboard.session_folder_root" in output
+        assert f"Dashboard chats start in the default workspace's folder: {chat_dir}" in output
+
+    def test_an_unloadable_config_does_not_stop_setup(self, tmp_path, monkeypatch, capsys):
+        """The note is informational: a config that cannot load leaves setup going on."""
+
+        def unloadable():
+            raise RuntimeError("config cannot load")
+
+        self._run_with_chat_config(tmp_path, monkeypatch, load=unloadable)
+        output = capsys.readouterr().out
+        assert "The folder dashboard chats start in could not be resolved" in output
+        assert f"Workspace: {tmp_path / 'ws'}" in output
 
     @pytest.mark.parametrize("interactive", [True, False])
     def test_refused_answer_keeps_the_configured_folder(
@@ -347,6 +507,26 @@ class TestGetAlias:
             except SystemExit as e:
                 assert e.code == 1
 
+    @pytest.mark.parametrize(
+        "no_answer",
+        [EOFError(), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")],
+    )
+    def test_exits_with_alias_hint_when_stdin_has_no_answer(self, monkeypatch, capsys, no_answer):
+        monkeypatch.delenv("USER", raising=False)
+        with (
+            patch("os.getlogin", side_effect=OSError("no tty")),
+            patch("builtins.input", side_effect=no_answer),
+        ):
+            from kiro_crew.cli_setup import _get_alias
+
+            with pytest.raises(SystemExit) as exc:
+                _get_alias()
+
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "Cannot determine username" in err
+        assert "--alias" in err
+
 
 class TestManifest:
     """Tests for _manifest."""
@@ -366,29 +546,18 @@ class TestManifest:
                 "commands",
                 "files:read",
                 "files:write",
-                "groups:history",
                 "groups:read",
                 "im:history",
                 "im:read",
                 "im:write",
                 "reactions:write",
                 "users:read",
-            ],
-            "user": [
-                "channels:history",
-                "channels:read",
-                "groups:history",
-                "groups:read",
-                "im:history",
-                "im:read",
-                "mpim:history",
-                "mpim:read",
-                "search:read",
-                "users:read",
+                "users:read.email",
             ],
         }
         bot_events = manifest["settings"]["event_subscriptions"]["bot_events"]
-        assert "message.groups" in bot_events
+        assert "message.groups" not in bot_events
+        assert "app_mention" in bot_events
 
     def _patch_template(
         self, content="name: KiroCrew-{{ALIAS}}\ndisplay_name: KiroCrew-{{ALIAS}}\n"  # brand-ok
@@ -507,12 +676,12 @@ class TestEnsurePrerequisites:
 
     @pytest.mark.parametrize("bundle_route", [True, False])
     def test_node_advice_follows_the_kas_bundle_route(self, monkeypatch, capsys, bundle_route):
-        """On the bundle route the engine runs its bundle's own Node, as doctor says."""
+        """When every role runs on the bundle the engine runs its own Node, as doctor says."""
         from kiro_crew.agent_sdk import kas_bundle
         from kiro_crew.cli_setup import _ensure_prerequisites
 
         monkeypatch.setattr("kiro_crew.cli_setup.shutil.which", lambda name, **_kw: None)
-        monkeypatch.setattr(kas_bundle, "kas_bundle_route", lambda: bundle_route)
+        monkeypatch.setattr(kas_bundle, "kas_selected_for_every_role", lambda: bundle_route)
         monkeypatch.setattr(
             kas_bundle, "installed_bundle", lambda: SimpleNamespace(node_version="22.23.3")
         )
@@ -657,13 +826,16 @@ class TestConfigDirOverride:
         monkeypatch.setattr("builtins.input", lambda _: next(inputs))
 
         seen: list[tuple[Path, bool]] = []
+        test_thread = threading.get_ident()
         real = pc.restrict_to_owner
 
         def _spy(path):
             # Record what the lockdown saw: the path, and whether the tokens
-            # were already readable there at that moment.
-            p = Path(path)
-            seen.append((p.parent, "xoxb-test" in p.read_text(encoding="utf-8")))
+            # were already readable there at that moment. This thread only: the
+            # SEL writer thread re-locks its non-empty log per append.
+            if threading.get_ident() == test_thread:
+                p = Path(path)
+                seen.append((p.parent, "xoxb-test" in p.read_text(encoding="utf-8")))
             return real(path)
 
         monkeypatch.setattr(pc, "restrict_to_owner", _spy)
@@ -738,7 +910,15 @@ class TestSetupChannelGating:
     into the guided Slack credential + slash-command steps.
     """
 
-    def _run_setup(self, monkeypatch, tmp_path, argv=None, install_wrote: bool = True, **kwargs):
+    def _run_setup(
+        self,
+        monkeypatch,
+        tmp_path,
+        argv=None,
+        install_wrote: bool = True,
+        sandbox_blocks: bool = False,
+        **kwargs,
+    ):
         import kiro_crew.cli_setup as cs
 
         calls: list[str] = []
@@ -760,7 +940,6 @@ class TestSetupChannelGating:
         for name in (
             "_ensure_prerequisites",
             "_setup_workspace_dir",
-            "_setup_sandbox_consent",
             "_setup_timezone",
             "_maybe_setup_dashboard_url",
             "_maybe_setup_custom_domain",
@@ -768,6 +947,7 @@ class TestSetupChannelGating:
             "_ensure_default_agent_in_config",
         ):
             monkeypatch.setattr(cs, name, lambda *a, **k: None)
+        monkeypatch.setattr(cs, "_setup_sandbox_consent", lambda: sandbox_blocks)
         monkeypatch.setattr(cs, "_setup_slack_tokens", lambda: calls.append("slack_tokens"))
         monkeypatch.setattr(cs, "_setup_slash_command", lambda: calls.append("slash_command"))
         monkeypatch.setattr(cs, "_setup_whatsapp", lambda: calls.append("whatsapp"))
@@ -807,6 +987,30 @@ class TestSetupChannelGating:
         assert (
             "Run `kirocrew doctor`; when it reports no issues, run `kirocrew gateway`." in closing
         )
+
+    @pytest.mark.parametrize(
+        ("agent_only", "done"),
+        [
+            (
+                False,
+                "👻 Done! Run `kirocrew doctor`; when it reports no issues, run `kirocrew gateway`.",
+            ),
+            (True, "👻 Done! Try: kirocrew gateway"),
+        ],
+        ids=["wizard", "agent-only"],
+    )
+    def test_the_closing_line_says_no_agent_can_run_while_the_sandbox_refuses_all(
+        self, tmp_path, monkeypatch, capsys, agent_only, done
+    ):
+        """A host the sandbox step leaves refusing every agent is not "Done!": the
+        first chat would fail. Any other outcome keeps the closing line as it was."""
+        self._run_setup(monkeypatch, tmp_path, sandbox_blocks=True, agent_only=agent_only)
+        out = capsys.readouterr().out
+        assert "Done!" not in out
+        assert "no agent can run on this host yet" in out
+        assert "`kirocrew doctor`" in out
+        self._run_setup(monkeypatch, tmp_path, sandbox_blocks=False, agent_only=agent_only)
+        assert capsys.readouterr().out.rstrip().splitlines()[-1] == done
 
     def test_a_rebuild_that_did_not_write_is_not_reported_installed(
         self, tmp_path, monkeypatch, capsys
@@ -918,7 +1122,10 @@ class TestSetupAbortNamesUnfinishedSteps:
         monkeypatch.setattr("builtins.input", _raise_eof)
         if step is not None:
             monkeypatch.setattr(cs, step, lambda *a, **k: cs._input_or_skip("? "))
-        cs._setup(**kwargs)
+        with pytest.raises(SystemExit) as exc:
+            cs._setup(**kwargs)
+        # A script reading the exit code must not see success for a setup that stopped.
+        assert exc.value.code == 1
 
     def test_an_abort_at_the_timezone_names_the_steps_after_it(self, tmp_path, monkeypatch, capsys):
         self._abort_at(monkeypatch, tmp_path, "_setup_timezone")
@@ -971,3 +1178,36 @@ class TestSetupAbortNamesUnfinishedSteps:
         monkeypatch.setattr("builtins.input", _raise_eof)
         with pytest.raises(cs._SetupAborted):
             cs._maybe_setup_dashboard_url()
+
+
+class TestDashboardUrlRefusesControlCharacters:
+    """Ctrl+D then Enter on a Windows console reaches ``input()`` as U+0004."""
+
+    @pytest.mark.parametrize(
+        ("current", "outcome"),
+        [("http://old:1", "Keeping: http://old:1"), ("", "Skipped.")],
+    )
+    def test_a_control_character_answer_is_not_saved(
+        self, tmp_path, monkeypatch, capsys, current, outcome
+    ):
+        import kiro_crew.cli_setup as cs
+
+        cfg_file = tmp_path / "config.json"
+        cfg_file.write_text(json.dumps({"dashboard": {}}), encoding="utf-8")
+        before = cfg_file.read_text(encoding="utf-8")
+        cfg = MagicMock()
+        cfg.load_credentials.return_value = {"SLACK_APP_TOKEN": "a", "SLACK_BOT_TOKEN": "b"}
+        cfg.dashboard.url = current
+        monkeypatch.setattr(cs, "config_path", lambda: cfg_file)
+        monkeypatch.setattr(cs, "KiroCrewConfig", MagicMock(load=MagicMock(return_value=cfg)))
+        monkeypatch.setattr(cs, "_resolve_hostname_bounded", lambda _h: "10.0.0.1")
+        monkeypatch.setattr(cs, "_configured_port", lambda: 1)
+        monkeypatch.setattr("sys.stdin", io.StringIO("\x04\n"))
+
+        cs._maybe_setup_dashboard_url()
+
+        assert cfg_file.read_text(encoding="utf-8") == before
+        out = capsys.readouterr().out
+        assert "Not saved: the URL contains a control character." in out
+        assert outcome in out
+        assert "Dashboard URL saved" not in out

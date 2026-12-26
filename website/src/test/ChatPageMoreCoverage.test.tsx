@@ -17,10 +17,6 @@
  *     auto-open the panel), and `mc:run-in-terminal` (both the non-string guard and the
  *     PTY-never-connects timeout that reports failure back to the code block).
  *
- *  3. The welcome-state "Continue a previous chat?" suggestion list and
- *     `handleResumeSession`, reached by pre-filling the composer through the
- *     widget bridge and letting the 300 ms history-query debounce fire.
- *
  * happy-dom has no layout, so the virtualizer is stubbed to mount every item
  * (the technique ChatPageCoverage.test.tsx uses). Nothing else about the page is
  * faked: grouping, the render dispatch and the handlers run for real.
@@ -33,7 +29,7 @@ import { Provider } from 'react-redux'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { RUN_IN_TERMINAL_READY_DEADLINE_MS, RUN_IN_TERMINAL_OPENING_GRACE_MS } from '../utils/fenceShell'
-import { useBottomTerminal, __resetBottomTerminal, removeTab, addTab, MAX_TERMINALS } from '../hooks/useBottomTerminal'
+import { useBottomTerminal, __resetBottomTerminal, removeTab, addTab } from '../hooks/useBottomTerminal'
 import { unregisterTerminalWs } from '../utils/terminalRegistry'
 import * as terminalRegistry from '../utils/terminalRegistry'
 import { i18nT } from '../i18n/t'
@@ -50,8 +46,8 @@ vi.mock('../utils/clipboard', () => ({
   copyToClipboard: (text: string) => copyToClipboardMock(text),
 }))
 const disposeTerminalSessionSpy = vi.hoisted(() => vi.fn())
-vi.mock('../components/CliPanel', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../components/CliPanel')>()
+vi.mock('../components/terminalSessions', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../components/terminalSessions')>()
   return {
     ...actual,
     disposeTerminalSession: (sessionId: string) => {
@@ -406,6 +402,7 @@ beforeEach(() => {
   gridProps = null
   memoryChipProps = null
   chatSettings = { contentWidth: 'compact' }
+  mockTerminalPopoutOpen = false
   localStorage.clear()
   sessionStorage.clear()
   for (const k of Object.keys(apiMocks)) delete apiMocks[k]
@@ -1044,37 +1041,38 @@ describe('ChatPage window-event listeners', () => {
   })
 })
 
-describe('ChatPage run-in-terminal dispatch rollback (#10822)', () => {
-  /** Drive the real registry through upgrade/error/reconnect without a PTY. */
-  const terminalSockets = () => {
-    const sockets: Socket[] = []
-    class Socket {
-      static OPEN = 1
-      static CONNECTING = 0
-      static CLOSING = 2
-      static CLOSED = 3
-      readyState = Socket.CONNECTING
-      onopen: (() => void) | null = null
-      onmessage: ((event: { data: string }) => void) | null = null
-      onclose: ((event: { code: number }) => void) | null = null
-      send = vi.fn()
-      constructor() { sockets.push(this) }
-      open() { this.readyState = Socket.OPEN; this.onopen?.() }
-      message(payload: unknown) { this.onmessage?.({ data: JSON.stringify(payload) }) }
-      close() { this.readyState = Socket.CLOSED; this.onclose?.({ code: 1006 }) }
-    }
-    vi.stubGlobal('WebSocket', Socket)
-    const connect = (sessionId: string) => {
-      const term = { reset: vi.fn(), onData: vi.fn(), onResize: vi.fn() }
-      terminalRegistry.ensureTerminalConnection(
-        sessionId,
-        term as unknown as Parameters<typeof terminalRegistry.ensureTerminalConnection>[1],
-        { fit: vi.fn() } as unknown as Parameters<typeof terminalRegistry.ensureTerminalConnection>[2],
-      )
-      sockets.at(-1)!.open()
-    }
-    return { sockets, connect }
+/** Drive the real registry through upgrade/error/reconnect without a PTY. */
+const terminalSockets = () => {
+  const sockets: Socket[] = []
+  class Socket {
+    static OPEN = 1
+    static CONNECTING = 0
+    static CLOSING = 2
+    static CLOSED = 3
+    readyState = Socket.CONNECTING
+    onopen: (() => void) | null = null
+    onmessage: ((event: { data: string }) => void) | null = null
+    onclose: ((event: { code: number }) => void) | null = null
+    send = vi.fn()
+    constructor() { sockets.push(this) }
+    open() { this.readyState = Socket.OPEN; this.onopen?.() }
+    message(payload: unknown) { this.onmessage?.({ data: JSON.stringify(payload) }) }
+    close() { this.readyState = Socket.CLOSED; this.onclose?.({ code: 1006 }) }
   }
+  vi.stubGlobal('WebSocket', Socket)
+  const connect = (sessionId: string) => {
+    const term = { reset: vi.fn(), onData: vi.fn(), onResize: vi.fn() }
+    terminalRegistry.ensureTerminalConnection(
+      sessionId,
+      term as unknown as Parameters<typeof terminalRegistry.ensureTerminalConnection>[1],
+      { fit: vi.fn() } as unknown as Parameters<typeof terminalRegistry.ensureTerminalConnection>[2],
+    )
+    sockets.at(-1)!.open()
+  }
+  return { sockets, connect }
+}
+
+describe('ChatPage run-in-terminal dispatch rollback (#10822)', () => {
 
   const collect = () => {
     const results: { reqId?: string; ok?: boolean }[] = []
@@ -1684,7 +1682,7 @@ describe('ChatPage run-in-terminal reuse-current (#11641)', () => {
     // possibly partially typed command is NEVER concatenated with a snippet;
     // the command is copied for the user to paste after they inspect the shell.
     let existingId = ''
-    act(() => { existingId = addTab() ?? '' })
+    act(() => { existingId = addTab() })
     await waitFor(() => expect(dock.result.current.tabs.length).toBe(1))
     expect(existingId).toBeTruthy()
 
@@ -1764,36 +1762,33 @@ describe('ChatPage run-in-terminal reuse-current (#11641)', () => {
     }
   })
 
-  it('surfaces an ErrorNotice when the terminal cap blocks the fresh-tab fallback (F3)', async () => {
-    // Reuse on, no reusable tab, and the cap is already full: no fresh tab can
-    // be minted, so the command is neither copied nor run. Say so through
-    // ErrorNotice rather than only the button glyph (errors-use-error-notice).
-    apiMocks.kirocrewConfig = vi.fn().mockResolvedValue({
-      dashboard: { terminal: { reuse_current: false } },
-    })
+  it('surfaces an ErrorNotice when the gateway refuses the fresh tab at its terminal limit (F3)', async () => {
+    // The fresh tab opens (no dock cap); the gateway refuses its shell at its
+    // ceiling, so the command is neither copied nor run: say so through
+    // ErrorNotice, not only the button glyph (errors-use-error-notice).
+    apiMocks.kirocrewConfig = vi.fn().mockResolvedValue({ dashboard: { terminal: { reuse_current: false } } })
+    const { sockets, connect } = terminalSockets()
     await renderTurn()
     const dock = renderHook(() => useBottomTerminal())
-    // Fill to the cap so addDockTerminal returns null.
-    act(() => { for (let i = 0; i < MAX_TERMINALS; i++) addTab() })
-    await waitFor(() => expect(dock.result.current.tabs.length).toBe(MAX_TERMINALS))
-
     const { results, stop } = collect()
     try {
       act(() => {
-        window.dispatchEvent(new CustomEvent('mc:run-in-terminal', {
-          detail: { code: 'aws s3 ls', reqId: 're-cap' },
-        }))
+        window.dispatchEvent(new CustomEvent('mc:run-in-terminal', { detail: { code: 'aws s3 ls', reqId: 're-cap' } }))
+      })
+      const sessionId = dock.result.current.tabs[0].id
+      act(() => {
+        connect(sessionId)
+        sockets[0].message({ type: 'error', message: 'Max 12 terminal sessions', code: 'terminal_max_sessions' })
       })
       const notice = await screen.findByTestId('action-error')
       expect(notice).toHaveAttribute('role', 'alert')
       expect(notice.textContent).toContain('too many are already open')
-      await waitFor(() => expect(results.length).toBe(1))
-      expect(results[0]).toMatchObject({ reqId: 're-cap', ok: false })
-      // No tab beyond the cap was minted.
-      expect(dock.result.current.tabs.length).toBe(MAX_TERMINALS)
+      await waitFor(() => expect(results).toEqual([{ reqId: 're-cap', ok: false }]))
+      expect(terminalRegistry.isTerminalAtLimit(sessionId)).toBe(true)
+      terminalRegistry.disposeTerminalConnection(sessionId)
     } finally {
       stop()
-      for (const t of dock.result.current.tabs) unregisterTerminalWs(t.id)
+      vi.unstubAllGlobals()
     }
   })
 
@@ -1861,62 +1856,6 @@ describe('ChatPage run-in-terminal reuse-current (#11641)', () => {
       stop()
       resolveCfg({ dashboard: { terminal: { reuse_current: false } } })
     }
-  })
-})
-
-describe('ChatPage welcome-state history suggestions', () => {
-  const HISTORY: HistorySession[] = [
-    { key: 'sess-a', title: 'rate limiter rollout', created: '2026-08-01T10:00:00Z', messages: 4 },
-    { key: 'sess-b', title: 'unrelated design doc', created: '2026-08-02T10:00:00Z', messages: 2 },
-  ]
-
-  /** Pre-fills the composer through the widget bridge, then lets the 300 ms
-   *  history-query debounce fire. */
-  async function typeQuery(text: string) {
-    act(() => {
-      window.dispatchEvent(new CustomEvent('mc-widget-send', { detail: { text } }))
-    })
-    await waitFor(() => expect(inputProps!.value).toContain(text))
-    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
-  }
-
-  it('offers only the matching past sessions and resumes the one clicked', async () => {
-    apiSpy('resumeChatSlot').mockResolvedValue({
-      ok: true, key: 'sess-a', messages: [], has_more: false, total: 0, mode: '',
-    })
-    const { store } = renderChatPage([], { sessions: HISTORY })
-    await waitFor(() => expect(inputProps).not.toBeNull())
-    await typeQuery('rate limiter')
-    // #765: history is seeded lazily by the typed query, not on mount.
-    await waitFor(() => expect(store.getState().chat.history).toHaveLength(2))
-    const list = await screen.findByRole('listbox', { name: 'Previous chats' }, { timeout: 5_000 })
-    const options = within(list).getAllByRole('option')
-    expect(options).toHaveLength(1)
-    await act(async () => { fireEvent.mouseDown(options[0]) })
-    await waitFor(() => expect(apiMocks.resumeChatSlot).toHaveBeenCalledWith('sess-a', 'rate limiter rollout'))
-    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('sess-a'))
-  })
-
-  it('dismisses the suggestions on Escape', async () => {
-    const { store } = renderChatPage([], { sessions: HISTORY })
-    await waitFor(() => expect(inputProps).not.toBeNull())
-    await typeQuery('rate limiter')
-    // #765: history is seeded lazily by the typed query, not on mount.
-    await waitFor(() => expect(store.getState().chat.history).toHaveLength(2))
-    expect(await screen.findByRole('listbox', { name: 'Previous chats' }, { timeout: 5_000 })).toBeInTheDocument()
-    act(() => { fireEvent.keyDown(document, { key: 'Escape' }) })
-    await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Previous chats' })).toBeNull())
-  })
-
-  it('offers nothing when no past session matches', async () => {
-    const { store } = renderChatPage([], { sessions: HISTORY })
-    await waitFor(() => expect(inputProps).not.toBeNull())
-    await typeQuery('kubernetes migration')
-    // #765: history is seeded lazily by the typed query, not on mount — wait
-    // for the seed to land so the "no match" below is a real negative, not a
-    // not-yet-loaded false pass.
-    await waitFor(() => expect(store.getState().chat.history).toHaveLength(2))
-    expect(screen.queryByRole('listbox', { name: 'Previous chats' })).toBeNull()
   })
 })
 

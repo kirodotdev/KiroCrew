@@ -1,12 +1,12 @@
 ---
 title: The session-stable head of a new chat rides in the KAS agent prompt, so the prompt cache hits across chats
-status: accepted
+status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-13
-last-audited: 2026-11-13
-audited-at: 911bde870d
-doc-pr: null
-implementation-prs: []
+last-audited: 2026-11-20
+audited-at: 0c5d8bd5f3
+doc-pr: 36964
+implementation-prs: [37108]
 tracking-issues: [36928]
 supersedes: []
 superseded-by: []
@@ -14,10 +14,10 @@ superseded-by: []
 
 # RFC: The session-stable head rides in the KAS agent prompt
 
-Status: accepted. The repository owner asked for this in the conductor chat on
-2026-11-13 and merges this document; it takes effect when it merges. Nothing is
-built by this document and it changes no code. The implementation is a separate
-pull request that rebases onto the base that carries this file. Every code
+Status: implemented. The repository owner asked for this in the conductor chat on
+2026-11-13; this document merged in #36964 and the implementation shipped in
+#37108 (`session_head.py`, read by `acp/harness/kas.py` and
+`context_assembly/turn_message.py`). Every code
 reference below was read at `911bde870d`.
 
 This document lands on its own because it changes what the default agent's
@@ -100,7 +100,7 @@ not have had. The three blocks above qualify. These stay in the first message:
 
 All four hold, each a positive test (harness-parity H5, H6):
 
-1. The harness is KAS and `KasHarness.agent_prompt_applied` is true (the relay at
+1. The harness is KAS and `KasHarness.session_head_sent` is true (the relay at
    or above `KAS_AGENT_PROMPT_MIN_KIRO_CLI`). Kiro Crew's own engine and an
    unknown release keep today's path.
 2. The agent is the default `kirocrew`.
@@ -134,7 +134,7 @@ crewmate workers, sub-agent targets, mode and model switches.
 |---|---|
 | Re-open on the same route | the head is sent again; same bytes, the engine replays its first message from the cache |
 | Re-open where the head is not applied (Kiro Crew's own engine, a Kiro CLI below the floor, a build without this change) | **the agent prompt is re-sent in the resume message** (below) |
-| Compaction | unchanged: Kiro Crew re-sends `[AGENT SYSTEM PROMPT]` and `[TOOL NAMES]` as today |
+| Compaction | the engine keeps its first message through its summary (seen on the wire with KAS 0.66.179), so the next turn repeats no block whose record still equals it; a block that differs, and every block of a session with no record, is sent again |
 | A host reading or the prompt file changed before a re-open | the engine rebuilds its first message once from the new head (its designed path for a changed client prompt) and caches that |
 
 **The re-open rule.** Measured with one chat each: a chat started with the head

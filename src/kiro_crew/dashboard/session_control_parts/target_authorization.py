@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.session_control_parts.app_reach import (
     app_admits_reach,
     app_reach_caller_refusal,
@@ -58,10 +58,18 @@ from kiro_crew.dashboard.session_control_parts.delivery_containment import (
     _read_mirror_binding,
     record_audience_admission,
 )
+from kiro_crew.dashboard.session_control_parts.slack_owner_dm_clause import (
+    is_slack_thread,
+    slack_owner_dm_refusal,
+)
 from kiro_crew.dashboard.state import load_window_off_loop
 from kiro_crew.history import transcript_stem
 from kiro_crew.messaging.link import CHAT_TYPE_DIRECT, ChannelLink, parse_session_key
-from kiro_crew.messaging.transport import DM_TARGET_PREFIX, sole_direct_target
+from kiro_crew.messaging.transport import (  # noqa: F401  (sole_direct_target: facade surface)
+    DM_TARGET_PREFIX,
+    owner_direct_target,
+    sole_direct_target,
+)
 from kiro_crew.security import redact
 from kiro_crew.sel import sel
 
@@ -95,6 +103,8 @@ logger = logging.getLogger("kiro_crew.dashboard.session_control")
 # Every other channel fails closed here and keeps its full containment.
 OWNER_DM_CONDUCTOR_SURFACES: frozenset[str] = frozenset({"discord", "telegram"})
 
+
+MIRROR_ELSEWHERE_REFUSAL = "the outbound mirror points somewhere other than this conversation"
 
 ORIGIN_NOT_ON_RECORD = (
     "this conversation's origin is not on record -- the channel dispatcher records "
@@ -159,7 +169,7 @@ def _sole_owner(state: "DashboardState", surface: str) -> tuple[Any, str, str]:
     if transport is None:
         return None, "", f"the {surface} channel is not running"
     try:
-        owner = sole_direct_target(transport.configured_targets())
+        owner = owner_direct_target(transport, transport.configured_targets())
     except Exception:
         logger.debug("owner-DM check: %s targets unreadable", surface, exc_info=True)
         return None, "", f"the {surface} roster is unreadable"
@@ -249,8 +259,9 @@ def judge_owner_dm(state: "DashboardState", slot: "_ChatSlot") -> OwnerDmVerdict
       names no peer; the legacy two-segment Slack shape does not parse; a surface
       not verified for this fails closed by construction.
     * The channel's LIVE transport names exactly one owner and it is that peer:
-      :func:`~kiro_crew.messaging.transport.sole_direct_target` over
-      ``configured_targets()``, the same one-identity rule ``/sessions`` and the
+      :func:`~kiro_crew.messaging.transport.owner_direct_target` over
+      ``configured_targets()`` (a channel's explicit owner setting, else
+      ``sole_direct_target``), the same one-identity rule ``/sessions`` and the
       proactive owner DM apply, and the same reasoning -- an allow-list is a list
       of people permitted to talk to the agent, not a claim that any of them is
       the operator, so several entries name nobody. Read off the transport rather
@@ -399,10 +410,21 @@ def _owner_dm_clauses(
             return "the session store is unavailable"
         if binding is None:
             return "the session store is unreadable"
-        mirror, slack_thread, _slack_channel = binding
+        mirror, slack_thread, slack_channel = binding
         if mirror is None:
             return "the session is neither channel-born nor mirrored"
         surface = str(getattr(mirror, "channel_type", "") or "")
+        if is_slack_thread(mirror, slack_thread):
+            # Slack has no roster to place a DM: the thread must be one the gateway
+            # itself opened in the owner's DM, read off the row as it is now.
+            session_key = effective_session_key(slot)
+            if session_key != slot_history_key(slot):
+                # An unbound channel-origin slot: its session and its transcript
+                # are two keys, so the mark could sit on either. Never exempt.
+                return MIRROR_ELSEWHERE_REFUSAL
+            return slack_owner_dm_refusal(
+                state, sessions, session_key, mirror, slack_thread, slack_channel
+            )
         if surface not in OWNER_DM_CONDUCTOR_SURFACES:
             return "the outbound mirror is not on a verified owner-DM surface"
         if getattr(mirror, "thread_id", None):
@@ -451,7 +473,7 @@ def _owner_dm_clauses(
         return SLACK_THREAD_BESIDE
     if mirror is None or (isinstance(mirror, ChannelLink) and mirror == origin):
         return ""
-    return "the outbound mirror points somewhere other than this conversation"
+    return MIRROR_ELSEWHERE_REFUSAL
 
 
 def session_owner_dm_refusal(state: "DashboardState", session_key: str) -> str:
@@ -533,6 +555,13 @@ def _refuse_ineligible_creator(
         # outside that confinement, owned by the app.
         raise SessionControlError(
             "app-scoped sessions cannot create sessions", code="app_scoped_caller"
+        )
+    from kiro_crew.remote_turn import is_turn
+
+    if is_turn(getattr(caller_slot, "key", "")):
+        # A Bot's worker opens in the Bot's own mode, and a revoke does not end it.
+        raise SessionControlError(
+            "a remote credential's turn cannot create sessions", code="remote_credential_caller"
         )
     if (refusal := _app_owned_cron_refusal(state, getattr(caller_slot, "key", ""))) is not None:
         # The same confinement, reached through an app's cron rather than its
@@ -1000,6 +1029,10 @@ def _check_caller_slot_fields(
         raise deny("caller session is no longer open", "caller_gone")
     if getattr(caller_slot, "_app", ""):
         raise deny("app-scoped sessions cannot control other sessions", "app_scoped_caller")
+    from kiro_crew.remote_turn import is_turn
+
+    if is_turn(getattr(caller_slot, "key", "")):  # a revoke does not end the peer
+        raise deny("a remote credential's turn cannot control sessions", "remote_credential_caller")
     if getattr(caller_slot, "memory_mode", "persistent") != "persistent":
         raise deny(
             "incognito and temporary sessions cannot control other sessions",
@@ -1080,6 +1113,19 @@ def _not_creator_reason(
         return "an agent-created session can only control sessions it created itself"
 
 
+def _not_open_reason(target: str) -> str:
+    """The ``target_not_found`` reason, with the same next step for every target.
+
+    It never says whether this target was closed, mistyped or is out of the caller's
+    reach: session_history_list lists only what session_revive would accept for it.
+    """
+    return (
+        f"no open session matches {target!r}. If it is a closed session, find it with "
+        "session_history_list and reopen it with session_revive; a closed session "
+        "needs no session_close"
+    )
+
+
 def authorize_target(
     state: "DashboardState",
     *,
@@ -1157,7 +1203,7 @@ def authorize_target(
         # not an authorization failure. Only sessions the dashboard currently
         # holds are addressable — a closed tab is out of scope, because waking
         # one would resurrect a conversation the user put away.
-        raise deny(f"no open session matches {target!r}", "target_not_found", status=404)
+        raise deny(_not_open_reason(target), "target_not_found", status=404)
 
     if slot.key == caller_key and not allow_self:
         raise deny("a session cannot control itself", "self_target")
@@ -1182,10 +1228,12 @@ def authorize_target(
             "app_scoped_target",
         )
 
-    if getattr(slot, "workspace", "default") != getattr(caller_slot, "workspace", "default"):
-        # Workspaces are the memory boundary; reaching across one would let a
-        # session act on work it cannot see.
-        raise deny("target session belongs to a different workspace", "workspace_mismatch")
+    # Workspaces are the memory boundary; reaching across one would let a
+    # session act on work it cannot see. Refused below, after the fence verdict,
+    # so one refusal names both walls: a workspace fix cannot clear the fence.
+    other_workspace = getattr(slot, "workspace", "default") != getattr(
+        caller_slot, "workspace", "default"
+    )
     # Resolve the fence verdict ONCE. A caller passing ``precomputed_ownership_fenced``
     # already holds it — the HTTP gate's verified member admission, or
     # ``close_target``'s up-front pass — so honour that value rather than
@@ -1202,11 +1250,19 @@ def authorize_target(
     # waiver an agent-created session could never release itself from a parent,
     # because its own ``_created_by`` names its creator and not itself.
     self_addressed = slot.key == caller_key
-    if (
+    outside_fence = (
         ownership_fenced
         and not self_addressed
         and _outside_reach(state, slot, caller_key, operation)
-    ):
+    )
+    if other_workspace:
+        reason = "target session belongs to a different workspace"
+        if outside_fence:
+            reason += "; also, " + _not_creator_reason(
+                state, caller_key, caller_slot, precomputed_ownership_fenced
+            )
+        raise deny(reason, "workspace_mismatch")
+    if outside_fence:
         # The fence every exempted caller class is bounded by, plus anything they
         # created. It reaches ONLY the sessions the caller made itself
         # (`created_by` is written at birth and rehydrated on restart), or, for the

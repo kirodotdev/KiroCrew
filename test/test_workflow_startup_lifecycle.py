@@ -11,7 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.dashboard import server
 from kiro_crew.taskrunner import TaskRunner, WorkflowInitializing
-from kiro_crew.testing.wait import await_until, finished
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
 from kiro_crew.workflows.service import WorkflowService
 from kiro_crew.workflows.store import WorkflowRunStore
 
@@ -23,6 +23,7 @@ def _state():
     runner._workflow_initializing = False
     runner._runs = {}
     runner._tasks = {}
+    runner._stop_settles = {}
     runner._start_lock = asyncio.Lock()
     runner._start_ids_in_flight = set()
     return SimpleNamespace(
@@ -33,6 +34,7 @@ def _state():
         workflow_startup_status="pending",
         workflow_startup_stopping=False,
         workflow_startup_task=None,
+        kas_workflow_hooks_task=None,
         _background_tasks=set(),
         broadcast_ws=Mock(),
     )
@@ -114,6 +116,89 @@ async def test_listener_serves_during_full_restore_then_publishes(monkeypatch, t
         await state.task_runner._reserve_start("ready")
         state.task_runner._release_start("ready")
         assert not state.task_runner._start_ids_in_flight
+
+
+@pytest.mark.asyncio
+async def test_the_kas_workflow_routes_open_only_after_the_hooks_install(monkeypatch):
+    # Given: a workflow service ready at once, and a KAS workflow hooks install that waits
+    state = _state()
+    create = AsyncMock(return_value=Mock())
+    monkeypatch.setattr(WorkflowService, "create", create)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def held_install(_state):
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(server, "_install_kas_workflow_hooks", held_install)
+    app = _app(state)
+
+    async def kas_state(request):
+        return web.json_response({"runs": []})
+
+    app.router.add_get("/api/workflows/kas/state", kas_state)
+    headers = {"X-Test-Auth": "yes"}
+    async with TestClient(TestServer(app, host="127.0.0.1")) as client:
+        # When: the service is created while the install still runs
+        server._kick_workflow_initialization(state)
+        await await_until(entered, what="hooks install entered")
+        await async_wait_until(lambda: create.await_count == 1, describe=lambda: create)
+        held = await client.get("/api/workflows/kas/state", headers=headers)
+        status_while_held = state.workflow_startup_status
+        release.set()
+        await await_until(state.workflow_startup_task, what="startup task")
+
+        # Then: the route answered "not ready" until the install ended, then opened
+        assert held.status == 503
+        assert (await held.json())["code"] == "workflows_unavailable"
+        assert status_while_held == "pending"
+        assert state.workflow_startup_status == "ready"
+        assert (await client.get("/api/workflows/kas/state", headers=headers)).status == 200
+
+
+@pytest.mark.asyncio
+async def test_shutdown_ends_a_running_hooks_install(monkeypatch):
+    # Given: a KAS workflow hooks install that has started and waits
+    state = _state()
+    monkeypatch.setattr(WorkflowService, "create", AsyncMock(return_value=Mock()))
+    entered = asyncio.Event()
+
+    async def held_install(_state):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(server, "_install_kas_workflow_hooks", held_install)
+    runner = web.AppRunner(_app(state))
+    await runner.setup()
+    server._kick_workflow_initialization(state)
+    await await_until(entered, what="hooks install entered")
+
+    # When: the gateway shuts down
+    await finished(runner.cleanup(), "runner cleanup")
+
+    # Then: the install was cancelled and the routes never opened
+    assert state.kas_workflow_hooks_task.cancelled()
+    assert state.workflow_startup_task.done()
+    assert state.workflow_startup_status == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_a_hooks_install_that_resumes_after_shutdown_began_installs_nothing():
+    from kiro_crew import runtime_death
+    from kiro_crew.kas_workflows import router as router_mod
+
+    # Given: a gateway whose shutdown has begun
+    state = _state()
+    state.workflow_startup_stopping = True
+    listeners = len(runtime_death._listeners)
+
+    # When: the hooks install runs
+    await finished(server._install_kas_workflow_hooks(state), "hooks install")
+
+    # Then: the router has no turn starter and no crash listener was added
+    assert not router_mod.turn_starter_installed()
+    assert len(runtime_death._listeners) == listeners
+    assert state._background_tasks == set()
 
 
 @pytest.mark.asyncio
@@ -211,15 +296,8 @@ async def test_shutdown_cancels_recovery_and_prevents_late_publication(
 def test_both_entrypoints_kick_after_credentials_not_during_setup():
     for entry in (server.start_dashboard, server.start_api_server):
         source = inspect.getsource(entry)
-        # The serve anchor differs per entrypoint: the dashboard serves via
-        # SockSite.start() on the pre-bound reserved socket, the headless
-        # entrypoint still binds through _start_site.
-        serve_anchor = (
-            "_start_site(site, port)"
-            if "_start_site(site, port)" in source
-            else "await site.start()"
-        )
-        assert source.index(serve_anchor) < source.index("_write_instance_credentials,")
+        # Both entrypoints serve via SockSite.start() on the pre-bound reserved socket.
+        assert source.index("await site.start()") < source.index("_write_instance_credentials,")
         assert source.index("_write_instance_credentials,") < source.index(
             "_kick_workflow_initialization(state)"
         )
@@ -272,7 +350,8 @@ async def test_shared_shutdown_gate_prevents_publication_before_app_shutdown(mon
 
 
 @pytest.mark.asyncio
-async def test_api_only_gateway_forwards_existing_context_builder(monkeypatch):
+@pytest.mark.parametrize(("flag", "mode"), [(None, "interactive"), ("reads", "reads")])
+async def test_api_only_gateway_forwards_existing_context_builder(monkeypatch, flag, mode):
     import kiro_crew.dashboard as dashboard
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.slack.gateway import GatewayOrchestrator
@@ -281,11 +360,13 @@ async def test_api_only_gateway_forwards_existing_context_builder(monkeypatch):
     state = SimpleNamespace()
     start = AsyncMock(return_value=(None, state))
     monkeypatch.setattr(dashboard, "start_api_server", start)
+    cfg = KiroCrewConfig()
+    cfg.agent.approval_mode = "interactive"
     host = SimpleNamespace(
         sessions=object(),
         cron_svc=object(),
         ctx_builder=builder,
-        _cfg=KiroCrewConfig(),
+        _cfg=cfg,
         _port_override=None,
         _slack_enabled=False,
         subagent_mgr=None,
@@ -297,9 +378,41 @@ async def test_api_only_gateway_forwards_existing_context_builder(monkeypatch):
         conv_log=None,
         _schedule_memory_preparation=lambda: None,
         _no_crons=True,
+        _approval_mode=flag,
     )
     await GatewayOrchestrator._init_api_server(host)
     assert start.await_args.kwargs["context_builder"] is builder
+    # The CLI flag wins, else the config; the server sets it on its state, never boot after.
+    assert start.await_args.kwargs["gateway_approval_mode"] == mode
+    assert not hasattr(state, "gateway_approval_mode")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["start_dashboard", "start_api_server"])
+async def test_both_entrypoints_hold_the_approval_mode_before_anything_serves(monkeypatch, entry):
+    built = []
+
+    class SetUpStarted(Exception):
+        pass
+
+    def first_set_up_step(*args, **kwargs):
+        raise SetUpStarted
+
+    def capture_state(**kwargs):
+        built.append(SimpleNamespace(begin_slot_list_rebuild=first_set_up_step, **kwargs))
+        return built[-1]
+
+    # Each entrypoint's first step after building its state raises, so the mode has
+    # to be on the state before that step, and so long before the runner serves.
+    monkeypatch.setattr(server, "consume_managed_service_launch_environment", dict)
+    monkeypatch.setattr(server, "DashboardState", capture_state)
+    monkeypatch.setattr(server, "ScriptHookStore", first_set_up_step)
+    with pytest.raises(SetUpStarted):
+        await getattr(server, entry)(
+            sessions=object(), crons=object(), lessons=object(), gateway_approval_mode="reads"
+        )
+    [state] = built
+    assert state.gateway_approval_mode == "reads"
 
 
 @pytest.mark.asyncio

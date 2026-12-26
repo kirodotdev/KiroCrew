@@ -18,6 +18,7 @@ import re
 from pathlib import Path
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew import hooks, imaging
 from kiro_crew.acp import prompt_blocks
@@ -72,7 +73,8 @@ class TestBuildPromptBlocks:
 
         assert [b["type"] for b in blocks] == ["text", "image"]
         # Text block leads, so the caller can pass this straight to session/prompt.
-        assert blocks[0]["text"] == f"look at [image: {p.name}] please"
+        # The marker keeps the written path, so the agent's file tools can open it.
+        assert blocks[0]["text"] == f"look at [image: {p.name}] {p} please"
         assert blocks[1]["mimeType"] == "image/png"
         # The wire carries the BYTES, not the path.
         assert base64.b64decode(blocks[1]["data"]) == _PNG
@@ -115,14 +117,14 @@ class TestBuildPromptBlocks:
         blocks = build_prompt_blocks(f"{a} and {b}")
 
         assert [x["type"] for x in blocks] == ["text", "image", "image"]
-        assert blocks[0]["text"] == "[image: a.png] and [image: b.png]"
+        assert blocks[0]["text"] == f"[image: a.png] {a} and [image: b.png] {b}"
 
     def test_same_path_twice_is_encoded_once(self, tmp_path):
         p = _png(tmp_path)
         blocks = build_prompt_blocks(f"{p} then {p} again")
         # One image block, and both textual occurrences are rewritten.
         assert [x["type"] for x in blocks] == ["text", "image"]
-        assert str(p) not in blocks[0]["text"]
+        assert blocks[0]["text"] == f"[image: shot.png] {p} then [image: shot.png] {p} again"
 
     @pytest.mark.parametrize("suffix,mime", sorted(IMAGE_MEDIA_TYPES.items()))
     def test_every_supported_suffix_maps_to_its_mime(self, tmp_path, suffix, mime):
@@ -203,7 +205,7 @@ class TestOnePromptImageRules:
         # a whole-text replace would rewrite them too.
         blocks = build_prompt_blocks(f"see {p} and the mirror at https://example.com{p}")
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == f"see [image: shot.png] and the mirror at https://example.com{p}"
+        assert blocks[0]["text"] == f"see [image: shot.png] {p} and the mirror at https://example.com{p}"
 
     @pytest.mark.parametrize("tail", [".backup", "x", "/other", "-v2", "_old", "~", "~1"])
     def test_a_longer_name_that_starts_with_a_picture_path_is_not_that_picture(self, tmp_path, tail):
@@ -221,7 +223,7 @@ class TestOnePromptImageRules:
         blocks = build_prompt_blocks(f"see {p}.Then we moved on")
 
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == "see [image: shot.png].Then we moved on"
+        assert blocks[0]["text"] == f"see [image: shot.png] {p}.Then we moved on"
 
     @pytest.mark.parametrize("suffix", ["版本", "-old"], ids=["cjk", "ascii"])
     def test_a_non_image_file_inside_a_directory_named_like_a_picture_attaches_nothing(
@@ -254,7 +256,7 @@ class TestOnePromptImageRules:
         blocks = build_prompt_blocks(f"看 {a}，{b}")
 
         assert [block["type"] for block in blocks] == ["text", "image", "image"]
-        assert blocks[0]["text"] == "看 [image: a.png]，[image: b.png]"
+        assert blocks[0]["text"] == f"看 [image: a.png] {a}，[image: b.png] {b}"
 
     def test_two_paths_glued_by_cjk_text_inline_nothing(self, tmp_path):
         # The glued spelling is one token that names no file: nothing is
@@ -282,7 +284,7 @@ class TestOnePromptImageRules:
         blocks = build_prompt_blocks(f"see {a} and the banner is at https://example.com/logo.png")
 
         assert [block["type"] for block in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == "see [image: a.png] and the banner is at https://example.com/logo.png"
+        assert blocks[0]["text"] == f"see [image: a.png] {a} and the banner is at https://example.com/logo.png"
 
     def test_a_long_message_of_path_fragments_scans_in_linear_time(self):
         # Space is both a delimiter and a legal path character, so every "/" here
@@ -310,10 +312,11 @@ class TestOnePromptImageRules:
         image = _image_bytes("JPEG")
         p.write_bytes(image)
 
-        blocks = build_prompt_blocks(f"see {tmp_path}/a.png版本/final.jpg")
+        written = f"{tmp_path}/a.png版本/final.jpg"
+        blocks = build_prompt_blocks(f"see {written}")
 
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == "see [image: final.jpg]"
+        assert blocks[0]["text"] == f"see [image: final.jpg] {written}"
         assert blocks[1]["mimeType"] == "image/jpeg"
         assert base64.b64decode(blocks[1]["data"]) == image
 
@@ -325,7 +328,7 @@ class TestOnePromptImageRules:
         blocks = build_prompt_blocks(str(p))
 
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == "[image: a.png.jpg]"
+        assert blocks[0]["text"] == f"[image: a.png.jpg] {p}"
         assert blocks[1]["mimeType"] == "image/jpeg"
         assert base64.b64decode(blocks[1]["data"]) == image
 
@@ -350,7 +353,7 @@ class TestOnePromptImageRules:
         blocks = build_prompt_blocks(template.format(a=a, b=b))
 
         assert [block["type"] for block in blocks] == ["text", "image", "image"]
-        assert blocks[0]["text"] == template.format(a="[image: a.png]", b="[image: b.png]")
+        assert blocks[0]["text"] == template.format(a=f"[image: a.png] {a}", b=f"[image: b.png] {b}")
 
     def test_a_backup_of_a_nested_picture_is_not_a_picture(self, tmp_path):
         directory = tmp_path / "a.png"
@@ -365,7 +368,7 @@ class TestOnePromptImageRules:
         text = f"diff {p}.orig against {p}"
         blocks = build_prompt_blocks(text)
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == f"diff {p}.orig against [image: shot.png]"
+        assert blocks[0]["text"] == f"diff {p}.orig against [image: shot.png] {p}"
         assert [m.group(1) for m in prompt_blocks._PATH_RE.finditer(text)] == [str(p)]
 
     @pytest.mark.parametrize("wrap", ["{p}.", "({p})", "{p},", "'{p}'", "{p}\n", "看 {p}这个图"])
@@ -374,7 +377,7 @@ class TestOnePromptImageRules:
         text = wrap.format(p=p)
         blocks = build_prompt_blocks(text)
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == wrap.format(p="[image: shot.png]")
+        assert blocks[0]["text"] == wrap.format(p=f"[image: shot.png] {p}")
 
     def test_distinct_files_sharing_a_basename_get_distinct_markers(self, tmp_path):
         (tmp_path / "a").mkdir()
@@ -385,15 +388,15 @@ class TestOnePromptImageRules:
         second.write_bytes(_image_bytes(size=(2, 1)))
         blocks = build_prompt_blocks(f"{first} vs {second}")
         assert [b["type"] for b in blocks] == ["text", "image", "image"]
-        assert blocks[0]["text"] == "[image: shot.png] vs [image: shot.png (2)]"
+        assert blocks[0]["text"] == f"[image: shot.png] {first} vs [image: shot.png (2)] {second}"
 
     def test_identical_bytes_under_two_paths_are_one_block(self, tmp_path):
         a = _png(tmp_path, "a.png")
         b = _png(tmp_path, "b.png")  # same bytes, another name
         blocks = build_prompt_blocks(f"{a} then {b}")
         assert [x["type"] for x in blocks] == ["text", "image"]
-        # Both places point at the one picture that was sent.
-        assert blocks[0]["text"] == "[image: a.png] then [image: a.png]"
+        # Both places point at the one picture that was sent, each by its own path.
+        assert blocks[0]["text"] == f"[image: a.png] {a} then [image: a.png] {b}"
 
     def test_prompt_block_cap_leaves_the_rest_as_paths(self, tmp_path, caplog):
         paths = []
@@ -413,7 +416,8 @@ class TestOnePromptImageRules:
         # The third stays a usable path and says so, like a picture over the
         # per-image cap, so neither the user nor the model takes it as seen.
         assert blocks[0]["text"] == (
-            f"[image: p0.png] [image: p1.png] {paths[2]} {PROMPT_LIMIT_NOTE} {shaped}"
+            f"[image: p0.png] {paths[0]} [image: p1.png] {paths[1]} {paths[2]} "
+            f"{PROMPT_LIMIT_NOTE} {shaped}"
         )
         over_cap = [r for r in caplog.records if "limit of 2 blocks" in r.getMessage()]
         assert len(over_cap) == 1
@@ -441,7 +445,7 @@ class TestOnePromptImageRules:
         blocks = build_prompt_blocks(f"{a} {copy}", max_prompt_image_blocks=1)
 
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == "[image: a.png] [image: a.png]"
+        assert blocks[0]["text"] == f"[image: a.png] {a} [image: a.png] {copy}"
 
     def test_prompt_byte_cap_leaves_the_rest_as_paths(self, tmp_path):
         a = tmp_path / "a.png"
@@ -451,7 +455,7 @@ class TestOnePromptImageRules:
         one = len(build_prompt_blocks(str(a))[1]["data"])
         blocks = build_prompt_blocks(f"{a} {b}", max_prompt_image_b64_bytes=one)
         assert [x["type"] for x in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == f"[image: a.png] {b} {PROMPT_LIMIT_NOTE}"
+        assert blocks[0]["text"] == f"[image: a.png] {a} {b} {PROMPT_LIMIT_NOTE}"
         # The cap is inclusive: exactly at the cap still fits.
         both = len(build_prompt_blocks(f"{a} {b}")[1]["data"]) + len(
             build_prompt_blocks(f"{a} {b}")[2]["data"]
@@ -474,14 +478,19 @@ class TestOnePromptImageRules:
         # reference instead, so the markdown still renders and still says so.
         p = _png(tmp_path)
 
-        blocks = build_prompt_blocks(f"see ![shot]({p}) now", max_image_bytes=10)
+        blocks = build_prompt_blocks(f"see ![shot]({md_image_dest(p)}) now", max_image_bytes=10)
 
-        assert blocks == [{"type": "text", "text": f"see ![shot]({p}) {IMAGE_SIZE_NOTE} now"}]
+        assert blocks == [
+            {"type": "text", "text": f"see ![shot]({md_image_dest(p)}) {IMAGE_SIZE_NOTE} now"}
+        ]
 
-    @pytest.mark.parametrize("template", ["![shot](<{p}>)", '![shot]({p} "the shot")'])
-    def test_the_note_follows_the_other_markdown_destination_forms_too(self, tmp_path, template):
+    @pytest.mark.parametrize("form", ["angle-wrapped", "titled"])
+    def test_the_note_follows_the_other_markdown_destination_forms_too(self, tmp_path, form):
         p = _png(tmp_path)
-        reference = template.format(p=p)
+        reference = {
+            "angle-wrapped": f"![shot](<{md_image_dest(p, angle_wrapped=True)}>)",
+            "titled": f'![shot]({md_image_dest(p)} "the shot")',
+        }[form]
 
         blocks = build_prompt_blocks(f"see {reference} now", max_image_bytes=10)
 
@@ -509,7 +518,7 @@ class TestOnePromptImageRules:
 
         with caplog.at_level("WARNING", logger="kiro_crew.acp.prompt_blocks"):
             past_cap = build_prompt_blocks(f"{a} {fake}", max_prompt_image_blocks=1)
-        assert past_cap[0]["text"] == f"[image: a.png] {fake}"
+        assert past_cap[0]["text"] == f"[image: a.png] {a} {fake}"
         assert not [r for r in caplog.records if "limit of 1 blocks" in r.getMessage()]
 
     def test_a_user_typed_marker_cannot_pass_for_a_real_one(self, tmp_path):
@@ -521,7 +530,7 @@ class TestOnePromptImageRules:
 
         assert [b["type"] for b in blocks] == ["text", "image"]
         assert blocks[0]["text"] == (
-            "see \\[image: shot.png] and [image: shot.png] but [image gallery]"
+            f"see \\[image: shot.png] and [image: shot.png] {p} but [image gallery]"
         )
         assert build_prompt_blocks(f"[image not attached: x] {PROMPT_LIMIT_NOTE}") == [
             {"type": "text", "text": f"\\[image not attached: x] \\{PROMPT_LIMIT_NOTE}"}
@@ -860,6 +869,12 @@ class TestUncProbeGate:
             (r"C:\Users\me\x.png", False),
             ("C:/Users/me/x.png", False),
             ("/tmp/x.png", False),
+            # NT-namespace spelling of a share, and its local-drive twin.
+            (r"\??\UNC\host\share\x.png", True),
+            (r"\??\unc\host\share\x.png", True),
+            (r"\??\C:\Users\me\x.png", False),
+            (r"\\?\UNC\host\share\x.png", True),
+            (r"\\?\C:\Users\me\x.png", False),
         ],
     )
     def test_unc_shape_detection(self, raw, want):
@@ -1032,7 +1047,7 @@ class TestUncProbeGate:
 
         class _LexicalPath:
             @staticmethod
-            def realpath(p):
+            def realpath(p, *, strict=False):
                 return p
 
             def __getattr__(self, attr):
@@ -1182,7 +1197,7 @@ class TestPathsAdjacentToUrls:
     def test_path_inside_markdown_image_syntax(self, tmp_path):
         """The dashboard emits `![image](<path>)`."""
         p = _png(tmp_path)
-        blocks = build_prompt_blocks(f"![image]({p})")
+        blocks = build_prompt_blocks(f"![image]({md_image_dest(p)})")
         assert [b["type"] for b in blocks] == ["text", "image"]
 
 
@@ -1727,7 +1742,7 @@ class TestLiteralTextIsNotAReference:
     )
     def test_the_text_is_kept_and_nothing_is_attached(self, tmp_path, shape):
         p = _png(tmp_path)
-        text = shape.format(p=p, d=p.as_posix())
+        text = shape.format(p=p, d=md_image_dest(p))
 
         blocks = build_prompt_blocks(text)
 
@@ -1741,7 +1756,7 @@ class TestLiteralTextIsNotAReference:
         blocks = build_prompt_blocks(text)
 
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == f"docs say `open {p}`, and here it is:\n[image: other.png]"
+        assert blocks[0]["text"] == f"docs say `open {p}`, and here it is:\n[image: other.png] {q}"
 
     def test_a_dangling_fence_does_not_swallow_a_channel_attachment(self, tmp_path):
         # A channel appends its attachment paths as bare lines after the user's
@@ -1752,7 +1767,7 @@ class TestLiteralTextIsNotAReference:
         blocks = build_prompt_blocks(text)
 
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert blocks[0]["text"].endswith(f"[image: {p.name}]")
+        assert blocks[0]["text"].endswith(f"[image: {p.name}] {p}")
 
     def test_a_delimiter_in_an_attached_file_does_not_swallow_the_image(self, tmp_path):
         # The user's open fence would otherwise close on the attached file's
@@ -1769,7 +1784,7 @@ class TestLiteralTextIsNotAReference:
         blocks = build_prompt_blocks(text)
 
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert f"print(1)\n```\n[image: {p.name}]\n" in blocks[0]["text"]
+        assert f"print(1)\n```\n[image: {p.name}] {p}\n" in blocks[0]["text"]
 
 
 class TestLiteralTextIsJudgedPerUserSegment:
@@ -1797,7 +1812,7 @@ class TestLiteralTextIsJudgedPerUserSegment:
 
         assert [b["type"] for b in alone] == ["text", "image"]
         assert [b["type"] for b in composed] == ["text", "image"]
-        assert f"\n[image: {p.name}]\nand my code:" in composed[0]["text"]
+        assert f"\n[image: {p.name}] {p}\nand my code:" in composed[0]["text"]
 
     def test_literal_text_in_the_persons_segment_still_attaches_nothing(self, tmp_path):
         p = _png(tmp_path)

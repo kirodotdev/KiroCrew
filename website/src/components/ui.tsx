@@ -5,7 +5,9 @@ import InfoTip from './InfoTip'
 import { useLabelTip } from './InstantTip'
 import { i18nT } from '../i18n/t'
 import { haptic } from '../lib/haptic'
+import { useAutoGrowTextarea } from '../hooks/useAutoGrowTextarea'
 import { autoSiteRef } from '../uiLocations/targetRegistry'
+import { forwardUiLocation } from '../uiLocations/uiLocation'
 
 /* ── Shared UI primitives ── */
 
@@ -14,13 +16,15 @@ import { autoSiteRef } from '../uiLocations/targetRegistry'
  * becomes the group heading ABOVE the box, and the rest sits in one plain
  * rounded box (no glow, no shadow) at the Settings content width. Settings
  * provides it around its pane, so a panel's cards line up with the grouped
- * `SettingsCard` rows beside them.
+ * `SettingsCard` rows beside them. `grouped-wide` draws the same group with no
+ * width cap, for a Settings pane whose content is data tables that fill the pane
+ * (the Memory page), so its cards line up with its full-width tab bar.
  */
-export const CardFrameContext = React.createContext<'framed' | 'grouped'>('framed')
+export const CardFrameContext = React.createContext<'framed' | 'grouped' | 'grouped-wide'>('framed')
 
 export function Card({ children, className = '', ...rest }: Omit<React.ComponentPropsWithoutRef<'div'>, 'dangerouslySetInnerHTML'>) {
   const frame = React.useContext(CardFrameContext)
-  if (frame === 'grouped') {
+  if (frame !== 'framed') {
     const { style, ...restNoStyle } = rest
     const items = React.Children.toArray(children)
     const first = items[0]
@@ -41,7 +45,7 @@ export function Card({ children, className = '', ...rest }: Omit<React.Component
     const lede = React.isValidElement(second) && second.type === 'p' && items.length > 2 ? second : null
     const body = items.slice((title ? 1 : 0) + (lede ? 1 : 0))
     return (
-      <div className={twMerge('mb-8 animate-rise max-w-[720px]', className, 'border-0 bg-transparent shadow-none rounded-none p-0 md:px-0')} {...restNoStyle}>
+      <div className={twMerge(`mb-8 animate-rise ${frame === 'grouped' ? 'max-w-[720px]' : ''}`, className, 'border-0 bg-transparent shadow-none rounded-none p-0 md:px-0')} {...restNoStyle}>
         {title}
         {lede && <div className="-mt-1 mb-2 px-4 [&>p]:m-0">{lede}</div>}
         {/* A caller's style (a hero background) paints the box, not the
@@ -82,7 +86,7 @@ export function Card({ children, className = '', ...rest }: Omit<React.Component
 
 export function CardTitle({ children, className, ...rest }: Omit<React.ComponentPropsWithoutRef<'h3'>, 'dangerouslySetInnerHTML'>) {
   const frame = React.useContext(CardFrameContext)
-  if (frame === 'grouped') {
+  if (frame !== 'framed') {
     return <h3 className={twMerge('text-base font-semibold text-text-strong mb-2 px-4 flex items-center gap-2 [&_svg.lucide-inline]:hidden', className)} {...rest}>{children}</h3>
   }
   return <h3 className={twMerge("text-sm font-semibold tracking-tight text-text-strong mb-3.5 flex items-center gap-2", className)} {...rest}>{children}</h3>
@@ -190,7 +194,10 @@ export const SendBtn = React.forwardRef<HTMLButtonElement, { children: React.Rea
  * `IconButton` is a single square icon button; `variant` sets the hover color.
  * With no `title`, hovering or focusing it shows its `aria-label` in an
  * `InstantTip` (`useLabelTip`). A caller that passes `title` keeps that native
- * tooltip instead, since several use it to say more than the label does. */
+ * tooltip instead, since several use it to say more than the label does.
+ * A disabled one (`disabled` or `aria-disabled`) shows no hint, and an open
+ * hint closes when it turns disabled: the name of a control that cannot be
+ * pressed gives the person nothing to act on. */
 const ICON_BUTTON_VARIANTS: Record<'default' | 'accent' | 'danger' | 'active', string> = {
   default: 'text-muted hover:text-text hover:bg-bg-hover',
   accent: 'text-muted hover:text-accent hover:bg-bg-hover',
@@ -202,7 +209,8 @@ export const IconButton = React.forwardRef<
   HTMLButtonElement,
   Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'aria-label'> & { variant?: keyof typeof ICON_BUTTON_VARIANTS; 'aria-label': string }
 >(({ variant = 'default', className, children, onPointerEnter, onPointerDown, onPointerUp, onMouseEnter, onMouseLeave, onFocus, onBlur, ...rest }, ref) => {
-  const { handlers, bubble } = useLabelTip(rest.title === undefined ? rest['aria-label'] : undefined, {
+  const off = rest.disabled || rest['aria-disabled'] === true || rest['aria-disabled'] === 'true'
+  const { handlers, bubble } = useLabelTip(rest.title === undefined && !off ? rest['aria-label'] : undefined, {
     onPointerEnter, onPointerDown, onPointerUp, onMouseEnter, onMouseLeave, onFocus, onBlur,
   })
   return (
@@ -237,15 +245,26 @@ export function IconButtonGroup({ reveal, className, children }: { reveal?: bool
   )
 }
 
+const FIELD_CLASS = 'bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden flex-1 min-w-0 transition-colors focus-ring disabled:bg-bg-hover disabled:text-muted disabled:border-dashed disabled:cursor-not-allowed'
+
 export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
   ({ className = '', ...props }, ref) => (
     <input
       ref={ref}
-      className={twMerge('bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden flex-1 min-w-0 transition-colors focus-ring', className)}
+      className={twMerge(FIELD_CLASS, className)}
       {...props}
     />
   )
 )
+
+/** `Input` for text that may hold line breaks, which an `<input>` drops: editing
+ *  stored multi-line text in one saves its lines joined. It grows with its text,
+ *  wrapped lines included, up to 200px, then scrolls. */
+export function Textarea({ className = '', value, ...props }: Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, 'value'> & { value: string }) {
+  const ref = React.useRef<HTMLTextAreaElement>(null)
+  useAutoGrowTextarea(ref, value)
+  return <textarea ref={ref} rows={1} value={value} className={twMerge(FIELD_CLASS, 'resize-none', className)} {...props} />
+}
 
 export function SearchInput({ className = '', ...props }: React.InputHTMLAttributes<HTMLInputElement>) {
   return (
@@ -505,7 +524,7 @@ export function PageHeader({ title, subtitle, actions }: { title: React.ReactNod
     // defect was always in the chrome, not in the content column.
     //
     // Measured budget and the full rationale: website/docs/narrow-viewport.md.
-    <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 px-4 md:px-6 pt-2 pb-3" data-testid="page-header">
+    <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 pl-rail-offset-4 pr-rail-offset-4 md:pl-rail-offset-6 md:pr-rail-offset-6 pt-2 pb-3" data-testid="page-header">
       <div className="min-w-0">
         <div className="text-2xl font-bold tracking-tight text-text-strong" data-testid="page-title">{title}</div>
         {subtitle && <div className="text-muted text-sm mt-1" data-testid="page-subtitle">{subtitle}</div>}
@@ -515,7 +534,7 @@ export function PageHeader({ title, subtitle, actions }: { title: React.ReactNod
   )
 }
 
-export function Toggle({ checked, onChange, disabled, busy, label, describedBy, id, tone = 'accent', 'data-ui-auto': uiAuto }: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; /** Opt-in: the switch is writing its own change right now. It stays in the tab order (not `tabIndex={-1}`, which drops a keyboard user to the page) and ignores presses while the write runs, announced as `aria-disabled` + `aria-busy`. Default unset keeps today's behaviour. `busy` wins when both are set. */ busy?: boolean; label?: string; describedBy?: string; /** Lets a `<label htmlFor>` point at the switch, so a click on the label's text presses it. */ id?: string; tone?: 'accent' | 'muted'; /** The build's auto-tier marker (scripts/lib/ui-auto-stamp.mjs), put on the switch a guide points at. */ 'data-ui-auto'?: string }) {
+export const Toggle = React.forwardRef<HTMLButtonElement, { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; /** Opt-in: the switch is writing its own change right now. It stays in the tab order (not `tabIndex={-1}`, which drops a keyboard user to the page) and ignores presses while the write runs, announced as `aria-disabled` + `aria-busy`. Default unset keeps today's behaviour. `busy` wins when both are set. */ busy?: boolean; label?: string; describedBy?: string; /** Lets a `<label htmlFor>` point at the switch, so a click on the label's text presses it. */ id?: string; tone?: 'accent' | 'muted'; /** The build's auto-tier marker (scripts/lib/ui-auto-stamp.mjs), put on the switch a guide points at. */ 'data-ui-auto'?: string; /** A registered find_ui location (`{...uiLocation(id)}` spread on the switch), put on the switch with the spread's ref. */ 'data-ui-location'?: string }>(function Toggle({ checked, onChange, disabled, busy, label, describedBy, id, tone = 'accent', 'data-ui-auto': uiAuto, 'data-ui-location': uiLocationId }, forwardedRef) {
   // While busy the switch refuses presses but stays focusable, so it keeps a
   // tab stop; a non-busy `disabled` leaves the tab order as before.
   const inert = disabled || busy
@@ -528,7 +547,7 @@ export function Toggle({ checked, onChange, disabled, busy, label, describedBy, 
       role="switch"
       id={id}
       data-ui-auto={uiAuto}
-      ref={autoSiteRef<HTMLButtonElement>(uiAuto)}
+      {...forwardUiLocation<HTMLButtonElement>(uiLocationId, autoSiteRef<HTMLButtonElement>(uiAuto, forwardedRef))}
       aria-checked={checked}
       // Without this a screen reader announces a disabled switch as actionable:
       // the disabled state was carried only by `tabIndex={-1}` and an opacity
@@ -553,14 +572,17 @@ export function Toggle({ checked, onChange, disabled, busy, label, describedBy, 
       // shouts and duplicates a state the row's own grouping already carries.
       // The knob position still reads the state, so nothing is lost by dropping
       // the hue. Accent stays the default so a lone switch keeps its emphasis.
-      className={`w-9 h-5 rounded-full relative transition-colors shrink-0 cursor-pointer ${inert ? 'opacity-40 cursor-not-allowed' : ''} ${checked ? (tone === 'muted' ? 'bg-border-strong' : 'bg-accent') : 'bg-border'}`}
+      // A switch the reader cannot use gets a dashed edge besides the fade: an off
+      // track is pale already, so fading alone reads as an ordinary off switch.
+      // The `disabled:` half is for a switch inside a disabled fieldset.
+      className={`w-9 h-5 rounded-full relative transition-colors shrink-0 cursor-pointer disabled:opacity-60 disabled:outline-1 disabled:outline-dashed disabled:outline-offset-1 disabled:outline-text disabled:cursor-not-allowed ${busy ? 'opacity-40 cursor-not-allowed' : disabled ? 'opacity-60 outline-1 outline-dashed outline-offset-1 outline-text cursor-not-allowed' : ''} ${checked ? (tone === 'muted' ? 'bg-border-strong' : 'bg-accent') : 'bg-border'}`}
     >
       {/* `left-0` is spelled out: a button centres its content, and an
           absolutely placed child with no `left` would start from that centre. */}
       <span className={`absolute left-0 top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-[18px]' : 'translate-x-0.5'}`} />
     </button>
   )
-}
+})
 
 /* ── Slider ── */
 
@@ -578,6 +600,9 @@ export interface SliderProps {
   showValue?: boolean
   /** Custom formatter for the displayed / announced value (e.g. v => `${v}%`). */
   formatValue?: (v: number) => string
+  /** Set while no value is in force, such as a level a model picks for itself:
+   *  shown and announced instead of the value, with the knob and fill faded out. */
+  unsetLabel?: string
   /** Force tick marks on/off. Defaults to auto (on when 2–40 even steps). */
   ticks?: boolean
   /** When true, the knob pulses an accent halo while parked at the max notch. */
@@ -599,7 +624,7 @@ export interface SliderProps {
  *  (arrows = step, Shift+arrow / PageUp-Down = ×10, Home/End = min/max). */
 export function Slider({
   value, onChange, min = 0, max = 100, step = 1, disabled,
-  label, showValue, formatValue, ticks, emphasizeMax, markerValue, markerLabel, className = '', 'aria-label': ariaLabel,
+  label, showValue, formatValue, unsetLabel, ticks, emphasizeMax, markerValue, markerLabel, className = '', 'aria-label': ariaLabel,
   'aria-describedby': ariaDescribedBy,
 }: SliderProps) {
   const trackRef = React.useRef<HTMLDivElement>(null)
@@ -618,7 +643,8 @@ export function Slider({
   }
   const current = clamp(value)
   const pct = ((current - min) / range) * 100
-  const display = formatValue ? formatValue(current) : String(current)
+  const display = unsetLabel ?? (formatValue ? formatValue(current) : String(current))
+  const unset = unsetLabel !== undefined
   const atMax = emphasizeMax && current >= max
   const markerCurrent = markerValue === undefined ? null : clamp(markerValue)
   const markerFrac = markerCurrent === null ? null : (markerCurrent - min) / range
@@ -802,8 +828,9 @@ export function Slider({
       >
         {/* groove */}
         <div className="absolute left-0 right-0 top-1/2 -translate-y-1/2 h-1 rounded-full bg-border" />
-        {/* filled — springs with the knob, ending at its center */}
-        <motion.div className="absolute left-0 top-1/2 -translate-y-1/2 h-1 rounded-full bg-accent overflow-hidden" style={{ width: motionPos }}>
+        {/* filled — springs with the knob, ending at its center. Unset, both
+            fade rather than unmount, so the eye can follow them back. */}
+        <motion.div className={`absolute left-0 top-1/2 -translate-y-1/2 h-1 rounded-full bg-accent overflow-hidden transition-opacity motion-reduce:transition-none ${unset ? 'opacity-0' : ''}`} style={{ width: motionPos }}>
           {atMax && (
             <motion.div
               aria-hidden
@@ -837,7 +864,7 @@ export function Slider({
         )}
         {/* knob (decorative — the track is the control). Positioner springs to
             the value; the inner circle owns press/drag scale + focus ring. */}
-        <motion.div aria-hidden className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2" style={{ left: motionPos }}>
+        <motion.div aria-hidden className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 transition-opacity motion-reduce:transition-none ${unset ? 'opacity-0' : ''}`} style={{ left: motionPos }}>
           <motion.div
             className="relative w-[18px] h-[18px] rounded-full bg-white border border-black/10 group-hover:border-black/30 shadow-[0_1px_3px_rgba(0,0,0,.3),0_0.5px_1px_rgba(0,0,0,.2)] group-focus-visible:ring-2 group-focus-visible:ring-[var(--ring)] group-focus-visible:ring-offset-1 group-focus-visible:ring-offset-[var(--bg)]"
             animate={{ scale: reduceMotion ? 1 : (dragging ? 1.15 : 1), boxShadow: dragging ? '0 2px 7px rgba(0,0,0,.4)' : atMax ? '0 0 10px var(--accent)' : '0 1px 3px rgba(0,0,0,.3)' }}

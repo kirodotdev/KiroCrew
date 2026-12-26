@@ -65,9 +65,7 @@ async def _register(state: DashboardState, approval_id: str, slot_key: str) -> a
     return task
 
 
-# --------------------------------------------------------------------------- #
 # Projection: the slot dict reads coordinator records for its own key.
-# --------------------------------------------------------------------------- #
 
 
 def test_projection_reads_coordinator_record_for_this_slot() -> None:
@@ -88,6 +86,58 @@ def test_projection_reads_coordinator_record_for_this_slot() -> None:
     }
     # A parked slot is not "waiting for input": the user has a decision, not a turn.
     assert payload["waiting_for_input"] is False
+
+
+def test_projection_carries_the_first_use_aws_mark_from_either_registry() -> None:
+    # A form that relays the card reads the mark here: it shows the card's text
+    # beside its approving choice, or offers none.
+    slot = _ChatSlot("parent")
+    slot._coordinator_approvals = lambda key: [
+        {**_record("req-8", key), "instance": "inst-8", "aws_first_use": "1"}
+    ]
+    assert slot.to_dict()["pending_approval_info"]["aws_first_use"] == "1"
+
+    own = _ChatSlot("own")
+    meta = json.dumps({"tool_input": "card text", "request_id": "r1", "aws_first_use": "1"})
+    row = own.append("permission", "Ask for AWS access", meta)
+    loop = asyncio.new_event_loop()
+    try:
+        own.register_approval("r1", loop.create_future(), row)
+        info = own.to_dict()["pending_approval_info"]
+    finally:
+        loop.close()
+    assert info["origin"] == "native"
+    assert info["aws_first_use"] == "1"
+
+
+def test_projection_carries_an_override_cards_fields_from_either_registry() -> None:
+    # The Crew Mode conductor's card draws the override from these alone; a plain
+    # approve never answers one, so every other form reads ``deny_override``.
+    marks = {
+        "deny_override_rule": "aws-destructive-ec2-terminate",
+        "deny_override_family": "cloud",
+        "deny_override_detail": "Terminates instances.",
+        "deny_override_command": "aws ec2 terminate-instances",
+        "deny_override_irreversible": "The instances are gone.",
+        "deny_override_session_only": "1\naws ec2",
+        "deny_override_once_only": "1",
+    }
+    slot = _ChatSlot("parent")
+    slot._coordinator_approvals = lambda key: [{**_record("req-9", key), **marks, "instance": "a9"}]
+    own = _ChatSlot("own")
+    row = own.append("permission", "Shell", json.dumps({"request_id": "r1", **marks}))
+    loop = asyncio.new_event_loop()
+    try:
+        own.register_approval("r1", loop.create_future(), row)
+        infos = [chat.to_dict()["pending_approval_info"] for chat in (slot, own)]
+    finally:
+        loop.close()
+    assert [info["origin"] for info in infos] == ["coordinator", "native"]
+    for info in infos:
+        assert {k: v for k, v in info.items() if k.startswith("deny_override")} == {
+            "deny_override": "1",
+            **marks,
+        }
 
 
 def test_projection_names_the_coordinator_request_instance() -> None:
@@ -319,9 +369,7 @@ def test_projection_reads_only_the_oldest_record() -> None:
     assert info["request_id"] == "spawn:first"
 
 
-# --------------------------------------------------------------------------- #
 # State lookup: which records count for which slot.
-# --------------------------------------------------------------------------- #
 
 
 def test_pending_coordinator_approvals_filters_by_slot_and_liveness(tmp_path) -> None:
@@ -358,9 +406,7 @@ def test_state_created_slot_is_wired_to_the_lookup(tmp_path) -> None:
     assert slot._coordinator_approvals == state.pending_coordinator_approvals
 
 
-# --------------------------------------------------------------------------- #
 # End to end through the coordinator: request, resolve, expire.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio

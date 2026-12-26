@@ -95,11 +95,12 @@ import urllib.request
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import CONFIG_DIR_LEAF, KIRO_BASE_DIR_NAME, config_dir
+from kiro_crew.owner_only_files import publish_staged_once
 from kiro_crew.platform.governance_profiles import (
     GOVERNANCE_ERROR_REASON,
     governance_permits,
@@ -122,6 +123,9 @@ logger = logging.getLogger(__name__)
 # the workspace/ tree, so deliberately none is registered.
 INSTALL_ID_FILE = "beacon_install_id"
 STAMP_FILE = "beacon_last_sent"
+#: The UTC day the daily ``kirocrew.app.present`` pass last recorded
+#: (``metrics/app_present.py``), so a restart the same day records no second row.
+APP_PRESENT_STAMP_FILE = "app_present_last_sent"
 
 # Schema version in the path, so a future payload change is a NEW route rather
 # than an ambiguous reinterpretation of historical rows.
@@ -220,6 +224,10 @@ _RELEASE_RE = re.compile(r"^\D*(\d+)\.(\d+)(?:\.(\d+))?")
 # Process-local, so such a host contributes at most one count per process and
 # never crashes the caller. Eager: trivial cost, removes a race.
 _IN_MEMORY_ID: str = uuid.uuid4().hex
+
+#: Set once :func:`_process_local_id` has logged, so an unwritable data home
+#: writes one line per process rather than one per send.
+_process_local_id_logged = False
 
 
 def _env_truthy(name: str) -> bool:
@@ -430,15 +438,23 @@ def install_id(*, create: bool = True) -> str:
     """
     try:
         path = config_dir() / INSTALL_ID_FILE
-        if path.exists():
+        found = path.exists()
+        if found:
             existing = _read_state(path)
             if _valid_id(existing):
                 return existing
+        if not create:
+            # A corrupt file is left for the call that replaces it.
+            return ""
+        # Before the file is replaced or created: even a corrupt id file is a
+        # sign of earlier use when ``feature_days`` reads the home.
+        from kiro_crew import feature_days
+
+        feature_days.take_home_snapshot()
+        if found:
             # Corrupt/truncated — remove before regenerating so a malformed key
             # is never sent (the server would have to reject it).
             path.unlink(missing_ok=True)
-        if not create:
-            return ""
         path.parent.mkdir(parents=True, exist_ok=True)
         fresh = uuid.uuid4().hex
         tmp_fd, tmp_path = tempfile.mkstemp(dir=str(path.parent))
@@ -450,23 +466,35 @@ def install_id(*, create: bool = True) -> str:
             # is a silent no-op on Windows, leaving the id world-readable.
             with contextlib.suppress(OSError):
                 platform_compat.restrict_to_owner(tmp_path)
-            os.link(tmp_path, str(path))
-            return fresh
-        except FileExistsError:
+            if publish_staged_once(tmp_path, path):
+                return fresh
             # Lost the race — adopt the winner's id.
             existing = _read_state(path)
-            return existing if _valid_id(existing) else _IN_MEMORY_ID
+            return existing if _valid_id(existing) else _process_local_id("unreadable")
         finally:
             if tmp_fd >= 0:
                 with contextlib.suppress(OSError):
                     os.close(tmp_fd)
             with contextlib.suppress(OSError):
                 os.unlink(tmp_path)
-    except (OSError, RuntimeError, KeyError):
+    except (OSError, RuntimeError, KeyError) as exc:
         # A read-only probe must never substitute the process-local fallback:
         # a caller inspecting state (``kirocrew telemetry status``) needs "the
         # persistent id or nothing", not an ephemeral stand-in.
-        return _IN_MEMORY_ID if create else ""
+        return _process_local_id(type(exc).__name__) if create else ""
+
+
+def _process_local_id(reason: str) -> str:
+    """Return :data:`_IN_MEMORY_ID`, warning once per process that it stands in.
+
+    *reason* is the exception class that stopped the persistent id, or
+    ``unreadable`` when a lost create race left a file that holds no valid id.
+    """
+    global _process_local_id_logged
+    if not _process_local_id_logged:
+        _process_local_id_logged = True
+        logger.warning("install id is process-local; reason=%s", reason)
+    return _IN_MEMORY_ID
 
 
 def _today() -> str:
@@ -507,19 +535,47 @@ def is_first_send() -> bool:
 
 def _mark_sent() -> None:
     """Record today's date so later starts today skip the send."""
+    _write_stamp(_stamp_path, _today())
+
+
+def _write_stamp(stamp_path: Callable[[], Path], day: str) -> None:
+    """Write the UTC date *day* to the stamp *stamp_path* resolves; never raises."""
     try:
-        path = _stamp_path()
+        path = stamp_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         # atomic_write, never path.write_text: write_text FOLLOWS a symlink, so a
         # symlink planted at beacon_last_sent would have its TARGET truncated and
         # overwritten with today's date. atomic_write renames a temp file over the
         # path, replacing the symlink itself and leaving the target untouched.
-        atomic_write(path, _today())
-    except OSError as exc:
+        atomic_write(path, day)
+    except (OSError, RuntimeError) as exc:
         # Worst case the beacon is re-sent later today. Query-time
         # COUNT(DISTINCT) makes that harmless for correctness (this throttle is
         # politeness, not a correctness requirement), so never raise.
         logger.debug("beacon stamp write failed: %s", exc)
+
+
+def _app_present_stamp_path() -> Path:
+    return config_dir() / APP_PRESENT_STAMP_FILE
+
+
+def app_present_due_day() -> str:
+    """Today's UTC date when the ``kirocrew.app.present`` pass has not recorded it, else "".
+
+    The caller stamps this same value with :func:`mark_app_present_recorded`, so a
+    pass that crosses UTC midnight never marks the new day as recorded.
+    """
+    today = _today()
+    try:
+        done = _read_state(_app_present_stamp_path()) == today
+    except (OSError, RuntimeError):
+        done = False
+    return "" if done else today
+
+
+def mark_app_present_recorded(day: str) -> None:
+    """Record that the ``kirocrew.app.present`` pass recorded UTC date *day*; never raises."""
+    _write_stamp(_app_present_stamp_path, day)
 
 
 def _fields(app_version: str) -> dict[str, str]:

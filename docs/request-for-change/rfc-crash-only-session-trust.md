@@ -3,8 +3,8 @@ title: Crash-only session trust — "Trust this session" survives a restart nobo
 status: draft
 author: billygerhard
 created: 2026-10-01
-last-audited: 2026-10-01
-audited-at: 8ae5dff6ee
+last-audited: 2026-11-20
+audited-at: c157748343
 doc-pr: 15903
 implementation-prs: [15894]
 tracking-issues: [15892, 6379]
@@ -103,7 +103,7 @@ shows a restart notice, so no update path exits the process on its own.
 | `kirocrew stop` / `restart`, Ctrl-C, `systemctl stop`, host reboot, owner shutdown route (including the desktop app's stop before it installs an update) | 0 | **cleared** |
 | Second signal (force exit) | 0 | **cleared**: the first signal already wrote the owner-stop marker; the force exit never waits, and holds once if that marker is not down yet |
 | Dashboard Restart button, an applied in-app update (`_restart_gateway`, which `os.execv`s in place) | none: the image is replaced | **cleared** before sessions drain; the restart is refused if the clear fails |
-| Slack owner `/kirocrew restart` (exits non-zero for the supervisor) | non-zero | **cleared** first; the restart is refused if the clear fails |
+| Slack owner `/kirocrew restart` (exits non-zero for the service manager; a gateway it did not launch re-execs in place, as the row above) | non-zero, or none when it re-execs | **cleared** first; the restart is refused if the clear fails |
 | `kirocrew stop` / `restart` on Windows (`taskkill /T /F`, no signal delivered) | none | **cleared**: the CLI leaves the owner-stop marker before the kill, and takes it back only if no kill landed; if it cannot write the marker it warns and stops anyway |
 | `kirocrew restart` after a crash (nothing running to clear its own record, or a crashed service unit the manager restarts) | the crashed gateway's | **cleared**: the CLI writes the owner-stop marker before it starts (refusing if it cannot while a record exists), and takes back one it wrote only if the restart fails before it delivered any stop while the gateway it found still holds the lock (a gateway still shutting down past the timeout keeps it) |
 | Stale-asset self-restart, listener-guard self-restart | non-zero | kept |

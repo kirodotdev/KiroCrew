@@ -1,35 +1,38 @@
-import { useEffect, useState, useCallback, useRef, useSyncExternalStore, createContext, lazy, memo, Suspense, type ReactNode } from 'react'
+import { useState, createContext, lazy, memo, Suspense } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
-import { useAppSelector, useAppDispatch } from './store'
-import { setUpdateProgress } from './store/dashboardSlice'
+import { useAppSelector } from './store'
 // Side-effect: registers every built-in surface in the registry, ahead of every
 // module below that reads it (`shell/nav/navItems.ts` computes `NAV_ITEMS`).
 import './surfaces/builtins'
 import { surfaceLabel } from './surfaces/registry'
 import AgentSwitchNoticeBanner from './components/AgentSwitchNoticeBanner'
+import ConnectionBanner from './components/ConnectionBanner'
 import { GuideProvider } from './guide/GuideContext'
 import { metricColor } from './utils/metricColor'
 import { railWidthFor } from './hooks/useRailWidth'
 import { FOCUS_INSET } from './hooks/useFocusMode'
-import { OVERLAY_Z_MAX, THEME_DECOR_BEHIND_SLOT_ID, THEME_DECOR_SLOT_ID, registerThemeDecorBehindSlot, registerThemeDecorSlot } from './lib/themeDecorLayer'
+import { OVERLAY_Z_MAX, THEME_DECOR_BEHIND_SLOT_ID, THEME_DECOR_SLOT_ID, registerThemeDecorBehindSlot, registerThemeDecorSlot, useThemeDecorSlot } from './lib/themeDecorLayer'
+import RegisteredThemeOverlays from './shell/RegisteredThemeOverlays'
+import { isFullScreenExitHint } from './utils/agentSwitchFeedback'
 import { ZoomProvider } from './hooks/ZoomProvider'
-import { api } from './api/client'
 import { MetricsCard } from './shell/topbar/metricsReadout'
-import { Rocket, RefreshCw, Package, Download, Hammer, XCircle, Check, Circle, AlertTriangle, Coins, Compass, KeyRound, LayoutGrid, SquareTerminal, Search as SearchIcon } from 'lucide-react'
+import { Compass, KeyRound, LayoutGrid, SquareTerminal, Search as SearchIcon } from 'lucide-react'
 import { FirstRunChapters } from './shell/boot/firstRun'
-import ErrorNotice from './components/ErrorNotice'
+import { useFirstRunSignInHeld } from './components/FirstRunSignInHold'
 import { MobileConnectDialog } from './components/mobileConnect'
 import { isMacElectron, isWinElectron, isLinuxFramelessElectron } from './lib/electron'
 import ChatPage from './pages/ChatPage'
 import PopoutFrame from './pages/PopoutFrame'
-import ArtifactPopoutFrame from './pages/ArtifactPopoutFrame'
 import TerminalPopoutFrame from './pages/TerminalPopoutFrame'
-import FilePopoutFrame from './pages/FilePopoutFrame'
+import CrewPopoutFrame from './pages/CrewPopoutFrame'
+import { CREW_POPOUT_ROUTE } from './lib/crewPopout'
 import AppPopoutFrame, { AppPopoutHardExit } from './pages/AppPopoutFrame'
+import { PermissionGuideHardExit } from './pages/desktop-agent/permissionGuideHandoff'
 
 import ErrorBoundary from './components/ErrorBoundary'
-import AskAgentButton from './components/AskAgentButton'
+import { KeptAppPagesProvider } from './components/KeptAppPages'
 import { Lightbox } from './components/MarkdownRenderer'
+const GoLinkPage = lazy(() => import('./guide/GoLinkPage'))
 const SessionsPage = lazy(() => import('./pages/SessionsPage'))
 import LogsPage from './pages/LogsPage'
 // Lazy: /members is a standalone surface not needed at startup, and the main
@@ -41,19 +44,20 @@ const GuideLayer = lazy(() => import('./guide/GuideLayer'))
 // App-contributed link previews (`contributes.linkPreviews`): hover detection only;
 // an app's module loads on the first hover of one of its links.
 const LinkPreviewLayer = lazy(() => import('./linkPreview/LinkPreviewLayer'))
+// App startup modules (`ui.startup`): each admitted app's component, on every route.
+const StartupModules = lazy(() => import('./components/StartupModules'))
 // App-contributed message actions (`contributes.messageActions`): a More-menu row per
 // approved action; an app's module loads only when its row is clicked.
 const MessageActionLayer = lazy(() => import('./messageActions/MessageActionLayer'))
 // App-contributed link opening (`contributes.linkOpen`): click detection only; an
 // app's module loads when the user chooses to open a link in it.
 const LinkOpenLayer = lazy(() => import('./linkOpen/LinkOpenLayer'))
+const ExternalOpenFailedNotice = lazy(() => import('./components/ExternalOpenFailedNotice'))
 const SelectionActionLayer = lazy(() => import('./selectionActions/SelectionActionLayer'))
 // Lazy for the same reason: the crew work-item board is opened from a conductor
 // session or the Crew page, never at startup.
 const CrewBoardPage = lazy(() => import('./pages/CrewBoardPage'))
 const SessionDashboardsPage = lazy(() => import('./pages/chat/command-center/SessionDashboardsPage'))
-import ArtifactDetailPage from './pages/ArtifactDetailPage'
-import { ChangelogModal, UpdateErrorDialogFrame } from './shell/updates/updateFlow'
 import KiroCrewNavBridge from './components/KiroCrewNavBridge'
 import InstancesViewport from './components/InstancesViewport'
 import { LocalOverlayRoot, OffScreenOverlayScope } from './components/overlayRoot'
@@ -65,63 +69,61 @@ import EmbedTabStrip from './components/EmbedTabStrip'
 // bundle — it is a developer route, not a shipped surface.
 const LayoutEditorHarnessPage = lazy(() => import('./pages/LayoutEditorHarnessPage'))
 
-import UpdateModal from './components/UpdateModal'
-
-import ComputerUseLiveView from './components/ComputerUseLiveView'
 import BottomTerminalPanel, { TerminalDetachedBar } from './components/BottomTerminalPanel'
 import { toggleBottomTerminal, useTerminalFullscreen } from './hooks/useBottomTerminal'
 import { RunInTerminalShellNotice, useRunInTerminalShellBridge } from './shell/runInTerminalShellBridge'
 import { TerminalHostContext } from './hooks/useTerminalCommand'
 import { usePinnedScrollOrigin } from './hooks/usePinnedScrollOrigin'
+import { usePreventFileDropNavigation } from './hooks/usePreventFileDropNavigation'
 // Side effect: closes a terminal tab when its shell exits (main window and popout).
 import './utils/terminalExitClose'
 import { focusPopout as focusTerminalPopout } from './utils/terminalPopout'
+import { preloadTerminalOnIntent } from './components/terminalSessions'
 import { mainStackingClass } from './utils/terminalFullscreen'
-import { REGISTERED_OVERLAYS_PACK, readExperience, subscribeExperience } from './utils/themeConsent'
 import MigrationCheck from './components/MigrationCheck'
 import CrashReportNotice from './components/CrashReportNotice'
 import { relayPaneBridge } from './lib/relayCrewPanes'
 // Only in a desktop shell with the relay pane calls, so its code stays out of the first load elsewhere.
 const RelayCrewPaneHost = lazy(() => import('./components/RelayCrewPaneHost'))
-import RemoteUpdateOffer from './components/RemoteUpdateOffer'
 import KiroSignInNoticeFallback from './components/KiroSignInNoticeFallback'
 import { ImportSessionOutcomeNotice } from './components/ImportSessionItem'
 import { FileMenuResultToastFrame } from './components/notifications/FileMenuResultToast'
+import { LazyWrappedHost, WrappedBanner } from './pages/wrapped/WrappedBanner'
 import BuiltinAppRoute from './apps/BuiltinAppRoute'
 import { MobileNavRailContext, MobileRosterBarContext, type MobileNavRailOptions } from './components/MobileNavRailContext'
 import ShortcutsModal from './components/ShortcutsModal'
 import QuickSearchSurface from './components/QuickSearchSurface'
+import GlobalChatSearchHost from './components/globalChatSearch/GlobalChatSearchHost'
 import ReportProblemModal from './components/ReportProblemModal'
 import KiroAccountModal from './components/KiroAccountModal'
+import { AccountAvatar, ACCOUNT_AVATAR_TOUCH_PX } from './components/AccountAvatar'
 
 import { i18nT } from './i18n/t'
 import { KIRO_SIGN_IN_PATH } from './pages/developer/kiroSignInLink'
 import { useLanguageGeneration } from './i18n/useLanguageGeneration'
 import { isAppNavId } from './appNotificationBadges'
-import { lazyPage, ConnectionsRedirect, McpRedirect, TasksRedirect, ChatRedirect, OrchestratedRedirect, TerminalRoute } from './shell/routes'
+import { lazyPage, ConnectionsRedirect, McpRedirect, TasksRedirect, ChatRedirect, OnboardingRoute, OrchestratedRedirect, TerminalRoute, ShareTargetRedirect } from './shell/routes'
 import { NAV_ITEMS } from './shell/nav/navItems'
 import { RailHeaderGlyph } from './shell/nav/railChrome'
 import { AdaptiveMobileRail } from './shell/nav/adaptiveMobileRail'
 import { guideTarget } from './uiLocations/targetRegistry'
 import { useAppShell } from './shell/appShell'
+import { DESKTOP_AGENT_PANEL_PATH, PERMISSION_GUIDE_PATH } from './lib/framedWindow'
 import { ShellHeader } from './shell/topbar/shellHeader'
 import { hiddenChromeProps } from './shell/focus/focusChrome'
 import { RelayReconnectingView } from './shell/RelayReconnectingView'
 import { ShellNavRail } from './shell/nav/navRail'
 import { NavItem, NavBadge } from './shell/nav/navRow'
+import { menulessRailStatus } from './shell/nav/appRailStatus'
 import { DockMatesTiles, useDockMates } from './shell/nav/matesDock'
 
-// Lazy on purpose: the update-found popup (its policy module, Trans runtime
-// wiring, and mutation plumbing) is dead weight for every session without an
-// update, and the app-core chunk is at its size budget. The `updateAvailable`
-// mount gate at the render site means the chunk is fetched exactly when it
-// can render.
-const UpdateFoundModal = lazy(() => import('./components/UpdateFoundModal'))
-// Lazy for the same budget: it decides its own visibility (KAS backend + a
+// Lazy for the app-core chunk's size budget: it decides its own visibility (KAS backend + a
 // lapsed stored sign-in), so it is always mounted and its chunk is fetched once
 // at boot; it renders nothing in the common case.
 const KiroSignInNotice = lazy(() => import('./components/KiroSignInNotice'))
 const KasEngineNotice = lazy(() => import('./components/KasEngineNotice'))
+const YoloMigrationNotice = lazy(() => import('./components/YoloMigrationNotice'))
+const KiroCliRemovedNotice = lazy(() => import('./components/KiroCliRemovedNotice'))
 
 // Route-level code splitting for the App Store split (PR1): Discover and
 // Library are independent surfaces, and neither belongs in the app-core
@@ -132,8 +134,16 @@ const LibraryPage = lazy(() => import('./pages/apps/LibraryPage'))
 // Every page below is reached only through its own route, so each rides an
 // on-demand chunk instead of the app-core chunk the chat route has to parse on
 // first load. Pages another eager module imports statically stay eager above
-// (LogsPage via the chat ActivityViewer, ArtifactDetailPage via the artifact
-// popout frame): a lazy boundary there would not move their code.
+// (LogsPage via the chat ActivityViewer): a lazy boundary there would not move
+// their code.
+const ArtifactDetailPage = lazyPage(() => import('./pages/ArtifactDetailPage'))
+// An artifact popout window's frame; it holds ArtifactDetailPage.
+const ArtifactPopoutFrame = lazyPage(() => import('./pages/ArtifactPopoutFrame'))
+// A file popout window's frame: it holds the side panel's file tab body, which
+// the dashboard's first load does not draw.
+const FilePopoutFrame = lazyPage(() => import('./pages/FilePopoutFrame'))
+const DesktopAgentRoute = lazyPage(() => import('./pages/desktop-agent/DesktopAgentRoute'))
+const PermissionGuidePage = lazyPage(() => import('./pages/desktop-agent/PermissionGuidePage'))
 const NotificationsPage = lazyPage(() => import('./pages/NotificationsPage'))
 const WebhooksPage = lazyPage(() => import('./pages/WebhooksPage'))
 const ProjectsPage = lazyPage(() => import('./pages/ProjectsPage'))
@@ -172,155 +182,6 @@ export const memColorClass = metricColor
  *  `shell/nav/railChrome.tsx`. */
 export { RailHeaderGlyph }
 
-const UPDATE_STEPS: Record<string, { icon: ReactNode }> = {
-  pulling:    { icon: <Download className="lucide-inline" /> },
-  syncing:    { icon: <RefreshCw className="lucide-inline" /> },
-  building:   { icon: <Hammer className="lucide-inline" /> },
-  installing: { icon: <Package className="lucide-inline" /> },
-  restarting: { icon: <Rocket className="lucide-inline" /> },
-  failed:     { icon: <XCircle className="lucide-inline" /> },
-  // The per-step handlers report their failure as `error`; without an entry
-  // the header fell back to the spinning glyph over a failure card.
-  error:      { icon: <XCircle className="lucide-inline" /> },
-}
-
-/**
- * Catalog KEY per update step. Separate from UPDATE_STEPS and FLAT on purpose:
- * this table is evaluated at module load, so an `i18nT()` call here would freeze
- * the boot language, and `scripts/check-i18n-keys.mjs` only resolves a key that
- * is indexed in ONE step from a file-scope map — `i18nT(UPDATE_STEPS[s].labelKey)`
- * would be an unresolvable dynamic site.
- */
-const UPDATE_STEP_LABEL_KEY: Record<string, string> = {
-  pulling: 'app.pulling_latest_changes',
-  syncing: 'app.syncing_workspace',
-  building: 'app.rebuilding_package',
-  installing: 'app.installing_packages',
-  restarting: 'app.restarting_server',
-  failed: 'app.update_failed_2',
-  error: 'app.update_failed_2',
-}
-
-const STEP_ORDER = ['pulling', 'syncing', 'building', 'installing', 'restarting']
-const STUCK_THRESHOLD_MS = 5 * 60 * 1000 // 5 minutes
-
-// Exported for the isolated capture harness (capture/update-overlay.tsx):
-// the overlay only mounts mid-update, a state a full-shell capture cannot
-// reach without stubbing the update endpoints end to end.
-export function UpdateOverlay({ onCancel }: { onCancel: () => void }) {
-  const progress = useAppSelector(s => s.dashboard.updateProgress)
-  // The restart step kills this tab's socket BY DESIGN (the gateway execs
-  // itself), and progress events stop with it. Without naming that state the
-  // overlay freezes on whatever step last arrived — indistinguishable from a
-  // stall. `connected` is what tells "working, gateway is down on purpose"
-  // from "stuck".
-  const connected = useAppSelector(s => s.dashboard.connected)
-  const dispatch = useAppDispatch()
-  const step = progress?.step || ''
-  const detail = progress?.detail || ''
-  const info = UPDATE_STEPS[step]
-  const currentIdx = STEP_ORDER.indexOf(step)
-  // Both spellings are terminal: the apply path pushes `failed` from its
-  // outer handler and `error` from its per-step handlers (pull, pip), and a
-  // step the overlay does not recognise as final renders as a stall until the
-  // stuck timer fires five minutes later.
-  const isFailed = step === 'failed' || step === 'error'
-  const [elapsed, setElapsed] = useState(0)
-  const startRef = useRef(Date.now())
-
-  // Track elapsed time for stuck detection
-  useEffect(() => {
-    startRef.current = Date.now()
-    const timer = setInterval(() => setElapsed(Date.now() - startRef.current), 1000)
-    return () => clearInterval(timer)
-  }, [])
-
-  // Reset timer when step changes (progress is being made)
-  const stepRef = useRef(step)
-  useEffect(() => {
-    if (step !== stepRef.current) {
-      startRef.current = Date.now()
-      setElapsed(0)
-      stepRef.current = step
-    }
-  }, [step])
-
-  const isStuck = elapsed > STUCK_THRESHOLD_MS && !isFailed
-  const elapsedSec = Math.floor(elapsed / 1000)
-  const elapsedStr = elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s` : `${elapsedSec}s`
-
-  const handleCancel = useCallback(async () => {
-    try { await api.cancelUpdate() } catch { /* ignore */ }
-    dispatch(setUpdateProgress(null))
-    onCancel()
-  }, [dispatch, onCancel])
-
-  return (
-    // A relay Crew pane hides under it (lib/relayCrewPanes.ts).
-    <div data-relay-pane-overlay="" className="fixed inset-0 z-[100] flex items-center justify-center bg-bg/80 backdrop-blur-xs animate-rise p-safe">
-      <div className="bg-card border border-border rounded-xl p-8 max-w-md w-full mx-4 shadow-xl text-center">
-        {/* A terminal step is not in progress, so it does not pulse. */}
-        <div className={`text-4xl mb-4 ${isFailed ? 'text-danger' : 'animate-pulse'}`} data-testid="update-overlay-step-icon">{info?.icon || <RefreshCw className="lucide-inline" />}</div>
-        <div className="text-lg font-bold text-text-strong mb-2">{i18nT('app.updating_kirocrew')}</div>
-        <div className="text-sm text-muted mb-5">{detail || i18nT('app.starting_update')}</div>
-        {/* Step progress */}
-        <div className="flex flex-col gap-2 text-left mb-5">
-          {STEP_ORDER.map((s, i) => {
-            const si = UPDATE_STEPS[s]
-            const done = currentIdx > i
-            const active = currentIdx === i && !isFailed
-            return (
-              <div key={s} className={`flex items-center gap-2.5 text-[13px] transition-colors ${done ? 'text-ok' : active ? 'text-accent font-medium' : 'text-muted/40'}`}>
-                <span className="w-5 text-center">{done ? <Check className="lucide-inline" /> : active ? si.icon : <Circle className="lucide-inline" />}</span>
-                <span>{i18nT(UPDATE_STEP_LABEL_KEY[s])}</span>
-                {active && <span className="ml-auto text-[11px] text-muted animate-pulse">{elapsedStr}</span>}
-              </div>
-            )
-          })}
-        </div>
-        {isFailed ? (
-          <div className="flex flex-col gap-3 items-center">
-            {/* askAgent ON: a failed step has already stopped the worker, so
-                the hand-off can destroy nothing; the causes (pull refused,
-                pip refusing the merged revision) are diagnosable by the agent.
-                The hand-off navigates to chat UNDER this z-[100] overlay, so
-                it also dismisses the overlay -- the same clear as Dismiss. */}
-            <ErrorNotice
-              askAgent
-              className="text-left"
-              message={detail || i18nT('app.check_logs_for_details')}
-              onHandoff={handleCancel}
-              testId="update-overlay-error"
-            />
-            <button className="px-4 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer bg-card border border-border text-text hover:border-border-strong transition-colors" onClick={handleCancel}>
-              {i18nT('app.dismiss')}
-            </button>
-          </div>
-        ) : isStuck ? (
-          <div className="flex flex-col gap-3 items-center">
-            <div className="text-sm text-warn">{i18nT('app.this_step_seems_to_be_taking_longer_than_expecte')}</div>
-            <button className="px-4 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer bg-danger/10 border border-danger/30 text-danger-text hover:bg-danger/20 transition-colors" onClick={handleCancel}>
-              {i18nT('app.cancel_update')}
-            </button>
-          </div>
-        ) : !connected ? (
-          // The gateway went down mid-update — during the restart step that is
-          // the exec doing its job, and the health probe + WS backoff are
-          // already dialing. Say so, with the live elapsed count, instead of
-          // leaving a frozen step list that reads as a hang. On reconnect the
-          // restart latch (useWebSocket) reloads this tab, which is what
-          // finally clears the overlay.
-          <div className="text-[13px] text-accent flex items-center justify-center gap-1.5" role="status" data-testid="update-reconnecting">
-            <RefreshCw size={13} className="lucide-inline animate-spin" /> {i18nT('app.gateway_restarting_reconnecting')} ({elapsedStr})
-          </div>
-        ) : (
-          <div className="text-[13px] text-muted">{i18nT('app.page_will_reconnect_when_ready')}</div>
-        )}
-      </div>
-    </div>
-  )
-}
-
 /** Rendered by the shell owners, and re-exported here for the tests and capture
  *  harnesses that import them from the app root. */
 export { MobileNavGlyph } from './shell/topbar/shellHeader'
@@ -340,6 +201,7 @@ const MainRoutes = memo(function MainRoutes() {
     <Routes>
       <Route path="/chat/:slug?" element={<ErrorBoundary><ChatPage /></ErrorBoundary>} />
       <Route path="/orchestrated/:slug?" element={<OrchestratedRedirect />} />
+      <Route path="/share" element={<ShareTargetRedirect />} />
       <Route path="/notifications" element={<ErrorBoundary><NotificationsPage /></ErrorBoundary>} />
       {/* Bookmarkable session chooser: neutral list, no auto-select; rows
           open the full /chat/<key> experience inside this same shell. */}
@@ -349,7 +211,7 @@ const MainRoutes = memo(function MainRoutes() {
       <Route path="/knowledge" element={<Navigate to="/capabilities?tab=knowledge" replace />} />
 
       <Route path="/members" element={<ErrorBoundary><Suspense fallback={null}><MembersPage /></Suspense></ErrorBoundary>} />
-      <Route path="/overview" element={<Navigate to="/settings/overview" replace />} />
+      <Route path="/overview" element={<Navigate to="/settings/about" replace />} />
       <Route path="/crew-board" element={<ErrorBoundary><Suspense fallback={null}><CrewBoardPage /></Suspense></ErrorBoundary>} />
       <Route path="/schedule" element={<SchedulePage />} />
       {/* Task Runner: a core page, routed here rather than through the builtin app registry. */}
@@ -399,10 +261,14 @@ const MainRoutes = memo(function MainRoutes() {
           ranks static paths higher than parameterized ones, so /settings, /agents
           etc. still match first. Unrecognized paths fall through to /chat.
           The trailing splat also matches the BARE app path (empty splat),
-          so this one arm serves /aws-control and /aws-control/usage alike —
+          so this one arm serves /my-app and /my-app/usage alike —
           an app carries sub-segments for its own path navigation, same
           shape as /settings/<tab>. */}
+      {/* A guide link opened as an address (`guide/GoLinkPage.tsx`). */}
+      <Route path="/go/:kind/:id" element={<Suspense fallback={null}><GoLinkPage /></Suspense>} />
       <Route path="/terminal" element={<TerminalRoute />} />
+      {/* The address form of the `/onboarding` slash command. */}
+      <Route path="/onboarding" element={<OnboardingRoute />} />
       <Route path="/:builtinApp/*" element={<BuiltinAppRoute />} />
       <Route path="*" element={<ChatRedirect />} />
     </Routes>
@@ -412,25 +278,30 @@ const MainRoutes = memo(function MainRoutes() {
 export default function App() {
   const shell = useAppShell()
   const {
-    isEmbed, isPopout, initialPopoutPath, appPopoutRoute, updateAvailable, settingsDotLabel, terminalEnabled, terminalPoppedOut,
-    bottomTerminalOpen, mobileConnect, activeSlotProject, terminalPosition, navigate, mayLeaveForNavigation,
+    isEmbed, isPopout, initialPopoutPath, appPopoutRoute, settingsDotLabel, terminalEnabled, terminalPoppedOut,
+    bottomTerminalOpen, mobileConnect, getActiveSlotProject, terminalPosition, navigate, mayLeaveForNavigation,
     colorTheme, onboarded, markOnboarded, markImportOnboarded, firstRun,
     lookPreviewFrame, branding, avatar, isMobile, bottomDock, activeInstanceId, macFullscreen, macInset,
     topReservePx, focusActive, topPeek, railPeek, topPeekTrigger, railPeekTrigger, topChromeShown,
-    gatewayStatusAnnounce, relayCrewWindow, relayCrewPane, offlineCoverKind, focusModeExitMsg, focusChromeInert,
+    gatewayStatusAnnounce, relayCrewWindow, relayCrewPane, relayPaneHeader, offlineCoverKind, focusModeExitMsg, focusChromeInert,
     localHeaderDragGaps, shellEntered, setShellEntered, shellRef, setMembersBar, advertisedNavItems,
-    sortedAppGroup, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, railAppBadges, railAppRunStates, shortcutsOpen,
+    sortedAppGroup, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus, shortcutsOpen,
     setShortcutsOpen, toggleShortcutsModal, commandPalette, agentSwitchNotice, kiroUsageOpen, setKiroUsageOpen,
-    kiroUsageState, kiroAccountEntry, kiroSignInPrompt, metrics, subscribeLogs, subscribeSubagents, forceReconnect,
-    updateFlow, updating, setUpdating, showUpdateModal, setShowUpdateModal, showChangelog, updateError,
-    setUpdateError, reportProblemOpen, setReportProblemOpen, effectiveCollapsed, activePath,
+    kiroUsageState, kiroSignInPrompt, metrics, subscribeLogs, subscribeSubagents, forceReconnect,
+    reportProblemOpen, setReportProblemOpen, effectiveCollapsed, activePath,
     libraryNavActive, discoverNavActive, isChat, needsFixedHeight, navRowActive, membersRoute, mobileSingle,
   } = shell
+  // A relay Crew pane whose desktop app did not ask for a header: an older app,
+  // whose own top bar is the only one in the window.
+  const paneWithoutHeader = relayCrewPane && !relayPaneHeader
   // A calm offline view covers <main> and the docked terminal (see `offlineCover`).
   const contentCovered = offlineCoverKind !== null
+  // The first-run sign-in hides this app behind it, so the local layers hide too.
+  const signInHeld = useFirstRunSignInHeld()
   // "Run in terminal" from a code block outside every chat, on any route.
-  const runInTerminal = useRunInTerminalShellBridge(activeSlotProject, !isPopout && !isEmbed)
+  const runInTerminal = useRunInTerminalShellBridge(getActiveSlotProject, !isPopout && !isEmbed)
   usePinnedScrollOrigin(shellRef)
+  usePreventFileDropNavigation()
   // The dock terminal fills the content area only while maximized, so <main>
   // becomes its own stacking context ONLY then — confining the fullscreen panel
   // above the in-content chat layers it covers. Docked or closed, <main> creates
@@ -441,11 +312,7 @@ export default function App() {
   // pane can take its rect, but hidden and inert under it.
   const relayActive = useAppSelector(s => s.instances.relayActive ?? null)
   const [relayPanesOn] = useState(() => relayPaneBridge() !== null)
-  // Read during render, so turning the part off never mounts an overlay for one frame.
-  const overlaysOn = useSyncExternalStore(
-    useCallback((onChange: () => void) => subscribeExperience(colorTheme, onChange), [colorTheme]),
-    () => readExperience(colorTheme, REGISTERED_OVERLAYS_PACK).overlays,
-  )
+  const decorSlot = useThemeDecorSlot()
 
   /**
    * Phone chat page: the main navigation as a 72px icon rail.
@@ -504,7 +371,7 @@ export default function App() {
             replace
             caption={n.id === 'capabilities' ? i18nT('nav.agent_capabilities_short') : undefined}
             onClickOverride={active ? onActivate : undefined}
-            badge={<NavBadge navId={n.id} collapsed appBadges={isAppNavId(n.id) ? railAppBadges : appBadges} runState={n.appName ? railAppRunStates[n.appName] : undefined} />}
+            badge={<NavBadge navId={n.id} collapsed appBadges={isAppNavId(n.id) ? railAppBadges : appBadges} runState={n.appName ? railAppRunStates[n.appName] : undefined} permissionsWaiting={!!n.appName && railAppPermissionsWaiting.has(n.appName)} appStatus={n.appName ? menulessRailStatus(railAppStatus[n.appName]) : undefined} />}
           />
         )
       }
@@ -518,8 +385,7 @@ export default function App() {
           data-testid="mobile-nav-rail"
           role="navigation"
           aria-label={i18nT('app.main_navigation')}
-          className="w-[72px] shrink-0 h-full flex flex-col items-center gap-1 pt-1.5 pb-2.5 border-r border-border bg-bg-accent overflow-y-auto overflow-x-hidden overscroll-y-contain scrollbar-none"
-          style={{ scrollbarWidth: 'none' }}
+          className="w-[72px] shrink-0 h-full flex flex-col items-center gap-1 pt-1.5 pb-2.5 border-r border-border bg-bg-accent overflow-hidden"
           top={<>
             <button
               type="button"
@@ -545,18 +411,22 @@ export default function App() {
               <RailHeaderGlyph avatar={avatar} boxClass={branding?.logoClass ?? 'w-7 h-7'} iconSize={18} />
             </button>
             {advertisedNavItems.filter(n => n.group === 'Main').map(railRow)}
-            <NavItem
-              navId="apps"
-              path="/apps"
-              label={i18nT('nav.discover')}
-              icon={<Compass size={16} />}
-              active={discoverNavActive}
-              collapsed
-              touch
-              replace
-              onClickOverride={discoverNavActive ? onActivate : undefined}
-              badge={<NavBadge navId="apps" collapsed appBadges={discoverBadges} />}
-            />
+            {/* Off in Settings > Display > View, Discover leaves this rail too
+                and its updates badge rides Library (see shell/nav/navRail.tsx). */}
+            {discoverInRail && (
+              <NavItem
+                navId="apps"
+                path="/apps"
+                label={i18nT('nav.discover')}
+                icon={<Compass size={16} />}
+                active={discoverNavActive}
+                collapsed
+                touch
+                replace
+                onClickOverride={discoverNavActive ? onActivate : undefined}
+                badge={<NavBadge navId="apps" collapsed appBadges={discoverBadges} />}
+              />
+            )}
             <NavItem
               navId="apps-library"
               path="/apps/library"
@@ -567,15 +437,16 @@ export default function App() {
               touch
               replace
               onClickOverride={libraryNavActive ? onActivate : undefined}
+              badge={discoverInRail ? undefined : <NavBadge navId="apps" collapsed appBadges={discoverBadges} />}
             />
           </>}
           apps={<>{sortedAppGroup.map(railRow)}<DockMatesTiles onActivate={onActivate} /></>}
-          // Pinned above Settings while the rail has room; folded into the Apps
-          // scroller (behind a divider) on screens where pinning them would leave
-          // the app tiles less than four rows (shell/nav/adaptiveMobileRail.tsx).
+          // After the apps, behind a divider, in the rail's one scroll region;
+          // only `bottom` is pinned (shell/nav/adaptiveMobileRail.tsx).
           secondary={<>
             {terminalEnabled && (
               <NavItem
+                ref={preloadTerminalOnIntent}
                 navId="terminal"
                 path="#"
                 label={i18nT('app.terminal')}
@@ -584,27 +455,10 @@ export default function App() {
                 pressed={bottomTerminalOpen || terminalPoppedOut}
                 collapsed
                 touch
-                onClickOverride={() => { onActivate(); if (terminalPoppedOut) focusTerminalPopout(); else toggleBottomTerminal(activeSlotProject) }}
+                onClickOverride={() => { onActivate(); if (terminalPoppedOut) focusTerminalPopout(); else toggleBottomTerminal(getActiveSlotProject()) }}
               />
             )}
             {railRow(capabilitiesSurface)}
-            {/* The account modal (balance, sign-in state): the desktop opens it
-                from the readout capsule, which the phone does not render, so the
-                rail carries it -- on exactly the readings the desktop segment
-                shows (`kiroAccountEntry`). Toggles a surface, so `pressed`. */}
-            {kiroAccountEntry && (
-              <NavItem
-                navId="account"
-                path="#"
-                label={i18nT('components.kiroAccountModal.kiro_account')}
-                icon={<Coins size={16} />}
-                active={kiroUsageOpen}
-                pressed={kiroUsageOpen}
-                collapsed
-                touch
-                onClickOverride={() => { onActivate(); setKiroUsageOpen(true) }}
-              />
-            )}
             {/* The capsule's quiet "Sign in to Kiro" segment, for the phone. A
                 plain guarded route with `replace`, like Settings below: closing
                 the drawer first would pop history after this push lands. */}
@@ -624,8 +478,8 @@ export default function App() {
           bottom={<>
             <NavItem
               path={settingsSurface.path}
-              label={surfaceLabel(settingsSurface)}
-              icon={settingsSurface.icon}
+              label={i18nT('nav.account_and_settings')}
+              icon={<AccountAvatar usage={kiroUsageState} size={ACCOUNT_AVATAR_TOUCH_PX} />}
               active={navRowActive(settingsSurface.path)}
               collapsed
               touch
@@ -656,7 +510,11 @@ export default function App() {
 
   return (
     <ZoomProvider>
+    {shell.tabTitle}
     <WsContext.Provider value={{ subscribeLogs, subscribeSubagents, forceReconnect }}>
+    {/* A crew's pop-out framed by a desktop hub's window learns its host here;
+        no-op when not framed. */}
+    {isPopout && <EmbeddedHostBridge />}
     {/* The import row's outcome lands after its menu has closed, so every layout
         that can host the row hosts the notice: the popout and embed frames here,
         the dashboard inside the local pane (below), where it hides with the
@@ -665,6 +523,8 @@ export default function App() {
     {/* Same rule for a file-menu action's result: the dashboard shows it in the
         notification sheet's banner region, which these frames do not render. */}
     {(isPopout || isEmbed) && <FileMenuResultToastFrame />}
+    {/* A pop-out is its own window: the desktop app reports a refused link to it. */}
+    {isPopout && <Suspense fallback={null}><ExternalOpenFailedNotice /></Suspense>}
     {/* The keyboard cycle, the session pickers and the auto-compact write all
         dispatch this notice in a popout and an embed window too, and for several
         of them it is the only surface: the picker closes on failure, and the
@@ -699,6 +559,13 @@ export default function App() {
         <Route path="/popout/artifact/:slug" element={<ErrorBoundary><ArtifactPopoutFrame /></ErrorBoundary>} />
         <Route path="/popout/terminal" element={<ErrorBoundary><TerminalPopoutFrame /></ErrorBoundary>} />
         <Route path="/popout/file" element={<ErrorBoundary><FilePopoutFrame /></ErrorBoundary>} />
+        <Route path={CREW_POPOUT_ROUTE} element={<ErrorBoundary><CrewPopoutFrame /></ErrorBoundary>} />
+        <Route path={DESKTOP_AGENT_PANEL_PATH} element={<ErrorBoundary><DesktopAgentRoute /></ErrorBoundary>} />
+        {/* The guide's hard-exit sink sits above its route boundary, so its
+            "Ask the agent", from the page or from the boundary's crash card,
+            reaches the main window's chat instead of loading the dashboard
+            into the guide. */}
+        <Route path={PERMISSION_GUIDE_PATH} element={<><PermissionGuideHardExit /><ErrorBoundary><PermissionGuidePage /></ErrorBoundary></>} />
         {/* Belt-and-braces: any stray in-window navigation re-pins to the
             frame this window loaded as (isPopout is sticky, so the dashboard
             branch is unreachable — without this the wildcard would bounce a
@@ -740,14 +607,15 @@ export default function App() {
       <div className="flex-1 min-h-0 relative">
       {/* Local pane: the native dashboard. Hidden (not unmounted) while a remote
           instance tab is active, so local state/websocket survive the switch. */}
-      <div className="absolute inset-0" style={{ display: activeInstanceId === null ? 'block' : 'none' }}>
+      <div data-local-pane className="absolute inset-0" style={{ display: activeInstanceId === null ? 'block' : 'none' }}>
       {/* Floating layers this pane opens portal into a container hidden with it
-          (see components/overlayRoot). */}
-      <LocalOverlayRoot hidden={activeInstanceId !== null}>
+          (see components/overlayRoot), and while the first-run sign-in holds the
+          app (FirstRunSignInHold hides the pane itself). */}
+      <LocalOverlayRoot hidden={activeInstanceId !== null || signInHeld}>
     <div
       ref={shellRef}
       data-testid="dashboard-shell"
-      className={`relative z-[1] h-full grid ${shellEntered ? '' : 'animate-rise'} overflow-hidden bg-bg p-safe ${isMacElectron ? `mac-electron ${macFullscreen ? 'mac-fullscreen' : ''}` : ''} ${isWinElectron ? 'win-electron' : ''} ${isLinuxFramelessElectron ? 'linux-electron' : ''} ${isMobile ? 'grid-cols-[minmax(0,1fr)] grid-rows-[minmax(42px,auto)_minmax(0,1fr)]' : bottomDock ? 'grid-rows-[42px_minmax(0,1fr)_auto]' : 'grid-rows-[42px_minmax(0,1fr)]'}`}
+      className={`relative z-[1] h-full grid ${shellEntered ? '' : 'animate-rise'} overflow-hidden bg-bg p-safe-shell ${isMacElectron ? `mac-electron ${macFullscreen ? 'mac-fullscreen' : ''}` : ''} ${isWinElectron ? 'win-electron' : ''} ${isLinuxFramelessElectron ? 'linux-electron' : ''} ${isMobile ? 'grid-cols-[minmax(0,1fr)] grid-rows-[minmax(42px,auto)_minmax(0,1fr)]' : bottomDock ? 'grid-rows-[42px_minmax(0,1fr)_auto]' : 'grid-rows-[42px_minmax(0,1fr)]'}`}
       // Retire the entrance animation once it has played, so re-showing this
       // pane cannot replay it. Guarded on BOTH the keyframe name and the event
       // target: `animationend` bubbles, and descendants (banners, cards) use
@@ -776,10 +644,10 @@ export default function App() {
             ? `${FOCUS_INSET}px minmax(0,1fr) auto`
             : `${FOCUS_INSET}px minmax(0,1fr)`,
         }),
-        // A relay Crew pane has no header of its own (the desktop app's top bar
-        // sits above it), so the header row takes no height. Last, so it also
-        // wins over focus mode's gutter.
-        ...(relayCrewPane && {
+        // A relay Crew pane that draws no header of its own (the desktop app's
+        // top bar sits above it): the header row takes no height. Last, so it
+        // also wins over focus mode's gutter.
+        ...(paneWithoutHeader && {
           gridTemplateRows: bottomDock ? '0px minmax(0,1fr) auto' : '0px minmax(0,1fr)',
         }),
       }}
@@ -867,13 +735,13 @@ export default function App() {
               text it mounts with, only later changes, which is the case that
               matters (the gateway dropping mid focus mode). Only while the
               header is actually aria-hidden (focusChromeInert). */}
-          {!relayCrewPane && !topChromeShown && focusChromeInert && (
+          {!paneWithoutHeader && !topChromeShown && focusChromeInert && (
             <span role="status" className="sr-only" data-testid="focus-gateway-status">{gatewayStatusAnnounce}</span>
           )}
         </>
       )}
 
-      {relayCrewPane ? (
+      {paneWithoutHeader ? (
         // The header's connection capsule is this page's live region for the
         // gateway state; with no header, this one speaks it instead.
         <span role="status" className="sr-only" data-testid="relay-pane-gateway-status">{gatewayStatusAnnounce}</span>
@@ -884,25 +752,6 @@ export default function App() {
       {/* Report a Problem — mounted by the nav rail's "Report issue" link. */}
       <ReportProblemModal open={reportProblemOpen} onClose={() => setReportProblemOpen(false)} />
 
-      {/* Update error modal */}
-      {updateError && (
-        <UpdateErrorDialogFrame setError={setUpdateError}>
-          <div className="bg-card border border-border rounded-xl p-8 max-w-md w-full mx-4 shadow-xl text-center">
-            <div className="text-4xl mb-4"><AlertTriangle className="lucide-inline" /></div>
-            <div className="text-lg font-bold text-text-strong mb-2">{i18nT('app.update_failed')}</div>
-            <div className="text-sm text-danger mb-6">{updateError}</div>
-            {/* A failed self-update is exactly what the agent can diagnose
-                (channel, feed, venv state), and a modal has no draft to lose. */}
-            <div className="flex items-center justify-center gap-3">
-              <AskAgentButton message={updateError} variant="solid" onHandoff={() => setUpdateError('')} />
-              <button className="px-4 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer bg-card border border-border text-text hover:border-border-strong transition-colors" onClick={() => setUpdateError('')}>
-                {i18nT('app.dismiss')}
-              </button>
-            </div>
-          </div>
-        </UpdateErrorDialogFrame>
-      )}
-
       {/* Every surface that opens ITSELF at launch, mounted from one place so
           the look-preview frame (utils/lookPreview.ts: the scaled dashboard
           inside the first-run "Pick your look" step) can leave all of them out
@@ -912,24 +761,24 @@ export default function App() {
           inside this block, never beside it. */}
       {!lookPreviewFrame && (
         <>
-          {/* Changelog modal */}
-          <ChangelogModal flow={updateFlow} updateAvailable={updateAvailable} />
-
-          {/* Updating overlay */}
-          {(updating || showUpdateModal) && <UpdateOverlay onCancel={() => { setUpdating(false); setShowUpdateModal(false) }} />}
-          {/* Both held while What's new or the shortcuts dialog is open, so two
-              trapped dialogs never stack and fight over Tab; each takes its turn
-              once the other closes, with its state intact. */}
-          <UpdateModal held={showChangelog || shortcutsOpen} />
-          {updateAvailable && (
-            <Suspense fallback={null}>
-              <UpdateFoundModal held={showChangelog || shortcutsOpen} />
-            </Suspense>
-          )}
           <MobileConnectDialog mobileConnect={mobileConnect} />
-          <RemoteUpdateOffer />
 
           <FirstRunChapters firstRun={firstRun} onboarded={onboarded} markOnboarded={markOnboarded} markImportOnboarded={markImportOnboarded} />
+          {/* Once per install, for an install that used Kiro CLI before this release.
+              Its own boundary keeps a chunk that failed to load from taking down the
+              dashboard. No visible fallback: this block sits in the shell grid, not in
+              <main>, so a banner would take a row of the rail column; a notice that
+              failed to load shows nothing and comes back on the next visit. */}
+          {!isEmbed && !isPopout && (
+            <ErrorBoundary scope="kiro-cli-removed-notice" fallback={null}>
+              <Suspense fallback={null}>
+                <KiroCliRemovedNotice
+                  firstRunDone={onboarded && firstRun.importOnboarded}
+                  chapterOpen={firstRun.showAgentImport || firstRun.showOnboarding}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          )}
         </>
       )}
 
@@ -956,7 +805,6 @@ export default function App() {
           }
           : { gridArea: 'content' }}
       >
-        {relayPanesOn && <Suspense fallback={null}><RelayCrewPaneHost /></Suspense>}
         <div className={`relative flex min-h-0 min-w-0 flex-1 ${terminalPosition === 'right' ? 'flex-row' : 'flex-col'}`}>
         {/* Mounted for the page's life in a relay Crew window, so its live
             region exists before the drop; the host view joins it on a drop. */}
@@ -967,10 +815,14 @@ export default function App() {
             the tabIndex={-1} page headings do. Inert while the reconnecting
             view covers it, so focus and keystrokes cannot reach a composer
             the user cannot see. */}
+        {/* Exactly <main>'s box, so the relay connecting cover takes its size by CSS alone. */}
+        <div className="relative flex flex-col min-h-0 min-w-0 flex-1">
+        {relayPanesOn && <Suspense fallback={null}><RelayCrewPaneHost /></Suspense>}
         <main id="main-content" tabIndex={-1} {...hiddenChromeProps(contentCovered || relayActive !== null)} style={relayActive !== null ? { visibility: 'hidden' } : undefined} className={`outline-hidden ${mainStackingClass({ isTerminalFullscreen: terminalFullscreen, terminalEnabled, terminalPoppedOut, relayRetrying: contentCovered })} flex flex-col min-h-0 min-w-0 flex-1 overflow-x-hidden ${needsFixedHeight ? 'overflow-hidden p-0' : 'overflow-y-auto'}`}>
           {/* Inert does not reach what main portals out (the guide pill, a
               link preview, a page's Modal): take those off screen with it. */}
           <OffScreenOverlayScope offScreen={contentCovered || relayActive !== null}>
+          <ConnectionBanner covered={contentCovered || relayActive !== null} />
           <MigrationCheck />
           {/* Route-independent, unlike MigrationCheck: "you crashed" is true of
               the app, not of the page, and the launch after a crash rarely lands
@@ -999,6 +851,15 @@ export default function App() {
               <KasEngineNotice />
             </Suspense>
           </ErrorBoundary>
+          {/* One-time, the owner's: the old YOLO became Trust on all chats. */}
+          <ErrorBoundary
+            scope="yolo-migration-notice"
+            fallback={error => <KiroSignInNoticeFallback error={error} />}
+          >
+            <Suspense fallback={null}>
+              <YoloMigrationNotice />
+            </Suspense>
+          </ErrorBoundary>
           {/* The rail renderer reaches the chat page through context rather than
               a prop: the route element is shared with the popout/embed frames. */}
           <MobileNavRailContext.Provider value={mobileNavRail}>
@@ -1009,16 +870,24 @@ export default function App() {
           <GuideProvider>
           <Suspense fallback={null}><GuideLayer /></Suspense>
           <Suspense fallback={null}><LinkPreviewLayer /></Suspense>
+          <Suspense fallback={null}><StartupModules /></Suspense>
           <Suspense fallback={null}><MessageActionLayer /></Suspense>
           <Suspense fallback={null}><LinkOpenLayer /></Suspense>
           {/* The shell's own nav read owns the shared app list here. */}
           <Suspense fallback={null}><SelectionActionLayer readApps={false} /></Suspense>
+          {/* Routed app pages render through this layer, so an app that is busy
+              (useKeepAlive) keeps running, hidden, on every other page. */}
+          <KeptAppPagesProvider>
           <MainRoutes />
+          <LazyWrappedHost />
+          <WrappedBanner />
+          </KeptAppPagesProvider>
           </GuideProvider>
           </MobileRosterBarContext.Provider>
           </MobileNavRailContext.Provider>
           </OffScreenOverlayScope>
         </main>
+        </div>
         {/* App-wide docked terminal panel — renders beside <main> (right) or
             below it (bottom). The detached bar (popped-out state) always renders
             below the flex wrapper as a full-width strip regardless of position. */}
@@ -1032,11 +901,6 @@ export default function App() {
         </div>{/* /flex-row or flex-col wrapper */}
         {terminalEnabled && terminalPoppedOut && <TerminalDetachedBar />}
 
-        {/* Self-managed floating panels: lifecycle-driven (hidden → small → chip),
-            not motion.* children, so they live outside AnimatePresence. The browse
-            mirror docks bottom-right and the computer-use PiP bottom-left, so both
-            can be open at once. */}
-        <ComputerUseLiveView />
       </div>
     </div>{/* /Local dashboard grid */}
       {/* Opened from the local Crew, so they hide with it (components/overlayRoot).
@@ -1053,14 +917,20 @@ export default function App() {
       {/* Remote instance panes — embedded dashboards kept warm (mounted, hidden)
           so switching is instant; the active instance fills the pane. */}
       <InstancesViewport macInset={macInset} />
-      {/* macOS and Windows: window-drag strips for the LOCAL header's gaps while it is on
+      {/* Outside the Local pane: the desktop app reports a refused link to the
+          whole window, so it must show while a Remote Crew tab is active too. */}
+      <Suspense fallback={null}><ExternalOpenFailedNotice /></Suspense>
+      {/* The local pane hides its notices with it while a Remote Crew tab is
+          shown, but the fullscreen hint is about the window, so it shows here. */}
+      {activeInstanceId !== null && isFullScreenExitHint(agentSwitchNotice) && <AgentSwitchNoticeBanner notice={agentSwitchNotice} />}
+      {/* macOS, Windows and frameless Linux: window-drag strips for the LOCAL header's gaps while it is on
           screen (docked, or peeked in focus mode), placed to be structurally
           identical to the pane strips that provably work — the
           .host-drag-strip mechanism, in the same top-level container, OUTSIDE
           the shell's grid/overflow/stacking context, painted after everything
           drag-related. Every in-shell variant failed on the desktop app. Why
           docked needs them as well: useFocusChrome's localHeaderDragGaps. */}
-      {activeInstanceId === null && (macInset || isWinElectron) && (!focusActive || topChromeShown) &&
+      {activeInstanceId === null && (macInset || isWinElectron || isLinuxFramelessElectron) && (!focusActive || topChromeShown) &&
         localHeaderDragGaps.map((g, i) => (
           <div key={`header-drag-${i}`} aria-hidden data-testid="header-drag-strip" className="host-drag-strip" style={{ left: g.x, width: g.w, zIndex: 63 }} />
         ))}
@@ -1082,17 +952,11 @@ export default function App() {
       opener={commandPalette.opener}
       openShortcuts={toggleShortcutsModal}
     />
-    {/* Theme decoration: decorative overlays (widgets, transitions)
-        contributed by the active theme's branding. Absent unless a registered
-        theme declares them, and while the user has turned that theme's
-        Overlays part off. Each overlay is isolated in its own
-        ErrorBoundary (fallback=null) so a throwing overlay disables only itself,
-        not the shell or its siblings. */}
-    {overlaysOn && branding?.overlays?.map((Overlay, i) => (
-      <ErrorBoundary key={`${colorTheme}:${i}`} scope={`theme-overlay:${i}`} fallback={null}>
-        <Overlay />
-      </ErrorBoundary>
-    ))}
+    {/* Search all chats (⌘⇧F / Ctrl+Shift+F, the sidebar button). */}
+    <GlobalChatSearchHost />
+    {/* A registered theme's decorative overlays, and the composer clip on the
+        decor slot (shell/RegisteredThemeOverlays.tsx). */}
+    <RegisteredThemeOverlays colorTheme={colorTheme} overlays={branding?.overlays} slot={decorSlot} />
     {(isPopout || isEmbed) && <Lightbox />}
     </ZoomProvider>
   )

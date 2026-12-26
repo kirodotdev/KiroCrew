@@ -42,7 +42,6 @@ from typing import (
 import aiohttp
 from slack_sdk.socket_mode.request import SocketModeRequest
 from slack_sdk.socket_mode.response import SocketModeResponse
-from slack_sdk.web.async_client import AsyncWebClient
 
 import kiro_crew._facade_mirror as _facade_mirror
 from kiro_crew import __version__, slack_manifest
@@ -68,6 +67,8 @@ from kiro_crew.executors import subprocess_executor
 from kiro_crew.hooks import safe_read_file
 from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.mcp_discovery import list_servers
+from kiro_crew.messaging.attachments import cleanup as cleanup_attachments
+from kiro_crew.messaging.attachments import unlink_temp
 from kiro_crew.messaging.commands import note_user_stop
 from kiro_crew.messaging.dispatch import admit_inbound_callback
 from kiro_crew.messaging.identity import channel_inbound_permitted
@@ -112,9 +113,9 @@ from kiro_crew.slack.blocks import (
 from kiro_crew.slack.channel_policy import SlackChannelRefused
 from kiro_crew.slack.code_channels import install as install_code_channels
 from kiro_crew.slack.code_channels import lifecycle as code_channel_lifecycle
+from kiro_crew.slack.code_channels import surface as code_channel_surface
 from kiro_crew.slack.code_channels.actions import EVENT as CODE_CHANNEL_ACTION_EVENT
 from kiro_crew.slack.code_channels.actions import dispatch as dispatch_code_channel_action
-from kiro_crew.slack.code_channels.binding import no_reactions as code_channel_no_reactions
 from kiro_crew.slack.code_channels.creation import PERSON_SUBTYPES
 from kiro_crew.slack.code_channels.routing import Gate as CodeChannelGate
 from kiro_crew.slack.code_channels.routing import dispatch as code_channel_dispatch
@@ -122,6 +123,7 @@ from kiro_crew.slack.code_channels.routing import inbound_gate as code_channel_g
 from kiro_crew.slack.code_channels.routing import is_bound_code_channel
 from kiro_crew.slack.code_channels.shared_refusal import shared_message_dropped, shared_stop_refused
 from kiro_crew.slack.code_channels.store import store as code_channel_store
+from kiro_crew.slack.code_channels.thread_stop_gate import is_owner_stop
 from kiro_crew.slack.enterprise import trusted_bot_admission, validated_self_user_id
 from kiro_crew.slack.files import (
     VOICE_MEMO_DURATION_UNVERIFIED,
@@ -130,9 +132,9 @@ from kiro_crew.slack.files import (
     VOICE_MEMO_UNAVAILABLE,
     is_voice_memo,
     process_slack_files,
+    resolve_file_references,
     voice_memo_notes,
 )
-from kiro_crew.slack.format import assemble_forward_message
 from kiro_crew.slack.handler import (
     APPROVAL_AUTO,
     APPROVAL_INTERACTIVE,
@@ -154,6 +156,8 @@ from kiro_crew.slack.handler import (
 )
 from kiro_crew.slack.interactions import dispatch as dispatch_interactive
 from kiro_crew.slack.linked_thread_images import set_inbound_files as set_linked_thread_files
+from kiro_crew.slack.midturn import parse_override, steer_if_busy
+from kiro_crew.slack.midturn import take_override as take_mid_override
 from kiro_crew.slack.sessions_view import (
     _HOME_TAB_SESSIONS_PER_KIND,
     _SESSION_KIND_DASHBOARD,
@@ -163,13 +167,17 @@ from kiro_crew.slack.sessions_view import (
     _message_surface_limit,
     sessions_include_ended,
 )
+from kiro_crew.slack.shared_access import ADD_PEOPLE_TEXT, NOT_AUTHORIZED_TEXT
 from kiro_crew.slack.shared_access import install as install_shared_access
 from kiro_crew.slack.shared_access import prime_shared_user
 
 # The proxy-selecting subclass under the SDK client's name, which is this
 # module's patch surface for the Socket Mode client.
 from kiro_crew.slack.socket_mode_proxy import ProxySelectingSocketModeClient as WSSocketModeClient
+from kiro_crew.slack.stream_window import note_thread_message
+from kiro_crew.slack.thread_opener import leave_unanswered
 from kiro_crew.slack.transport_dispatch import flat_dm_session_key, handle_message_transport
+from kiro_crew.slack.web_api import async_web_client, system_proxy_off_loop
 from kiro_crew.start_priority import person_priority
 from kiro_crew.stats import Stats
 from kiro_crew.transcribe import audio_exceeds_secs, batch_duration_cap_secs
@@ -188,125 +196,27 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
-def _wire_slack_code_capability_probe(
-    orch: GatewayOrchestrator, web_client: AsyncWebClient
-) -> None:
-    """Re-read the install's Slack Code capability on every socket (re)connect.
-
-    Slack sends ``{"type": "hello"}`` each time a Socket Mode connection opens,
-    so a message listener that answers it covers the first connect and every
-    reconnect. The probe runs as its own task: the listener must not hold the
-    socket's receive loop for an HTTP round trip.
-    """
-    from kiro_crew.slack import features, scope_probe
-
-    state = orch.dashboard_state
-    features.set_capability_notifier(
-        scope_probe.capability_notifier(state.notify if state is not None else None)
-    )
-    tasks: set[asyncio.Task[None]] = set()
-
-    async def _on_message(_client: Any, message: dict, _raw: Any = None) -> None:
-        if not isinstance(message, dict) or message.get("type") != "hello":
-            return
-
-        async def _probe() -> None:
-            # Live config, read off the loop: the toggles hot-apply, so the
-            # workspace-feature probe (and any notification it raises) runs only
-            # while Code channels is on.
-            try:
-                cfg = await asyncio.to_thread(KiroCrewConfig.load)
-                wanted = features.code_channels_toggle(cfg)
-            except Exception:
-                wanted = False
-            await scope_probe.refresh_capabilities(web_client, probe_code_channels=wanted)
-
-        task = asyncio.create_task(_probe())
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
-
-    listeners = getattr(orch._socket_client, "message_listeners", None)
-    if isinstance(listeners, list):
-        listeners.append(_on_message)
-
-
 async def init_socket_mode(
     orch: GatewayOrchestrator, seen: SeenCache, *, declared_yolo: bool = True
 ) -> None:
-    """Wire up the Socket Mode client and attach the event listener.
-
-    Does nothing when Slack is disabled (missing tokens or no allowed
-    users).  Mutates ``orch._socket_client`` in place.
+    """Wire up the Socket Mode client (``orch._socket_client``) and its listener.
 
     ``declared_yolo=False`` skips the start-up YOLO grant: an in-place Slack
     reconnect rebuilds the socket and must keep the approval state the owner
     set since start-up (a ``!yolo off`` stays off).
 
-    Awaited on the gateway loop, never offloaded whole: constructing
-    ``WSSocketModeClient`` requires a current event loop in the constructing
-    thread (its ``__init__`` ends in ``asyncio.ensure_future``), so running
-    this function in a worker thread crashes every Slack-enabled boot with
-    ``RuntimeError: There is no current event loop``.  The two blocking calls
-    it contains — the YOLO grant's profiles-dir walk and the enterprise
-    ``auth.test`` network call — are offloaded individually below instead,
-    which keeps the security-relevant early-return ordering (owner check,
-    then YOLO grant, then enterprise validation) intact.
+    Awaited on the gateway loop, never offloaded whole: ``WSSocketModeClient``'s
+    ``__init__`` needs a current event loop in the constructing thread.
+    :func:`prepare_slack` offloads its two blocking calls (the YOLO grant, the
+    enterprise ``auth.test``) one by one, keeping the owner-YOLO-enterprise order.
     ``test_slack_events_coverage.py::TestInitSocketMode`` pins both halves.
     """
     if not orch._slack_enabled:
         return
-
-    if not orch._owner_id:
-        logger.error("KIROCREW_OWNER_ID is not set — Slack disabled for security")
-        # The status surfaces show this reason instead of a bare "Not connected".
-        orch._slack_connect_error = "KIROCREW_OWNER_ID is not set"
-        orch._slack_enabled = False
-        orch.slack = None
+    if not await prepare_slack(orch, declared_yolo=declared_yolo):
         return
 
-    # Invariant: _allowed_users contains only the owner (multi-user disabled)
-    assert orch._owner_id, "owner_id must be set"
-
-    # Share owner-only allowlist and tracking channels with handler modules
-    set_allowed_users(orch._allowed_users)
-    set_tracking_channels(orch._tracking_channels)
-    set_open_channels(orch._open_channels)
-    set_owner_id(orch._owner_id)
-    if declared_yolo and orch._cfg.agent.dangerously_skip_permissions:
-        # grant_declared_yolo walks the profiles dir — blocking, so off-loop.
-        await asyncio.to_thread(set_yolo_mode, True)
-    set_orch_cfg(orch._cfg)
-    if orch.dashboard_state:
-        set_dashboard_state(orch.dashboard_state)
-    # Slack Code channels: registers the channel-status turn hooks and loads the
-    # code-channel store off the loop. Inert while slack.code_channels is off
-    # (the hooks fire only for a bound code channel).
-    install_code_channels(lambda: orch.slack)
-    await asyncio.to_thread(code_channel_store().load)
-    if orch.dashboard_state:
-        # A slot list serialized before this load marked bound rows pending;
-        # re-push it now the store is read so those rows get their badge.
-        try:
-            orch.dashboard_state.push_slots_update()
-        except Exception:
-            logger.warning("slot list re-push after code-channel load failed", exc_info=True)
-
-    # ── Enterprise Grid workspace validation ──
-    # Blocks data exfiltration via personal/external Slack workspaces.
-    extra_ids = orch._cfg.slack_enterprise_ids
-    # Route through the active PlatformContext's Slack enterprise gate.  The
-    # Default gate is open (opt-in allowlist), identical to today; the Amazon
-    # companion supplies a fail-closed workspace allowlist.  validate_enterprise
-    # does a synchronous auth.test network call — blocking, so off-loop.
-    _validate = current_context().slack_gate.validate_enterprise
-    if not await asyncio.to_thread(_validate, orch._bot_token, extra_ids=extra_ids):
-        logger.error("Slack workspace failed enterprise validation — Slack disabled")
-        orch._slack_connect_error = "workspace failed enterprise validation"
-        orch._slack_enabled = False
-        orch.slack = None
-        return
-
-    web_client = AsyncWebClient(token=orch._bot_token)
+    web_client = async_web_client(orch._bot_token, proxy=await system_proxy_off_loop())
     # slack.shared_access checks each listed id with this client (users.info).
     install_shared_access(web_client)
     orch._socket_client = WSSocketModeClient(
@@ -337,178 +247,221 @@ async def init_socket_mode(
             logger.debug("Failed to ack event (WebSocket not ready), skipping")
             return
 
-        if req.type == "interactive":
-            t = asyncio.create_task(dispatch_interactive(req.payload or {}))
-            orch._handler_tasks.add(t)
-            t.add_done_callback(orch._handler_tasks.discard)
-            return
-
-        if req.type == "slash_commands":
-            payload = req.payload or {}
-            t = asyncio.create_task(_handle_slash(orch, payload))
-            orch._handler_tasks.add(t)
-            t.add_done_callback(orch._handler_tasks.discard)
-            return
-
-        if req.type != "events_api":
-            return
-
-        event = (req.payload or {}).get("event", {})
-        event_type = event.get("type")
-
-        # ── Tracking-channel join → allowlist prompt ──
-        if event_type == "member_joined_channel":
-            _maybe_prompt_owner(orch, event)
-            return
-
-        # ── Home Tab ──
-        if event_type == "app_home_opened":
-            user = event.get("user")
-            if event.get("tab") == "home" and user:
-                # Owner-only: the Home tab lists sessions and settings.
-                if is_allowed_user(user):
-                    sel().log_api_access(
-                        caller=user,
-                        operation="slack.home_tab",
-                        outcome="allowed",
-                        source="slack",
-                    )
-                    if _home_tab_builtin_enabled(orch):
-                        task = asyncio.ensure_future(_publish_home_tab(orch, user))
-                        _background_tasks.add(task)
-                        task.add_done_callback(_background_tasks.discard)
-                else:
-                    sel().log_api_access(
-                        caller=user,
-                        operation="slack.home_tab",
-                        outcome="denied",
-                        source="slack",
-                        error="unauthorized sender",
-                    )
-            return
-
-        # ── Agent sessions: native Stop and user renames (agent_sessions) ──
-        if event_type in AGENT_SESSION_EVENTS:
-            dispatch_agent_session_event(orch, req.payload or {}, event)
-            return
-
-        # ── Code channels: archive, unarchive, rename ──
-        if event_type in code_channel_lifecycle.LIFECYCLE_EVENTS:
-            code_channel_lifecycle.dispatch(req.payload or {}, event)
-            return
-
-        # ── Code channels: a context-bar action item was clicked ──
-        if event_type == CODE_CHANNEL_ACTION_EVENT:
-            dispatch_code_channel_action(orch, req.payload or {}, event)
-            return
-
-        # ── Messages and mentions ──
-        if event_type not in ("message", "app_mention"):
-            return
-        _bot_id = event.get("bot_id")
-        _subtype = event.get("subtype")
-        # ── message_deleted: cancel queued or in-flight messages ──
-        if _subtype == "message_deleted":
-            await _handle_message_deleted(orch, event)
-            return
-        # A bot-authored event is admitted ONLY on a positive match of its
-        # bot_id against the slack.trusted_bot_ids allowlist. The rule itself
-        # (deny by default, own id never trusted, unverified self id fails
-        # closed) lives in ONE place — trusted_bot_admission — which the
-        # transport applies too, so one owner keeps both drop sites in step.
-        #
-        # The admission is carried as from_trusted_bot so _route_message lets
-        # the bot_id stand in as sender_id and handle_message suppresses error
-        # replies (echo-loop guard). Successful-reply loops are bounded by the
-        # per-thread turn cap in _route_message (slack.trusted_bot_turn_limit);
-        # richer cross-bot coordination is the agent layer's job (envelope
-        # protocol).
-        #
-        # READ TIMING: this site passes the LIVE config, so an operator's
-        # allowlist edit takes effect on the next event without a restart. The
-        # transport deliberately freezes a snapshot instead; the predicate
-        # takes the set as an argument precisely so each site owns that choice.
-        #
-        # The trust decision runs BEFORE the generic subtype filter because a
-        # bot-authored message commonly carries subtype == "bot_message": the
-        # untrusted denial must be audited (not silently subtype-dropped), and
-        # a trusted bot's bot_message must pass the subtype gate below.
-        _from_trusted_bot, _deny_error = trusted_bot_admission(
-            _bot_id or "", orch._cfg.slack.trusted_bot_ids
-        )
-        if _deny_error:
-            sel().log_api_access(
-                caller=_bot_id,
-                operation="slack.message",
-                outcome="denied",
-                source="slack",
-                error=_deny_error,
-            )
-            return
-        if _subtype and _subtype not in PERSON_SUBTYPES:
-            if not (_from_trusted_bot and _subtype == "bot_message"):
-                return
-
-        # Enterprise Grid: envelope team_id is the *bot's* workspace;
-        # event["team"] may be the *sender's* workspace in shared channels.
-        # Always prefer envelope to prevent cross-workspace bypass.
-        outer_team = (req.payload or {}).get("team_id", "")
-        # The install's Enterprise Grid org ("" outside one), from the same
-        # envelope: a code channel's user rows name it with the sender.
-        event["enterprise"] = str((req.payload or {}).get("enterprise_id") or "")
-        if outer_team:
-            event["team"] = outer_team
-        elif not event.get("team"):
-            logger.warning(
-                "Enterprise Grid: no team_id from event or envelope " "(sender=%s) — rejecting",
-                event.get("user", "unknown"),
-            )
-            sel().log_api_access(
-                caller=event.get("user", "unknown"),
-                operation="slack.message",
-                outcome="denied",
-                source="slack",
-                error="missing_team_id",
-            )
-            return
-
-        await _route_message(
-            orch,
-            event,
-            seen,
-            is_mention=(event_type == "app_mention"),
-            from_trusted_bot=_from_trusted_bot,
-        )
+        await dispatch_envelope(orch, seen, req.type, req.payload or {})
 
     orch._socket_client.socket_mode_request_listeners.append(_on_event)  # type: ignore[arg-type]
     register_drain(_CHANNEL, lambda session_key: _drain_slack_queue(orch, session_key))
 
 
-async def _post_stop_notice(orch: Any, channel: str, text: str, ts: str | None) -> str:
-    """Post a ``!stop`` reply; ``""`` when the channel policy refuses the write.
+async def prepare_slack(
+    orch: GatewayOrchestrator, *, declared_yolo: bool = True, check_workspace: bool = True
+) -> bool:
+    """Shared start-up (owner, module state, enterprise gate); ``False``: Slack stays off.
 
-    A pure ``!stop`` is exempt from the channel list so a withdrawn channel can
-    still halt its turn; its replies are not, and a refused one must not abort
-    the stop or the audit that follows it.
-    """
-    try:
-        return await orch.slack.post_message(channel, text, ts)
-    except SlackChannelRefused:
-        logger.info("!stop notice withheld: channel refused by policy")
-        return ""
+    Relay mode skips the gate here (``check_workspace``): its door runs it later."""
+    if not orch._owner_id:
+        logger.error("KIROCREW_OWNER_ID is not set — Slack disabled for security")
+        # The status surfaces show this reason instead of a bare "Not connected".
+        orch._slack_connect_error = "KIROCREW_OWNER_ID is not set"
+        orch._slack_enabled = False
+        orch.slack = None
+        return False
+
+    # Invariant: _allowed_users contains only the owner (multi-user disabled)
+    assert orch._owner_id, "owner_id must be set"
+
+    # Share owner-only allowlist and tracking channels with handler modules
+    set_allowed_users(orch._allowed_users)
+    set_tracking_channels(orch._tracking_channels)
+    set_open_channels(orch._open_channels)
+    set_owner_id(orch._owner_id)
+    if declared_yolo and orch._cfg.agent.dangerously_skip_permissions:
+        # grant_declared_yolo walks the profiles dir — blocking, so off-loop.
+        await asyncio.to_thread(set_yolo_mode, True)
+    set_orch_cfg(orch._cfg)
+    from kiro_crew.slack import reconnect, shared_channel_agent
+
+    if not reconnect.reconnect_in_progress(orch):  # the reconnect runs it outside its config lock
+        await shared_channel_agent.retire_stale_marks_on_reload()
+    if orch.dashboard_state:
+        set_dashboard_state(orch.dashboard_state)
+    # Slack Code channels: registers the channel-status turn hooks and loads the
+    # code-channel store off the loop. Inert while slack.code_channels is off
+    # (the hooks fire only for a bound code channel).
+    install_code_channels(lambda: orch.slack)
+    await asyncio.to_thread(code_channel_store().load)
+    if orch.dashboard_state:
+        # A slot list serialized before this load marked bound rows pending;
+        # re-push it now the store is read so those rows get their badge.
+        try:
+            orch.dashboard_state.push_slots_update()
+        except Exception:
+            logger.warning("slot list re-push after code-channel load failed", exc_info=True)
+
+    # ── Enterprise Grid workspace validation ──
+    # Blocks data exfiltration via personal/external Slack workspaces, through the
+    # PlatformContext's gate (default opt-in allowlist; an edition's may fail closed).
+    # validate_enterprise does a synchronous auth.test network call, so off-loop.
+    if not check_workspace:
+        return True
+    extra_ids = orch._cfg.slack_enterprise_ids
+    _validate = current_context().slack_gate.validate_enterprise
+    if not await asyncio.to_thread(_validate, orch._bot_token, extra_ids=extra_ids):
+        logger.error("Slack workspace failed enterprise validation — Slack disabled")
+        orch._slack_connect_error = "workspace failed enterprise validation"
+        orch._slack_enabled = False
+        orch.slack = None
+        return False
+    return True
 
 
-def _without_leading_mention(text: str, is_mention: bool) -> str:
-    """*text* past its leading bot ``<@BOTID>`` mention, or *text* itself.
+async def dispatch_envelope(
+    orch: GatewayOrchestrator, seen: SeenCache, kind: str, payload: dict
+) -> None:
+    """Route one taken envelope; *kind* is Socket Mode's type (``events_api``, ...).
 
-    An app_mention event always starts with ``<@BOTID> ...``, so this slices past
-    the first ``>`` and the whitespace after it.
-    """
-    if is_mention and text.startswith("<@"):
-        end = text.find(">")
-        if end != -1:
-            return text[end + 1 :].lstrip()
-    return text
+    The socket listener calls it after its ack, the relay door after its 2xx."""
+    if kind == "interactive":
+        t = asyncio.create_task(dispatch_interactive(payload))
+        orch._handler_tasks.add(t)
+        t.add_done_callback(orch._handler_tasks.discard)
+        return
+
+    if kind == "slash_commands":
+        t = asyncio.create_task(_handle_slash(orch, payload))
+        orch._handler_tasks.add(t)
+        t.add_done_callback(orch._handler_tasks.discard)
+        return
+
+    if kind != "events_api":
+        return
+
+    event = payload.get("event", {})
+    event_type = event.get("type")
+
+    # ── Tracking-channel join → allowlist prompt ──
+    if event_type == "member_joined_channel":
+        _maybe_prompt_owner(orch, event)
+        return
+
+    # ── Home Tab ──
+    if event_type == "app_home_opened":
+        user = event.get("user")
+        if event.get("tab") == "home" and user:
+            # Owner-only: the Home tab lists sessions and settings.
+            if is_allowed_user(user):
+                sel().log_api_access(
+                    caller=user,
+                    operation="slack.home_tab",
+                    outcome="allowed",
+                    source="slack",
+                )
+                if _home_tab_builtin_enabled(orch):
+                    task = asyncio.ensure_future(_publish_home_tab(orch, user))
+                    _background_tasks.add(task)
+                    task.add_done_callback(_background_tasks.discard)
+            else:
+                sel().log_api_access(
+                    caller=user,
+                    operation="slack.home_tab",
+                    outcome="denied",
+                    source="slack",
+                    error="unauthorized sender",
+                )
+        return
+
+    # ── Agent sessions: native Stop and user renames (agent_sessions) ──
+    if event_type in AGENT_SESSION_EVENTS:
+        dispatch_agent_session_event(orch, payload, event)
+        return
+
+    # ── Code channels: archive, unarchive, rename ──
+    if event_type in code_channel_lifecycle.LIFECYCLE_EVENTS:
+        code_channel_lifecycle.dispatch(payload, event)
+        return
+
+    # ── Code channels: a context-bar action item was clicked ──
+    if event_type == CODE_CHANNEL_ACTION_EVENT:
+        dispatch_code_channel_action(orch, payload, event)
+        return
+
+    # ── Messages and mentions ──
+    if event_type not in ("message", "app_mention"):
+        return
+    _bot_id = event.get("bot_id")
+    _subtype = event.get("subtype")
+    # ── message_deleted: cancel queued or in-flight messages ──
+    if _subtype == "message_deleted":
+        await _handle_message_deleted(orch, event)
+        return
+    # A bot-authored event is admitted ONLY on a positive match of its
+    # bot_id against the slack.trusted_bot_ids allowlist. The rule itself
+    # (deny by default, own id never trusted, unverified self id fails
+    # closed) lives in ONE place — trusted_bot_admission — which the
+    # transport applies too, so one owner keeps both drop sites in step.
+    #
+    # The admission is carried as from_trusted_bot so _route_message lets
+    # the bot_id stand in as sender_id and handle_message suppresses error
+    # replies (echo-loop guard). Successful-reply loops are bounded by the
+    # per-thread turn cap in _route_message (slack.trusted_bot_turn_limit);
+    # richer cross-bot coordination is the agent layer's job (envelope
+    # protocol).
+    #
+    # READ TIMING: this site passes the LIVE config, so an operator's
+    # allowlist edit takes effect on the next event without a restart. The
+    # transport deliberately freezes a snapshot instead; the predicate
+    # takes the set as an argument precisely so each site owns that choice.
+    #
+    # The trust decision runs BEFORE the generic subtype filter because a
+    # bot-authored message commonly carries subtype == "bot_message": the
+    # untrusted denial must be audited (not silently subtype-dropped), and
+    # a trusted bot's bot_message must pass the subtype gate below.
+    _from_trusted_bot, _deny_error = trusted_bot_admission(
+        _bot_id or "", orch._cfg.slack.trusted_bot_ids
+    )
+    if _deny_error:
+        sel().log_api_access(
+            caller=_bot_id,
+            operation="slack.message",
+            outcome="denied",
+            source="slack",
+            error=_deny_error,
+        )
+        return
+    if _subtype and _subtype not in PERSON_SUBTYPES:
+        if not (_from_trusted_bot and _subtype == "bot_message"):
+            return
+
+    # Enterprise Grid: envelope team_id is the *bot's* workspace;
+    # event["team"] may be the *sender's* workspace in shared channels.
+    # Always prefer envelope to prevent cross-workspace bypass.
+    outer_team = payload.get("team_id", "")
+    # The install's Enterprise Grid org ("" outside one), from the same
+    # envelope: a code channel's user rows name it with the sender.
+    event["enterprise"] = str(payload.get("enterprise_id") or "")
+    if outer_team:
+        event["team"] = outer_team
+    elif not event.get("team"):
+        logger.warning(
+            "Enterprise Grid: no team_id from event or envelope " "(sender=%s) — rejecting",
+            event.get("user", "unknown"),
+        )
+        sel().log_api_access(
+            caller=event.get("user", "unknown"),
+            operation="slack.message",
+            outcome="denied",
+            source="slack",
+            error="missing_team_id",
+        )
+        return
+
+    await _route_message(
+        orch,
+        event,
+        seen,
+        is_mention=(event_type == "app_mention"),
+        from_trusted_bot=_from_trusted_bot,
+    )
 
 
 async def _route_message(
@@ -530,59 +483,14 @@ async def _route_message(
     # window, and the code-channel gate and dispatch below use this client.
     _route_slack = orch.slack
 
-    # A native Slack forward carries the real body in ``attachments``
-    # (``is_share`` / ``is_msg_unfurl``), not in top-level ``text``; a note typed
-    # with the forward occupies ``text``. So detect share attachments whether or
-    # not ``text`` is set, quarantine each forwarded body (and its file metadata)
-    # in the same untrusted-content fence the message shortcut uses (XPIA
-    # guard), and keep the owner's note OUTSIDE the fence as first-party intent.
-    # The thread-follow "addressed to someone else" check reads what the
-    # message opens with: the owner's note when there is one, else the first
-    # forwarded body, never the fence framing.
+    # What the message says, and what the gates below read of it. Off the loop when
+    # attachments or tables are read: a long body is redacted whole before its cut.
     address_text = text
-    # The sender's own words (a forward's note, never what it forwards): what a
-    # code channel reads to decide whether the message is addressed to us. It
-    # differs from address_text on purpose: in a code channel a forward with no
-    # note is a hand-over to the channel's session, whoever the body mentions.
     own_text: str | None = None
-    is_forward = _has_share_attachments(event)
-    if is_forward:
-        note = "" if text in _SLACK_BLOCK_FALLBACKS else text
-        own_text = note
-        forwards = _forwarded_messages(event, has_note=bool(note))
-        # Event-level blocks are the note's own: its tables stay with it,
-        # outside the fence, as first-party text.
-        note_tables = _extract_table_text(event, include_attachments=False) if note else ""
-        if note_tables and note_tables not in note:
-            note = f"{note}\n\n{note_tables}"
-        if forwards:
-            address_text = note or forwards[0].text
-            text = "\n\n".join(
-                assemble_forward_message(fwd, note=note if index == 0 else "")
-                for index, fwd in enumerate(forwards)
-            )
-        else:
-            text = note
-            if not text and from_trusted_bot:
-                text = _extract_trusted_bot_attachment_text(event)
-            address_text = text
-    # Slack may also put a message's content only in event-level blocks, or set
-    # text to a generic Block Kit placeholder. A positively admitted trusted bot
-    # may carry card text in an ordinary attachment; keep that recovery
-    # unavailable to every other sender.
-    elif not text or text in _SLACK_BLOCK_FALLBACKS:
-        fallback = "" if text in _SLACK_BLOCK_FALLBACKS else text
-        text = _extract_shared_text(event)
-        if not text and from_trusted_bot:
-            text = _extract_trusted_bot_attachment_text(event)
-        text = text or fallback
-        address_text = text
-    # Pasted tables live only in blocks: append them even when text is present.
-    # A forward's tables are already placed: the note's beside it, the
-    # forwarded ones inside their fence (_forwarded_messages).
-    table_text = "" if is_forward else _extract_table_text(event)
-    if table_text and table_text not in text:
-        text = f"{text}\n\n{table_text}" if text else table_text
+    if not text_is_whole(event):
+        text, address_text, own_text = await asyncio.to_thread(
+            recovered_text, event, from_trusted_bot
+        )
 
     logger.debug("Stream debug: team_id=%s user_id=%s channel=%s", team_id, sender_id, channel)
 
@@ -696,15 +604,15 @@ async def _route_message(
     # thread-follow does not admit in mention/review mode) run BEFORE the
     # interceptor: the bot ignores these messages with nothing recorded, so
     # there is nothing to gate, and an edition's interceptor must not answer a
-    # message the bot was never going to read (a challenge on every unaddressed
-    # owner message in a shared channel). They leave no trace besides their SEL
-    # denial row: no history push, no download, no Slack write. Everything that
-    # passes them still meets the interceptor before any content is recorded,
+    # message the bot was never going to read. They leave no trace besides their
+    # SEL denial row: no history push, no download, no Slack write. Everything
+    # that passes them still meets the interceptor before any content is recorded,
     # observe mode included (its history push stays after the interceptor).
     ch_cfg = slack_cfg(orch).channel_config(channel)
     activation = ch_cfg.activation
+    _owner_thread_stop = is_owner_stop(channel, event, text, sender_id)
 
-    if activation == ACTIVATION_OFF:
+    if activation == ACTIVATION_OFF and not _owner_thread_stop:
         # Allow !channel commands through so the owner can re-enable the channel.
         # Text may start with "<@BOTID> " when @mentioned, so strip that first.
         _stripped = text.lstrip()
@@ -724,10 +632,9 @@ async def _route_message(
             )
             return
 
-    # A bound code channel answers without a mention: the code-channel gate
-    # below decides it, and the mention drop is applied after the gate only
-    # when the gate leaves the message to the normal path.
-    _defer_mention_drop = is_bound_code_channel(orch, channel)
+    # A bound code channel answers without a mention: the code-channel gate below
+    # decides it, and the mention drop applies after it only if it leaves the normal path.
+    _defer_mention_drop = is_bound_code_channel(orch, channel) or _owner_thread_stop
 
     if (
         activation in (ACTIVATION_MENTION, ACTIVATION_REVIEW)
@@ -904,9 +811,9 @@ async def _route_message(
     # and a message addressed only to other people are dropped, and the sender
     # is authorized against the channel's ORIGIN conversation (the gate audits
     # every decision). Everywhere else this is PASS and nothing below changes.
-    # Code channels stay the owner's: a shared user is refused in a bound one and
-    # cannot open one (the dispatch below is skipped for them).
-    if _shared_sender and await shared_message_dropped(sender_id, channel):
+    # Code channels stay the owner's: a shared user is refused (and told) in a bound
+    # one unless they opened it; the gate below judges the rest (shared_refusal).
+    if _shared_sender and await shared_message_dropped(sender_id, channel, _route_slack, thread_ts):
         return
 
     # A code channel has no held queue: a message read with no client waits for
@@ -966,7 +873,7 @@ async def _route_message(
         text=text,
         address_text=address_text if own_text is None else own_text,
         sender_id=sender_id,
-        authorized=_user_authorized and not _shared_sender,
+        authorized=_user_authorized,
         from_trusted_bot=from_trusted_bot,
         slack=_route_slack,
     )
@@ -1053,8 +960,7 @@ async def _route_message(
                 await orch.slack.post_ephemeral(
                     channel,
                     sender_id,
-                    "⛔ You are not authorized to use this bot. "
-                    "Ask the owner to add you to the allowlist.",
+                    NOT_AUTHORIZED_TEXT.format(owner=code_channel_surface.owner_name()),
                 )
             except Exception:
                 logger.debug("Failed to send ephemeral rejection", exc_info=True)
@@ -1064,6 +970,12 @@ async def _route_message(
     # from poisoning the cache before the `app_mention` event arrives.
     if seen.check_and_add(msg_ts):
         return
+    # A top-level message ending with the thread icon only opens a thread: no turn, no reply.
+    if not thread_ts and leave_unanswered(channel, msg_ts, sender_id, _gate_text):
+        return
+    if thread_ts:
+        # A turn running in this thread draws its next step below this message.
+        note_thread_message(channel, thread_ts)
 
     # What the user sent, captured BEFORE transcription and file ingestion
     # rewrite ``text``. The shutdown spool records this, never the ingested form,
@@ -1073,6 +985,9 @@ async def _route_message(
     # message captured above before transcription and ingestion.
     _spool_text = _gate_text
     _spool_attachments = len(files) if files else 0
+    # Slack's own name for each file, which the restart notice lists so the user
+    # knows what to resend; a file Slack gives no name is still counted.
+    _spool_attachment_names = tuple(f.get("name") or "" for f in files) if files else ()
     # Named by the undelivered notice when a held message is given up on.
     _spool_voice_memos = sum(1 for f in files if is_voice_memo(f)) if files else 0
 
@@ -1115,6 +1030,7 @@ async def _route_message(
         )
         return
     if files and _ingest_slack and _user_authorized:
+        files = await resolve_file_references(_ingest_slack, files)
         memos = [f for f in files if is_voice_memo(f)]
         if memos:
             transcripts: list[str] = []
@@ -1166,19 +1082,11 @@ async def _route_message(
 
     # Bail out if we still have no text after attempting transcription
     if not text:
-        for p in _attachment_temp_paths:
-            try:
-                os.unlink(p)
-            except OSError:
-                pass
+        cleanup_attachments(_attachment_temp_paths)
         return
 
     def _cleanup_attachment_temps() -> None:
-        for p in _attachment_temp_paths:
-            try:
-                os.unlink(p)
-            except OSError:
-                pass
+        cleanup_attachments(_attachment_temp_paths)
 
     # Record messages in channel history buffer (observe channels already
     # pushed above, so skip them here to avoid duplicates).
@@ -1193,9 +1101,8 @@ async def _route_message(
     if not clean_text:
         _cleanup_attachment_temps()
         return
-
-    # ── !stop: intercept BEFORE handle_message to bypass session semaphore ──
-    if clean_text.strip().lower() == "!stop":
+    # ── !stop (either mention copy): intercept BEFORE handle_message to bypass session semaphore ──
+    if _past_own_mention(clean_text, is_mention).strip().lower() == "!stop":
         if not (is_owner(sender_id) or is_allowed_user(sender_id) or is_shared_user(sender_id)):
             sel().log_api_access(
                 caller=sender_id,
@@ -1220,9 +1127,7 @@ async def _route_message(
             if orch.slack:
                 await _post_stop_notice(orch, channel, "Nothing running.", thread_ts or msg_ts)
             return
-        _flat_stop_key = flat_dm_session_key(
-            channel, thread_ts, enabled=_dm_single_session_enabled(orch, channel)
-        )
+        _flat_stop_key = _dm_stop_flat_key(orch, channel, thread_ts)
         # A dashboard-linked thread wins over the flat key. When !stop is typed
         # inside a DM thread that a dashboard send-to-Slack owns, the running
         # turn lives under THAT owner (keyed by thread_ts in the thread index),
@@ -1234,10 +1139,6 @@ async def _route_message(
         _linked_owner: str | None = None
         if _flat_stop_key and thread_ts:
             _owner = orch.sessions.get_session_for_thread(thread_ts)
-            # A SELF-DERIVED owner (``slack:<thread_ts>``, the per-thread session
-            # the flat feature merges away) is not a real binding and is ignored,
-            # matching handle_message_transport's _resolve_thread_owner. Any OTHER
-            # owner is a real dashboard binding that must keep the stop.
             if _owner is not None and _owner != canonical_key(thread_ts):
                 _linked_owner = _owner
         if _linked_owner is not None:
@@ -1300,8 +1201,11 @@ async def _route_message(
                 metadata={"user": sender_id, "channel": channel},
             )
             return
-        note_user_stop(
-            orch.sessions, orch.sessions.get_session_for_thread(session_key) or session_key
+        # The caller's waiting messages, not the thread's: the same token that
+        # scopes this Stop's queue drop below.
+        _owner = _entry_owner(sender_id, channel)
+        await note_user_stop(
+            orch.sessions, orch.sessions.get_session_for_thread(session_key) or session_key, _owner
         )
         has_session = orch.sessions.has_session(session_key)
         # READ, not popped: the task is removed only once the cancel is known
@@ -1383,6 +1287,10 @@ async def _route_message(
                     outcome = await orch.sessions.stop_turn(
                         session_key, preserve_queue=True, on_soft=_on_soft, on_hard=_on_hard, **_kw
                     )
+                    # ``idle`` with the session still held is most often a turn still
+                    # building its prompt, which the Stop recorded above ends unprompted.
+                    # Read before the awaits below, which that turn's ending may outpace.
+                    still_held = outcome == "idle" and orch.sessions.is_busy(session_key)
                 except BaseException:
                     # The detached work is held only in these locals. If the ephemeral
                     # post or the stop itself raises, nothing below runs: put the work
@@ -1445,6 +1353,7 @@ async def _route_message(
                         orch.sessions.clear_queue(session_key, only=queued_at_press)
                         for _item in pending_at_press:
                             unlink_queued_temp_paths(_item[2])
+                        _unmark_dropped(orch, [*queued_at_press, *pending_at_press])
                         _held[0].clear()
                         _held[1].clear()
                     else:
@@ -1457,7 +1366,6 @@ async def _route_message(
                         # Entries no Slack producer tagged (a dashboard-linked session's
                         # own queue) are nobody's to drop and go back too; the running
                         # turn is still stopped whoever it belongs to.
-                        _owner = _entry_owner(sender_id, channel)
                         _hold.dropping[_owner] = max(_hold.dropping.get(_owner, -1), _held_at)
                     if active_task and not active_task.done():
                         active_task.cancel()
@@ -1468,7 +1376,8 @@ async def _route_message(
             # If stop_turn returned "idle" (no active turn), neither callback
             # fired — dismiss the stale "Stopping…" ephemeral explicitly.
             if outcome == "idle" and orch.slack:
-                await _post_stop_notice(orch, channel, "Nothing running.", stop_post_ts)
+                notice = "⏹ Execution stopped." if still_held else "Nothing running."
+                await _post_stop_notice(orch, channel, notice, stop_post_ts)
             sel().log_tool_invocation(
                 session_key=session_key,
                 source="slack",
@@ -1490,11 +1399,11 @@ async def _route_message(
                 await _post_stop_notice(orch, channel, "Nothing running.", thread_ts or msg_ts)
         return
 
-    # ── !restart: bang alias for /kirocrew restart — intercept here so it
+    # ── !restart (either mention copy): bang alias for /kirocrew restart — intercept here so it
     #    never reaches the LLM session. Delegates to the slash handler
-    #    (_handle_restart) which owns owner-check + supervisor guard, keeping
+    #    (_handle_restart) which owns the owner check and how it restarts, keeping
     #    a single source of truth for the restart logic. ──
-    if clean_text.strip().lower() == "!restart":
+    if _past_own_mention(clean_text, is_mention).strip().lower() == "!restart":
 
         async def _restart_respond(text: str, **_kw: Any) -> None:
             if orch.slack:
@@ -1503,6 +1412,30 @@ async def _route_message(
         await _handle_restart(orch, sender_id, "", _restart_respond)
         return
 
+    # ── !queue / !steer <msg>: this message's mid-turn mode (slack/midturn.py) ──
+    _steerable = not (files or from_trusted_bot or _shared_sender or activation == "review")
+    _unaddressed = _unaddressed_reply(
+        text, channel=channel, thread_ts=thread_ts, msg_ts=msg_ts, is_mention=is_mention
+    )
+    _mid = await take_mid_override(
+        orch,
+        channel,
+        thread_ts or msg_ts,
+        msg_ts,
+        sender_id,
+        clean_text,
+        steerable=_steerable,
+        sender_name=_sender_display or "",
+        unaddressed=_unaddressed,
+    )
+    if _mid is None:
+        _cleanup_attachment_temps()
+        return
+    # A prefix is a word to the bot: a message queued below keeps that reading too.
+    _unaddressed = _unaddressed and _mid == clean_text
+    # The prefix leaves the gate text too: a shared user's refusal judges the text that runs.
+    _spool_text = parse_override(_spool_text)[1] if _mid != clean_text else _spool_text
+    clean_text = _mid
     agent_override = ch_cfg.agent or None
 
     # ── Trusted-bot turn ledger (loop guard bookkeeping) ──
@@ -1535,7 +1468,7 @@ async def _route_message(
     #    slack.code_channels off) continues the normal path. ──
     #    It posts, binds and routes with the client the route read the message
     #    with, not ``orch.slack``, which a reconnect clears for its window.
-    if not _shared_sender and await code_channel_dispatch(
+    if await code_channel_dispatch(
         orch,
         _code_channel,
         event=event,
@@ -1544,6 +1477,7 @@ async def _route_message(
         was_mention=_was_mention,
         attachment_paths=_attachment_temp_paths,
         slack=_ingest_slack if _ingest_slack is not None else _route_slack,
+        typed_text=_spool_text,
     ):
         return
     # A linked dashboard chat's turn reads these after this task deletes them;
@@ -1559,6 +1493,14 @@ async def _route_message(
     session_key = (
         flat_dm_session_key(channel, thread_ts, enabled=_dm_single_session) or thread_ts or msg_ts
     )
+    _task_busy = _key_busy(orch, session_key)
+    if await steer_if_busy(
+        orch, session_key, clean_text, channel=channel, msg_ts=msg_ts, task_busy=_task_busy
+    ):
+        return
+    if await answer_jobs_now(orch, session_key, clean_text, channel, thread_ts, msg_ts, sender_id):
+        _cleanup_attachment_temps()
+        return
     _task_busy = _key_busy(orch, session_key)
     if _task_busy:
         # A task is already running for this session key.  Try the session-level
@@ -1580,8 +1522,10 @@ async def _route_message(
             from_trusted_bot=from_trusted_bot,
             spool_text=_spool_text,
             spool_attachments=_spool_attachments,
+            spool_attachment_names=_spool_attachment_names,
             spool_voice_memos=_spool_voice_memos,
             had_voice_input=_had_voice_input,
+            unaddressed=_unaddressed,
             **_queue_tags(sender_id, channel, shared=_shared_sender),
         )
         if not _queued:
@@ -1603,8 +1547,10 @@ async def _route_message(
                         from_trusted_bot=from_trusted_bot,
                         spool_text=_spool_text,
                         spool_attachments=_spool_attachments,
+                        spool_attachment_names=_spool_attachment_names,
                         spool_voice_memos=_spool_voice_memos,
                         had_voice_input=_had_voice_input,
+                        unaddressed=_unaddressed,
                         **_queue_tags(sender_id, channel, shared=_shared_sender),
                     ),
                 )
@@ -1612,11 +1558,7 @@ async def _route_message(
         logger.info(
             "Message %s queued for busy session %s (session_obj=%s)", msg_ts, session_key, _queued
         )
-        if orch.slack and not code_channel_no_reactions(channel):
-            try:
-                await orch.slack.add_reaction(channel, msg_ts, "hourglass_flowing_sand")
-            except Exception:
-                logger.debug("Failed to add queue reaction", exc_info=True)
+        await _mark_queued(orch, channel, msg_ts)
         # NOTE: do NOT _cleanup_attachment_temps() here — clean_text references
         # these paths. The historical image_temp_paths queue key transfers cleanup
         # ownership to _dispatch_queued after the turn runs.
@@ -1635,16 +1577,14 @@ async def _route_message(
         from_trusted_bot=from_trusted_bot,
         spool_text=_spool_text,
         spool_attachments=_spool_attachments,
+        spool_attachment_names=_spool_attachment_names,
         spool_voice_memos=_spool_voice_memos,
         had_voice_input=_had_voice_input,
+        unaddressed=_unaddressed,
         **_queue_tags(sender_id, channel, shared=_shared_sender),
     ):
         logger.info("Message %s queued for busy session %s", msg_ts, session_key)
-        if orch.slack and not code_channel_no_reactions(channel):
-            try:
-                await orch.slack.add_reaction(channel, msg_ts, "hourglass_flowing_sand")
-            except Exception:
-                logger.debug("Failed to add queue reaction", exc_info=True)
+        await _mark_queued(orch, channel, msg_ts)
         # See the force=True branch above: cleanup is deferred to
         # _dispatch_queued so every queued attachment path remains valid.
         return
@@ -1671,8 +1611,10 @@ async def _route_message(
                     from_trusted_bot=from_trusted_bot,
                     spool_text=_spool_text,
                     spool_attachments=_spool_attachments,
+                    spool_attachment_names=_spool_attachment_names,
                     spool_voice_memos=_spool_voice_memos,
                     had_voice_input=_had_voice_input,
+                    unaddressed=_unaddressed,
                     **_queue_tags(sender_id, channel, shared=_shared_sender),
                 ),
             )
@@ -1710,6 +1652,7 @@ async def _route_message(
                 thread_ts,
                 msg_ts,
                 sender_id,
+                team_id=team_id,
                 context_builder=orch.ctx_builder,
                 conversation_log=orch.conv_log,
                 # Same approval gating as the native path: respects the
@@ -1732,8 +1675,9 @@ async def _route_message(
                 # is captured at startup and would make toggle saves inert
                 # until restart).
                 reactions_enabled=KiroCrewConfig.load().slack.reactions_enabled,
-                # Respect slack.show_thinking (surface reasoning as a 💭 reply).
-                show_thinking=KiroCrewConfig.load().slack.show_thinking,
+                # Respect show_thinking (surface reasoning as a 💭 reply): the
+                # channel's own value when set, else slack.show_thinking.
+                show_thinking=KiroCrewConfig.load().slack_show_thinking(channel),
                 # History consolidation + display-name context, same as native
                 # handle_message (parity: don't drop these on the transport path).
                 consolidator=orch.consolidator,
@@ -1751,10 +1695,11 @@ async def _route_message(
                 start_priority=person_priority(not from_trusted_bot),
                 spool_text=_spool_text,
                 spool_attachments=_spool_attachments,
+                spool_attachment_names=_spool_attachment_names,
                 had_voice_input=_had_voice_input,
             )
         )
-        _track_router_task(orch, session_key, t, thread_ts)
+        _track_router_task(orch, session_key, t, thread_ts, sender_id)
 
         def _on_transport_done(task: asyncio.Task) -> None:  # type: ignore[type-arg]
             orch._handler_tasks.discard(task)
@@ -1785,7 +1730,7 @@ async def _route_message(
                                 orch, session_key, _q_ts, _q_text, _q_kw, slack=orch.slack
                             )
                         )
-                        _track_router_task(orch, session_key, _q_t, _q_kw.get("thread_ts"))
+                        _track_drained_task(orch, session_key, _q_t, _q_kw)
                         orch._handler_tasks.add(_q_t)
                         _q_t.add_done_callback(_on_transport_done)
             except Exception:
@@ -1820,6 +1765,7 @@ async def _route_message(
                 had_voice_input=_had_voice_input,
                 spool_text=_spool_text,
                 spool_attachments=_spool_attachments,
+                spool_attachment_names=_spool_attachment_names,
                 start_priority=person_priority(not from_trusted_bot),
             )
         )
@@ -1828,7 +1774,7 @@ async def _route_message(
         _cleanup_attachment_temps()
         return
 
-    _track_router_task(orch, session_key, t, thread_ts)
+    _track_router_task(orch, session_key, t, thread_ts, sender_id)
 
     def _on_done(task: asyncio.Task) -> None:  # type: ignore[type-arg]
         orch._handler_tasks.discard(task)
@@ -1855,7 +1801,7 @@ async def _route_message(
                     _q_t = asyncio.ensure_future(
                         _dispatch_queued(orch, session_key, _q_ts, _q_text, _q_kw, slack=orch.slack)
                     )
-                    _track_router_task(orch, session_key, _q_t, _q_kw.get("thread_ts"))
+                    _track_drained_task(orch, session_key, _q_t, _q_kw)
                     orch._handler_tasks.add(_q_t)
                     _q_t.add_done_callback(_on_done)
         except Exception:
@@ -1872,34 +1818,41 @@ async def _route_message(
 # reaches every owner holding it (:mod:`kiro_crew._facade_mirror`). Owners never import
 # this module, and they log as ``kiro_crew.slack.events``. New work goes to the owner of
 # its responsibility, listed in the slack-gateway spec.
-from kiro_crew.slack.events_block_text import _SLACK_BLOCK_FALLBACKS  # noqa: E402
-from kiro_crew.slack.events_block_text import _extract_shared_text  # noqa: E402
-from kiro_crew.slack.events_block_text import _extract_table_text  # noqa: E402
-from kiro_crew.slack.events_block_text import _extract_trusted_bot_attachment_text  # noqa: E402
-from kiro_crew.slack.events_block_text import _forwarded_messages  # noqa: E402
-from kiro_crew.slack.events_block_text import _has_share_attachments  # noqa: E402
 from kiro_crew.slack.events_block_text import _string_field  # noqa: E402
+from kiro_crew.slack.events_block_text import recovered_text  # noqa: E402
+from kiro_crew.slack.events_block_text import text_is_whole  # noqa: E402
 from kiro_crew.slack.events_home_tab import _home_tab_builtin_enabled  # noqa: E402
 from kiro_crew.slack.events_home_tab import _publish_home_tab  # noqa: E402
 from kiro_crew.slack.events_inbound import SeenCache  # noqa: E402
 from kiro_crew.slack.events_inbound import _background_tasks  # noqa: E402
 from kiro_crew.slack.events_inbound import _dm_single_session_enabled  # noqa: E402
+from kiro_crew.slack.events_inbound import _dm_stop_flat_key  # noqa: E402
 from kiro_crew.slack.events_inbound import _handle_message_deleted  # noqa: E402
 from kiro_crew.slack.events_inbound import _maybe_prompt_owner  # noqa: E402
+from kiro_crew.slack.events_inbound import _past_own_mention  # noqa: E402
+from kiro_crew.slack.events_inbound import _post_stop_notice  # noqa: E402
 from kiro_crew.slack.events_inbound import _thread_follow_admits  # noqa: E402
 from kiro_crew.slack.events_inbound import _trusted_bot_turns  # noqa: E402
+from kiro_crew.slack.events_inbound import _unaddressed_reply  # noqa: E402
+from kiro_crew.slack.events_inbound import _wire_slack_code_capability_probe  # noqa: E402
+from kiro_crew.slack.events_inbound import _without_leading_mention  # noqa: E402
 from kiro_crew.slack.events_queue import _CHANNEL  # noqa: E402
 from kiro_crew.slack.events_queue import _configured_approval_mode  # noqa: E402
 from kiro_crew.slack.events_queue import _dispatch_queued  # noqa: E402
 from kiro_crew.slack.events_queue import _drain_slack_queue  # noqa: E402
 from kiro_crew.slack.events_queue import _entry_owner  # noqa: E402
 from kiro_crew.slack.events_queue import _key_busy  # noqa: E402
+from kiro_crew.slack.events_queue import _mark_queued  # noqa: E402
 from kiro_crew.slack.events_queue import _queue_tags  # noqa: E402
+from kiro_crew.slack.events_queue import _queued_by  # noqa: E402
 from kiro_crew.slack.events_queue import _resolve_approval_mode  # noqa: E402
 from kiro_crew.slack.events_queue import _settle_stop_hold  # noqa: E402
 from kiro_crew.slack.events_queue import _StopHold  # noqa: E402
 from kiro_crew.slack.events_queue import _stops_in_flight  # noqa: E402
+from kiro_crew.slack.events_queue import _track_drained_task  # noqa: E402
 from kiro_crew.slack.events_queue import _track_router_task  # noqa: E402
+from kiro_crew.slack.events_queue import _unmark_dropped  # noqa: E402
+from kiro_crew.slack.events_queue import answer_jobs_now  # noqa: E402
 from kiro_crew.slack.events_queue import hold_if_slack_down  # noqa: E402
 from kiro_crew.slack.events_queue import notify_slack_undelivered  # noqa: E402
 from kiro_crew.slack.events_slash import _handle_restart  # noqa: E402
@@ -1927,15 +1880,22 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 # isort: off
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
-    from kiro_crew.slack.events_block_text import _BoundedBlockText  # noqa: F401
+    from kiro_crew import restart_pending  # noqa: F401
+    from kiro_crew.row_cut import cut_text  # noqa: F401
     from kiro_crew.slack.events_block_text import _MAX_RECOVERED_TEXT_CHARS  # noqa: F401
+    from kiro_crew.slack.events_block_text import _SLACK_BLOCK_FALLBACKS  # noqa: F401
     from kiro_crew.slack.events_block_text import _extract_blocks_text  # noqa: F401
     from kiro_crew.slack.events_block_text import _extract_share_attachment_text  # noqa: F401
+    from kiro_crew.slack.events_block_text import _extract_shared_text  # noqa: F401
+    from kiro_crew.slack.events_block_text import _extract_table_text  # noqa: F401
+    from kiro_crew.slack.events_block_text import _extract_trusted_bot_attachment_text  # noqa: F401
+    from kiro_crew.slack.events_block_text import _forwarded_messages  # noqa: F401
+    from kiro_crew.slack.events_block_text import _has_share_attachments  # noqa: F401
     from kiro_crew.slack.events_block_text import _is_share_attachment  # noqa: F401
     from kiro_crew.slack.events_block_text import _normalize_message_blocks  # noqa: F401
+    from kiro_crew.slack.events_block_text import _render_blocks  # noqa: F401
     from kiro_crew.slack.events_block_text import _render_rich_text_element  # noqa: F401
     from kiro_crew.slack.events_block_text import _table_row_fragments  # noqa: F401
-    from kiro_crew.slack.events_block_text import _until_full  # noqa: F401
     from kiro_crew.slack.events_queue import _NOTICE_PREVIEW_CHARS  # noqa: F401
     from kiro_crew.slack.events_queue import _SLACK_MARKUP  # noqa: F401
     from kiro_crew.slack.events_queue import _bg_tasks  # noqa: F401
@@ -1943,8 +1903,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.events_queue import _notice_channel  # noqa: F401
     from kiro_crew.slack.events_queue import _notice_subject  # noqa: F401
     from kiro_crew.slack.events_queue import _on_tracked_done  # noqa: F401
+    from kiro_crew.slack.events_queue import _router_task_openers  # noqa: F401
     from kiro_crew.slack.events_queue import _router_task_threads  # noqa: F401
     from kiro_crew.slack.events_queue import _spawn_tracked  # noqa: F401
+    from kiro_crew.slack.events_queue import router_task_opener  # noqa: F401
     from kiro_crew.slack.events_queue import router_task_thread  # noqa: F401
     from kiro_crew.slack.events_queue import _take_queued  # noqa: F401
     from kiro_crew.slack.events_queue import _unmark  # noqa: F401
@@ -1958,7 +1920,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.events_slash import _get_agent_names  # noqa: F401
     from kiro_crew.slack.events_slash import _handle_agent  # noqa: F401
     from kiro_crew.slack.events_slash import _handle_allowlist_cmd  # noqa: F401
+    from kiro_crew.slack.events_slash import _handle_bot  # noqa: F401
     from kiro_crew.slack.events_slash import _handle_channel_cmd  # noqa: F401
+    from kiro_crew.slack.events_slash import _handle_conductor  # noqa: F401
     from kiro_crew.slack.events_slash import _handle_config  # noqa: F401
     from kiro_crew.slack.events_slash import _handle_dashboard  # noqa: F401
     from kiro_crew.slack.events_slash import _handle_sessions  # noqa: F401
@@ -1979,6 +1943,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.events_inbound import _USER_MENTION_RE  # noqa: F401
     from kiro_crew.slack.events_inbound import _addressed_to_someone_else  # noqa: F401
     from kiro_crew.slack.format import ForwardedMessage  # noqa: F401
+    from kiro_crew.slack.format import assemble_forward_message  # noqa: F401
     from kiro_crew.slack.format import count_forwarded_files  # noqa: F401
     from kiro_crew.slack.format import forwarded_files_from_slack  # noqa: F401
     from kiro_crew.cron import job_zone_name  # noqa: F401
@@ -1986,4 +1951,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         handle_slash as code_channel_slash,
     )
     from kiro_crew.restart_session_close import close_sessions_for_restart  # noqa: F401
+    from kiro_crew.slack.code_channels.binding import (  # noqa: F401
+        no_reactions as code_channel_no_reactions,
+    )
 # isort: on

@@ -2,9 +2,9 @@
  *  ordered state resolver, the slot-scoped live state it subscribes to, its
  *  menus and its drag and keyboard gestures. The shell builds the row's `view`
  *  (./rows) and its one `actions` object; the row's memo compares both. */
-import { useRef, useEffect, useState, memo, useMemo, useContext, type ReactNode } from 'react'
+import { useRef, useEffect, memo, useMemo, useContext } from 'react'
 import { motion } from 'framer-motion'
-import { X, Pin, VolumeX, EyeOff, VenetianMask, MoreVertical, CornerDownRight, Split, Loader, Loader2, Bot, ExternalLink, Workflow, TriangleAlert, Goal, MessageCircleQuestionMark, ShieldCheck, Hourglass, GripVertical, Moon } from 'lucide-react'
+import { X, Pin, VolumeX, EyeOff, VenetianMask, MoreVertical, CornerDownRight, Split, Loader, Loader2, Bot, ExternalLink, Workflow, TriangleAlert, Goal, MessageCircleQuestionMark, Hourglass, GripVertical, Moon, Clock } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
 import { useAppDispatch, useAppSelector, type RootState } from '../../store'
@@ -28,18 +28,22 @@ import SessionActionsMenu from '../../components/SessionActionsMenu'
 import { ChannelBrandIcon } from '../../components/ChannelBrandIcon'
 import { RemoteCrewChip } from '../../components/RemoteCrewChip'
 import { DndDraggable, DndDroppable } from '../../components/dnd'
+import { RowInsertionLine } from './dnd/targets'
 import { normalizeRunSessionKey } from '../../components/workflows/runModel'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
-import type { ChatTag, CrewWorkFacts } from '../../types'
-import { hasLiveSessionWork } from '../chat/sessionLane'
-import { crewNeedsYou, crewWorkCounts, longestStalledWork, stalledWorkKeys, useCrewWorkClock } from '../../lib/crewWork'
+import type { ChatTag } from '../../types'
+import { hasLiveSessionWork, hasRunningWork } from '../chat/sessionLane'
+import { crewWorkCounts, useCrewWorkClock } from '../../lib/crewWork'
+import { attentionGlyph } from '../../lib/attentionIcon'
 import { isMemoryWait, queuedWaitText } from '../chat/subagentQueuedReason'
 import { focusSiblingSessionRow } from '../chat/sessionRowNav'
 import { fmtRelativeTime, slotActivityTs } from '../chat/sessionOrder'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
+import { useKeyboardLayout } from '../../hooks/useNavShortcutHint'
 import { deriveAutomationStatus, MONITOR_STATUS_KEYS } from '../../monitoring/automation'
 import MonitorRadar from '../../components/MonitorRadar'
 import { i18nT } from '../../i18n/t'
+import { unreadMark } from './unreadMark'
 import { fmtNumber } from '../../i18n/format'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { agentOrDefaultLabel, withMemorySource } from '../../utils/agentLabel'
@@ -49,27 +53,25 @@ import { sameRowView, type SessionRowView } from './rows'
 import { memberThreadTitle } from '../../lib/memberThreadTitle'
 import { CrewOfflineContext } from './CrewGroups'
 import { useSlotTitleGenerating } from '../../hooks/slotTitleGeneration'
-import { DisclosureChevron, isOpenInTabModifierClick } from './chrome'
-import { SessionSourceChips } from './SessionSourceChips'
-import { useSessionCardLines, cardLineClass } from './cardLines'
+import { DisclosureChevron, isOpenInTabModifierClick, reclickDoubleClick, reclickPanelTitle, reclickTogglesPanel } from './chrome'
+import { useRowStatus } from './rowStatus'
+import { SessionStatusLinksLine } from './SessionLinksLine'
+import { useSessionCardLines, cardLineClass, AGENT_LINE_INLINE_CLS, AGENT_LINE_TITLE_CLS, AGENT_HIDDEN_LINE_CLS } from './cardLines'
 import { RowTrailingMeta, SearchHitTail } from './searchHits'
 import { connectedChannelLinks } from './connectedChannelLinks'
 import { ConductorModeTitleMark } from '../../components/crew/CrewModeMarks'
-import { crewRootOf } from '../../lib/crewMode'
-import { summarizeCrewWorkers, crewRowCounts } from '../../lib/crewWorkers'
-import { CrewRowAttention, crewRowTooltip } from './CrewRowCounts'
-import { CrewStateWord, crewRowOwnState, type CrewRowOwnState } from './CrewRowState'
+import { crewRowOwnState } from './CrewRowState'
 // Moved to ./CrewRowState with the state words; this path keeps serving its callers.
 export { crewRowOwnState, type CrewRowOwnState } from './CrewRowState'
-import { useCrewWorkerSummary } from '../chat/command-center/CrewWorkerList'
 import { crewWaitingApprovals, openedSessionRunning } from '../chat/command-center/model'
-import ErrorNotice from '../../components/ErrorNotice'
 import { MemberRowHead } from './MemberRowFace'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { useInterruptedRowLabel } from './interruptedRowLabel'
 import { SessionCreatorByline } from './SessionCreatorByline'
 import { CODE_CHANNEL_AGENT_FIT } from '../../components/CodeChannelBadge'
 import { CodeChannelCrewLine, CodeChannelRowMarks } from './CodeChannelCrewRow'
+import { CrewRootSummaryLine } from './CrewRootSummaryLine'
+import { COMPACT_WIDE_ACTION_CLS, CompactCrewMarks, CompactMarkView, CompactSessionStateMarks, CompactTitleRow, compactAttentionMark } from './compactTitleMarks'
 import { ExecutorCrewChip } from './ExecutorCrewChip'
 
 /** A row's slot-scoped live facts, read in ONE subscription. Flat, so the
@@ -115,11 +117,6 @@ function selectRowLive(st: RootState, localSlotKey: string) {
 
 /* ROW_META_CLS / ROW_TITLE_CLS / ROW_STATUS_CLS come from components/listShell,
  * shared with the Crew Members roster so the two lists sit on one type scale. */
-/* A SECOND surface tracks the three listShell row sizes: the Notes app's left rail
- * (`apps/md-notebook/constants.ts`, `RAIL_TYPE`) mirrors them so the two
- * sidebars read as one scale. The agreement is by copied value, not a shared
- * token — nothing goes red if these move. Change a size in listShell and update
- * `RAIL_TYPE` in the same commit, or the rail silently diverges. */
 
 /** The secondary line's three shapes, as whole class strings. The eight status
  *  branches that render this line each used to spell the type classes out, so a
@@ -148,13 +145,21 @@ const LIVE_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['running', 'subagents'
  *  member's waiting approval never takes the line from one of them. */
 const OWED_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['pending_approval', 'subagent_awaiting', 'needs_input', 'loop_waiting'])
 
+/** Branches that also mean "working right now" but that a full card names on
+ *  its own secondary line (a loop, a workflow run, a monitor wake). A title-only
+ *  card has no secondary line, so in that mode these light the live dot too;
+ *  otherwise an executing loop or workflow would read as an idle title. */
+const COMPACT_LIVE_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['goal_loop', 'workflow', 'structured_monitor_action'])
+
 /** A slot's running-status line. A compaction says the chat footer's word, whatever
  *  phase the status detail still holds. Every other phase resolves through
  *  toolStatusLabel: `thinking`/`streaming` map to catalog keys at render time, a
  *  server-supplied status (`kind: 'thinking'` with its own `label`) passes through,
  *  and a `tool` phase honors `simplifiedToolNames`, as the transcript's tool pill
  *  does. The generic copy covers whatever resolves to nothing (an early `idle`). */
-function slotStatusText(detail: ToolStatusDetail | undefined, compacting: boolean, simplifiedToolNames: boolean, uiLang: string): string {
+function slotStatusText(detail: ToolStatusDetail | undefined, compacting: boolean, simplifiedToolNames: boolean, uiLang: string, queued = false): string {
+  // A turn still waiting in Shared Crew fair admission has not started.
+  if (queued) return i18nT('sharedCrew.queued_send')
   return compacting ? i18nT('pages.chat.chatFooter.compacting') : toolStatusLabel(detail, simplifiedToolNames, uiLang) || i18nT('pages.chatSidebar.thinking')
 }
 
@@ -218,14 +223,10 @@ interface SessionRowActions {
   /** Stage a reference to a session in the active chat's composer — the same
    *  callback the drag-into-the-composer drop fires. The row menu's "Reference
    *  in chat" item calls it for THIS row's session after the row has checked
-   *  `sessionRefBlockReason`; `canStageSessionRef` gates whether a composer
-   *  exists to stage into at all. Undefined on a surface with no chat pane
-   *  (the embed sessions list), which hides the item. */
+   *  `sessionRefBlockReason`; `SessionRefStageContext` gates whether a
+   *  composer exists to stage into at all. Undefined on a surface with no chat
+   *  pane (the embed sessions list), which hides the item. */
   onDropSessionRef?: (ref: { key: string; title: string; messages?: number }) => void
-  /** Whether a composer exists to stage a session reference into (not split
-   *  view, an active slot present). The row combines it with the per-row block
-   *  reason to decide whether to offer "Reference in chat". */
-  canStageSessionRef?: boolean
 }
 
 interface SessionRowProps {
@@ -244,80 +245,17 @@ interface SessionRowProps {
  *  is subscribed to HERE, slot-scoped, so a background event re-renders only
  *  the row it belongs to. */
 
-/** A conductor mode root's status line: "N needs you", "N stalled" (plus who
- *  stalled longest), "N running", or "Done" -- only what applies. With no crew
- *  and nothing owed it shows *fallback*, the row's usual line. */
-function CrewRootSummaryLine({ root, fallback, own = null, work, rootOwes = 0, dot = null }: {
-  root: string; fallback: ReactNode; own?: CrewRowOwnState | null; /** The row's unread dot, kept in front of the status. */ dot?: ReactNode
-  /** The root's ledger in brief (`crew_work`): what waits on a person, what stalled. */
-  work?: CrewWorkFacts | null
-  /** The root itself holds an approval or a question for the person. */
-  rootOwes?: number
-}) {
-  // The server's groups (the worker list API), so the row, the panel and the
-  // breadcrumb agree. Only what needs attention is drawn (CrewRowAttention); the
-  // full counts live in the tooltip. A failed poll says so in the status line.
-  const { lastWorkers, failed, paused } = useCrewWorkerSummary(root)
-  const { groups, done, total } = summarizeCrewWorkers(lastWorkers ?? [])
-  const rowCounts = crewRowCounts(groups)
-  const running = rowCounts.find(c => c.bucket === 'working')?.count ?? 0
-  // The ledger's own stall rule (the Board's Milestones read the same one).
-  useCrewWorkClock(work ? [work] : [])
-  const stall = useAppSelector(st => {
-    const now = Date.now()
-    const counts = crewWorkCounts(work, st.dashboard.slots, now)
-    // A running conductor turn is picking its stalls up: none are shown meanwhile.
-    const handling = !!st.dashboard.slots.find(x => x.key === root)?.running
-    // The crew members whose live row waits on a tool approval, as one string so
-    // the selector compares by value.
-    const live = st.dashboard.slots.filter(x => x.pending_approval && crewRootOf(x) === root).map(x => x.key).join(' ')
-    return { person: counts?.person ?? 0, stalled: handling ? 0 : counts?.stalled ?? 0, keys: handling ? '' : stalledWorkKeys(work, st.dashboard.slots, now), live }
-  }, shallowEqual)
-  // A stalled line's duration reads the clock: step it once a minute while shown.
-  const [, setMinute] = useState(0)
-  useEffect(() => {
-    if (stall.stalled <= 0) return
-    const id = setInterval(() => setMinute(n => n + 1), 60_000)
-    return () => clearInterval(id)
-  }, [stall.stalled])
-  const longest = longestStalledWork(stall.keys, worker => {
-    const at = lastWorkers?.find(w => w.key === worker)?.last_activity
-    return at ? Date.parse(at) : NaN
-  })
-  const longestSlot = useAppSelector(st => (longest?.worker ? st.dashboard.slots.find(x => x.key === longest.worker)?.title ?? '' : ''))
-  const needsYou = crewNeedsYou(lastWorkers, stall.live ? stall.live.split(' ') : [], stall.person, work?.person_workers) + rootOwes
-  const member = longest ? lastWorkers?.find(w => w.key === longest.worker) : undefined
-  const stalledForMs = longest ? Date.now() - longest.since : 0
-  const stalledName = member?.title || member?.agent || longestSlot || i18nT('commandCenter.worker_untitled')
-  const title = crewRowTooltip(total, rowCounts, stall.stalled, needsYou)
-  // Finished only when the main chat is settled too, and, with a ledger, the gateway's run verdict says done.
-  const allDone = (work?.run ? work.run.settled === 'done' : total > 0 && done === total) && !own
-  // An interrupted turn or a stalled goal loop of the main chat is said first.
-  const ownFirst = !paused && own && (own.kind === 'paused' || own.kind === 'stalled') ? own : null
-  // Nothing needs attention and the crew is not finished (or paused): the row's usual line.
-  if (!failed && !paused && !ownFirst && !allDone && needsYou === 0 && stall.stalled === 0 && running === 0) return <>{fallback}</>
-  return (
-    <div className={ROW_STATUS_LINE_CLS} data-testid="crew-root-summary">{dot}
-      {/* The row's own state outranks a failed crew read: it is said first. */}
-      {failed && own && <CrewStateWord kind={own.kind} title={own.title} />}
-      {!failed && ownFirst && <CrewStateWord kind={ownFirst.kind} title={ownFirst.title} />}
-      {failed ? (
-        <ErrorNotice variant="inline" askAgent className="min-w-0" messageClassName="truncate" message={i18nT('commandCenter.workers_error')} />
-      ) : (
-        <CrewRowAttention needsYou={needsYou} stalled={stall.stalled} running={running} done={allDone} paused={paused}
-          stalledName={stall.stalled > 0 ? stalledName : undefined} stalledForMs={stall.stalled > 0 ? stalledForMs : undefined} title={title} />
-      )}
-    </div>
-  )
-}
-
 export const SessionRow = memo(function SessionRow({ view, actions }: SessionRowProps) {
   const {
-    slot: s, showDivider, scope, navScope, holdContainer, isActive, isSidebarActiveSlot, isCrewParent, crewWindowCovers, isOut, isPinned, isUnread, isRunning,
+    slot: s, dividerNext, scope, navScope, holdContainer, crewWindowCovers, isOut, isPinned, isRunning, heldUnread,
     recent, subagentCount, subagentApprovalCount, digitBadge,
     isRenaming, renamingHere, renameValue, revealFlash, pinnedOrderIndex, drawnOrderIndex, pinnedReorderEnabled, rowAnimEnabled,
     rowMotionHeld, opensElsewhere, peerId, peerName,
   } = view
+  // From the row-status store: only a row whose answer flips re-renders on a chat switch.
+  const { isActive, isSidebarActiveSlot, reclickPanel, reclickHeld, isCrewParent, isUnread, nextIsActive, isForking } = useRowStatus(s, dividerNext)
+  // No divider touches the open row: its highlight separates it.
+  const showDivider = dividerNext !== null && !isActive && !nextIsActive
   // A Crew Mode root (stamped by the gateway, `crew_mode.stamp_rows`) is drawn as
   // the crew card: ghost badge, gradient eyebrow and its workers' summary. Only a
   // local row: a peer row's stamps describe another gateway's tree.
@@ -363,16 +301,17 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       : i18nT('pages.chatSidebar.release_locally_hint_generic'))
     : conductor && conductor.childCount > 0 ? i18nT('pages.chatSidebar.close_keeps_children_hint') : undefined
   const {
-    connected, mode, isMobile, colorMode, defaultAgent, installedAgents, memoryRows, tagById, paletteColors, boost, boostFor,
+    connected, gatewayConnecting, mode, isMobile, compactSessionCards, colorMode, defaultAgent, installedAgents, memoryRows, tagById, paletteColors, boost, boostFor,
     recentTintCount, dragInFlight, activeDraggedKey, activeDraggedPinnedIndex, activeDraggedDrawnIndex, manualSort,
-    guideOnRowControl, showUnreadDot, manualReorderOff,
+    guideOnRowControl, showUnreadDot, expandLinkedItems, manualReorderOff,
   } = view.shell
+  const guideTarget = isActive ? guideOnRowControl : undefined
   const {
     onNativeDragStart, onNativeDragEnd, onPinnedKeyboardReorder, onManualKeyboardReorder,
     renameInputRef, onRenameStart, onRenameChange, onRenameCommit, onRenameCancel, onAutoTitle,
     slotRenameEnterRef, renameOfflineSlot, renameOfflineScope,
     onDuplicate, onCloseSession, onMenuCloseAutoFocus, onSelectSlot, onOpenSlotInNewTab, onOpenSource, onOpenPeerSession,
-    openElsewhere, toggleConductor, onDropSessionRef, canStageSessionRef,
+    openElsewhere, toggleConductor, onDropSessionRef,
   } = actions
   // A LOCAL row whose surface this page does not render goes where it lives: click
   // and Enter land here instead of `switchSlot`, and every local-only affordance
@@ -416,10 +355,9 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
   // peer row never reads slot-scoped LOCAL state under its raw key (the gateways do
   // not share a key namespace, and deterministic keys can be byte-identical).
   const localSlotKey = view.localKey
-  // memo() bails out of the provider-level repaint, so the row subscribes to
-  // catalog loads directly (same contract as the ChatSidebar shell) — its
-  // i18nT strings must re-translate even when no prop moves.
+  // memo() skips the provider repaint, so the row follows catalog loads and the keyboard layout itself.
   const langGen = useLanguageGeneration()
+  useKeyboardLayout()
   const dispatch = useAppDispatch()
   const ime = useImeGuard()
   const simplifiedToolNames = useSimplifiedToolNames()
@@ -461,7 +399,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
   useCrewWorkClock(s.crew_work ? [s.crew_work] : [])
   // A Crew Mode root whose own turn is idle is still working while one of its
   // crew members runs; its conductor mode tag flows for either. Only crew roots scan.
-  const crewWorking = useAppSelector(st => crewRoot && (hasLiveSessionWork(s) || openedSessionRunning(st.dashboard.slots, s.key)))
+  const crewWorking = useAppSelector(st => crewRoot && (hasRunningWork(s) || openedSessionRunning(st.dashboard.slots, s.key)))
   const goalLoop = automation?.kind === 'legacy_goal_loop' ? automation : undefined
   const monitor = automation?.kind === 'structured_monitor' ? automation : null
   // {count, name, phase} of this slot's running workflow fan-out, or undefined.
@@ -555,6 +493,16 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         )}
       </>
     ) : null
+    // With the agent name off, the rest of the first line moves beside the title
+    // only when nothing on it must keep its full width: a runs-elsewhere chip, the
+    // Members-page chip, the code-channel badge and fold button, the conductor-lane
+    // counts, the folder-conductor tag. A row whose status line shows its
+    // linked-items count keeps its three lines too, so the hover actions anchored
+    // to the row's top stay clear of it.
+    const agentLineInline = memberTitle === null && !crewRoot && !cardLines.agent && !renamingHere && !compactSessionCards
+      && !((peerId || s.executor === 'remote') && !inCrewGroup) && !(!peerId && onOpenElsewhere)
+      && !s.code_channel && !conductorMeta && !view.folderConductor
+      && !(!s.source_links_off && s.source_links?.length)
 
     // Flat view shares the tree's layoutId namespace so Framer Motion treats a
     // row as the SAME element across the view toggle and animates it from its
@@ -583,9 +531,10 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     const manualOff = !isPinned && manualReorderOff === true
     // Shown on the rows a drag can place in the manual order.
     const manualHandle = manualSort && !isPinned && dndRow && pinnedReorderEnabled && !manualOff
-    // Alt+ArrowUp/Down moves a pinned row in every sort, and an unpinned row
-    // only under Manual: in another sort the chord stays the page's (the
-    // transcript's turn step), and a keystroke never switches the sort.
+    // Alt+ArrowUp/Down moves a pinned row in every sort (outside Manual the
+    // move switches the sort to Manual, as a drop does), and an unpinned row
+    // only under Manual: in another sort its chord stays the page's (the
+    // transcript's turn step).
     const keyboardMovable = dndRow && pinnedReorderEnabled && (isPinned || manualSort) && !manualOff
     const agentName = s.agent || defaultAgent || ''
     // What the row SHOWS, kept separate from `agentName` on purpose. That value
@@ -662,11 +611,15 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     const subagentApprovalLabel = i18nT('pages.chatSidebar.sub_agent_needs_approval', { count: subagentAwaiting })
     // Children accepted but not started, with none started: the session is
     // WAITING on them, not working, so the row says so without the running
-    // pulse. A memory wait names memory; a cap wait keeps the queued count.
+    // pulse. A memory wait names memory, a hold of the per-lane memory share
+    // the others that go first (no reading held it); a cap wait keeps the
+    // queued count.
     const subagentsOnlyQueued = subagentQueuedCount > 0 && subagentStarted === 0 && subagentAwaiting === 0
-    const subagentWaitingLabel = isMemoryWait(queuedReason)
-      ? i18nT('pages.chatSidebar.waiting_for_memory')
-      : subagentLabel
+    const subagentWaitingLabel = queuedReason?.cause === 'lane_share'
+      ? i18nT('pages.chatSidebar.waiting_for_turn')
+      : isMemoryWait(queuedReason)
+        ? i18nT('pages.chatSidebar.waiting_for_memory')
+        : subagentLabel
     const subagentWaitingTitle = queuedWaitText(queuedReason) ?? subagentLabel
     // Live dynamic-workflow activity for THIS slot (slot-scoped subscription
     // above). The label mirrors what the sidebar-wide map used to precompute:
@@ -759,12 +712,13 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // status still shows, and between cycles it falls back to the last message.
     // Reads the RAW `s.running`, not `runningSet`: the widened flag includes this
     // very loop, and an idle-between-cycles row must show its last message.
+    const queuedForAdmission = !!s.running && !!s.admission_queued
     const goalLoopDetail = wfActive
       ? wfActive.label
       : subagentCount > 0
         ? subagentLabel
         : s.running
-          ? slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang)
+          ? slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang, queuedForAdmission)
           : snapshotOnlyLiveWork
             ? snapshotLiveWorkLabel
             : (s.last_message || '')
@@ -812,7 +766,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         when: !!s.pending_approval,
         build: () => (
           <div className={ROW_STATUS_LINE_CLS}>
-            <ShieldCheck size={ROW_ICON_PX} className="shrink-0" style={{ color: 'var(--warn)' }} aria-hidden />
+            {attentionGlyph('approval', ROW_ICON_PX)}
             <span className="truncate"><span className="font-medium" style={{ color: 'var(--warn)' }}>{i18nT('pages.chatSidebar.needs_approval')}</span>{s.last_message ? <span className="text-muted"> · {s.last_message}</span> : null}</span>
           </div>
         ),
@@ -847,7 +801,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         when: !!s.needs_input,
         build: () => (
           <div className={ROW_STATUS_LINE_CLS} title={needsInputLabel}>
-            <MessageCircleQuestionMark size={ROW_ICON_PX} className="shrink-0" style={{ color: 'var(--info)' }} aria-hidden />
+            {attentionGlyph('question', ROW_ICON_PX)}
             <span className="truncate font-medium" style={{ color: 'var(--info)' }}>{needsInputLabel}</span>
           </div>
         ),
@@ -1047,17 +1001,17 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         // A spinner, not a pulsing dot: "actively working" is the one state
         // with a definite direction, and rotation reads as progress where a
         // fading dot reads as a mere marker.
-        key: 'running',
+        key: queuedForAdmission ? 'admission_queued' : 'running',
         when: isRunning && (!monitorOwnsRunning || s.running),
         build: () => {
-          const text = slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang)
+          const text = slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang, queuedForAdmission)
           // `title` because this is the one status text that is unbounded — a tool
           // phase can name a long command — and the line truncates. The gutter
           // glyph used to carry that tooltip, so it has to move with it, or a
           // truncated tool status becomes unreadable rather than abbreviated.
           return (
             <div className={ROW_STATUS_LINE_ACCENT_CLS} title={text}>
-              <Loader size={ROW_ICON_PX} className="shrink-0 text-accent animate-spin" aria-hidden />{text}
+              {queuedForAdmission ? <Clock size={ROW_ICON_PX} className="shrink-0" aria-hidden /> : <Loader size={ROW_ICON_PX} className="shrink-0 text-accent animate-spin" aria-hidden />}{text}
             </div>
           )
         },
@@ -1122,7 +1076,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       key: 'crew_approval',
       build: () => (
         <div className={ROW_STATUS_LINE_CLS} data-testid="crew-root-approval">
-          <ShieldCheck size={ROW_ICON_PX} className="shrink-0" style={{ color: 'var(--warn)' }} aria-hidden />
+          {attentionGlyph('approval', ROW_ICON_PX)}
           <span className="truncate font-medium" style={{ color: 'var(--warn)' }}>{i18nT('components.crewMode.summary_approval', { n: crewWaiting })}</span>
         </div>
       ),
@@ -1131,7 +1085,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       ? crewApprovalEntry
       : ownStateEntry
     const rowState = rowStateEntry?.build() ?? null
-    // The sentence the winning branch shows, kept for a conductor mode row's tooltip.
+    // The sentence the winning branch shows: a conductor mode row's tooltip and most title-only marks' label.
     const rowStateTitle = (key: string | undefined): string => {
       switch (key) {
         case 'pending_approval': return i18nT('pages.chatSidebar.needs_approval')
@@ -1156,44 +1110,36 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         case 'subagents': return subagentLabel
         case 'snapshot_live_work': return snapshotLiveWorkLabel
         case 'running': return slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang)
+        case 'admission_queued': return i18nT('sharedCrew.queued_send')
         default: return ''
       }
     }
     // The same branch, as a word and a tooltip for a conductor mode row.
     const crewOwnState = crewRoot ? crewRowOwnState(rowStateEntry?.key, rowStateTitle(rowStateEntry?.key), goalLoopStalled, !!crewWorking) : null
     // The title-line live dot reads the WINNING branch of the resolver above, so
-    // it can never disagree with the secondary line: it lights exactly when that
-    // line says the session is working (a turn, started sub-agents, or reconnect
-    // live work). A branch that outranks those wins the line and leaves the title
-    // bare: an owed approval or answer, a loop, a monitor wake, a workflow run or
-    // an interrupted turn each carry their own stronger cue. A queued-only row
-    // has no dot either, because its own branch says nothing has started.
-    const showLiveDot = !!rowStateEntry && LIVE_ROW_STATE_KEYS.has(rowStateEntry.key)
+    // it can never disagree with the secondary line: on a full card it lights
+    // exactly when that line says the session is working (a turn, started
+    // sub-agents, or reconnect live work). A branch that outranks those wins the
+    // line and leaves the title bare: an owed approval or answer, a loop, a
+    // monitor wake, a workflow run or an interrupted turn each carry their own
+    // stronger cue there. A queued-only row has no dot either, because its own
+    // branch says nothing has started. A title-only card has no secondary line to
+    // carry the loop, workflow or monitor-wake cue, so in that mode those
+    // branches light the dot as well (see `showLiveDot` below). A stalled goal
+    // loop (`goalLoopStalled`) is the exception: nothing is executing, so it
+    // gets the static danger marker in `compactAttention` instead of the dot.
+    const ownLiveDot = !!rowStateEntry && (
+      LIVE_ROW_STATE_KEYS.has(rowStateEntry.key)
+      || (compactSessionCards && COMPACT_LIVE_ROW_STATE_KEYS.has(rowStateEntry.key)
+        && !(rowStateEntry.key === 'goal_loop' && goalLoopStalled))
+    )
 
     // `unread` sits LAST, so it lights only when nothing else claims the slot.
     // That is stricter than the dot it replaces, which coexisted with the
     // workflow and sub-agent states; with one marker, showing two for one row is
     // not available and the more specific state is the useful one.
-    //
-    // It is the ONE state whose marker is not accompanied by its own words: the
-    // secondary line it leads is `last_message`, which says what the agent said,
-    // not that you have not read it. So unlike every glyph above — each of which
-    // sits directly in front of the label naming it, and is therefore
-    // `aria-hidden` — this dot keeps a real accessible name and a tooltip.
-    const unreadDot = !rowState && isUnread && showUnreadDot !== false
-      // A DOT, so it keeps its own size: `ROW_ICON_PX` sizes the lucide glyphs,
-      // whose ink covers a fraction of their box, while a filled disc covers all
-      // of it. At 10px it reads as heavier than every state that outranks it.
-      // `--ok`, not `--accent`: this dot signals STATE (the agent finished and
-      // the result is unread), so it reads the semantic status token that the
-      // `recent` status chip (`SESSION_FILTERS`) and the connection-status dot (InstancesPanel's
-      // `bg-ok`) already use, not the brand/interactive color. A theme where
-      // the two hues differ can then keep the status cue distinct from
-      // ordinary accent chrome.
-      ? <span className="w-2 h-2 rounded-full shrink-0" style={{ background: 'var(--ok)' }}
-        role="img" aria-label={i18nT('pages.chatSidebar.agent_finished_your_turn')}
-        title={i18nT('pages.chatSidebar.agent_finished_your_turn')} />
-      : null
+    // The mark and why it keeps a name: `unreadMark` (./unreadMark).
+    const unreadDot = rowState || showUnreadDot === false ? null : unreadMark(isUnread ? 'unread' : heldUnread ? 'held' : null)
     // The row's tail line when no state claims it: the last message, led by the
     // unread dot. A crew card shows it too until its workers summary has an answer.
     const lastMessageLine = (s.last_message || unreadDot) ? (
@@ -1206,6 +1152,27 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         {s.last_message ? <span className={`${cardLineClass(cardLines.preview)} min-w-0`} data-session-preview>{s.last_message}</span> : null}
       </div>
     ) : null
+    // Title-only cards hide the secondary and metadata lines: one title-line mark,
+    // labelled with the winning branch's sentence, stands in for an owed, blocked or unread state.
+    const compactAttention = compactSessionCards ? compactAttentionMark({
+      key: rowStateEntry?.key, label: rowStateTitle(rowStateEntry?.key), crewState: crew?.state, iconPx: ROW_ICON_PX, interruptedLabel, goalLoop: !!goalLoop,
+      goalLoopStalled, monitorBlocked: monitorStatus === 'blocked' || monitorStatus === 'budget_stopped', subtreeNeedsYou: (conductor?.aggregate?.needsYou ?? 0) > 0, unread: !!unreadDot && isUnread,
+    }) : null
+    // A collapsed conductor whose hidden sessions are still running shows the
+    // live dot on a title-only card, standing in for the running chip the hidden
+    // metadata line would carry. It lights only when the row has no marker of
+    // its own, so the title still carries one cue.
+    const showLiveDot = ownLiveDot
+      || (compactSessionCards && !compactAttention && (conductor?.aggregate?.running ?? 0) > 0)
+    // The runs-elsewhere chip: a peer's session (`peerId`), or a local slot whose
+    // turns run on another machine. A row never has both (see the agent line).
+    // A title-only card keeps it on its title line, since it changes where the
+    // session runs.
+    const peerChip = peerId && !inCrewGroup ? (
+      <RemoteCrewChip name={peerName || ''} label={i18nT('pages.chatSidebar.on_instance', { name: peerName || '' })}
+        title={i18nT('pages.chatSidebar.opens_here_runs_on_instance', { name: peerName || '' })} />
+    ) : null
+    const executorChip = s.executor === 'remote' && !inCrewGroup ? <ExecutorCrewChip instanceId={s.instance_id || ''} /> : null
     // Custom hex (color_hex) wins over the palette index. It is deliberately
     // theme-independent: palette swatches re-derive from the theme accent,
     // a custom color is frozen. Muted-text legibility still goes through the
@@ -1233,12 +1200,10 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // the TagPopover context). This row only supplies the one genuinely
     // surface-specific bit — Rename drives this component's inline row-edit state.
     //
-    // The menus are built once per change of what they read, not per render. A
-    // row re-renders every time its paint position moves (`orderStamp`, which
-    // drives the layout spring), so a pin or a new chat re-renders the ~45 rows
-    // below it. Building the ⋯ dropdown and the context-menu content on each of
-    // those renders costs ~200 Radix fibers per row, about 90% of a pin's
-    // render work, and none of it depends on position. An unchanged element is
+    // The menus are built once per change of what they read, not per render.
+    // Building the ⋯ dropdown and the context-menu content costs ~200 Radix
+    // fibers per row, and a row re-renders for many reasons none of them
+    // depend on (a divider moving, a status flip). An unchanged element is
     // skipped by React, and each menu still re-renders from its own store and
     // context subscriptions.
     const rowKey = s.key
@@ -1262,14 +1227,15 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       closeNeutral: releaseLocally,
       // "Reference in chat": stage a link to THIS session in the active chat's
       // composer, the discoverable form of the drag gesture. Offered only when a
-      // composer exists (`canStageSessionRef`) and this session may be referenced
+      // composer exists (`SessionRefStageContext`, read by the open menu) and
+      // this session may be referenced
       // into it — `sessionRefBlockReason` refuses an incognito/temporary target
       // and the already-active session (a self-reference). A foreign (peer) row's
       // slot is owned elsewhere and stages nothing, so it is withheld there too.
       // `crewWindowCovers` withholds it on EVERY row while a crew window covers
       // the pane: the active composer is then hidden under an opaque cover, so a
       // staged ref would land where the user cannot see it (the no-visible-
-      // composer case `canStageSessionRef` guards, which stays true here because
+      // composer case `SessionRefStageContext` guards, which stays true here because
       // activeSlot is still set). Re-decided at click time from the SAME pure
       // function the drop zone uses, so the offer and the handler cannot drift.
       // `isSidebarActiveSlot` is the raw key===activeSlot test (a per-row view
@@ -1278,7 +1244,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       // self-reference the drop zone refuses. Carried in the view, not
       // `rowActions`, so a chat switch re-renders only the rows whose answer
       // flips. Fires the same callback the drop does, with the row's snapshot.
-      onReferenceInChat: onDropSessionRef && canStageSessionRef && !foreignRow && !crewWindowCovers
+      onReferenceInChat: onDropSessionRef && !foreignRow && !crewWindowCovers
         && !sessionRefBlockReason({ key: rowKey, activeSlot: isSidebarActiveSlot ? rowKey : null, memoryMode: s.memory_mode })
         ? () => onDropSessionRef({
             key: rowKey,
@@ -1286,7 +1252,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             messages: s.messages,
           })
         : undefined,
-    }), [rowKey, mode, onRenameStart, onAutoTitle, scope, rowTitle, onOpenSlotInNewTab, closeReachHint, releaseLocally, closeReachLabel, onDropSessionRef, canStageSessionRef, foreignRow, crewWindowCovers, isSidebarActiveSlot, s.memory_mode, s.messages])
+    }), [rowKey, mode, onRenameStart, onAutoTitle, scope, rowTitle, onOpenSlotInNewTab, closeReachHint, releaseLocally, closeReachLabel, onDropSessionRef, foreignRow, crewWindowCovers, isSidebarActiveSlot, s.memory_mode, s.messages])
     const rowActions = useMemo(() => (void langGen, !renamingHere && !foreignRow ? (isMobile ? (
       // In flow, not absolute: the phone ⋮ is always drawn, so the content
       // column must end before it. Absolutely placed, the column ran to the
@@ -1297,7 +1263,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       <div className="shrink-0 self-center ml-3 -mr-1.5 flex items-center gap-0.5">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <button type="button" className="mc-touch-hit text-muted/50 active:text-text p-1 cursor-pointer bg-transparent border-none" aria-label={i18nT('pages.chatSidebar.more_options')} onMouseDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}><MoreVertical size={14} /></button>
+            <button type="button" className="mc-touch-hit text-muted/50 active:text-text p-1 cursor-pointer bg-transparent border-none" aria-label={i18nT('pages.chatSidebar.more_options')} aria-describedby={isForking ? `fork-progress:${scope}:${rowKey}` : undefined} aria-busy={isForking || undefined} onMouseDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}>{isForking ? <><Loader2 size={14} className="animate-spin" /><span id={`fork-progress:${scope}:${rowKey}`} className="sr-only">{i18nT('pages.chatSidebar.fork_in_progress')}</span></> : <MoreVertical size={14} />}</button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-[160px]" onClick={e => e.stopPropagation()} onCloseAutoFocus={onMenuCloseAutoFocus}>
             <SessionActionsMenu variant="dropdown" {...rowMenuProps} onDuplicate={() => onDuplicate(rowKey)} />
@@ -1308,16 +1274,18 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       // The open session's row shows its actions only while a guide step
       // points at one (sessions.row-menu resolves to the open row's copy).
       // No `title` here: IconButton then shows each aria-label as an instant tip.
-      <IconButtonGroup className={`absolute top-1/2 -translate-y-1/2 right-1.5 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 has-[[data-state=open]]:opacity-100 ${isActive && guideOnRowControl ? '!opacity-100' : ''}`}>
+      // Anchored to the top, over the meta and title lines: centred, its 28px
+      // reached into the status line and took a press aimed at the links count.
+      <IconButtonGroup className={`absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 has-[[data-state=open]]:opacity-100 ${guideTarget || isForking ? '!opacity-100' : ''}`}>
         <DropdownMenu guideScope="menu:sessions.row-menu">
           <DropdownMenuTrigger asChild>
             <IconButton aria-label={i18nT('pages.chatSidebar.more_options')} {...uiLocation('sessions.row-menu')} onMouseDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}><MoreVertical size={12} /></IconButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-[160px]" onClick={e => e.stopPropagation()} onCloseAutoFocus={onMenuCloseAutoFocus}>
-            <SessionActionsMenu variant="dropdown" {...rowMenuProps} />
+            <SessionActionsMenu variant="dropdown" {...rowMenuProps} onDuplicate={() => onDuplicate(rowKey)} />
           </DropdownMenuContent>
         </DropdownMenu>
-        <IconButton variant="accent" aria-label={i18nT('pages.chatSidebar.duplicate')} {...uiLocation('sessions.row-duplicate')} onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onDuplicate(rowKey) }}><Split size={12} /></IconButton>
+        <IconButton variant="accent" className={compactSessionCards && guideTarget !== 'sessions.row-duplicate' ? COMPACT_WIDE_ACTION_CLS : undefined} aria-label={i18nT(isForking ? 'pages.chatSidebar.fork_in_progress' : 'pages.chatSidebar.duplicate')} aria-busy={isForking || undefined} {...uiLocation('sessions.row-duplicate')} onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onDuplicate(rowKey) }}>{isForking ? <Loader2 size={12} className="animate-spin" /> : <Split size={12} />}</IconButton>
         {/* No hover close control on an ADOPTED remote-crew row (#19958, ruling 4):
             a bare icon with no visible label read as a destructive "cut the chat
             off" and the reader would not click it (UX). Removal for an adopted row
@@ -1325,17 +1293,17 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             where the plain label and the hint are always visible. Ordinary local
             rows keep their red ✕ close. */}
         {!releaseLocally && (
-          <IconButton variant="danger" aria-label={closeReachLabel !== undefined ? i18nT('pages.chatSidebar.close_this_session_only') : i18nT('pages.chatSidebar.close_session')} {...uiLocation('sessions.row-close')} onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onCloseSession(rowKey) }}><X size={12} /></IconButton>
+          <IconButton variant="danger" className={compactSessionCards && guideTarget !== 'sessions.row-close' ? COMPACT_WIDE_ACTION_CLS : undefined} aria-label={closeReachLabel !== undefined ? i18nT('pages.chatSidebar.close_this_session_only') : i18nT('pages.chatSidebar.close_session')} {...uiLocation('sessions.row-close')} onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onCloseSession(rowKey) }}><X size={12} /></IconButton>
         )}
       </IconButtonGroup>
     )) : null
     // `langGen` (read with `void` above) because the labels are i18nT strings, which re-translate on a catalog load.
-    ), [renamingHere, foreignRow, isMobile, isActive, guideOnRowControl, rowMenuProps, onMenuCloseAutoFocus, onDuplicate, onCloseSession, closeReachLabel, releaseLocally, rowKey, langGen])
+    ), [renamingHere, foreignRow, isMobile, compactSessionCards, guideTarget, rowMenuProps, onMenuCloseAutoFocus, onDuplicate, onCloseSession, closeReachLabel, releaseLocally, rowKey, scope, langGen, isForking])
     const rowContextMenuContent = useMemo(() => (void langGen, !foreignRow ? (
       <ContextMenuContent className="min-w-[160px]" onClick={e => e.stopPropagation()} onCloseAutoFocus={onMenuCloseAutoFocus}>
-        <SessionActionsMenu variant="context" {...rowMenuProps} />
+        <SessionActionsMenu variant="context" {...rowMenuProps} onDuplicate={() => onDuplicate(rowKey)} />
       </ContextMenuContent>
-    ) : null), [foreignRow, onMenuCloseAutoFocus, rowMenuProps, langGen])
+    ) : null), [foreignRow, onMenuCloseAutoFocus, rowMenuProps, onDuplicate, rowKey, langGen])
     return (
       // A drop target in its own order: a pinned row takes pinned drags (the
       // pinned order), an unpinned row unpinned ones (the manual order, in any
@@ -1380,7 +1348,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         <ContextMenuStableTrigger content={rowContextMenuContent} disabled={isDragging}>
         <div ref={dndRow ? setNodeRef : undefined} {...(dndRow ? listeners : {})}
           data-draggable={(!isRenaming && !foreignRow).toString()}
-          className={`session-row focus-ring-accent-inset group relative flex items-start ${ROW_BOX_CLS} text-sm transition-all select-none ${isActive ? !connected ? `session-active ${ROW_ACTIVE_CLS} cursor-not-allowed` : `session-active ${ROW_ACTIVE_CLS} cursor-pointer` : !connected ? 'text-muted opacity-50 cursor-not-allowed' : `${ROW_IDLE_CLS} cursor-pointer`} ${goalLoopStalled ? 'session-loop-stalled' : ''} ${rowColor ? 'session-colored' : ''} ${rowColor && colorMode === 'gradient' ? 'session-gradient' : ''} ${isCrewParent ? 'session-crew-parent' : ''} ${isDragging ? 'opacity-40' : ''} ${revealFlash ? `session-reveal-flash${revealFlash === 'fade' ? ' session-reveal-flash-fade' : ''}` : ''}`}
+          className={`session-row focus-ring-accent-inset group relative flex items-start ${ROW_BOX_CLS} text-sm transition-all select-none ${isActive ? !connected ? `session-active ${ROW_ACTIVE_CLS} cursor-not-allowed` : `session-active ${ROW_ACTIVE_CLS} cursor-pointer` : !connected ? 'text-muted opacity-50 cursor-not-allowed' : `${ROW_IDLE_CLS} cursor-pointer`} ${goalLoopStalled ? 'session-loop-stalled' : ''} ${rowColor ? 'session-colored' : ''} ${rowColor && colorMode === 'gradient' ? 'session-gradient' : ''} ${isCrewParent ? 'session-crew-parent' : ''} ${isDragging ? 'opacity-40' : ''} ${revealFlash ? `session-reveal-flash${revealFlash === 'fade' ? ' session-reveal-flash-fade' : ''}` : ''}${compactSessionCards ? ' @container/sessionrow' : ''}`}
           data-crew-root={crewRoot ? 'true' : undefined}
           data-crew-parent={isCrewParent ? 'true' : undefined}
           style={boostStyle as React.CSSProperties}
@@ -1407,9 +1375,9 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
               ? i18nT('pages.chatSidebar.opens_here_runs_on_instance', { name: peerName })
               : onOpenElsewhere
                 ? i18nT('pages.chatSidebar.opens_on_members_page')
-                : undefined
+                : reclickPanel && !isMobile ? reclickPanelTitle() : undefined
           }
-          {...offlineProps(connected, i18nT('utils.offline.switch_sessions'))}
+          {...offlineProps(connected, i18nT('utils.offline.switch_sessions'), undefined, gatewayConnecting)}
           role="button"
           tabIndex={0}
           data-session-row={rowIdentity}
@@ -1493,6 +1461,12 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             onOpenSlotInNewTab(s.key, { background: true })
           }) : undefined}
           onClick={e => {
+            if (reclickTogglesPanel(e, reclickPanel && !isMobile && connected && !foreignRow && !isRenaming)) { onSelectSlot?.(s.key); return } // the open chat: side panel (see chrome)
+            // Settings turned that click off: a plain click on the open chat stays put
+            // rather than re-fetching its transcript. Modifier-clicks, the row's own
+            // controls and a failed open's retry (`reclickHeld` is false) go on below.
+            if (reclickHeld && !isMobile && connected && !foreignRow && !isRenaming && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey
+              && !(e.target as HTMLElement).closest?.('[data-fork], [data-close]')) { onSelectSlot?.(s.key); return }
             // A browser emits two click events before dblclick. Let the first
             // select an inactive session, but do not fetch it a second time
             // before the title's double-click handler opens rename.
@@ -1533,7 +1507,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             onSelectSlot?.(s.key)
           }}
           onDoubleClick={e => {
-            if (foreignRow) return
+            if ((e.target as HTMLElement).closest?.('[data-session-title]')) reclickDoubleClick(); if (foreignRow) return
             if (!(e.target as HTMLElement).closest?.('[data-session-title]')) return
             if (renamingHere) return
             e.preventDefault()
@@ -1543,12 +1517,13 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
           {/* The root of the Crew Mode worker in the pane: said for readers too,
               not by the tint alone. */}
           {isCrewParent && <span className="sr-only" data-testid="crew-parent-hint">{i18nT('components.crewMode.parent_row_hint')}</span>}
-          {isPinnedDropOver && activeDraggedKey !== null && activeDraggedKey !== s.key && (
-            <span
-              data-testid={isPinned ? 'pinned-session-insertion' : 'manual-session-insertion'}
-              aria-hidden="true"
-              className={`absolute left-3 right-3 h-0.5 rounded-full bg-accent pointer-events-none z-20 ${(isPinned ? activeDraggedPinnedIndex < pinnedOrderIndex : activeDraggedDrawnIndex < drawnOrderIndex) ? '-bottom-[1px]' : '-top-[1px]'}`}
-            />
+          {/* An unpinned chat joining the pinned rows lands where it is
+              dropped only under Manual; another sort places the new pin
+              itself, so no line shows there. */}
+          {isPinnedDropOver && activeDraggedKey !== null && activeDraggedKey !== s.key
+            && (manualSort || !isPinned || activeDraggedPinnedIndex >= 0) && (
+            <RowInsertionLine pinned={isPinned} joining={isPinned && activeDraggedPinnedIndex < 0}
+              below={isPinned ? activeDraggedPinnedIndex < pinnedOrderIndex : activeDraggedDrawnIndex < drawnOrderIndex} />
           )}
           {/* Held-modifier digit badge: while the chat-jump modifier is down,
            *  the first nine sessions in shortcut order show the digit that
@@ -1621,11 +1596,12 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             // shifted left by the missing chevron.
             <span className="mt-2.5 mr-0.5 w-4 h-4 shrink-0" aria-hidden="true" />
           ))}
-          {/* The `:has` rules hide the title line below, and the bolt that leads it, while a crewmate
-              head (`MemberRowHead`), which already carries the name, is drawn on the first line. Not
-              while renaming: the rename box lives in that title line. `relative` anchors the bolt. */}
-          <div className={`relative flex-1 min-w-0 overflow-x-clip ${renamingHere ? '' : '[&:has([data-member-head])>[data-session-title]]:hidden [&:has([data-member-head])>[data-read-only-bolt]]:hidden'}`}>
-            <div className={`session-agent-label ${ROW_META_CLS} font-semibold truncate flex items-center gap-1 ${agentColor}`}>
+          {/* The `:has` rule hides the title line below while a crewmate head (`MemberRowHead`),
+              which already carries the name, is drawn on the first line. Not while renaming: the
+              rename box lives in that title line. */}
+          <div className={`relative flex-1 min-w-0 overflow-x-clip ${renamingHere ? '' : '[&:has([data-member-head])>[data-session-title]]:hidden'}`}>
+            {!compactSessionCards && (
+            <div data-session-agent-line className={`session-agent-label ${ROW_META_CLS} font-semibold truncate flex items-center gap-1 ${agentColor} ${memberTitle === null && !crewRoot && !cardLines.agent ? `${AGENT_HIDDEN_LINE_CLS} ${agentLineInline ? AGENT_LINE_INLINE_CLS : ''}` : ''}`}>
               {/* Plain keyed span, deliberately unanimated: 200+ per-row
                 *  AnimatePresence trees each paid child-diffing bookkeeping on
                 *  every sidebar commit for a crossfade that fires only on the
@@ -1633,12 +1609,13 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                 *  framer-only (no new CSS @keyframes). */}
               {/* A crewmate's own thread has no agent chip (its title is the name), so the
                 *  line starts at the Members-page chip with no placeholder gap before it. */}
-              {/* A Conductor mode root leaves this line empty. Its coloured bolt
-                *  sits before the title below, so the title and the mark scan as
-                *  one item without repeating the mode name. */}
+              {/* A Conductor mode root wears its coloured bolt where every other
+                *  row names its agent, so each row's title starts at the same x
+                *  and the mode is read in the slot that says who runs the chat. */}
+              {memberTitle === null && crewRoot && <ConductorModeTitleMark />}
               {/* A code-channel row's agent name gives way first, so the Slack
                 *  mark and the time keep their room; other rows keep `shrink-0`. */}
-              {memberTitle === null && !crewRoot && (
+              {memberTitle === null && !crewRoot && cardLines.agent && (
                 <span key={agentName || 'empty'} title={agentDisplay || undefined} data-testid="session-row-agent" className={`truncate ${s.code_channel ? CODE_CHANNEL_AGENT_FIT : 'shrink-0'} ${resolvedSlotTags.length > 0 || agentDiverged ? 'max-w-[50%]' : ''}`}>{agentDisplay || '\u00A0'}</span>
               )}
               {/* Shared Crew creator: inline after the agent name, never a new line. */}
@@ -1693,13 +1670,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                 *  feature sees a pill with a word in it and cannot tell what a row
                 *  WITHOUT one means either, so the text names both halves: whose
                 *  session it is, and that clicking opens it here. */}
-              {peerId && !inCrewGroup && (
-                <RemoteCrewChip
-                  name={peerName || ''}
-                  label={i18nT('pages.chatSidebar.on_instance', { name: peerName || '' })}
-                  title={i18nT('pages.chatSidebar.opens_here_runs_on_instance', { name: peerName || '' })}
-                />
-              )}
+              {peerChip}
               {/* A row that opens on the Members page says so in TEXT, the way a
                 *  peer row wears its peer name above. The hover title alone would
                 *  leave a touch reader with an unexplained page jump. The text names
@@ -1751,7 +1722,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                   className="min-w-0 max-w-[45%] truncate font-normal text-muted"
                   title={i18nT('pages.chatSidebar.answered_by', { agent: effectiveAgent })}
                 >
-                  <span aria-hidden>{'\u00A0·\u00A0'}</span>
+                  <span aria-hidden data-meta-sep>{'\u00A0·\u00A0'}</span>
                   {i18nT('pages.chatSidebar.answered_by', { agent: effectiveAgent })}
                 </span>
               )}
@@ -1773,7 +1744,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                 <span className="truncate min-w-0 font-normal" title={resolvedSlotTags.map(t => t.name).join(' · ')}>
                   {resolvedSlotTags.map(t => (
                     <span key={t.id} data-testid={`slot-tag-${t.id}`}>
-                      <span aria-hidden>{'\u00A0·\u00A0'}</span>
+                      <span aria-hidden data-meta-sep>{'\u00A0·\u00A0'}</span>
                       <span style={{ color: t.color }}>{t.name}</span>
                     </span>
                   ))}
@@ -1814,7 +1785,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                *  is first on a federated search row: it qualifies the whole row,
                *  so a user scanning the list should meet it before the per-session
                *  flags that only make sense once you know where the session is. */}
-              {s.executor === 'remote' && !inCrewGroup && <ExecutorCrewChip instanceId={s.instance_id || ''} />}
+              {executorChip}
               <CodeChannelRowMarks info={s.code_channel} crew={crew} isUnread={isUnread} iconPx={ROW_ICON_PX} onToggle={() => toggleConductor(rowIdentity)} />{/* code channel badge, fold, want */}
               {s.memory_mode === 'incognito' && <span className="text-muted" role="img" aria-label={i18nT('pages.chatSidebar.incognito_no_memory_writes')} title={i18nT('pages.chatSidebar.incognito_no_memory_writes')}><EyeOff size={10} /></span>}
               {s.memory_mode === 'temporary' && <span className="text-aim" role="img" aria-label={i18nT('pages.chatSidebar.temporary_no_memory_reads_or_writes')} title={i18nT('pages.chatSidebar.temporary_no_memory_reads_or_writes')}><VenetianMask size={10} /></span>}
@@ -1848,18 +1819,43 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                 </RowTrailingMeta>
               ) : null}
             </div>
+            )}
             {/* One line by default: `truncate`, so every row is the same height.
                 A clamped title moves the secondary line down by a full line box
                 on some rows, which reads as ragged, so wrapping to 2 or 3 lines
                 is the user's opt-in (Title Lines on Session Cards). The full
                 string stays reachable through the `title` attribute, and the
-                rename box below shows it in full. A Conductor mode root's bolt sits
-                outside this line box, over the indent the title reserves for it. */}
-            {crewRoot && !renamingHere && <ConductorModeTitleMark />}
+                rename box below shows it in full. */}
+            <CompactTitleRow on={compactSessionCards && !renamingHere} actions={!foreignRow && !isMobile} forced={guideTarget} pending={isForking} marks={<>
+              {crewRoot && (
+                <CompactCrewMarks root={s.key} work={s.crew_work} own={compactAttention} iconPx={ROW_ICON_PX}
+                  ownOwed={!!rowStateEntry && (OWED_ROW_STATE_KEYS.has(rowStateEntry.key) || rowStateEntry.key === 'code_channel_crew')}
+                  working={!!crewWorking} rowDot={showLiveDot} dotCls="session-live-dot animate-pulse" />
+              )}
+              {!crewRoot && compactAttention && <CompactMarkView mark={compactAttention} />}
+              {(peerChip || executorChip) && <span className="inline-flex min-w-0 [&>*]:shrink [&>*]:min-w-0">{peerChip}{executorChip}</span>}
+              {/* Title-only cards hide the metadata line that carries the mute
+                  marker. A muted session suppresses chimes, toasts and unread
+                  markers, so it keeps the marker on the title line; otherwise
+                  it would read as an ordinary quiet session. */}
+              {s.muted && (
+                <span className="inline-flex shrink-0 items-center" data-testid="session-row-muted" role="img" aria-label={i18nT('pages.chatSidebar.muted')} title={i18nT('pages.chatSidebar.muted')}>
+                  <VolumeX size={ROW_ICON_PX} className="shrink-0 text-muted" aria-hidden />
+                </span>
+              )}
+              {/* The code channel badge, worker fold and worker want ride on the
+                  agent line, which title-only cards hide. */}
+              {(s.code_channel || crew) && (
+                <span className="inline-flex shrink-0 items-center gap-1">
+                  <CodeChannelRowMarks info={s.code_channel} crew={crew} isUnread={isUnread} iconPx={ROW_ICON_PX} onToggle={() => toggleConductor(rowIdentity)} />
+                </span>
+              )}
+              <CompactSessionStateMarks out={isOut} memoryMode={s.memory_mode} released={s.process === 'released'} pinned={isPinned} iconPx={ROW_ICON_PX} />
+            </>}>
             <div
               data-session-title
-              className={`${ROW_TITLE_CLS} font-semibold text-text ${renamingHere ? '' : cardLineClass(cardLines.title)}${crewRoot && !renamingHere ? ' indent-6' : ''}`}
-              {...(renamingHere ? {} : offlineProps(connected, i18nT('utils.offline.rename_sessions')))}
+              className={`${ROW_TITLE_CLS} font-semibold text-text ${renamingHere ? '' : cardLineClass(cardLines.title)} ${agentLineInline ? AGENT_LINE_TITLE_CLS : ''}`}
+              {...(renamingHere ? {} : offlineProps(connected, i18nT('utils.offline.rename_sessions'), undefined, gatewayConnecting))}
               // AFTER the spread, deliberately: `offlineProps` would otherwise
               // replace this with its own tooltip, and this one is the only
               // place a truncated session name is shown in full. The row's own
@@ -1874,7 +1870,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                   onRename handler) so users can edit or drop it when they rename.
                   A separate ↳ glyph also double-stacked into "↳↳ Fork of …". */}
               {renamingHere ? (
-                <textarea ref={renameInputRef} rows={1} className={`w-full bg-bg-elevated border border-accent rounded px-1 py-0 ${ROW_TITLE_CLS} text-text-strong outline-hidden select-text resize-none block overflow-hidden focus-ring`} value={renameValue} onChange={e => onRenameChange(e.target.value)} {...ime.bindEnter<HTMLTextAreaElement>({ onEnter: () => { slotRenameEnterRef.current = true; (document.activeElement as HTMLTextAreaElement)?.blur() }, onEscape: onRenameCancel, onBlur: () => onRenameCommit(s.key, renameValue) })} onMouseDown={e => e.stopPropagation()} />
+                <textarea dir="auto" style={{ unicodeBidi: 'plaintext' }} ref={renameInputRef} rows={1} className={`w-full bg-bg-elevated border border-accent rounded px-1 py-0 ${ROW_TITLE_CLS} text-text-strong outline-hidden select-text resize-none block overflow-hidden focus-ring`} value={renameValue} onChange={e => onRenameChange(e.target.value)} {...ime.bindEnter<HTMLTextAreaElement>({ onEnter: () => { slotRenameEnterRef.current = true; (document.activeElement as HTMLTextAreaElement)?.blur() }, onEscape: onRenameCancel, onBlur: () => onRenameCommit(s.key, renameValue) })} onMouseDown={e => e.stopPropagation()} />
               ) : (
                 <>
                   {/* The live dot leads the name, where the eye lands when
@@ -1892,10 +1888,13 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                   {titleGenerating && (
                     <Loader size={ROW_ICON_PX} className="lucide-inline mr-1 shrink-0 text-accent animate-spin" role="img" aria-label={i18nT('pages.chatPage.regenerating_title')} data-testid="row-title-generating" />
                   )}
-                  {shownTitle}
+                  <bdi dir="auto">{shownTitle}</bdi>
                 </>
               )}
             </div>
+            </CompactTitleRow>
+            {/* A title-only Conductor mode root shows the full card's crew line, its own state word included, only while its crew read failed, so the notice shows at rest; mt-2 keeps its Ask the agent below the hover actions' box, which reaches 8px under the title line, and flex-wrap puts the notice under that word where both do not fit. */}
+            {compactSessionCards && crewRoot && <CrewRootSummaryLine failedOnly root={s.key} lineCls={`${ROW_STATUS_LINE_CLS} mt-2 flex-wrap`} fallback={null} own={crewOwnState} work={s.crew_work} />}
             {/* An offline refusal is not a failure: nothing was sent, so this is
                 the shared neutral reason row, not the row's danger surface. It
                 sits under the title it refused, beside a draft the commit kept.
@@ -1907,7 +1906,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
               <OfflineReasonRow
                 testId={`session-rename-offline-${s.key}`}
                 className="mt-1 leading-snug whitespace-normal [overflow-wrap:anywhere] group-hover:pr-20"
-                message={i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.rename_sessions') })}
+                message={gatewayConnecting ? i18nT('app.gateway_connecting') : i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.rename_sessions') })}
               />
             )}
             {/* Secondary line: one ordered resolver decides both the words and the
@@ -1917,24 +1916,17 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                 is unread with nothing said yet still renders the line, because the
                 dot IS the content then. A crew card's workers summary takes the
                 tail's place (ONE line); a search's snippet stands in for the tail. */}
-            {crewRoot
-              // A conductor mode row shows only what needs attention (counts in the tooltip), else the usual tail.
-              ? <CrewRootSummaryLine root={s.key} fallback={<SearchHitTail slot={s} preview={lastMessageLine} dot={unreadDot} tail={rowState ?? lastMessageLine} />} own={crewOwnState} work={s.crew_work} dot={unreadDot}
-                  // What the main chat itself holds for the person: an approval, a question, a
-                  // spawn approval, or an armed loop asking (a ledger item on the person is counted from `crew_work`).
-                  rootOwes={s.pending_approval || s.needs_input || subagentAwaiting > 0 || (loopWaiting && !(crewWork?.person ?? 0)) ? 1 : 0} />
-              : <SearchHitTail slot={s} preview={lastMessageLine} dot={unreadDot} tail={rowState ?? lastMessageLine} />}
-            {s.source_links && s.source_links.length > 0 && (
-              <SessionSourceChips
-                slotKey={s.key}
-                links={s.source_links}
-                total={s.source_links_total}
-                connected={connected}
-                isActive={isActive}
-                onOpenSource={onOpenSource}
-                onActivateSlot={() => { dispatch(switchSlot({ key: s.key, announceOnMissing: true, gesture: true })); onSelectSlot?.(s.key) }}
-              />
-            )}
+            {!compactSessionCards && <SessionStatusLinksLine
+              status={crewRoot
+                // A conductor mode row shows only what needs attention (counts in the tooltip), else the usual tail.
+                ? <CrewRootSummaryLine root={s.key} lineCls={ROW_STATUS_LINE_CLS} fallback={<SearchHitTail slot={s} preview={lastMessageLine} dot={unreadDot} tail={rowState ?? lastMessageLine} />} own={crewOwnState} work={s.crew_work} dot={unreadDot}
+                    // What the main chat itself holds for the person: an approval, a question, a
+                    // spawn approval, or an armed loop asking (a ledger item on the person is counted from `crew_work`).
+                    rootOwes={s.pending_approval || s.needs_input || subagentAwaiting > 0 || (loopWaiting && !(crewWork?.person ?? 0)) ? 1 : 0} />
+                : <SearchHitTail slot={s} preview={lastMessageLine} dot={unreadDot} tail={rowState ?? lastMessageLine} />}
+              // A session whose chips are turned off shows no linked-items count and no chips.
+              slotKey={s.key} links={s.source_links_off ? undefined : s.source_links} total={s.source_links_total} defaultOpen={expandLinkedItems} connected={connected} isActive={isActive} onOpenSource={onOpenSource}
+              onActivateSlot={() => { dispatch(switchSlot({ key: s.key, announceOnMissing: true, gesture: true })); onSelectSlot?.(s.key) }} />}
             {/* No tag chips here: every tag renders in the meta line above as
              *  tinted `· name` text. A chip row would print each tag twice. */}
           </div>

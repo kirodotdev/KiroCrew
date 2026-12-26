@@ -26,6 +26,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from redaction_structured_cases import jwt
 
 from kiro_crew.browser_harness import change_report, ops
 from kiro_crew.browser_harness.supervisor import HelperError
@@ -499,7 +500,7 @@ def test_the_route_budget_counts_the_report_only_while_it_is_on() -> None:
     assert browser_ops._op_budget("click", off) == plain
     assert browser_ops._op_budget("hover", on) == plain
     assert browser_ops._op_budget("navigate", on) == budgets.SLOW_OP_TIMEOUT_S + (
-        budgets.DECISION_HEADROOM_S
+        budgets.DECISION_HEADROOM_S + budgets.SIGN_IN_WORST_S
     )
     for op in ops.REPORT_OPS:
         assert browser_ops._op_budget(op, on) == plain + budgets.CHANGE_REPORT_S
@@ -662,6 +663,16 @@ def test_every_secret_token_format_split_by_white_space_is_left_out(row: Any) ->
         assert change_report.clean(text, change_report.TEXT_CAP) == "", text
 
 
+def test_a_split_token_glued_to_a_web_token_is_left_out() -> None:
+    """Shown, the line would hold both pieces of the key and the web token glued to the second."""
+    [row] = [r for r in _secret_token_rows() if r["id"] == "openai.project_key"]
+    token = _row_token(row)
+    prefix = row["prefixes"][0]
+    cut = len(prefix) + (len(token) - len(prefix)) // 2
+    text = f"Your key {token[:cut]} {token[cut:]}{jwt()} is ready"
+    assert change_report.clean(text, change_report.TEXT_CAP) == ""
+
+
 def test_a_hostile_census_cannot_grow_the_report() -> None:
     raw = census(controls=[f"button|{i}" for i in range(5000)], alerts=["a"] * 5000)
     read = change_report.census(raw)
@@ -677,16 +688,18 @@ def test_glance_is_a_walker_method_read_in_the_isolated_world() -> None:
 
 
 def _glance_source() -> str:
-    return ops.WALKER_SOURCE[ops.WALKER_SOURCE.index("glance: function") :]
+    # The walker as written: ``ops.WALKER_SOURCE`` drops its comment lines and indents.
+    walker = ops.WALKER_PATH.read_text(encoding="utf-8")
+    return walker[walker.index("glance: function") :]
 
 
 def test_glance_leaves_a_secret_field_out_of_the_invalid_list_whole() -> None:
     """A wrapping label's text holds a prefilled textarea's value; a secret one is never named."""
     body = _glance_source()
-    scan = body[body.index('querySelectorAll("input,select,textarea,[aria-invalid=\\"true\\"]")') :]
+    scan = body[body.index('querySelectorAll("input,select,textarea,[aria-invalid]")') :]
     assert (
         "if (!flagged || !fieldish(field, 0) || !shown(field) || secretish(field) ||\n"
-        "            inField(field.parentElement)) continue;" in scan
+        "            insideSecretEditable(field) || inField(field.parentElement)) continue;" in scan
     )
     assert scan.index("secretish(field)") < scan.index("nameOf(field")
 
@@ -697,7 +710,10 @@ def test_glance_reads_no_name_from_an_element_inside_a_field() -> None:
     body = _glance_source()
     controls = body[body.index("var role = roleFor(el);") :]
     assert controls.index("if (inField(el.parentElement)) continue;") < controls.index("nameOf(el")
-    assert "if (!shown(found[d]) || inField(found[d].parentElement)) continue;" in body
+    assert (
+        "if (!shown(found[d]) || inField(found[d].parentElement) || insideSecretEditable(found[d])) continue;"
+        in body
+    )
     ids = body[body.index("function idsText(") :]
     assert "if (ids.length > GLANCE_ID_CAP) return null;" in ids
     assert "var part = inField(n) ? null : ownText(n, GLANCE_TEXT_CAP);" in ids
@@ -728,13 +744,15 @@ def test_glance_reads_no_name_or_message_from_inside_a_field() -> None:
     assert 'if (style.display === "none") continue;' in body
     # Text the page does not draw adds nothing, and its drawn children are read.
     assert 'return style.visibility !== "hidden" && style.visibility !== "collapse";' in body
-    assert "if (!ink) continue;" in body
+    assert "if (!ink || insideSecretEditable(n)) continue;" in body
     # Text nodes are joined as the page shows them: a space only where the page
     # holds one or a new line starts, so a credential split across inline
     # elements reaches redaction whole.
     assert 'text += (gap ? " " : "") + n.nodeValue;' in body
     assert 'clip(parts.join(" "), cap)' not in body
-    assert "for (var up = n; up; up = up.parentElement) if (skipped(up)) return true;" in body
+    assert (
+        "for (var up = n; up; up = plain(up).parentElement) if (skipped(up)) return true;" in body
+    )
     assert 'if (inField(node)) return "";' in body
     for generic in (
         r"labels\[0\]\.textContent",
@@ -768,12 +786,12 @@ def test_glance_has_one_field_test_for_the_controls_and_every_text_read() -> Non
     }
     assert 'if (tag === "textarea" || tag === "select" || n.isContentEditable) return true;' in body
     assert "if (fieldRole(n)) return true;" in body
-    assert "var tokens = spaceWords(explicitRole(n));" in body
+    assert "return roleTokens(n).some(function (r) { return FIELD_ROLES.includes(r); });" in body
     assert 'n.shadowRoot.querySelectorAll("*")' in body
     assert "holds = fieldish(all[i], depth + 1);" in body
     # A shadow tree too deep or too large to look through counts as a field.
     assert "var holds = depth > 3;" in body and "if (shadowBudget < 0) holds = true;" in body
-    assert "return !!NOT_TEXT[n.tagName.toLowerCase()] || fieldish(n, 0);" in body
+    assert "return !!NOT_TEXT[tagOf(n)] || fieldish(n, 0)" in body
     assert "var isField = fieldish(el, 0);" in body
     assert "EDITABLE_ROLES" not in body and "SECRET_NAME_RE" not in body
 

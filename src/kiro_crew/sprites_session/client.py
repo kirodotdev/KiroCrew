@@ -25,6 +25,7 @@ from urllib.parse import quote, urlencode
 
 import aiohttp
 
+from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.session_environment import SessionEnvironmentUnavailable
 
 API_URL = "https://api.sprites.dev"
@@ -75,15 +76,18 @@ class SpritesClient:
         self, method: str, path: str, *, body: Any = None, params: Any = None
     ) -> tuple[int, Any]:
         timeout = aiohttp.ClientTimeout(total=_HTTP_TIMEOUT)
+        url = self._url(path)
         try:
+            proxy = await asyncio.to_thread(resolve_proxy, url)
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.request(
                     method,
-                    self._url(path),
+                    url,
                     json=body,
                     params=params,
                     headers=self._headers(),
                     allow_redirects=False,
+                    proxy=proxy,
                 ) as resp:
                     text = await resp.text()
                     try:
@@ -143,11 +147,13 @@ class SpritesClient:
 
     # -- WebSockets ----------------------------------------------------------------
     async def _ws(self, path: str, params: list[tuple[str, str]]) -> tuple[Any, Any]:
+        # On the https URL, so a NO_PROXY "host:443" entry matches as it does for _request.
         session = aiohttp.ClientSession()
         url = _ws_base(self.base_url) + path + ("?" + urlencode(params) if params else "")
         try:
+            proxy = await asyncio.to_thread(resolve_proxy, self._url(path))
             ws = await session.ws_connect(
-                url, headers=self._headers(), max_msg_size=_WS_MAX_MSG, heartbeat=15.0
+                url, headers=self._headers(), max_msg_size=_WS_MAX_MSG, heartbeat=15.0, proxy=proxy
             )
         except aiohttp.WSServerHandshakeError as exc:
             await session.close()

@@ -149,6 +149,7 @@ class TestSshTunnelArgvCompression:
             ttl="20h",
             remote_port=None,
             embed_parent_port=None,
+            embed_forward_port=None,
             timeout_secs=None,
         ):
             return "SECRET_TOK"
@@ -384,13 +385,15 @@ class TestSshTunnelMultiplexing:
 
     _HOST = "kc-test-multiplex-host"
 
-    #: A user config that enables multiplexing for the instance host.
+    #: A user config that enables multiplexing for the instance host. The socket path
+    #: is double-quoted because ssh_config ends an unquoted value at the first space,
+    #: and the path sits under ``tmp_path``, which may hold one.
     _ADVERSARIAL_CONFIG = (
         "Host {host}\n"
         "  HostName 127.0.0.1\n"
         "  User probeuser\n"
         "  ControlMaster auto\n"  # wokeignore:rule=master
-        "  ControlPath {sock}\n"
+        '  ControlPath "{sock}"\n'
         "  ControlPersist 10m\n"
     )
 
@@ -516,6 +519,7 @@ class TestSshTunnelManager:
             ttl="20h",
             remote_port=None,
             embed_parent_port=None,
+            embed_forward_port=None,
             timeout_secs=None,
         ):
             return "SECRET_TOK"
@@ -752,6 +756,7 @@ class TestSshTunnelManager:
             ttl="20h",
             remote_port=None,
             embed_parent_port=None,
+            embed_forward_port=None,
             timeout_secs=None,
         ):
             raise TokenMintError("nope")

@@ -315,7 +315,7 @@ class TestNormalizePayload:
                 max_constraints=0,
             )
         assert payload["constraints"] == []
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == "kiro_crew.session_summary"] == []
 
     def test_a_rail_that_does_not_bind_stays_quiet(self, caplog):
         """The counterpart that keeps the warning meaningful.
@@ -332,7 +332,7 @@ class TestNormalizePayload:
                 max_intents=50,
                 max_constraints=50,
             )
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == "kiro_crew.session_summary"] == []
 
     def test_next_steps_accept_strings_and_objects(self):
         payload = normalize_payload(

@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { ROW_META_CLS } from '../../components/listShell'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /**
  * Row windowing for the session sidebar lanes.
@@ -83,6 +84,7 @@ const heights = new Map<string, number>()
 export function _resetSessionRowWindowHeights(): void {
   heights.clear()
 }
+registerModuleStateReset(_resetSessionRowWindowHeights)
 
 export const SessionRowWindowContext = createContext<SessionRowWindow | null>(null)
 

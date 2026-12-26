@@ -7,6 +7,7 @@
  * draws the chip and the card from them and re-exports these names.
  */
 import { useSyncExternalStore } from 'react'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** A stable rule id, as the backend's verdict reports it. */
 export const RULE_RE = /^[a-z0-9_]{1,48}$/
@@ -244,6 +245,12 @@ export function blockedLinkCardDomain(id: string): string {
 export const EMPTY_HOLDS: ReadonlyMap<string, AllowHold> = new Map()
 let allowHolds: ReadonlyMap<string, ReadonlyMap<string, AllowHold>> = new Map()
 const holdListeners = new Set<() => void>()
+
+/** Test seam: no allow hold on any reply, as at load. */
+function __resetAllowHoldsForTests(): void {
+  allowHolds = new Map()
+}
+registerModuleStateReset(__resetAllowHoldsForTests)
 
 function subscribeHolds(cb: () => void): () => void {
   holdListeners.add(cb)

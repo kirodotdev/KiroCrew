@@ -11,10 +11,11 @@ import { permissionRowTarget, sameApprovalTarget } from '../../types/approvalTar
 import { SEND_ATTEMPTS_PER_SLOT_MAX, type ChatState, type SendAttempt } from './state'
 import { isUnsafeKey, normalizeQueueEntries, safeKey } from './wire'
 import { hydrateQueuedBubbles } from './queue'
-import { ensureMsgId, finalizeTrailingStreaming, floorForGen, mintMsgId, raiseChunkSeq, rowIdentities, snapshotChunkGen, snapshotChunkSeq, tailNotInPage } from './transcript'
+import { ensureMsgId, finalizeTrailingStreaming, floorForGen, isRedeliveredMessage, mintMsgId, raiseChunkSeq, rowIdentities, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, withoutFinalizedFold } from './transcript'
 import { isOutOfBandRow, isTurnBoundaryUser, mergePreservedThinking, reinsertThinkingOrphans } from './thinking'
 import { retainServerTotal, setPagingCursor, writeSlotPage } from './slotCache'
 import { evictMcpApps } from './mcpApps'
+import { mergePreservedPastes } from '../../utils/pasteTokens'
 import { persistedSendIds, pruneDeliveredAttempts } from './sendAttempts'
 import { isPendingCoordinatorApproval } from './coordinatorApprovals'
 
@@ -83,6 +84,11 @@ export const messageReducers = {
     // server-side redaction can alter the echoed content, so an exact match
     // isn't guaranteed).
     if (message.role === 'user' && message.meta?.steer && !message.meta?.optimistic) {
+      // An echo whose row this list already holds (`meta.mid`, the one row
+      // identity; see `isRedeliveredMessage`) is a redelivery: a frame the
+      // gateway held behind a new socket's snapshot while the re-read already
+      // brought the row. An echo with no `sendId` has no other identity.
+      if (isRedeliveredMessage(msgs, message.meta)) return
       const echoSid = typeof message.meta?.sendId === 'string' && message.meta.sendId ? message.meta.sendId : ''
       // An id-bearing echo scans the whole transcript, like every sendId
       // reconcile: any number of rows can land before it. Only the id-less
@@ -258,6 +264,25 @@ export const messageReducers = {
     }
     drop(state.messages, true)
     drop(state.slotMessages[safeKey(slot)])
+  },
+  /** A handed-back send that turned out delivered is no longer "never confirmed": take its id group
+   *  off the reload notice's `recoveredNoticeFor`, and drop the notice once no send it names is left. */
+  retireRecoveredNotice(state: ChatState, action: PayloadAction<{ slot: string; sendId: string }>) {
+    const { slot, sendId } = action.payload
+    if (isUnsafeKey(slot)) return
+    const retire = (msgs: ChatMessage[] | undefined, active = false) => {
+      if (!msgs) return
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const groups = msgs[i].role === 'notice' ? msgs[i].meta?.recoveredNoticeFor : undefined
+        if (!Array.isArray(groups) || !groups.some(g => Array.isArray(g) && g.includes(sendId))) continue
+        const left = groups.filter(g => !(Array.isArray(g) && g.includes(sendId)))
+        if (left.length) { msgs[i].meta = { ...msgs[i].meta, recoveredNoticeFor: left }; continue }
+        msgs.splice(i, 1)
+        if (active && state._switchLiveFrom !== undefined && i < state._switchLiveFrom) state._switchLiveFrom -= 1
+      }
+    }
+    retire(state.messages, true)
+    retire(state.slotMessages[safeKey(slot)])
   },
   /** Resolve an optimistic steer bubble against the steer POST's own receipt.
    *
@@ -521,12 +546,14 @@ export const messageReducers = {
    *  crewmate pane that refetches unbounded is not left on the trimmed window.
    *  No-op for the active slot (its mirror is already live). */
   hydrateSlotMessages(state: ChatState, action: PayloadAction<{ slot: string; messages: ChatMessage[]; queue?: unknown; hasMore?: boolean; bounded?: boolean; total?: number; running?: boolean; nextBefore?: number }>) {
-    const { slot, messages, queue, hasMore, bounded, total, running, nextBefore } = action.payload
+    const { slot, messages: serverPage, queue, hasMore, bounded, total, running, nextBefore } = action.payload
     if (isUnsafeKey(slot)) return
     if (slot === state.activeSlot) return
     // A persisted row carrying a send's id proves that send was delivered.
-    pruneDeliveredAttempts(state, slot, persistedSendIds(messages))
+    pruneDeliveredAttempts(state, slot, persistedSendIds(serverPage))
     const k = safeKey(slot)
+    // The backend never stores `meta.pastes`, so re-collapse the page's sent pastes first.
+    const messages = mergePreservedPastes(state.slotMessages[k] ?? [], serverPage)
     // Only retainer that can seed a BACKGROUND slot -- the others sit behind an
     // activeSlot guard. Accept paths only: a declined page is not evidence.
     if (state.slotHydrated?.[slot]) {
@@ -545,7 +572,7 @@ export const messageReducers = {
         // its anchor again.
         if (state.slotPaneHasMore?.[k] !== true) return
         const tail = tailNotInPage(prior.filter(m => m.role !== 'thinking'), messages)
-        const placed = mergePreservedThinking(prior, [...messages, ...tail], messages)
+        const placed = mergePreservedThinking(prior, [...withoutFinalizedFold(messages, tail), ...tail], messages)
         const parked = (state.thinkingOrphans ??= {})
         const seated = reinsertThinkingOrphans(placed, parked[k] ?? [], !hasMore)
         parked[k] = seated.remaining
@@ -558,7 +585,7 @@ export const messageReducers = {
       const tail = tailNotInPage(prior.slice(boundedLen), messages)
       // Reasoning is broadcast-only so the wider page never carries it back.
       // Scoped to the REPLACED region: `tail` already keeps the live tail's own.
-      writeSlotPage(state, slot, mergePreservedThinking(prior.slice(0, boundedLen), [...messages, ...tail], messages), hasMore, undefined, nextBefore)
+      writeSlotPage(state, slot, mergePreservedThinking(prior.slice(0, boundedLen), [...withoutFinalizedFold(messages, tail), ...tail], messages), hasMore, undefined, nextBefore)
       retainServerTotal(state, slot, total, running)
       return
     }
@@ -592,7 +619,9 @@ export const messageReducers = {
       liveRow.content = pageRow.content
       liveRow.rawText = pageRow.content
     }
-    const page = liveRow ? messages.filter(m => m !== pageRow) : messages
+    // A fold no live row stands in for can be an older read of a segment the
+    // pane has since finalized (that segment rides in `tail`): it goes too.
+    const page = liveRow ? messages.filter(m => m !== pageRow) : withoutFinalizedFold(messages, tail)
     const hydrated = hydrateQueuedBubbles([...page, ...tail], queued, true)
     writeSlotPage(state, slot, hydrated, hasMore, bounded ? page.length : undefined, nextBefore)
     retainServerTotal(state, slot, total, running)
@@ -683,8 +712,13 @@ export const messageReducers = {
       const idx = mid
         ? msgs.findIndex(m => m.meta?.mid === mid)
         : msgs.findIndex(m => m.ts === ts)
-      if (idx < 0) return
-      const target = msgs[idx]
+      // The reply a turn ended at may be one this page built from chunks, with no id yet. That
+      // turn sends no other sign of its end while a queued message waits. It is the newest row
+      // but for the ones that wait; any other row there is not the one that is named.
+      const last = idx < 0 && meta?.turn_end === true ? msgs.findLastIndex(m => m.role !== 'queued' && !m.meta?.queuedEntryId) : -1
+      const at = last >= 0 && (msgs[last].role === 'streaming' || msgs[last].role === 'assistant') && !msgs[last].meta?.mid ? last : idx
+      if (at < 0) return
+      const target = msgs[at]
       if (meta) target.meta = { ...(target.meta || {}), ...meta }
       if (content !== undefined) target.content = content
     }

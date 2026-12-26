@@ -26,11 +26,12 @@ export const CREW_STATE_STYLE: Record<CrewStateKind, CrewStateStyle> = {
   // Open ledger work gone quiet, its next step not taken (`lib/crewWork.ts`).
   quiet: { wordKey: 'components.crewMode.conductor_mode_row_stalled', tone: 'crew-tone-warn font-medium', mark: null },
   waiting: { wordKey: 'commandCenter.worker_group_waiting', tone: 'text-muted', mark: 'ring' },
-  done: { wordKey: 'commandCenter.worker_group_done', tone: 'crew-tone-ok', mark: null },
+  done: { wordKey: 'commandCenter.worker_group_done', tone: 'crew-tone-muted', mark: null },
 }
 
-/** The dot wears the working count's green; the ring the waiting count's muted tone. */
-const MARK_TONE = { filled: 'text-[var(--ok)]', ring: 'crew-tone-muted' } as const
+/** Both marks are muted: on a session row only "needs you" and failures carry
+ *  colour (#38200), so the filled dot and the ring differ by shape alone. */
+const MARK_TONE = { filled: 'crew-tone-muted', ring: 'crew-tone-muted' } as const
 
 export function crewStateWord(kind: CrewStateKind): string {
   return i18nT(CREW_STATE_STYLE[kind].wordKey)
@@ -58,7 +59,8 @@ export interface CrewRowOwnState { kind: CrewStateKind; word: string; title: str
 const CREW_NEEDS_YOU_KEYS = new Set(['pending_approval', 'subagent_awaiting', 'crew_approval', 'needs_input', 'loop_waiting'])
 // `crew_running`: idle, but every open item's worker waits in its own loop (CI).
 const CREW_RUNNING_KEYS = new Set(['running', 'goal_loop', 'subagents', 'snapshot_live_work', 'workflow', 'structured_monitor_action', 'crew_running'])
-const CREW_WAITING_KEYS = new Set(['subagents_waiting', 'structured_monitor_passive', 'crew_waiting'])
+// `admission_queued`: the root's own message waits in fair admission; unfinished, not Done.
+const CREW_WAITING_KEYS = new Set(['subagents_waiting', 'structured_monitor_passive', 'crew_waiting', 'admission_queued'])
 
 /** `working`: one of the crew's sessions is mid-turn (or the root's own live work).
  *  A branch that only says the root itself is idle -- a passive patrol, queued

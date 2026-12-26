@@ -20,9 +20,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
+import math
 import string
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from typing import Any, Optional
@@ -33,7 +34,6 @@ import aiohttp
 from kiro_crew.auth.login.control_plane import cps_headers
 from kiro_crew.executor_resolver import executor_connector
 from kiro_crew.executors import relay_viewer_executor
-from kiro_crew.relay_client.connection import env_proxy_for
 from kiro_crew.relay_client.lease import (
     ANSWER_MAX_BYTES,
     CALL_TIMEOUT_SECONDS,
@@ -43,6 +43,7 @@ from kiro_crew.relay_client.lease import (
     refusal_of,
 )
 from kiro_crew.relay_client.protocol import ENDPOINT_ID_RE, crew_url_problem, is_display_name
+from kiro_crew.relay_client.proxy_env import env_proxy_for
 
 logger = logging.getLogger(__name__)
 
@@ -61,10 +62,6 @@ LAST_SEEN_MAX_AHEAD_SECONDS = 300.0
 #: characters, so a log line or the dashboard never shows anything else from it.
 REQUEST_ID_MAX_CHARS = 64
 _REQUEST_ID_CHARS = frozenset(string.ascii_letters + string.digits + "-")
-#: Kiro's relay zone. With no dev relay domain set, a Crew is listed, and gets a
-#: token, only at ``https://<endpointId>.<one DNS label>.relay.kiro.dev``.
-RELAY_ZONE = "relay.kiro.dev"
-_DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 # ── typed refusal codes ──
 SIGNED_OUT = "SIGNED_OUT"
@@ -129,6 +126,22 @@ class CrewEndpoint:
     last_seen_at: Optional[float] = None
 
 
+class CrewList(tuple[CrewEndpoint, ...]):
+    """The Crews :func:`list_crew_endpoints` kept, as a tuple, with what it left out.
+
+    ``off_domain`` counts the entries left out only because their address is not
+    under ``tunnel.relay_viewer_relay_domain``: without that setting they would
+    have been kept, so a non-zero count says the setting does not match the relay.
+    """
+
+    off_domain: int
+
+    def __new__(cls, crews: Iterable[CrewEndpoint] = (), off_domain: int = 0) -> "CrewList":
+        listed = super().__new__(cls, crews)
+        listed.off_domain = off_domain
+        return listed
+
+
 @dataclass(frozen=True)
 class CrewAccessToken:
     access_token: str = field(repr=False)
@@ -154,19 +167,22 @@ async def list_crew_endpoints(
     crew_domain: str = "",
     token_type: str = "",
     profile_arn: str = "",
-) -> tuple[CrewEndpoint, ...]:
+) -> CrewList:
     """Every Crew this person can open, in the service's order, checked entry by entry.
 
     *crew_domain* is a dev relay domain, lower case. When set, an entry is kept
     only when its host is exactly ``<endpointId>.<crew_domain>`` with no port.
-    Empty keeps only ``<endpointId>.<one DNS label>.`` :data:`RELAY_ZONE` hosts. *token_type* is
+    Empty trusts the address CPS lists: any ``https://<endpointId>.<host>`` with no
+    port is kept, so a new relay Region needs no release. *token_type* is
     ``EXTERNAL_IDP`` for an external IdP sign-in, else empty. *profile_arn* is
     sent as ``profileArn`` on every page when set, which CPS needs to tell which
     account is asking; with it CPS lists the personal Crews of that profile
-    only. Empty sends no profile.
+    only. Empty sends no profile. The answer counts the entries the domain alone
+    left out (:class:`CrewList`).
     """
     crews: dict[str, CrewEndpoint] = {}
     dropped = 0
+    off_domain = 0
     profile: dict[str, Any] = {"profileArn": profile_arn} if profile_arn else {}
     body: dict[str, Any] = dict(profile)
     for _ in range(MAX_PAGES):
@@ -190,6 +206,8 @@ async def list_crew_endpoints(
             crew = _crew_endpoint(raw, crew_domain)
             if crew is None or crew.endpoint_id in crews:
                 dropped += 1
+                if crew is None and crew_domain and _crew_endpoint(raw, "") is not None:
+                    off_domain += 1
             else:
                 crews[crew.endpoint_id] = crew
         token = payload.get("nextToken")
@@ -207,10 +225,10 @@ async def list_crew_endpoints(
             (
                 "; tunnel.relay_viewer_relay_domain is set, so only addresses under it are kept"
                 if crew_domain
-                else f"; only addresses under {RELAY_ZONE} are kept"
+                else ""
             ),
         )
-    return tuple(crews.values())
+    return CrewList(crews.values(), off_domain)
 
 
 async def create_crew_access_token(
@@ -219,8 +237,11 @@ async def create_crew_access_token(
     """A fresh access token for the Crew *endpoint_id*.
 
     *token_type* is ``EXTERNAL_IDP`` for an external IdP sign-in, else empty.
-    *profile_arn* is sent as ``profileArn`` when set, which CPS needs to open a
-    personal Crew. Empty sends the endpoint alone, as for a team Crew.
+    *profile_arn* is sent as ``profileArn`` when set, which CPS needs to tell which
+    account is asking, for a team Crew as much as a personal one: a mint that names
+    no profile is refused with ``ValidationException`` "profileArn is required for
+    this operation when signed in as a person". Empty sends the endpoint alone, which
+    is all a sign-in with no profile of its own (Builder ID) can do.
     """
     if not isinstance(endpoint_id, str) or not ENDPOINT_ID_RE.match(endpoint_id):
         raise CpsRefused(INVALID_REQUEST, "not a Crew endpoint ID")
@@ -260,8 +281,9 @@ def _crew_endpoint(raw: Any, crew_domain: str) -> Optional[CrewEndpoint]:
     if not isinstance(url, str) or crew_url_problem(url) is not None:
         return None
     # The token goes only to this origin, so it must be this endpoint's own name,
-    # on the default port, in Kiro's relay zone under one region label. A dev
-    # relay domain replaces the zone: exactly that name under the domain.
+    # on the default port. The domain after it is the one CPS lists, trusted as is
+    # (crew_url_problem has already refused userinfo, a path and a trailing dot).
+    # A dev relay domain pins it: exactly that name under the domain.
     parts = urlsplit(url)
     if parts.port is not None:
         return None
@@ -269,13 +291,8 @@ def _crew_endpoint(raw: Any, crew_domain: str) -> Optional[CrewEndpoint]:
     if crew_domain:
         if host != f"{endpoint}.{crew_domain}":
             return None
-    else:
-        head, tail = f"{endpoint}.", f".{RELAY_ZONE}"
-        label = (
-            host[len(head) : -len(tail)] if host.startswith(head) and host.endswith(tail) else ""
-        )
-        if _DNS_LABEL_RE.fullmatch(label) is None:
-            return None
+    elif not host.startswith(f"{endpoint}."):
+        return None
     crew_type = raw.get("crewType")
     if not is_display_name(name) or not isinstance(crew_type, str) or crew_type not in CREW_TYPES:
         return None
@@ -353,7 +370,7 @@ def _refusal_code(answer: _Answer) -> tuple[str, Optional[float]]:
         wait = float(answer.retry_after or "")
     except ValueError:
         return code, None
-    if wait != wait:  # NaN
+    if math.isnan(wait):
         return code, None
     return code, min(max(wait, RETRY_AFTER_MIN_SECONDS), RETRY_AFTER_MAX_SECONDS)
 

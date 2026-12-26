@@ -14,6 +14,8 @@ from aiohttp import web
 from kiro_crew.dashboard import (
     chat,
     chat_follow_default,
+    chat_history_prompts,
+    chat_history_search,
     chat_threads,
     handlers,
     limit_continue,
@@ -76,6 +78,13 @@ async def api_chat_slot_work_item_get(request: web.Request) -> web.Response:
     from kiro_crew.dashboard.handlers import remote_work_item
 
     return await remote_work_item.api_chat_slot_work_item_get(request)
+
+
+async def api_chat_slot_pinned_memory(request: web.Request) -> web.Response:
+    """The side panel's pinned-memory read, imported on first use, never at boot."""
+    from kiro_crew.dashboard.handlers import pinned_memory_panel
+
+    return await pinned_memory_panel.api_chat_slot_pinned_memory(request)
 
 
 async def api_chat_work_items_pull(request: web.Request) -> web.Response:
@@ -144,8 +153,25 @@ def register(app: web.Application) -> None:
     # the tunnel's send, so it is not a pure read of the disk.
     app.router.add_get("/api/chat/slots/{slot}/export", session_export.api_chat_slot_export)
     app.router.add_get("/api/chat/slots/{slot}/summary", chat.api_chat_slot_summary)
+    # The chat's history search window: bounded reads that never touch the
+    # chat's own loaded window (``chat_history_search``).
+    app.router.add_get(
+        "/api/chat/slots/{slot}/history/search", chat_history_search.api_chat_slot_history_search
+    )
+    app.router.add_get(
+        "/api/chat/slots/{slot}/history/around", chat_history_search.api_chat_slot_history_around
+    )
+    app.router.add_get(
+        "/api/chat/slots/{slot}/history/counts", chat_history_search.api_chat_slot_history_counts
+    )
+    # The composer's ↑/↓ recall: the last sent prompts (``chat_history_prompts``).
+    app.router.add_get(
+        "/api/chat/slots/{slot}/history/prompts", chat_history_prompts.api_chat_slot_history_prompts
+    )
     # Remote dispatch (Feature Preview): a hub reads and steers the work item this
     # crew's slot was born bound to. 404 with the preview off.
+    # The side panel's Pinned memory item: this chat's pins, whole; writes nothing.
+    app.router.add_get("/api/chat/slots/{slot}/pinned-memory", api_chat_slot_pinned_memory)
     app.router.add_get("/api/chat/slots/{slot}/work-item", api_chat_slot_work_item_get)
     app.router.add_patch("/api/chat/slots/{slot}/work-item", api_chat_slot_work_item_patch)
     # The same read for every item one hub conductor holds here, in one call.
@@ -188,6 +214,7 @@ def register(app: web.Application) -> None:
     app.router.add_post(
         "/api/chat/slots/{slot}/steers/{mid}/retract", chat.api_chat_slot_steer_retract
     )
+    app.router.add_get("/api/chat/slots/{slot}/close-preview", chat.api_chat_slot_close_preview)
     app.router.add_delete("/api/chat/slots/{slot}", chat.api_chat_slot_delete)
     app.router.add_post("/api/chat/slots/{slot}/discard", chat.api_chat_slot_discard)
     app.router.add_post(
@@ -198,6 +225,7 @@ def register(app: web.Application) -> None:
 
     # Optimizer
     app.router.add_post("/api/optimizer/optimize", handlers.handle_optimize)
+    app.router.add_get("/api/optimizer/instructions", handlers.handle_optimizer_instructions)
     app.router.add_post("/api/chat/slots/{slot}/model", chat.api_chat_slot_model)
     app.router.add_get("/api/chat/slots/{slot}/autocompact", chat.api_chat_slot_autocompact)
     app.router.add_post("/api/chat/slots/{slot}/autocompact", chat.api_chat_slot_autocompact)
@@ -213,6 +241,8 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/chat/slots/{slot}/steering", api_chat_slot_steering)
     app.router.add_post("/api/chat/slots/{slot}/ultracode", chat.api_chat_slot_ultracode)
     app.router.add_post("/api/chat/slots/{slot}/fast", chat.api_chat_slot_fast_mode)
+    app.router.add_post("/api/chat/slots/{slot}/auto-mode", chat.api_chat_slot_auto_mode)
+    app.router.add_post("/api/chat/slots/{slot}/approve-for-me", chat.api_chat_slot_approve_for_me)
     app.router.add_put("/api/chat/slots/{slot}/steering", api_chat_slot_steering_switch)
     app.router.add_post("/api/chat/slots/{slot}/workspace", chat.api_chat_slot_workspace)
     app.router.add_post("/api/chat/slots/{slot}/reload", chat.api_chat_slot_reload)

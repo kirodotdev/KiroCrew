@@ -21,6 +21,9 @@
  * - A BUILTIN page is host code and gets every member.
  * - With no app identity at all every member fails closed, like an external app
  *   with nothing declared.
+ * - A startup component that calls `useComposerSpots` gets no `send`, `decide` or
+ *   `create`: its box beside send is display-only, and an app never speaks or acts
+ *   for the person (#27715).
  *
  * That grants nothing the scoped transport would not: a scoped request carries
  * the dashboard user's own authority too (the frontend scoping is a guardrail,
@@ -38,6 +41,7 @@ import { queryClient as dashboardQueryClient } from '../api/queryClient'
 import { sendTurn, type SendReceiptStatus } from '../chat-core/transport/sendTurn'
 import { recencyEpoch } from '../components/commandPalette/providers/recentsProvider'
 import { alreadyResolvedDecision, settledElsewhereLine } from '../components/chat-input/sharedDecision'
+import { announceSentIn } from '../hooks/useTranscriptAnnouncement'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { useAppSelector } from '../store'
@@ -46,9 +50,11 @@ import type { ApprovalTarget, ChatSlot } from '../types'
 import { approvalGoneKey, coordinatorTarget, nativeTarget } from '../types/approvalTarget'
 import { agentOrDefaultLabel } from '../utils/agentLabel'
 import { reportForError, type ErrorReport } from '../utils/errorReport'
+import { mintSendId } from '../utils/sendDelivery'
 import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
+import { ComposerSpotCallerContext, callsComposerSpots, useComposerSpotsVersion } from './composerSpots'
 import { useAppIdentity } from './identity'
-import { AppSdkContext, apiPathAllowed, permissionDenied } from './scopedApi'
+import { AppSdkContext, apiPathAllowed, permissionDenied, refuseSendBesideSend } from './scopedApi'
 
 /** Every path a member sends a request to, for an app author to declare. A bare
  *  manifest entry covers its children, so `/api/chat/slots` admits the list, a
@@ -75,6 +81,10 @@ export interface HostSessionApproval {
   /** One string per request: equal for the same request across re-renders,
    *  different for a later request under the same id. */
   readonly key: string
+  /** A first-use AWS card, whose account and role only the chat's own card
+   *  shows. This form names the tool alone, so it offers reject only: `decide`
+   *  sends no approve for it. Send the person to the session to approve it. */
+  readonly rejectOnly: boolean
 }
 
 export interface HostSession {
@@ -91,6 +101,11 @@ export interface HostSession {
   readonly waitingForInput: boolean
   /** The tool approval the session waits on, or null. */
   readonly pendingApproval: HostSessionApproval | null
+  /** True while the session waits on something only the full chat can show or
+   *  answer: a change card, a guide offer, a browser sign-in or other `ask`, or
+   *  an MCP server's question. `ChatEmbed` answers none of these, so send the
+   *  person to the session. */
+  readonly needsFullChat: boolean
   /** When the session last moved, in epoch milliseconds; the list is newest first by it. */
   readonly lastActive: number
 }
@@ -106,11 +121,13 @@ export interface HostSessionSendResult {
 
 /** What a decide came to, with the sentence the dashboard's own approval card
  *  shows for it. `settled`: another person decided it first. `gone`: the request
- *  is no longer pending (a status, not a failure). `failed`: nothing was
- *  recorded; `report` is the dashboard's error report for it, when it has one. */
+ *  is no longer pending (a status, not a failure). `reject-only`: an approve of a
+ *  `rejectOnly` approval; nothing was sent, and the sentence says to approve it
+ *  in the chat. `failed`: nothing was recorded; `report` is the dashboard's error
+ *  report for it, when it has one. */
 export type HostSessionDecision =
   | { readonly outcome: 'decided' }
-  | { readonly outcome: 'settled' | 'gone'; readonly message: string }
+  | { readonly outcome: 'settled' | 'gone' | 'reject-only'; readonly message: string }
   | { readonly outcome: 'failed'; readonly message: string; readonly report?: ErrorReport }
 
 export interface HostSessions {
@@ -118,10 +135,13 @@ export interface HostSessions {
   readonly sessions: readonly HostSession[] | null
   /** Which members this page may use, so a page can hide a control that would refuse. */
   readonly can: { readonly sessions: boolean; readonly send: boolean; readonly decide: boolean; readonly create: boolean }
-  /** Send `message` to the session, as the person typing it there would. With
-   *  `steer` on a running session it is injected into the running turn. */
+  /** Send `message` to the session in the person's name. The text is the app's, not
+   *  typed by the person, so it goes out as context: a picture path it names reaches
+   *  the model as its path. With `steer` on a running session it is injected into the
+   *  running turn, and a pending approval stays open for `decide`. */
   send(sessionKey: string, message: string, opts?: { steer?: boolean }): Promise<HostSessionSendResult>
-  /** Approve or reject a pending tool approval this hook handed out. */
+  /** Approve or reject a pending tool approval this hook handed out. An approve
+   *  of a `rejectOnly` one sends nothing and resolves to `reject-only`. */
   decide(approval: HostSessionApproval, action: 'approve' | 'reject'): Promise<HostSessionDecision>
   /** Start a new session for the person, as the sidebar's New session does,
    *  without leaving the page. */
@@ -179,6 +199,12 @@ export function useHostSessions(): HostSessions {
     (paths: readonly string[]) => (builtin ? undefined : paths.find((path) => !apiPathAllowed(declared, path))),
     [builtin, declared],
   )
+  const spotCaller = useContext(ComposerSpotCallerContext)?.name
+  const spotsVersion = useComposerSpotsVersion()
+  const drawsBesideSend = useMemo(() => {
+    void spotsVersion
+    return !!spotCaller && callsComposerSpots(spotCaller)
+  }, [spotCaller, spotsVersion])
 
   const listAdmitted = admits(HOST_SESSIONS_PATHS.sessions)
   const slots = useAppSelector(listAdmitted ? selectSlotsWithLiveLastTs : selectNoSlots)
@@ -202,6 +228,7 @@ export function useHostSessions(): HostSessions {
             sessionKey: sl.key,
             tool: sl.pending_approval_info.tool,
             key: approvalGoneKey(sl.pending_approval_info.request_id, target),
+            rejectOnly: sl.pending_approval_info.aws_first_use === '1',
           })
           if (target) approvalTargets.set(pendingApproval, target)
         }
@@ -214,23 +241,35 @@ export function useHostSessions(): HostSessions {
           lastMessage: sl.last_message || '',
           waitingForInput: !!sl.waiting_for_input,
           pendingApproval,
+          needsFullChat: sl.needs_full_chat === true,
           lastActive: recencyEpoch(sl),
         })
       })
   }, [listAdmitted, slots, defaultAgent, langGen])
 
   const send = useCallback(async (sessionKey: string, message: string, opts?: { steer?: boolean }) => {
+    refuseSendBesideSend(spotCaller, appLabel)
     const refused = firstRefused(HOST_SESSIONS_PATHS.send)
     if (refused) throw refuse(refused)
-    const receipt = await sendTurn({ message, slot: sessionKey, steer: !!opts?.steer })
+    // The send id is what makes the gateway echo the row to every tab that has this
+    // session open; no composer drew the app's message, so nothing else would.
+    // For the same reason it is spoken here, in each transcript showing that session.
+    announceSentIn(sessionKey, message)
+    // No person typed this text, so it goes out as context.
+    const receipt = await sendTurn({ message, slot: sessionKey, steer: !!opts?.steer, meta: { sendId: mintSendId() }, launchOrigin: 'software' })
     return receipt.reason !== undefined ? { status: receipt.status, reason: receipt.reason } : { status: receipt.status }
-  }, [firstRefused, refuse])
+  }, [firstRefused, refuse, spotCaller, appLabel])
 
   const decide = useCallback(async (approval: HostSessionApproval, action: 'approve' | 'reject') => {
+    refuseSendBesideSend(spotCaller, appLabel)
     const target = approvalTargets.get(approval)
     // No target: the session sent no owner-bound identity for the request (or the
     // object is not one this hook handed out), so nothing can name it.
     if (!target) return decisionFor(new ApiError(404, i18nT('components.approvalCard.approval_no_longer_pending') as string))
+    // The object is one this hook froze, so its mark is the slot's own.
+    if (action === 'approve' && approval.rejectOnly) {
+      return { outcome: 'reject-only', message: i18nT('appSdk.hostSessions.approve_in_chat') as string } as const
+    }
     const path = decideApprovalPath(target, action)
     if (!builtin && !apiPathAllowed(declared, path)) throw refuse(path)
     try {
@@ -239,22 +278,23 @@ export function useHostSessions(): HostSessions {
     } catch (err) {
       return decisionFor(err)
     }
-  }, [builtin, declared, refuse])
+  }, [builtin, declared, refuse, spotCaller, appLabel])
 
   const create = useCallback(async () => {
+    refuseSendBesideSend(spotCaller, appLabel)
     const refused = firstRefused(HOST_SESSIONS_PATHS.create)
     if (refused) throw refuse(refused)
     const slot = await api.createChatSlot()
     return { key: slot.key }
-  }, [firstRefused, refuse])
+  }, [firstRefused, refuse, spotCaller, appLabel])
 
   const can = useMemo(() => ({
     sessions: listAdmitted,
-    send: admits(HOST_SESSIONS_PATHS.send),
+    send: admits(HOST_SESSIONS_PATHS.send) && !drawsBesideSend,
     // Both decide routes, with a placeholder where the request names itself.
-    decide: admits(['/api/chat/slots/session/approve', '/api/approvals/request/approve']),
-    create: admits(HOST_SESSIONS_PATHS.create),
-  }), [listAdmitted, admits])
+    decide: admits(['/api/chat/slots/session/approve', '/api/approvals/request/approve']) && !drawsBesideSend,
+    create: admits(HOST_SESSIONS_PATHS.create) && !drawsBesideSend,
+  }), [listAdmitted, admits, drawsBesideSend])
 
   return useMemo(() => ({ sessions, can, send, decide, create }), [sessions, can, send, decide, create])
 }

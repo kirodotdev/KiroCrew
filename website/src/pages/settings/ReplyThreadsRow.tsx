@@ -20,6 +20,7 @@ import { Btn } from '../../components/ui'
 import { SettingsToggle } from '../../components/settings'
 import { CREWMATE_THREADS_CONFIG_KEY } from '../../hooks/useCrewmateThreadsFlag'
 import { i18nT } from '../../i18n/t'
+import { saveFailureText } from '../../api/apiError'
 
 type KirocrewConfigShape = { dashboard?: { crewmate_threads?: boolean } }
 
@@ -37,7 +38,7 @@ export function ReplyThreadsRow() {
       setSaveError('')
       void qc.invalidateQueries({ queryKey: ['kirocrewConfig'] })
     },
-    onError: () => setSaveError(i18nT('pages.settings.crewmatesSection.failed_to_save')),
+    onError: (err: unknown) => setSaveError(saveFailureText(err, i18nT('pages.settings.crewmatesSection.failed_to_save'))),
   })
 
   return (
@@ -48,7 +49,8 @@ export function ReplyThreadsRow() {
         checked={threads}
         onChange={(v) => threadsMut.mutate(v)}
         disabled={!cfgQ.isSuccess || threadsMut.isPending}
-        configKey={CREWMATE_THREADS_CONFIG_KEY}
+        // A literal: the settings registry reads only literal props.
+        configKey="dashboard.crewmate_threads"
       />
       {/* A config read that failed leaves the switch disabled; say so, with the
           query's own retry, rather than showing a control that cannot move.

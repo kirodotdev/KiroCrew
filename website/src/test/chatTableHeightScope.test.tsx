@@ -75,7 +75,9 @@ class FakeResizeObserver {
     FakeResizeObserver.instance = this
   }
 
-  observe() {}
+  // A browser delivers once for each new target after its next layout, and the
+  // width observers take their first width from that delivery.
+  observe() { this.fire() }
   disconnect() {}
 
   fire() {
@@ -135,7 +137,7 @@ it.each([
 
 it('keeps the main chat host uncapped at initialization and resize', () => {
   const source = chatPageSource()
-  expect(source).toContain('widthBucket: scrollerWidthBucket, canMeasure, bindScroller } = useTranscriptWidth()')
+  expect(source).toContain('widthBucket: scrollerWidthBucket, canMeasure, bindScroller, scroller: liveScroller } = useTranscriptWidth()')
   expect(source).toContain('onScrollerElement={bindScroller}')
   expect(source).toMatch(/heightScopeKey:.*\n\s+canMeasure,/)
   const shell = readFileSync(join(__dirname, '../pages/chat/TranscriptScrollShell.tsx'), 'utf8')

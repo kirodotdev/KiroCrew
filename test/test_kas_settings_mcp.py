@@ -72,6 +72,29 @@ def _finish(agent, work, session=(), declared=(), opted_in=False):
     return finish_settings_mcp(stamped)
 
 
+class TestEnvShadowsInTheStamp:
+    """The stamp's ``envShadows``: block servers that stay the settings file's."""
+
+    def test_the_stamp_hands_its_read_to_the_caller(self, home, work):
+        _write(home / "mcp.json", {"mcpServers": {"extra": {"command": "e"}}})
+        files: dict = {}
+        stamp_settings_mcp([_agent()], "a", work, files_out=files)
+        assert files == {"extra": {"command": "e"}}
+
+    def test_a_listed_block_server_is_not_a_declaration(self, home, work):
+        _write(home / "mcp.json", {"mcpServers": {"extra": {"command": "e"}}})
+        agent = _agent(mcpServers={"own": {"command": "x"}, "extra": {"command": "launcher"}})
+        (stamped,) = stamp_settings_mcp([agent], "a", work)
+        assert "@extra" not in finish_settings_mcp(stamped).get("excludedTools", [])
+        stamped[CREW_SETTINGS_MCP_KEY][settings_mcp_mod.ENV_SHADOWS_KEY] = ["extra"]
+        assert finish_settings_mcp(stamped)["excludedTools"] == ["@extra"]
+
+    @pytest.mark.parametrize("value", [None, "extra", {"extra": True}, [1, None]])
+    def test_a_malformed_list_names_no_shadow(self, value):
+        stamp = {settings_mcp_mod.ENV_SHADOWS_KEY: value}
+        assert settings_mcp_mod.env_shadows({CREW_SETTINGS_MCP_KEY: stamp}) == set()
+
+
 class TestLegacySpelling:
     def test_use_legacy_mcp_json_travels_as_include_mcp_json(self):
         spec = _spec(useLegacyMcpJson=False)
@@ -286,6 +309,18 @@ class TestUndeclaredFileServers:
         lines = [r.getMessage() for r in caplog.records if "pooled stub" in r.getMessage()]
         assert lines and all("\n" not in line for line in lines)
 
+    def test_the_dropped_stubs_share_one_log_line(self, home, work, caplog):
+        names = [f"server-{i:02d}" for i in range(30)]
+        _write(home / "mcp.json", {"mcpServers": {name: {} for name in names}})
+        stamped = stamp_settings_mcp([_agent()], "a", work)
+        with caplog.at_level(logging.INFO, logger="kiro_crew.acp.kas_settings_mcp"):
+            assert without_excluded_stubs([{"name": n} for n in names], stamped) == []
+        lines = [r.getMessage() for r in caplog.records if "not sent" in r.getMessage()]
+        assert len(lines) == 1
+        line = lines[0]
+        assert line.startswith("30 pooled stub(s) not sent")
+        assert "server-00, server-01" in line and line.endswith("(+22 more)")
+
     def test_an_opted_in_agent_keeps_its_pooled_stubs(self, home, work):
         _write(home / "mcp.json", {"mcpServers": {"pooled": {}}})
         session = [{"name": "pooled"}]
@@ -341,6 +376,77 @@ class TestTimeout:
         out = _finish(_agent(mcpServers=servers), work)
         assert out["mcpServers"]["s"] == {"command": "x", "timeout": 5000}
         assert out["mcpServers"]["t"] == {"command": "y", "timeout": 90000}
+
+    @pytest.mark.parametrize("seconds", [60, 1, 999, 0, -5])
+    def test_a_timeout_under_a_second_gets_the_default(self, home, work, seconds):
+        # A file that works in kiro-cli can carry ``"timeout": 60`` (seconds, as
+        # other MCP clients write it); KAS reads it as 60 ms and the server never
+        # connects. kiro-cli's own default applies instead, 300 s for a remote one.
+        # The ``timeoutMs`` alias is held to the same floor.
+        servers = {
+            "s": {"command": "x", "timeout": seconds},
+            "r": {"url": "https://h", "timeout": seconds},
+            "t": {"command": "y", "timeout": seconds, "timeoutMs": 90_000},
+            "m": {"command": "x", "timeoutMs": seconds},
+            "u": {"url": "https://h", "timeoutMs": seconds},
+            "b": {"command": "y", "timeout": 5, "timeoutMs": seconds},
+        }
+        out = _finish(_agent(mcpServers=servers), work)["mcpServers"]
+        assert out["s"] == {"command": "x", "timeout": 120_000}
+        assert out["r"] == {"url": "https://h", "timeout": 300_000}
+        assert out["t"] == {"command": "y", "timeout": 90_000}
+        assert out["m"] == {"command": "x", "timeout": 120_000}
+        assert out["u"] == {"url": "https://h", "timeout": 300_000}
+        assert out["b"] == {"command": "y", "timeout": 120_000}
+
+    def test_an_unstamped_entry_gets_only_its_short_timeouts_replaced(self):
+        # A sub-agent target carries no stamp, so its block reaches KAS as written.
+        servers = {"s": {"command": "x", "timeout": 60}, "k": {"command": "y", "timeout": 5000}}
+        target = {"id": "t", "mcpServers": servers}
+        out = finish_settings_mcp(target)
+        assert out["mcpServers"] == {
+            "s": {"command": "x", "timeout": 120_000},
+            "k": {"command": "y", "timeout": 5000},
+        }
+        assert servers["s"]["timeout"] == 60, "the caller's entry is not mutated"
+        kept = {"id": "t", "mcpServers": {"k": servers["k"]}}
+        assert finish_settings_mcp(kept) is kept
+
+    def test_an_unstamped_entry_gets_its_short_timeout_ms_replaced(self):
+        servers = {
+            "s": {"command": "x", "timeoutMs": 60},
+            "k": {"command": "y", "timeoutMs": 90_000},
+        }
+        out = finish_settings_mcp({"id": "t", "mcpServers": servers})
+        assert out["mcpServers"] == {
+            "s": {"command": "x", "timeout": 120_000},
+            "k": {"command": "y", "timeoutMs": 90_000},
+        }
+        kept = {"id": "t", "mcpServers": {"k": servers["k"]}}
+        assert finish_settings_mcp(kept) is kept
+
+    def test_a_set_timeout_wins_over_a_short_timeout_ms_alias(self):
+        kept = {
+            "id": "t",
+            "mcpServers": {"s": {"command": "x", "timeout": 5000.0, "timeoutMs": 60}},
+        }
+        assert finish_settings_mcp(kept) is kept
+        # A timeout that is not a number is unset, so the short alias is still floored.
+        unset = {"id": "t", "mcpServers": {"s": {"command": "x", "timeout": None, "timeoutMs": 60}}}
+        assert finish_settings_mcp(unset)["mcpServers"]["s"] == {"command": "x", "timeout": 120_000}
+
+    def test_a_one_second_timeout_is_kept(self, home, work):
+        out = _finish(_agent(mcpServers={"s": {"command": "x", "timeout": 1000}}), work)
+        assert out["mcpServers"]["s"]["timeout"] == 1000
+
+    def test_a_one_second_timeout_ms_is_kept(self, home, work):
+        servers = {
+            "s": {"command": "x", "timeoutMs": 1000},
+            "t": {"command": "y", "timeoutMs": 90_000},
+        }
+        out = _finish(_agent(mcpServers=servers), work)["mcpServers"]
+        assert out["s"] == {"command": "x", "timeout": 1000}
+        assert out["t"] == {"command": "y", "timeout": 90_000}
 
     @pytest.mark.parametrize(
         ("init", "want"), [(300_000, 300_000), (900_000, 600_000), (10, 120_000)]
@@ -454,3 +560,85 @@ class TestBraceGlobs:
         unmatched: set[tuple[str, str]] = set()
         stamp_settings_mcp([_agent()], "a", work, unmatched=unmatched)
         assert unmatched == set()
+
+
+def _mcp_tool_tags(server, tool):
+    """The tags KAS puts on an MCP tool: ``@<server>/<tool>``, ``@<server>``, ``@mcp``."""
+    return (f"@{server}/{tool}", f"@{server}", "@mcp")
+
+
+class TestServerNamedAsAnEngineTag:
+    """A server whose key is a KAS tag withholds only its own tools."""
+
+    TAGS = [
+        "mcp",
+        "powers",
+        "subagent",
+        "mcp-disclosure",
+        "subagent-explicit",
+        "sandbox",
+        "tool-server",
+    ]
+
+    @pytest.mark.parametrize("name", TAGS)
+    def test_an_undeclared_file_server_is_excluded_by_its_tools(self, home, work, name):
+        _write(home / "mcp.json", {"mcpServers": {name: {"disabled": True}, "extra": {}}})
+        assert _finish(_agent(), work)["excludedTools"] == [f"@{name}/*", "@extra"]
+
+    def test_a_file_server_named_builtin_stays_excluded_whole(self, home, work):
+        """``@builtin/*`` reads as every built-in to Crew, and no entry fails open."""
+        _write(home / "mcp.json", {"mcpServers": {"builtin": {}, "extra": {}}})
+        assert _finish(_agent(), work)["excludedTools"] == ["@builtin", "@extra"]
+
+    def test_a_kept_slash_named_server_never_turns_the_ref_into_a_bare_tag(self, home, work):
+        """``@mcp`` would take every MCP tool; ``@mcp/*`` reaches ``mcp/search`` at most."""
+        _write(home / "mcp.json", {"mcpServers": {"mcp": {"disabled": True}}})
+        agent = _agent(mcpServers={"mcp/search": {"command": "x"}})
+        assert _finish(agent, work)["excludedTools"] == ["@mcp/*"]
+
+    def test_a_sub_agent_helper_still_shares_a_default_deprecated_server(self):
+        """The exclusion tag set is the one that filters sub-agent grants: not widened."""
+        from kiro_crew.acp.kas_engine_subagent_target import shared_servers
+
+        parent = {
+            "tools": ["@default-deprecated/search"],
+            "mcpServers": {"default-deprecated": {"command": "x"}},
+        }
+        assert "default-deprecated" in shared_servers(parent, ())
+
+    @pytest.mark.parametrize(
+        "name", ["figma", "mcp-figma", "my_mcp", "mcpx", "powers2", "default-deprecated"]
+    )
+    def test_other_names_keep_the_whole_server_ref(self, home, work, name):
+        _write(home / "mcp.json", {"mcpServers": {name: {}}})
+        assert _finish(_agent(), work)["excludedTools"] == [f"@{name}"]
+
+    def test_a_declared_server_named_mcp_is_not_excluded(self, home, work):
+        _write(home / "mcp.json", {"mcpServers": {"mcp": {}}})
+        assert "excludedTools" not in _finish(_agent(), work, declared=["mcp"])
+
+    def test_a_spec_muted_server_named_mcp_is_excluded_by_its_tools(self):
+        from kiro_crew.acp.kas_subagent_targets import _excluding_switched_off
+
+        out = _excluding_switched_off({"excludedTools": ["fs_write"]}, frozenset({"mcp", "off"}))
+        assert out["excludedTools"] == ["fs_write", "@mcp/*", "@off"]
+        assert _excluding_switched_off({}, frozenset({"builtin"}))["excludedTools"] == []
+
+    def test_the_exclusion_takes_only_that_servers_tools_in_the_engine(self, home, work):
+        """Matched as KAS's ``matchesPattern`` does, against the tags it gives MCP tools."""
+        from kiro_crew.agent_sdk.tool_search import _kas_pattern_matches
+
+        _write(home / "mcp.json", {"mcpServers": {"mcp": {"disabled": True}}})
+        excluded = _finish(_agent(), work)["excludedTools"]
+        tools = {
+            ("mcp", "get_design"): True,
+            ("kirocrew-core", "memory_recall"): False,
+            ("figma", "get_design"): False,
+        }
+        for (server, tool), dropped in tools.items():
+            tool_id = f"{server}_{tool}"
+            hit = any(
+                _kas_pattern_matches(e, tool_id, _mcp_tool_tags(server, tool)) for e in excluded
+            )
+            assert hit is dropped, (server, tool)
+        assert "@mcp" not in excluded

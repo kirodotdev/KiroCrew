@@ -34,6 +34,7 @@ import json
 import os
 import re
 import shutil
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
@@ -1321,6 +1322,115 @@ class TestResolveThemeAsset:
         target, err = _resolve_theme_asset("mytheme", sub)
         assert target is None and err is not None
 
+    #: Tails that name a root, a drive or a UNC share under POSIX or Windows rules.
+    _ANCHORED = (
+        "/x",
+        "\\x",
+        "\\\\host\\share\\x",
+        "\\\\127.0.0.1\\share\\x.css",
+        "\\\\?\\C:\\x",
+        "\\\\?\\UNC\\host\\share\\x.css",
+        "\\\\.\\C:\\x.css",
+        "\\/host/share/x.css",
+        "//host/share/x",
+        "/\\host\\share\\x.css",
+        "C:/x",
+        "C:\\x",
+        "C:x",
+        "C:branding/logo.svg",
+        "Z:x.css",
+        "a:b.png",
+    )
+    #: Tails that carry the same characters and still name a file under the theme folder.
+    _UNANCHORED = (
+        "a/b.css",
+        "branding/logo.svg",
+        "branding\\logo.svg",
+        "branding/\\\\host\\share\\x.css",
+        "loader/C:x.png",
+        "loader/\\y.png",
+        "./a:b.png",
+        "./\\\\host\\share\\x.css",
+    )
+
+    def _record_lookups(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        """This thread's ``Path.resolve`` calls and every theme folder lookup, in order.
+
+        ``_theme_pack_dir`` hands the resolver its only path, so a call that never
+        reaches it makes no filesystem call.
+        """
+        import kiro_crew.dashboard.theme_validate as tv_mod
+
+        lookups: list[str] = []
+        caller = threading.get_ident()
+        real_pack_dir, real_resolve = tv_mod._theme_pack_dir, Path.resolve
+
+        def pack_dir(slug: str) -> Path:
+            lookups.append("theme folder")
+            return real_pack_dir(slug)
+
+        def resolve(path: Path, strict: bool = False) -> Path:
+            if threading.get_ident() == caller:
+                lookups.append("resolve")
+            return real_resolve(path, strict=strict)
+
+        monkeypatch.setattr(tv_mod, "_theme_pack_dir", pack_dir)
+        monkeypatch.setattr(Path, "resolve", resolve)
+        return lookups
+
+    @pytest.mark.parametrize("sub", _ANCHORED)
+    def test_anchored_tail_refused_before_any_file_lookup(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sub: str
+    ) -> None:
+        """On Windows, resolving a UNC tail would already reach for that network share."""
+        self._install(tmp_path, monkeypatch)
+        lookups = self._record_lookups(monkeypatch)
+        assert _resolve_theme_asset("mytheme", sub) == (None, "invalid path")
+        assert lookups == []
+
+    @pytest.mark.parametrize("sub", _UNANCHORED)
+    def test_unanchored_tail_still_reaches_the_theme_folder(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sub: str
+    ) -> None:
+        self._install(tmp_path, monkeypatch)
+        lookups = self._record_lookups(monkeypatch)
+        _target, err = _resolve_theme_asset("mytheme", sub)
+        assert lookups[:2] == ["theme folder", "resolve"]
+        # Windows resolves a later part that holds a colon off the theme folder, so
+        # the containment check answers it there, after the lookup, as on main.
+        assert err != "invalid path" or (platform_compat.IS_WINDOWS and ":" in sub)
+
+    def test_refusal_follows_the_dist_resolver_anchor_rule(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The two resolvers each spell the anchor rule; neither spelling may drift."""
+        import kiro_crew.dashboard.server as server_mod
+
+        self._install(tmp_path, monkeypatch)
+        lookups = self._record_lookups(monkeypatch)
+        drift = []
+        for sub in (*self._ANCHORED, *self._UNANCHORED, ""):
+            lookups.clear()
+            _resolve_theme_asset("mytheme", sub)
+            # An empty tail is refused early too, by the check beside the anchor rule.
+            if (lookups == []) is not (server_mod._is_anchored(sub) or sub == ""):
+                drift.append(sub)
+        assert drift == []
+
+    @pytest.mark.skipif(
+        platform_compat.IS_WINDOWS, reason="Windows cannot hold a file name with ':' or '\\'"
+    )
+    @pytest.mark.parametrize(
+        "sub", ["branding\\logo.svg", "loader/C:x.png", "loader/\\y.png", "./a:b.png"]
+    )
+    def test_posix_file_with_anchor_characters_inside_is_still_served(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sub: str
+    ) -> None:
+        theme = self._install(tmp_path, monkeypatch)
+        (theme / "loader").mkdir()
+        (theme / sub).write_text("x", encoding="utf-8")
+        assert _resolve_theme_asset("mytheme", sub) == ((theme / sub).resolve(), None)
+
     def test_unsafe_slug_rejected(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self._install(tmp_path, monkeypatch)
         target, err = _resolve_theme_asset("../evil", "branding/logo.svg")
@@ -1382,6 +1492,27 @@ class TestInstalledThemePersona:
 
         monkeypatch.setattr(loader_mod, "config_dir", lambda: tmp_path)
         assert _installed_theme_persona("nosuchtheme") == ""
+
+    @pytest.mark.parametrize("newline", ["\r\n", "\r"])
+    def test_consented_persona_with_cr_line_endings_injects(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, newline: str
+    ) -> None:
+        # The descriptor's consent hash must cover the folded text the injector reads.
+        import hashlib
+
+        from kiro_crew.dashboard.chat_utils import _installed_theme_persona, _maybe_inject_persona
+
+        self._setup(tmp_path, monkeypatch, "")
+        theme = tmp_path / "themes" / "mytheme"
+        raw = f"{_VALID_PERSONA}{newline}Speak in short lines.{newline}"
+        (theme / "persona.md").write_bytes(raw.encode("utf-8"))
+        info = _theme_asset_descriptor(theme, {}, 2)["personaInfo"]
+        injected = _installed_theme_persona("mytheme")
+        assert injected == f"{_VALID_PERSONA}\nSpeak in short lines.\n"
+        assert info["sha256"] == hashlib.sha256(injected.encode("utf-8")).hexdigest()
+        assert (info["chars"], info["text"]) == (len(injected), injected)
+        out = _maybe_inject_persona("hello", "custom-mytheme", True, info["sha256"])
+        assert "[THEME PERSONA]" in out
 
 
 class TestCopyOverwrite:
@@ -1519,7 +1650,9 @@ class TestDeleteLock:
             '{"name": "Lock", "level": 0}', encoding="utf-8"
         )
 
-        req = types.SimpleNamespace(method="DELETE", match_info={"slug": slug})
+        # No app claim (an internal caller): the owner gate for theme writes does
+        # not judge it, so the delete reaches the lock under test.
+        req = types.SimpleNamespace(method="DELETE", match_info={"slug": slug}, get=lambda *_: None)
 
         # Simulate an in-flight reinstall holding the per-slug lock.
         lock = themes_mod._theme_install_lock(slug)

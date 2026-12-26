@@ -66,8 +66,8 @@ def slack_options_slot(state: DashboardState, session_key: str) -> _ChatSlot | N
         # key folded is unreachable through it. A cron slot is named
         # ``cron-<id>`` while its session key is ``cron:<id>``, which folds to
         # ``cron_<id>`` and matches nothing — so a persistent cron's OPTIONS
-        # control was never tracked at all, and the follow-up turn had nothing
-        # to expire, leaving it clickable into a superseded question.
+        # control would go untracked, the follow-up turn would have nothing
+        # to expire, and the control would stay clickable into a superseded question.
         #
         # Such a slot still knows its own identity (``linked_session_key``), so
         # ask the slots rather than guessing at more spellings. Only on a miss,

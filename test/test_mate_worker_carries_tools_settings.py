@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from test_kas_deny_by_default import _set_switch
 from test_kas_spec_builtin_grant import _handle, _permission
 from test_tool_call_classification_kas import _kas_builtin_flow
 
@@ -57,17 +58,28 @@ WORKER_BASE = {
     "mcpServers": {},
 }
 
-#: A reported agent's ``deniedCommands``, as written. The three ``rm`` entries hold
-#: ``|`` inside a group, so neither KAS (globs only) nor the gate can judge them.
-#: The final three entries are checked per command because they use ASCII classes.
+#: A reported agent's ``deniedCommands`` shape, its three ``rm`` entries rewritten
+#: as top-level alternations (the reported ones, ``|`` inside a group, are
+#: :data:`GROUPED_DENIED`): the gate cannot read a top-level ``|`` as wide as
+#: kiro-cli, and KAS gets no glob for a branch holding ``\s``, so neither can judge
+#: them. The final three entries are checked per command because they use ASCII
+#: classes.
 MIXED_DENIED = [
-    ".*rm\\s+-r(f)?\\s+/([^/\\s]+)?/?(\\s|$).*",
-    ".*rm\\s+-r(f)?\\s+~($|\\s|/).*",
-    ".*rm\\s+-r(f)?\\s+\\.($|\\s).*",
+    ".*rm\\s+-r(f)?\\s+/\\s.*|.*rm\\s+-r(f)?\\s+/$",
+    ".*rm\\s+-r(f)?\\s+~\\s.*|.*rm\\s+-r(f)?\\s+~$",
+    ".*rm\\s+-r(f)?\\s+\\.\\s.*|.*rm\\s+-r(f)?\\s+\\.$",
     ".*mkfs.*",
     ".*dd\\s+if=.*",
     ".*git\\s+push.*",
     ".*git\\s+clean\\s+-[^n]*[dxf].*",
+]
+
+#: The same three ``rm`` denies with the ``|`` inside a group, which reads alike in
+#: Rust and here: the gate judges each per command, like the last three above.
+GROUPED_DENIED = [
+    ".*rm\\s+-r(f)?\\s+/([^/\\s]+)?/?(\\s|$).*",
+    ".*rm\\s+-r(f)?\\s+~($|\\s|/).*",
+    ".*rm\\s+-r(f)?\\s+\\.($|\\s).*",
 ]
 
 #: The fields the session handle stamps on its own agent's KAS request.
@@ -133,10 +145,11 @@ def bot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return write
 
 
-def _worker_batch(tmp_path: Path) -> list[dict[str, Any]]:
+def _worker_batch(tmp_path: Path, base: dict[str, Any] = WORKER_BASE) -> list[dict[str, Any]]:
     """The batch a worker session registers: the Bot file read and merged
-    (``mate_worker_projection``), projected, and recorded as the KAS harness does."""
-    spec = mate_worker_projection(dict(WORKER_BASE), tmp_path, "worker-1")
+    (``mate_worker_projection``) onto *base*, projected, and recorded as the KAS
+    harness does."""
+    spec = mate_worker_projection(dict(base), tmp_path, "worker-1")
     batch = kas_agents.build_kas_custom_agents(tmp_path, WORKER, spec, session_key="worker-1")
     return with_unjudged_denies(batch, WORKER, spec)
 
@@ -184,6 +197,7 @@ def _judge(event: AcpEvent) -> ToolHookResult:
         {"shell": {"autoAllowReadonly": True}},
         {"read": {"allowedPaths": ["inside/**"]}},
         {"write": {"allowedPaths": ["inside/**"]}},
+        {"write": {"allowedPaths": ["inside/**"], "fallbackAction": "deny"}},
         {"subagent": {"trustedAgents": ["gpu-coder"]}},
         {"shell": {"deniedCommands": MIXED_DENIED}},
     ],
@@ -198,7 +212,7 @@ def test_each_key_is_carried_onto_the_worker_as_written(settings: dict[str, Any]
     ("settings", "named"),
     [
         ({"use_subagent": {"trustedAgents": ["x"]}}, "toolsSettings.use_subagent.trustedAgents"),
-        ({"fs_write": {"fallbackAction": "deny"}}, "toolsSettings.fs_write.fallbackAction"),
+        ({"fs_write": {"fallbackAction": "allow"}}, "toolsSettings.fs_write.fallbackAction"),
         ({"web_fetch": {"trusted": ["docs"]}}, "toolsSettings.web_fetch.trusted"),
     ],
 )
@@ -213,6 +227,8 @@ def test_a_deny_list_with_unjudged_entries_is_carried_and_they_are_named() -> No
     assert mate_spec_policy.unjudged_denies(spec) == MIXED_DENIED[:3]
     judged = {"toolsSettings": {"shell": {"deniedCommands": MIXED_DENIED[3:]}}}
     assert mate_spec_policy.unjudged_denies(judged) == []
+    grouped = {"toolsSettings": {"shell": {"deniedCommands": GROUPED_DENIED}}}
+    assert mate_spec_policy.unjudged_denies(grouped) == []
 
 
 # ── 4. the gate reads the worker's merged spec ───────────────────────────────
@@ -246,6 +262,17 @@ def test_a_write_inside_the_allowed_paths_runs_and_one_outside_asks(bot, work, t
     assert outside.action == TOOL_ALLOW
 
 
+def test_a_fallback_deny_refuses_a_write_outside_the_allowed_paths_unasked(
+    bot, work, tmp_path
+) -> None:
+    bot({"write": {"allowedPaths": ["inside/**"], "fallbackAction": "deny"}})
+    batch = _worker_batch(tmp_path)
+    inside = _judge(_own_request(_write("inside/w.txt"), batch, work))
+    assert (inside.action, inside.tier) == (TOOL_AUTO_APPROVE, "spec-builtin-grant")
+    outside = _judge(_own_request(_write("outside/w.txt"), batch, work))
+    assert (outside.action, outside.tier) == (TOOL_DENY, "spec-write-allowlist")
+
+
 def test_deny_by_default_refuses_touch_and_auto_allow_readonly_runs_ls(bot, work, tmp_path) -> None:
     bot(
         {
@@ -263,6 +290,65 @@ def test_deny_by_default_refuses_touch_and_auto_allow_readonly_runs_ls(bot, work
     assert ls.action == TOOL_AUTO_APPROVE
     echo = _judge(_own_request(_shell("echo allowed"), batch, work))
     assert (echo.action, echo.tier) == (TOOL_AUTO_APPROVE, "spec-builtin-grant")
+
+
+#: A worker whose own spec lists the shell in ``allowedTools``.
+SHELL_GRANTED_BASE = {**WORKER_BASE, "allowedTools": ["execute_bash"]}
+
+#: The ``kas_subagents`` preview never set, stored off and stored on.
+_PREVIEW_VALUES = pytest.mark.parametrize(
+    "value", [None, False, True], ids=["never-set", "off", "on"]
+)
+
+
+@_PREVIEW_VALUES
+def test_a_worker_that_lists_the_shell_reads_deny_by_default_as_the_preview_says(
+    bot, work, tmp_path, monkeypatch, value
+) -> None:
+    """As an ordinary KAS session of that agent: with the preview on the shell in
+    ``allowedTools`` does not lift ``denyByDefault``; otherwise it does, while every
+    deny travels. A worker that does not list the shell keeps the allowlist either way."""
+    _set_switch(monkeypatch, value)
+    held = value is True
+    bot(
+        {
+            "shell": {
+                "denyByDefault": True,
+                "allowedCommands": ["git status.*"],
+                "deniedCommands": ["touch .*"],
+            }
+        }
+    )
+    merged = mate_worker_projection(dict(SHELL_GRANTED_BASE), tmp_path, "worker-1")
+    assert merged["allowedTools"] == ["execute_bash"]
+    batch = _worker_batch(tmp_path, SHELL_GRANTED_BASE)
+    assert CREW_UNJUDGED_DENIES_KEY not in batch[0]
+    cp = _judge(_own_request(_shell("cp seed copy"), batch, work))
+    assert ((cp.action, cp.tier) == (TOOL_DENY, "spec-shell-allowlist")) is held
+    listed = _judge(_own_request(_shell("git status --short"), batch, work))
+    assert listed.action == TOOL_AUTO_APPROVE
+    plain = _judge(_own_request(_shell("cp seed copy"), _worker_batch(tmp_path), work))
+    assert (plain.action, plain.tier) == (TOOL_DENY, "spec-shell-allowlist")
+
+
+@_PREVIEW_VALUES
+def test_a_worker_that_lists_the_shell_keeps_its_hold_on_unjudged_denies(
+    bot, work, tmp_path, monkeypatch, value
+) -> None:
+    """The hold on every command that is not read-only depends on neither the grant
+    nor the preview."""
+    _set_switch(monkeypatch, value)
+    bot({"shell": {"deniedCommands": MIXED_DENIED}})
+    for base in (WORKER_BASE, SHELL_GRANTED_BASE):
+        batch = _worker_batch(tmp_path, base)
+        assert [item["entry"] for item in batch[0][CREW_UNJUDGED_DENIES_KEY]] == [
+            *MIXED_DENIED[:3],
+            *MIXED_DENIED[4:],
+        ]
+        rm = _judge(_own_request(_shell("rm -rf /tmp/x"), batch, work))
+        assert (rm.action, rm.tier) == (TOOL_DENY, "spec-unjudged-denies")
+        ls = _judge(_own_request(_shell(f"ls {work}"), batch, work))
+        assert ls.action == TOOL_AUTO_APPROVE
 
 
 def test_trusted_agents_land_as_a_subagent_allow_on_the_wire(bot, tmp_path) -> None:
@@ -287,6 +373,210 @@ def test_unjudged_denies_refuse_a_command_that_is_not_read_only(bot, work, tmp_p
     assert "Kiro Crew cannot check some of its deniedCommands" in rm.reason
     ls = _judge(_own_request(_shell(f"ls {work}"), batch, work))
     assert ls.action == TOOL_AUTO_APPROVE
+
+
+def test_a_grouped_alternation_deny_is_judged_per_command(bot, work, tmp_path) -> None:
+    """A ``|`` inside a group reads alike in Rust and here, so these entries are
+    checked per command like any other gate-only deny: the worker's shell is not
+    held for them, what they name is refused, and the rest runs under Trust."""
+    settings = {"shell": {"deniedCommands": GROUPED_DENIED}}
+    bot(settings)
+    batch = _worker_batch(tmp_path)
+    record = batch[0][CREW_UNJUDGED_DENIES_KEY]
+    assert [item["entry"] for item in record] == GROUPED_DENIED
+    assert all(item["conditional"] for item in record)
+    trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
+    for command, expected in (
+        ("rm -r /opt", (TOOL_DENY, "spec-denies")),
+        ("rm -r ~", (TOOL_DENY, "spec-denies")),
+        ("rm -r .", (TOOL_DENY, "spec-denies")),
+        ("rm -rf /tmp/x", (TOOL_AUTO_APPROVE, "operator-grants")),
+        ("mkdir folder", (TOOL_AUTO_APPROVE, "operator-grants")),
+    ):
+        event = _own_request(_shell(command), batch, work)
+        verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
+        assert (verdict.action, verdict.tier) == expected, command
+
+
+#: Entries KAS carries no glob for that write an ungrantable character in one
+#: branch or class beside a plain one, each with a chain it matches as a whole
+#: while no command of the chain matches it.
+WRITTEN_SEPARATOR_DENIED = [
+    ("^(touch blocked|touch [a-z]+;.*)$", "touch victim; touch another"),
+    ("x[;a]y", "x;y"),
+    (r"(touch blocked|mkdir [a-z]+\|.*wc)", "mkdir x | wc"),
+    ("(yes|rm [a-z]+;.*)", "rm a; b"),
+    (r"(a|x\x3by)", "x;y"),
+    ("(a|(b|c;d))", "c;d"),
+    ("(a|b;c)+", "b;c"),
+]
+
+
+@pytest.mark.parametrize(("pattern", "chain"), WRITTEN_SEPARATOR_DENIED)
+def test_an_entry_writing_a_separator_holds_however_plain_its_other_branch(
+    bot, work, tmp_path, pattern, chain
+) -> None:
+    """A plain branch or class member does not make an entry judged when another
+    writes a separator: that one names a chain only as a whole, which no command of
+    the chain matches, so the per-command judge would clear it. The record marks
+    the entry unjudged, and the hold refuses the chain under Trust, as it refuses
+    any other command that is not read-only; a read-only one still runs."""
+    bot({"shell": {"deniedCommands": [pattern]}})
+    batch = _worker_batch(tmp_path)
+    record = batch[0][CREW_UNJUDGED_DENIES_KEY]
+    assert [(item["entry"], item["conditional"]) for item in record] == [(pattern, False)]
+    trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
+    for command in (chain, "mkdir folder"):
+        event = _own_request(_shell(command), batch, work)
+        verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
+        assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-unjudged-denies"), command
+    event = _own_request(_shell(f"ls {work}"), batch, work)
+    assert trusted.on_tool_call(event.title, **hook_gate_kwargs(event)).action == TOOL_AUTO_APPROVE
+
+
+#: Grouped entries the gate judges and KAS carries no glob for, each with a chain
+#: it matches as a whole while no command of the chain matches it.
+GROUPED_WHOLE_CHAIN_DENIED = [
+    ("(fetch|grab) [a-z]+ .*run", "fetch x | run"),
+    ("(rm|shred) -?.*", "rm ; ls"),
+    ("(a|x[[:punct:]]y)", "x;y"),
+    ("(a|x[^b]y)", "x;y"),
+    ("(a|x[+-=]y)", "x;y"),
+    (r"(a|x\ny)", "x\ny"),
+]
+
+
+@pytest.mark.parametrize(("pattern", "chain"), GROUPED_WHOLE_CHAIN_DENIED)
+def test_a_judged_grouped_deny_holds_a_chain_it_names_whole(
+    bot, work, tmp_path, pattern, chain
+) -> None:
+    """The judge reads the whole line as kiro-cli does, so a grouped entry it judges
+    refuses a chain it matches whole; the worker still holds a command it may name
+    by a leading piece, while a command it cannot match runs under Trust."""
+    from kiro_crew.agent_sdk.kas_tool_view import unjudged_denies_for_command, worker_deny_records
+
+    bot({"shell": {"deniedCommands": [pattern]}})
+    batch = _worker_batch(tmp_path)
+    record = batch[0][CREW_UNJUDGED_DENIES_KEY]
+    assert [(item["entry"], item["conditional"]) for item in record] == [(pattern, True)]
+    held = unjudged_denies_for_command(worker_deny_records(record), f"{chain}; mkdir x")
+    assert held == (pattern,)
+    trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
+    for command, expected in (
+        (chain, (TOOL_DENY, "spec-denies")),
+        ("mkdir folder", (TOOL_AUTO_APPROVE, "operator-grants")),
+        ("mkdir folder; mkdir other", (TOOL_AUTO_APPROVE, "operator-grants")),
+    ):
+        event = _own_request(_shell(command), batch, work)
+        verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
+        assert (verdict.action, verdict.tier) == expected, command
+
+
+#: Entries with no alternation that the gate judges and KAS carries no glob for,
+#: whose text holds an ungrantable character only as regex syntax (a ``$``
+#: assertion past the end anchor, a named group's ``<`` and ``>``), each with a
+#: chain it matches as a whole while no command of the chain matches it.
+SYNTAX_WHOLE_CHAIN_DENIED = [
+    ("^touch [a-z]+ .*done($)", "touch x | touch done"),
+    ("^touch [a-z]+ .*done$$", "touch x | touch done"),
+    ("(?m)^touch [a-z]+ .*done$ ?", "touch x | touch done"),
+    ("^touch (?P<n>[a-z]+) .*done", "touch x | done"),
+    ("^touch (?<n>[a-z]+) .*done", "touch x | done"),
+]
+
+
+@pytest.mark.parametrize(("pattern", "chain"), SYNTAX_WHOLE_CHAIN_DENIED)
+def test_a_judged_deny_holding_a_dollar_or_a_named_group_holds_a_chain_it_names_whole(
+    bot, work, tmp_path, pattern, chain
+) -> None:
+    """A ``$`` assertion or a named group holds an ungrantable character as regex
+    syntax, as a grouped alternation's ``|`` does, so such an entry the gate judges
+    refuses a chain it matches whole, and the worker still holds it, while a command
+    it cannot match runs under Trust. A ``$`` that ends the entry holds only at the
+    end of the line, so no leading piece before it is named."""
+    from kiro_crew.agent_sdk.kas_tool_view import unjudged_denies_for_command, worker_deny_records
+
+    bot({"shell": {"deniedCommands": [pattern]}})
+    batch = _worker_batch(tmp_path)
+    record = batch[0][CREW_UNJUDGED_DENIES_KEY]
+    assert [(item["entry"], item["conditional"]) for item in record] == [(pattern, True)]
+    assert unjudged_denies_for_command(worker_deny_records(record), chain) == (pattern,)
+    trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
+    for command, expected in (
+        (chain, (TOOL_DENY, "spec-denies")),
+        ("mkdir folder", (TOOL_AUTO_APPROVE, "operator-grants")),
+        ("mkdir folder; mkdir other", (TOOL_AUTO_APPROVE, "operator-grants")),
+    ):
+        event = _own_request(_shell(command), batch, work)
+        verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
+        assert (verdict.action, verdict.tier) == expected, command
+
+
+def test_a_judged_grouped_deny_holds_a_chain_whose_whole_read_runs_out(
+    bot, work, tmp_path, monkeypatch
+) -> None:
+    """A match budget the whole read spends before it answers leaves it unknown,
+    which holds the chain, though each command of it is judged clear."""
+    from kiro_crew.platform import allowed_commands
+    from kiro_crew.platform.spec_denied_gate import shell_denies_match
+
+    pattern, chain = "(fetch|grab) [a-z]+ .*run", "fetch a; b; c; d; e; f; g; h"
+    bot({"shell": {"deniedCommands": [pattern]}})
+    batch = _worker_batch(tmp_path)
+    trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
+    event = _own_request(_shell(chain), batch, work)
+    verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
+    assert verdict.action == TOOL_AUTO_APPROVE
+    # Each command of the chain needs a few dozen steps, the whole read hundreds.
+    monkeypatch.setattr(allowed_commands, "_MAX_MATCH_STEPS", 150)
+    assert shell_denies_match((pattern,), chain) is False
+    verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
+    assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-unjudged-denies")
+    assert allowed_commands.denied_text_match((pattern,), chain) is None
+
+
+def test_a_judged_grouped_deny_holds_what_it_may_name_and_nothing_else(bot, work, tmp_path) -> None:
+    """The whole read takes every leading piece, so a grouped entry holds a command
+    it names by one (``tool push `` in ``tool push origin``) that the judge, which
+    reads only pieces ending at a word, clears; a command no branch can match, plain
+    or chained, runs under Trust."""
+    pattern = r"^tool push(\s|$)"
+    bot({"shell": {"deniedCommands": [pattern]}})
+    batch = _worker_batch(tmp_path)
+    trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
+    for command, expected in (
+        ("tool push", (TOOL_DENY, "spec-denies")),
+        ("tool push origin", (TOOL_DENY, "spec-unjudged-denies")),
+        ("mkdir folder", (TOOL_AUTO_APPROVE, "operator-grants")),
+        ("mkdir folder; mkdir other", (TOOL_AUTO_APPROVE, "operator-grants")),
+    ):
+        event = _own_request(_shell(command), batch, work)
+        verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
+        assert (verdict.action, verdict.tier) == expected, command
+
+
+def test_removing_the_shell_settings_lifts_the_hold_on_the_next_session(
+    bot, work, tmp_path, monkeypatch
+) -> None:
+    """The Abilities section's Remove on the Bot's ``shell`` settings row lifts it."""
+    from kiro_crew import mate_capabilities
+
+    monkeypatch.setattr(mate_capabilities, "mate_agents_dir", paths.mate_agents_dir)
+    bot({"shell": {"deniedCommands": MIXED_DENIED}})
+    held = _judge(_own_request(_shell(f"touch {work}/t.txt"), _worker_batch(tmp_path), work))
+    assert held.tier == "spec-unjudged-denies"
+    _, spec = mate_capabilities._load_spec("pixel")
+    body = {
+        "revision": mate_capabilities._revision(spec),
+        "operations": [{"section": "toolsSettings", "id": "shell", "action": "remove"}],
+    }
+    preview = mate_capabilities.preview("pixel", body, {})
+    mate_capabilities.put("pixel", {**body, "preview_token": preview["preview_token"]}, {})
+
+    batch = _worker_batch(tmp_path)
+    assert CREW_UNJUDGED_DENIES_KEY not in batch[0]
+    touch = _judge(_own_request(_shell(f"touch {work}/t.txt"), batch, work))
+    assert touch.tier != "spec-unjudged-denies"
 
 
 @pytest.mark.parametrize(
@@ -415,20 +705,29 @@ def test_which_deny_entries_are_judged_only_for_ascii_commands(
 @pytest.mark.parametrize(
     ("pattern", "command"),
     [
-        (".*touch [a-z]+.*", "touch file > log"),
+        (".*touch [a-z]+.*", "touch file > 'log'"),
         (r".*touch\s+file.*", "touch file # comment && true"),
     ],
 )
 def test_worker_holds_commands_the_shared_deny_judge_declines(
     bot, work, tmp_path, pattern, command
 ) -> None:
+    """A plain redirect comes off before the judge reads the command, so
+    ``touch file > log`` is refused as ``touch file`` is. The judge also reads the
+    whole line as kiro-cli does, so the entry refuses *command*, whose redirect or
+    comment the splitter does not read, and ``mkdir folder > touch file``. A command
+    a redirect came off is never a definite no-match, so the hold stays for one no
+    entry names."""
     settings = {"shell": {"deniedCommands": [pattern]}}
     bot(settings)
     batch = _worker_batch(tmp_path)
     trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
     for text, expected in (
-        (command, (TOOL_DENY, "spec-unjudged-denies")),
+        (command, (TOOL_DENY, "spec-denies")),
         ("touch file", (TOOL_DENY, "spec-denies")),
+        ("touch file > log", (TOOL_DENY, "spec-denies")),
+        ("mkdir folder > log", (TOOL_DENY, "spec-unjudged-denies")),
+        ("mkdir folder > touch file", (TOOL_DENY, "spec-denies")),
         ("mkdir folder", (TOOL_AUTO_APPROVE, "operator-grants")),
     ):
         event = _own_request(_shell(text), batch, work)
@@ -436,21 +735,26 @@ def test_worker_holds_commands_the_shared_deny_judge_declines(
         assert (verdict.action, verdict.tier) == expected
     assert mate_spec_policy.unjudged_denies({"toolsSettings": settings}) == []
 
-    # Ordinary sessions still decline these shapes instead of adding a refusal.
+    # An ordinary session refuses what the entry matches whole too, and holds
+    # nothing: a shape the judge declines gets the session's usual answer.
     spec = {"name": "probe", "prompt": "p", "toolsSettings": settings}
     ordinary = [kas_agents.to_client_custom_agent("probe", spec, "p")]
     handle = _handle(ACP_BACKEND_KAS)
     handle._bound_cwd = str(work)
     KasHarness.record_session_projection(object.__new__(KasHarness), handle, ordinary, "probe")
-    event = _shell(command)
     stamped = handle._build_permission_event(_permission("own-sid"))
     assert stamped is not None
-    for field in _STAMPED:
-        setattr(event, field, getattr(stamped, field))
-    assert event.spec_denied_grant is not None
-    assert event.spec_unjudged_denies == ()
-    verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
-    assert (verdict.action, verdict.tier) == (TOOL_AUTO_APPROVE, "operator-grants")
+    for text, expected in (
+        (command, (TOOL_DENY, "spec-denies")),
+        ("mkdir folder > log", (TOOL_AUTO_APPROVE, "operator-grants")),
+    ):
+        event = _shell(text)
+        for field in _STAMPED:
+            setattr(event, field, getattr(stamped, field))
+        assert event.spec_denied_grant is not None
+        assert event.spec_unjudged_denies == ()
+        verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
+        assert (verdict.action, verdict.tier) == expected, text
 
 
 def test_an_ordinary_session_with_the_same_spec_is_unchanged(work) -> None:
@@ -492,6 +796,8 @@ def test_the_gate_has_no_result_a_trusted_session_must_hand_to_a_person() -> Non
         "identity_grant",
         "read_only",
         "tier",
+        "governance_layer",
+        "governance_bind",
     }
     call = _shell("rm -rf /tmp/x")
     confirmed = HookManager(
@@ -506,9 +812,9 @@ def test_the_gate_has_no_result_a_trusted_session_must_hand_to_a_person() -> Non
 @pytest.mark.parametrize(
     "pattern",
     [
-        "(touch|mkdir).*" + GATE_JUDGED_MARK,
-        GATE_JUDGED_MARK + "(touch|mkdir).*",
-        "(touch|mkdir).* (past the first 64)",
+        "touch.*|mkdir.*" + GATE_JUDGED_MARK,
+        GATE_JUDGED_MARK + "touch.*|mkdir.*",
+        "touch.*|mkdir.* (past the first 64)",
     ],
 )
 def test_authored_notice_text_never_classifies_a_deny(bot, work, tmp_path, alias, pattern):
@@ -527,7 +833,8 @@ def test_authored_notice_text_never_classifies_a_deny(bot, work, tmp_path, alias
 def test_notice_renders_structured_denies_without_reclassifying_authored_text():
     from kiro_crew.agent_sdk.spec_hooks import spec_keys_notice
 
-    raw = "(touch|mkdir).*" + GATE_JUDGED_MARK
+    # A top-level alternation with a class: neither KAS nor the gate judges it.
+    raw = "touch.*|mkdir [a-z].*" + GATE_JUDGED_MARK
     lost = kas_agents.spec_keys_without_carrier(
         {"toolsSettings": {"shell": {"deniedCommands": [raw]}}},
         translates_tools_settings=True,
@@ -560,6 +867,8 @@ def test_a_bot_workers_notice_says_its_gate_refuses_what_the_denies_hold(entries
     for said in ("no effect", "runs without a refusal", "is not refused"):
         assert said not in worker
     assert "this Bot's worker refuses" in worker
+    if entries == [r"docker\s+push.*"]:
+        assert "and any command with a redirect, unless it is read-only." in worker
     ordinary = spec_keys_notice("probe", lost)
     assert "this Bot's worker" not in ordinary
     assert ("runs without a refusal" in ordinary) or ("is not refused" in ordinary)
@@ -573,21 +882,21 @@ async def test_session_extras_attaches_unjudged_denies_only_to_the_worker(
     from kiro_crew import agent as agent_mod
     from kiro_crew.agent_sdk import kas_model_catalog
 
-    settings = {"shell": {"deniedCommands": ["(touch|mkdir).*"]}}
+    settings = {"shell": {"deniedCommands": ["touch.*|mkdir.*"]}}
     bot(settings)
     spec = {**WORKER_BASE, "name": agent}
     if agent != WORKER:
         spec["toolsSettings"] = settings
     (paths.kiro_agents_dir() / f"{agent}.json").write_text(json.dumps(spec), encoding="utf-8")
     monkeypatch.setattr(agent_mod, "ensure_agent_materialized", lambda _agent: None)
-    monkeypatch.setattr(kas_model_catalog, "vault_identity", lambda: None)
+    monkeypatch.setattr(kas_model_catalog, "vault_identity", lambda *_a: None)
 
     extras = await KasHarness().session_extras(agent, work_dir=work, session_key="worker-1")
 
     own = next(entry for entry in extras.custom_agents if entry["id"] == agent)
     if agent == WORKER:
         record = own[CREW_UNJUDGED_DENIES_KEY]
-        assert [item["entry"] for item in record] == ["(touch|mkdir).*"]
+        assert [item["entry"] for item in record] == ["touch.*|mkdir.*"]
         assert record[0]["conditional"] is False
     else:
         assert CREW_UNJUDGED_DENIES_KEY not in own

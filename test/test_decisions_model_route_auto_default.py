@@ -162,9 +162,7 @@ def _armed_slot(key: str):
     return slot
 
 
-# ---------------------------------------------------------------------------
 # The predicate, on its own
-# ---------------------------------------------------------------------------
 
 
 class TestWhichSlotsAreArmed:
@@ -210,9 +208,7 @@ class TestWhichSlotsAreArmed:
         assert chat_runner._jev_route_armed(slot) is True
 
 
-# ---------------------------------------------------------------------------
 # The four corners, through the real hook
-# ---------------------------------------------------------------------------
 
 
 class TestThePreviewIsTheAuthorization:

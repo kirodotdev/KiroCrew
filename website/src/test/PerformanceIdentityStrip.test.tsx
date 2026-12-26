@@ -27,7 +27,7 @@ vi.mock('../api/client', () => ({
 }))
 
 const ROWS = ['hostname_row', 'os_row', 'python_row', 'working_directory_row'] as const
-const SHIPPED = ['en', 'zh-CN', 'hi', 'es', 'fr', 'bn', 'pt', 'ru', 'de', 'ja', 'ko', 'it']
+const SHIPPED = ['en', 'zh-CN', 'hi', 'es', 'fr', 'bn', 'pt', 'ru', 'de', 'ja', 'tr', 'ko', 'it']
 
 function performanceTab(lang: string): Record<string, string> {
   // English keeps these rows in the hand-authored catalog, not the extracted one.

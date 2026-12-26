@@ -99,6 +99,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         "flock_exclusive",
         "open_lock_file",
         "open_create_or_existing",
+        "open_past_sharing_hold",
         "acquire_lock",
         "release_lock",
         "try_acquire_lock",
@@ -112,10 +113,13 @@ _MOVED: dict[str, tuple[str, ...]] = {
         "_TOKEN_USER_CLASS",
         "_process_token_sid",
         "_process_token_sid_unguarded",
+        "_process_token_sids_unguarded",
         "process_owner_sid",
+        "process_owner_sid_and_integrity",
         "_TOKEN_SID_CACHE",
         "current_user_sid",
         "make_owner_only_dir",
+        "mkdir_with_user_entry",
         "local_user_id",
         "stat_owned_by_current_user",
         "stat_writable_by_current_user",
@@ -162,6 +166,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         darwin_established_tcp_count _darwin_libc_sysctl _darwin_libc_sysctl_loaded
         _darwin_libc_sysctl_lock _darwin_sysctl_handle darwin_process_argv
         _darwin_tb_frequency _DARWIN_PTI_RESIDENT_SIZE_OFFSET darwin_resident_bytes_for_pid
+        _DARWIN_PROC_PIDT_SHORTBSDINFO _DARWIN_PROC_BSDSHORTINFO_SIZE _DARWIN_PBSI_UID_OFFSET
+        darwin_uid_for_pid
         darwin_process_environ DarwinKinfoProc _darwin_kinfo_proc_parse
         _darwin_kinfo_size_mismatch_logged _darwin_kinfo_query darwin_kinfo_proc
         darwin_pid_is_zombie darwin_pgroup_members darwin_session_pids _darwin_kinfo_members
@@ -171,7 +177,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _flock_acquirer_in_fdinfo parent_pid pids_holding_file _descriptors_on
         _proc_status_rss_kb _stat_tokens _STAT_TOKEN_MAX_DIGITS _stat_token_int _parse_ppid
         ProcStat _linux_proc_root read_proc_stat _LINUX_EXITED_STATES linux_pgroup_members
-        linux_session_members _linux_stat_members
+        linux_session_members _linux_stat_members linux_session_snapshot
+        _PROC_READ_CHUNK _read_proc_file
         read_proc_status_int proc_child_map proc_cpu_jiffies_for_pids _proc_children
         _parse_cpu_jiffies _proc_cpu_jiffies
         """.split()),
@@ -180,15 +187,21 @@ _MOVED: dict[str, tuple[str, ...]] = {
         kept_for_reexec _WHEEL_APPLY_MODULE cancel_wheel_applies_in_flight hard_exit
         _disarm_process_alarm_before_exec _rearm_process_alarm_after_failed_exec
         REEXEC_CHILDREN_ENV _publish_children_for_successor _withdraw_children_for_successor
+        _drop_workspace_fallback_for_successor _restore_workspace_fallback
         reexec_launcher reexec_python_module
         execv_target_available _POST_DRAIN_EXEC_FAILURE_EXIT _EXIT_FLUSH_DEADLINE_SECS
         exit_after_failed_restart_exec _drain_event_log_for_exit _WINDOWS_ARM_MACHINES
         is_windows_on_arm BUNDLED_BACKEND_DIST_DIRNAME is_bundled_interpreter
         _PYTHON_OPTIONS_WITH_VALUES isolated_python_argv _soften_non_unicode_posix_streams
-        ensure_utf8_console
+        ensure_utf8_console _NO_CWD_LOOKUP _NO_CWD_LOOKUP_OURS startfile_with_user_lookup
+        _ENABLE_PROCESSED_OUTPUT _ENABLE_VIRTUAL_TERMINAL_PROCESSING _VT_OUTPUT_MODE
+        _STD_OUTPUT_HANDLE _STD_ERROR_HANDLE _enable_console_vt stdout_renders_escapes
+        browser_open_with_user_lookup _OPENER_CHILD_HEAD _STARTFILE_CHILD_SOURCE
+        _BROWSER_CHILD_SOURCE _run_opener_child
         ensure_line_buffered_stdout _is_windows_store_python_stub find_python_interpreter
         process_alarm_available arm_process_alarm boottime_now awake_now process_start_boot_secs
         process_age_secs strftime raise_nofile_soft_limit nofile_soft_limit python_launcher_hops
+        deadline_now _DEADLINE_CLOCK_ID _deadline_clock_id
         """.split()),
     "kiro_crew.platform_compat_links": tuple("""
         symlink_or_junction _ISJUNCTION _FILE_ATTRIBUTE_REPARSE_POINT
@@ -197,7 +210,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         first_linked_ancestor unlink_link_or_junction _windows_handle_identity
         _windows_file_identity opened_file_identity opened_path_identity_matches _WIN_DELETE
         _WIN_FILE_WRITE_ATTRIBUTES _WIN_GENERIC_READ _WIN_GENERIC_WRITE
-        _WIN_FILE_SHARE_READ_WRITE _WIN_FILE_SHARE_READ _WIN_OPEN_EXISTING
+        _WIN_FILE_APPEND_DATA _WIN_SYNCHRONIZE
+        _WIN_FILE_SHARE_READ_WRITE _WIN_FILE_SHARE_READ _WIN_FILE_SHARE_DELETE _WIN_OPEN_EXISTING
         _WIN_FILE_FLAG_BACKUP_SEMANTICS _WIN_FILE_FLAG_OPEN_REPARSE_POINT
         _WIN_FILE_ATTRIBUTE_DIRECTORY _WIN_FILE_ATTRIBUTE_REPARSE_POINT
         _WIN_FILE_ATTRIBUTE_READONLY _WIN_FILE_ATTRIBUTE_NORMAL pin_directory
@@ -207,6 +221,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _WIN_OPEN_ALWAYS _WIN_FILE_ATTRIBUTE_TAG_INFO win_fd_is_link _win_reparse_refused
         win_open_no_reparse open_create_no_reparse names_a_verbatim_only_file
         _win_check_within _win_final_path _win_unlink_within _WIN_FILE_READ_ATTRIBUTES
+        _RESOLVE_RETURNS_LOOPS _WINERROR_CANT_RESOLVE_FILENAME is_symlink_loop_error
+        resolve_refusing_loops
+        _PROBE_ABSENT_ERRNOS _PROBE_ABSENT_WINERRORS stat_unless_absent
         """.split()),
     "kiro_crew.platform_compat_files": tuple("""
         _RENAME_NOREPLACE_FN _RENAME_NOREPLACE_FLAG _SYS_RENAMEAT2_BY_MACHINE
@@ -220,14 +237,16 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _SHARING_VIOLATION_WINERRORS _RMTREE_MAX_ATTEMPTS _RMTREE_BACKOFF_SECONDS
         remove_with_retry
         open_file_for_shared_read open_lock_file_for_sweep path_volume_is_remote
+        _WIN_ERROR_SHARING_VIOLATION file_held_open_elsewhere
         _WINDOWS_RUNNABLE_HOOK_SUFFIXES is_executable_file is_readonly_filesystem
         ensure_owner_rwx_dirs _SYS_STATX_BY_MACHINE _AT_FDCWD _AT_EMPTY_PATH _STATX_INO
         _STATX_MNT_ID _STATX_SIZE _statx_mnt_id_unreported _statx_call mount_identity
+        _AT_SYMLINK_NOFOLLOW _STATX_BTIME birth_time
         """.split()),
     "kiro_crew.platform_compat_trust": tuple("""
         _folded_env_allowlist env_key_allowed _TRUSTED_SYSTEM_BIN_DIRS _WINDOWS_BIN_SUFFIXES
         _windows_system_dirs _FOLDERID_DOCUMENTS _POWERSHELL_USER_PROFILES windows_documents_dir
-        windows_powershell_profile_paths _UNPINNED_TOOL_PROBED _log_tool_outside_trusted_dirs
+        windows_powershell_profile_paths windows_powershell_env _UNPINNED_TOOL_PROBED _log_tool_outside_trusted_dirs
         _WINDOWS_GIT_DIRS trusted_git_bin trusted_system_bin _trusted_bin_search
         trusted_system_bin_quiet _LOCAL_SYSTEM_BIN_DIR POSIX_DEFAULT_BIN_DIRS _UNTRUSTED_AWS_BIN_LOGGED
         _MAX_SYMLINK_HOPS _root_owned_entry traversed_components traversed_components_and_links
@@ -247,27 +266,42 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.platform_compat_liveness": tuple("""
         PID_DEAD PID_ALIVE PID_UNSIGNALABLE live_thread_group_leaders is_thread_group_leader
         pid_liveness pgroup_of pgroup_of_leader pid_exists pid_is_zombie process_thread_count
+        SUPERVISION_TERMINAL SUPERVISION_OWN_GROUP SUPERVISION_NOT_POSIX supervision_shape_failure
         """.split()),
     "kiro_crew.platform_compat_identity": tuple("""
         process_cwd get_ppid _ANCESTRY_MAX_DEPTH _PYTHON_INTERPRETER_NAME
         process_executable_path _is_python_interpreter_path is_exec_supervisor_of_this_process is_exec_supervisor_of _exec_supervisor_walk
+        _is_dynamic_loader_path _MUSL_LIBC_NAME
+        _WINDOWS_IMAGE_PATH_CHARS _ERROR_INSUFFICIENT_BUFFER windows_process_image_path
         get_process_start_identity get_process_start_id process_namespaces_match
+        process_mount_namespaces_match_without_user_namespaces _bracketed_namespace_identities
         process_is_sandboxed process_can_read_under_sandbox ProcessIdentitySource
         _WINDOWS_EXIT_FILETIME_TIMEOUT_SECS _WINDOWS_EXIT_FILETIME_POLL_SECS
         _windows_process_handle_identity process_matches process_image_name
-        _win_process_image_name process_argv_matches_exact process_argv_fingerprint
+        _win_process_image_name process_argv process_argv_matches_exact process_argv_fingerprint
         linux_process_name process_cgroups_match process_command_line process_owner_uid
-        effective_uid _START_TIME_PS_TIMEOUT _process_lstart process_start_time
+        UserNamespaceRelation _NS_GET_PARENT USER_NAMESPACE_WALK_LIMIT _pin_process
+        _pin_by_pidfd _still_pinned _open_user_namespace _namespace_id _namespace_parent
+        _walk_user_namespaces user_namespace_relation _UID_MAP_READ_LIMIT _EVERY_UID
+        _read_uid_map _maps_every_uid _unopened_relation _own_user_namespace
+        effective_uid MACHINE_ID_PATH machine_id _UCRED_FORMAT unix_socket_peer_credentials _SO_PEERPIDFD
+        _SO_PEERPIDFD_OTHER_NUMBERING unix_socket_peer_pidfd pidfd_is_running
+        unix_socket_peer_uid
+        _START_TIME_PS_TIMEOUT
+        _process_lstart process_start_time
         process_start_id_for_source _OWN_START_TIME _linux_boot_id _own_identity_token
         process_incarnation_id own_process_start_time
         """.split()),
     "kiro_crew.platform_compat_ports": tuple("""
         _normalized_tcp_endpoint _linux_tcp_peer_pid _macos_tcp_peer_pid _WindowsTcpOwnerRow
+        _linux_tcp_peer_pids _macos_tcp_peer_pids get_tcp_peer_pids
         _WINDOWS_TCP_TABLE_OWNER_PID_LISTENER _WINDOWS_TCP_TABLE_OWNER_PID_CONNECTIONS
         _WINDOWS_TCP_STATE_LISTEN _WINDOWS_TCP_STATE_ESTABLISHED _WINDOWS_TCP_TABLE_MAX_BYTES
         _WINDOWS_ERROR_INSUFFICIENT_BUFFER _windows_tcp_owner_rows get_tcp_peer_pid
+        _proc_net_tcp_endpoint _PEER_ACCEPT_WAIT_SECS _PEER_ACCEPT_POLL_SECS _linux_overflow_uid
+        loopback_peer_is_this_users
         listening_pid_tool listening_pid_tool_available PortListener
-        _LOOPBACK_COVERING_ADDRESSES _LSOF_TIMEOUT_SECS _normalize_local_address
+        _LOOPBACK_COVERING_ADDRESSES _LSOF_TIMEOUT_SECS _PROC_NET_TCP_PASSES _normalize_local_address
         address_covers_loopback loopback_owner_pids probe_port_listeners
         _linux_loopback_listener_inodes _windows_loopback_listener_owner_pids
         process_owns_loopback_listener process_owns_port_listener find_port_listeners
@@ -279,7 +313,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _linux_direct_child_pids _direct_child_pids_for_identity_walk
         _atomic_process_descendant_identities _posix_process_snapshot
         _posix_process_identity_map _ordered_posix_descendant_identities _windows_chain_to_root
-        _windows_process_descendant_identities process_descendant_identities process_descendants
+        _windows_process_descendant_identities process_descendant_identities process_descendants pinned_descendants
         attributed_descendants created_after _windows_process_parent_map
         _WINDOWS_CLEANUP_ROOT_LIMIT _WINDOWS_CLEANUP_IDENTITY_LIMIT
         _WINDOWS_CLEANUP_SNAPSHOT_LIMIT WindowsCleanupCapacityError _WindowsTreeOverflow
@@ -291,9 +325,11 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _windows_process_query_creation _windows_foreign_descendant_pids _windows_is_older_orphan
         descendant_termination_handles close_process_handle descendant_termination_handles_async
         _JOB_OBJECT_LIMIT_ACTIVE_PROCESS _JOB_OBJECT_LIMIT_JOB_MEMORY
-        _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS apply_job_limits _TH32CS_SNAPTHREAD
+        _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS apply_job_limits _JOB_OBJECT_LIMIT_BREAKAWAY_OK assign_windows_tree_job _TH32CS_SNAPTHREAD
         _THREAD_SUSPEND_RESUME _INVALID_HANDLE_VALUE _RESUME_THREAD_FAILED
         resume_process_main_thread _adopt_job
+        _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE open_kill_on_close_job windows_lineage_tree_pids
+        open_windows_tree_job
         """.split()),
     "kiro_crew.platform_compat_wintree": tuple("""
         _WINDOWS_TERMINATE_REFUSAL_WAIT_MS terminate_process_handle process_handle_active
@@ -308,34 +344,46 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _advance_owned_windows_tree terminate_windows_process_tree_owned
         retry_pending_windows_process_trees terminate_windows_asyncio_tree
         windows_tree_cleanup_pending _create_windows_subprocess_owned
+        _JOB_OBJECT_BASIC_PROCESS_ID_LIST _ERROR_MORE_DATA _JOB_MEMBER_READ_CAPACITY
+        _query_job_member_pids windows_tree_job_member_pids windows_tree_keeps_job
         """.split()),
     "kiro_crew.platform_compat_kill": tuple("""
         pgroup_exists _raise_taskkill_error kill_pid kill_process_group _killpg kill_process_tree
-        kill_process_tree_pinned kill_pid_pinned terminate_pids_pinned kill_pid_async
-        kill_process_tree_async
+        kill_process_tree_pinned pin_windows_process_tree _pin_windows_tree_root kill_pid_pinned
+        _pidfd_signal_pinned terminate_pids_pinned kill_pid_async
+        kill_process_tree_async _signal_pinned_pid signal_pid_pinned terminate_popen_tree_pinned
         REAP_TIMEOUT_SECS _shares_own_process_group kill_popen_tree kill_and_reap
         _run_cleanup_shielded _isolated_group_of_live_child _discard_output_until_exit
-        terminate_and_reap terminate_and_reap_sync
+        terminate_and_reap terminate_and_reap_sync _end_windows_tree_survivors
         _POST_KILL_DRAIN_SECS _STDLIB_RUN run_killing_tree_on_timeout
-        stdlib_run_killing_tree_on_timeout
+        stdlib_run_killing_tree_on_timeout run_stopping_own_tree_on_timeout
+        _STOP_POLL_SECS _communicate_until_stopped _TREE_JOBS _TREE_JOBS_LOCK
+        start_in_tree_job _close_tree_job _end_tree_job
         """.split()),
     "kiro_crew.platform_compat_metrics": tuple("""
         _MACH_TASK_BASIC_INFO _MachTimeValue _MachTaskBasicInfo _MACH_TASK_BASIC_INFO_COUNT
         _scale_ru_maxrss _ru_maxrss_bytes _LINUX_STATUS_PATH _LINUX_PEAK_RSS_FIELD
         _LINUX_PEAK_RSS_FLOOR _peak_rss_from_status _linux_peak_rss_bytes _posix_peak_rss_bytes
         _linux_current_rss_bytes _macos_current_rss_bytes _windows_memory_counters
+        _MACH_THREAD_BASIC_INFO _MACH_THREAD_BASIC_INFO_COUNT _macos_thread_cpu_seconds
+        thread_cpu_seconds
         proc_rss_bytes HEAP_TRIM_INTERVAL_SECONDS HEAP_TRIM_RSS_THRESHOLD_BYTES
-        HEAP_TRIM_LOG_THRESHOLD_BYTES HEAP_TRIM_TIMEOUT_SECONDS _malloc_trim _M_ARENA_MAX
+        HEAP_TRIM_LOG_THRESHOLD_BYTES HEAP_TRIM_IDLE_SECONDS HEAP_TRIM_IDLE_CPU_CORES
+        HEAP_TRIM_IDLE_RSS_THRESHOLD_BYTES HEAP_TRIM_TIMEOUT_SECONDS _malloc_trim _idle_heap_trim
+        _M_ARENA_MAX
         GATEWAY_MALLOC_ARENA_MAX MALLOC_ARENA_MAX_ENV _glibc_mallopt MallocArenaCap
         limit_malloc_arenas log_malloc_arena_cap trim_heap_if_needed HeapTrimMaintainer
+        ENGINE_MALLOC_ARENA_MAX ENGINE_MALLOC_MMAP_THRESHOLD engine_malloc_arena_env
         proc_peak_rss_bytes _FD_DIRS count_open_fds _windows_handle_count proc_rss_bytes_for_pid
         _SUBTREE_MAX_PROCS
         proc_cpu_nanos_for_pid SubtreeSample _proc_pss_kb proc_subtree_sample
         proc_handle_count_for_pid
-        proc_rss_tree_mb_for_pid proc_cpu_seconds _prev_win_sys_cpu system_memory
-        system_cpu_percent _MIB_BYTES _NATURAL_T _HOST_VM_INFO64 _VMStatistics64
+        proc_rss_tree_mb_for_pid proc_cpu_seconds _prev_win_sys_cpu _memory_status system_memory
+        system_commit system_cpu_percent _MIB_BYTES _NATURAL_T _HOST_VM_INFO64 _VMStatistics64
         _EXTERNAL_PAGE_COUNT_ELEMENTS macos_vm_statistics _macos_available_mib
+        _CORE_FOUNDATION_PATH _CF_NUMBER_SINT64 macos_volume_available_bytes
         _linux_available_mib host_total_mib _darwin_memsize_bytes host_available_mib MEMORY_PRESSURE_NORMAL
+        _LINUX_MEMORY_PSI_PATH linux_memory_psi_full_avg10
         MEMORY_PRESSURE_WARN MEMORY_PRESSURE_CRITICAL _MEMORY_PRESSURE_NAMES
         _MEMORY_PRESSURE_SYSCTL memory_pressure_level memory_pressure_name
         POWER_AC POWER_BATTERY POWER_UNKNOWN _LINUX_POWER_SUPPLY_ROOT _WIN_AC_OFFLINE
@@ -391,8 +439,11 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
     ),
     "kiro_crew.platform_compat_ports": frozenset(
         {
+            "kiro_crew.platform_compat_identity",
             "kiro_crew.platform_compat_native",
+            "kiro_crew.platform_compat_proctable",
             "kiro_crew.platform_compat_trust",
+            "kiro_crew.platform_owner_compat",
         }
     ),
     "kiro_crew.platform_compat_descendants": frozenset(
@@ -421,6 +472,8 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
     ),
     "kiro_crew.platform_compat_kill": frozenset(
         {
+            # pinned_descendants reads the tree terminate_popen_tree_pinned stops.
+            "kiro_crew.platform_compat_descendants",
             "kiro_crew.platform_compat_identity",
             "kiro_crew.platform_compat_liveness",
             "kiro_crew.platform_compat_native",
@@ -456,16 +509,19 @@ _SEAM_IMPORTS: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
     (_LOCK, "_win_acquire_blocking._try_once"): (_PC, ("msvcrt",)),
     (_LOCK, "acquire_lock"): (_PC, ("IS_POSIX", "fcntl", "time")),
     (_LOCK, "file_lock"): (_PC, ("IS_POSIX", "fcntl", "msvcrt", "time")),
+    (_LOCK, "open_past_sharing_hold"): (_PC, ("IS_WINDOWS",)),
     (_LOCK, "release_lock"): (_PC, ("IS_POSIX", "fcntl", "msvcrt")),
     (_LOCK, "try_acquire_lock_or_raise"): (_PC, ("IS_POSIX", "fcntl", "msvcrt")),
     (_OWNER, "_process_token_sid"): (_PC, ("IS_POSIX",)),
-    (_OWNER, "_process_token_sid_unguarded"): (
+    (_OWNER, "_process_token_sids_unguarded"): (
         _PC,
         ("_PROCESS_QUERY_LIMITED_INFORMATION", "_TokenUser", "ctypes"),
     ),
     (_OWNER, "local_user_id"): (_PC, ("IS_POSIX",)),
+    (_OWNER, "mkdir_with_user_entry"): (_PC, ("IS_POSIX", "ctypes")),
     (_OWNER, "path_writable_by_current_user"): (_PC, ("IS_POSIX", "_ACCESS_HONOURS_EFFECTIVE_IDS")),
     (_OWNER, "process_owner_sid"): (_PC, ("IS_POSIX",)),
+    (_OWNER, "process_owner_sid_and_integrity"): (_PC, ("IS_POSIX",)),
     (_OWNER, "restrict_dir_to_owner"): (_PC, ("IS_POSIX",)),
     (_OWNER, "restrict_to_owner"): (_PC, ("IS_POSIX",)),
     (_OWNER, "stat_owned_by_current_user"): (_PC, ("IS_POSIX",)),
@@ -621,9 +677,7 @@ def test_the_lock_and_owner_only_modules_stay_out_of_the_mirror() -> None:
     assert platform_compat.Path is real
 
 
-# --------------------------------------------------------------------------- #
 # A name rebound on the facade reaches the owner that reads it at call time.
-# --------------------------------------------------------------------------- #
 
 
 class _ReachedModule:
@@ -775,7 +829,7 @@ def test_a_patched_effective_ids_flag_reaches_the_writability_check(
 #: rendered path is one callers import, and it resolves to the very class.
 _FACADE_NAMED_CLASSES: dict[str, tuple[str, ...]] = {
     "kiro_crew.platform_compat_proctable": ("_DarwinLibprocUnavailable",),
-    "kiro_crew.platform_compat_identity": ("ProcessIdentitySource",),
+    "kiro_crew.platform_compat_identity": ("ProcessIdentitySource", "UserNamespaceRelation"),
     "kiro_crew.platform_compat_descendants": (
         "_ProcessStartOrder",
         "WindowsCleanupCapacityError",

@@ -23,6 +23,7 @@ from kiro_crew.history import (
     HistoryLockTimeout,
     transcript_lock_stems,
 )
+from kiro_crew.history_archive_text import restore_rotated_record
 from kiro_crew.session_storage_parts.batch_manifest import _read_manifest, _rewrite_manifest
 from kiro_crew.session_storage_parts.batch_removal import _discard_restored_batch
 from kiro_crew.session_storage_parts.crew_staging import (
@@ -256,6 +257,12 @@ def _restore_locked(batch_id: str, uids: list[str] | None = None) -> int:
                 if lost_race:
                     _rollback(done_transcripts)
                     done_transcripts.clear()
+                else:
+                    # The trash left the chat's archive record behind, and a chat
+                    # that reused the key since set it aside: it comes back too.
+                    for _src, origin in live_transcripts:
+                        if origin.parent == crew_sessions and origin.suffix == _TRANSCRIPT_SUFFIX:
+                            restore_rotated_record(crew_sessions, origin.stem)
             if lost_race:
                 _rollback(done_prelock)
                 _return_crew_logs(batch_id, uid, crew_back)
@@ -270,6 +277,11 @@ def _restore_locked(batch_id: str, uids: list[str] | None = None) -> int:
             _return_crew_logs(batch_id, uid, crew_back)
             remaining.append(entry)
             continue
+        # The move to trash marked these stems so no search cache build read them
+        # while they moved out; the chat is back, so it may be cached again.
+        from kiro_crew import chat_search_cache
+
+        chat_search_cache.untrash(crew_sessions, transcript_keys)
         _release_restored_holds(crew_back)
         _release_crew_holds(batch_id, uid)
         restored += 1

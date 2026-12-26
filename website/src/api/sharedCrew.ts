@@ -381,6 +381,8 @@ export type SharedCrewServerFrame =
   | { type: 'shared_crew.memory_change'; schema_version: number; change: MemoryChange }
   /** Someone changed a person's display name or picture: People refetches. */
   | { type: 'shared_crew.people'; user_id: string }
+  /** To this socket only: the gateway was full and did not hold that kept draft. */
+  | { type: 'shared_crew.kept_draft_refused'; session_key: string; reason: string }
 
 /** `memory_changes.MemoryChange.payload`: a lesson write that replaced stored
  *  ones (newest wins). Summaries are clipped and redacted by the server. */
@@ -397,7 +399,16 @@ export interface SharedCrewActivityFrame {
   type: 'shared_crew.activity'
   session_key: string
   activity: Activity
-  /** Set when this tab's draft is empty, which releases its typing lease. A
-   *  content-free flag: the draft itself never leaves the tab. */
-  draft?: 'empty'
+  /** `empty` when this tab's draft is empty, which releases its typing lease;
+   *  `open` while it is not, so an app send that asked to wait for drafts
+   *  waits. A content-free flag: the draft itself never leaves the tab. */
+  draft?: 'empty' | 'open'
+}
+
+/** A draft a page keeps for a session it is not showing: held until `empty` or
+ *  until the socket closes. Content-free, like the activity frame. */
+export interface SharedCrewKeptDraftFrame {
+  type: 'shared_crew.kept_draft'
+  session_key: string
+  draft: 'empty' | 'open'
 }

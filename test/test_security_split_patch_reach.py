@@ -3,7 +3,7 @@
 Two splits shaped this family. ``kiro_crew.security`` is a forwarding facade: ``_EXPORTS``
 names the module that owns each re-exported name, and a write on the package lands in that
 owner. The controls the package defined itself live in the owners it imports at its foot
-(``deny_gate``, ``display_safety``, ``memory_audit``, ``text_redaction``).
+(``deny_gate``, ``deny_gate_narrowing``, ``display_safety``, ``memory_audit``, ``text_redaction``).
 ``kiro_crew.security.shell_normalizer`` keeps argv attribution and re-imports what its
 callers name from the lexical owners below it (``shell_normalizer_*.py``).
 
@@ -50,16 +50,16 @@ _BINDS_THE_PACKAGE = re.compile(
     r"kiro_crew\.security\b|from kiro_crew import[^\n]*\bsecurity\b|from kiro_crew import \("
 )
 
-#: One of each seam the two splits had to keep, which the scan must find: the audit log
-#: and executor the deny gate's emitters read, the emitters and view builder the gate calls,
+#: One of each seam the two splits had to keep, which the scan must find: the
+#: executor the deny gate's emitters read (they reach the audit log through ``sel()``, so
+#: ``SecurityEventLog`` is not a seam), the emitters and view builder the gate calls,
 #: the stream holdback bounds, ``redact`` beside the stream redactor that defaults to it,
 #: the shell-reader names the argv floor reads late through ``_shell_normalizer``, the
 #: payload-walk helpers the nested-payload extractor calls, a name only a loop over string
-#: constants patches, and the glob pair patched on the reader directly.
+#: constants patches, and the heredoc and token readers patched on the reader directly.
 _KNOWN_SEAMS: dict[str, frozenset[str]] = {
     PACKAGE: frozenset(
         {
-            "SecurityEventLog",
             "maintenance_executor",
             "_emit_deny_event",
             "_deny_segment_views",
@@ -76,7 +76,7 @@ _KNOWN_SEAMS: dict[str, frozenset[str]] = {
             "_decode_shell_quoted_literals",
         }
     ),
-    READER: frozenset({"_brace_pairs", "_glob_to_regex"}),
+    READER: frozenset({"_heredoc_body_quotes_literal", "_self_tokens"}),
 }
 
 
@@ -344,7 +344,7 @@ def test_the_family_is_the_facade_the_reader_and_every_owner() -> None:
 def test_every_reader_of_a_patched_name_reads_it_where_the_patch_writes() -> None:
     """The reach the unsplit modules had, for a module-global read: in the facade, the
     reader and every owner, a function that reads a patched name from its own globals sits
-    in the module the patch writes -- the emitters with ``SecurityEventLog``, the stream
+    in the module the patch writes -- the emitters with ``maintenance_executor``, the stream
     redactor with its bounds and ``redact``, the payload walk with its helpers."""
     homes = _patched_homes()
     assert bare_read_violations(_texts(_family()), homes) == []

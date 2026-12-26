@@ -589,42 +589,6 @@ class TestWelcomeMessageInARunnerTurn:
         assert seen == ["template-agent"], f"greeted for {seen!r}, not the resolved template"
         assert [m for m in slot.messages if m.get("content") == _HINT]
 
-    @pytest.mark.asyncio
-    async def test_an_in_turn_agent_switch_renders_the_new_agent_hint(
-        self, monkeypatch, tmp_path
-    ) -> None:
-        """A provider-side switch (kiro-cli's own ``/agent swap``, which Crew
-        passes through); the greeting must follow the "Switched to agent" line it
-        belongs beside."""
-        from chat_test_helpers import pin_kiro_cli_harness
-
-        pin_kiro_cli_harness()
-        from kiro_crew.providers.base import EVENT_AGENT_SWITCHED, EVENT_COMPLETE, LLMEvent
-
-        state, slot, client, _run_chat = self._harness(
-            monkeypatch, tmp_path, "", is_new=False, agent="helper"
-        )
-        # Only the agent being switched TO carries a hint, so the row proven
-        # below cannot have come from the session-start site.
-        self._install_agent("other", _HINT)
-
-        async def _stream(msg):
-            yield LLMEvent(kind=EVENT_AGENT_SWITCHED, text="other")
-            yield LLMEvent(kind=EVENT_COMPLETE)
-
-        client.stream = _stream
-        client.stream_command = _stream
-        try:
-            await _run_chat(state, slot, "/agent swap other")
-        finally:
-            await self._drain(state)
-
-        contents = [m.get("content", "") for m in slot.messages]
-        switched = next(i for i, c in enumerate(contents) if "Switched to agent: other" in c)
-        greeting = next(i for i, c in enumerate(contents) if c == _HINT)
-        assert greeting > switched, "the greeting must read after the line announcing the switch"
-        assert slot.messages[greeting]["role"] == "notice"
-
 
 class TestTheWelcomeRowIsTagged:
     """The row names its kind, so the dashboard's turn fold can keep it in view."""

@@ -400,6 +400,42 @@ def test_the_codex_worker_capture_shows_the_crewmates_server_and_prompt_applied(
     assert title.startswith("[AGENT SYSTEM PROMPT] You are the worker.")
 
 
+def test_pi_worker_kit_is_proven_by_its_own_capture() -> None:
+    """The pi worker capture is cited, passes, and is off the allowlist, for the kit
+    set and for the prompt channel it rests on."""
+    rel = "pi/worker-kit-live.jsonl"
+    comments = gate.set_comments()
+    for name in ("ACP_BACKENDS_MATE_WORKER_KIT", "ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT"):
+        assert (name, "pi") not in gate.X_CAPTURE_ALLOWLIST
+        assert f"acp_frames/{rel}" in comments[name]
+    name = "ACP_BACKENDS_MATE_WORKER_KIT"
+    assert (name, "pi") not in gate.check_x_captures(gate.live_sets(), comments)
+    assert (name, "pi") in gate.check_x_captures(
+        gate.live_sets(), {**comments, name: comments[name].replace(rel, "pi/absent.jsonl")}
+    )
+
+
+def test_the_pi_worker_capture_shows_the_bots_server_and_prompt_applied() -> None:
+    """The Bot's server, reached through the per-session handoff, called once through
+    the gate and answered, and the reply the Bot's prompt asked for."""
+    rel = "pi/worker-kit-live.jsonl"
+    (call,) = _updates(rel, "tool_call")
+    assert call["title"] == "mcp__pixel_probe__probe_codeword"
+    (ask,) = _methods(rel, "session/request_permission")
+    assert '"mcp":{"server":"pixel-probe","tool":"probe_codeword"}' in (
+        ask["params"]["toolCall"]["rawInput"]["message"]
+    )
+    done = _updates(rel, "tool_call_update")[-1]
+    assert done["status"] == "completed"
+    assert done["rawOutput"]["details"] == {"server": "pixel-probe", "tool": "probe_codeword"}
+    assert done["rawOutput"]["content"][0]["text"] == "kumquat-17"
+    reply = [u["content"]["text"] for u in _updates(rel, "agent_message_chunk")]
+    assert reply == ["kumquat-17"]
+    note = _frames(rel)[0]["_meta"]["note"]
+    assert "composed ['pixel-probe']" in note
+    assert "with no session key composed []" in note
+
+
 def test_every_live_kas_capture_names_the_engine_version() -> None:
     """KAS is versioned apart from kiro-cli; a live capture records the engine's own."""
     import re
@@ -504,6 +540,23 @@ def test_session_eviction_captures_show_the_id_dying_on_teardown() -> None:
         assert "error" in gone, f"{rel}: the id still answered after teardown"
         text = json.dumps(gone["error"])
         assert "not found" in text.lower(), f"{rel}: {text}"
+
+
+def test_new_conversation_captures_keep_the_second_session_when_the_first_ends() -> None:
+    """Each ``ACP_BACKENDS_CLIENT_NEW_CONVERSATION`` member: two sessions on one process,
+    and after the first is ended only the second still answers."""
+    # The id of each capture's first session/new: its initialize is id 1 or id 0.
+    for rel, first in (
+        ("claude/new-conversation-live.jsonl", 2),
+        ("kiro/new-conversation-live.jsonl", 1),
+    ):
+        r = _responses(rel)
+        new_1, new_2, live, teardown, gone, kept = range(first, first + 6)
+        assert r[new_1]["result"]["sessionId"] != r[new_2]["result"]["sessionId"], rel
+        assert "error" not in r[live], f"{rel}: the first session was not live before teardown"
+        assert "error" not in r[teardown], f"{rel}: the teardown verb was refused"
+        assert "not found" in json.dumps(r[gone].get("error")).lower(), f"{rel}: first id answered"
+        assert "error" not in r[kept], f"{rel}: the second session did not survive"
 
 
 def test_client_meta_settings_capture_shows_tool_origin_from_the_client() -> None:

@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -233,7 +234,8 @@ class TestKillRunningProcess:
     def test_unknown_job_returns_false(self):
         assert kill_running_process("nope") is False
 
-    def test_already_exited_process_returns_false(self):
+    def test_already_exited_process_returns_false(self, monkeypatch):
+        monkeypatch.setattr(cron_script.platform_compat, "IS_POSIX", True)
         proc = _FakeProc(returncode=0)
         cron_script._RUNNING_PROCS["j1"] = proc
         assert kill_running_process("j1") is False
@@ -267,13 +269,15 @@ class TestKillRunningProcess:
             lambda **kw: SimpleNamespace(start=lambda: captured.update(kw)),
         )
         monkeypatch.setattr(cron_script, "_KILL_ESCALATION_GRACE_SECS", 0.0)
-        killed: list[object] = []
-        monkeypatch.setattr(cron_script, "_kill_proc_group", killed.append)
+        killed: list[tuple[object, object]] = []
+        monkeypatch.setattr(
+            cron_script, "_kill_proc_group", lambda proc, *, pgid=None: killed.append((proc, pgid))
+        )
 
         assert kill_running_process("j3") is True
         captured["target"]()  # run the escalation body inline
 
-        assert killed == [proc]
+        assert killed == [(proc, 777)]
 
     def test_escalation_thread_skips_an_exited_process(self, posix_kill_stubs, monkeypatch):
         proc = _FakeProc(pid=4242, returncode=None)
@@ -872,7 +876,7 @@ class TestMcpToolClientClose:
         client.close()
 
         assert client._proc.kill_calls == 1
-        assert client._proc.waits == [5, None]
+        assert client._proc.waits == [5, 10]
 
     def test_terminate_failure_is_swallowed(self, mcp_spawn):
         client = self._client(mcp_spawn, terminate_exc=RuntimeError("already reaped"))
@@ -1088,7 +1092,14 @@ def script_run(monkeypatch, tmp_path):
     monkeypatch.setattr(cron_script, "cgroup_scope_argv", lambda argv: list(argv))
     monkeypatch.setattr(cron_script, "_resolve_internal_secret", lambda port: "unit-secret")
     restricted: list[str] = []
-    monkeypatch.setattr(cron_script.platform_compat, "restrict_to_owner", restricted.append)
+    test_thread = threading.get_ident()
+
+    def _restrict(path):
+        # This thread only: the SEL writer thread re-locks its non-empty log per append.
+        if threading.get_ident() == test_thread:
+            restricted.append(path)
+
+    monkeypatch.setattr(cron_script.platform_compat, "restrict_to_owner", _restrict)
     state = SimpleNamespace(
         script=script,
         proc=None,
@@ -1226,6 +1237,7 @@ class TestRunScriptSandboxed:
         assert run_script_sandboxed("spec:run", "job-9") == {
             "status": "done",
             "message": "bye",
+            "output": "warming up",
         }
         assert _TAG in script_run.launcher_src
 
@@ -1259,15 +1271,18 @@ class TestRunScriptSandboxed:
 
         result = run_script_sandboxed("spec:run", "job-9")
 
-        assert result == {"status": "error", "error": "Traceback: boom"}
+        assert result["status"] == "error"
+        assert result["exit_code"] == 1
+        assert "The end of its error output:\nTraceback: boom\n" in result["error"]
 
     def test_nonzero_exit_with_no_output_at_all_reports_the_code(self, script_run):
         script_run.proc = _FakeProc(comm_results=[("", "")], returncode=3)
 
-        assert run_script_sandboxed("spec:run", "job-9") == {
-            "status": "error",
-            "error": "exit 3",
-        }
+        result = run_script_sandboxed("spec:run", "job-9")
+
+        assert result["status"] == "error"
+        assert result["exit_code"] == 3
+        assert result["error"].startswith("Script exited with code 3. It wrote no error output.")
 
     def test_unparseable_output_is_reported_as_bad_output(self, script_run):
         script_run.proc = _FakeProc(comm_results=[("not json at all", "")])
@@ -1279,7 +1294,7 @@ class TestRunScriptSandboxed:
         assert "not json at all" in result["error"]
 
     def test_timeout_kills_the_group_and_reaps_before_reporting(self, script_run, monkeypatch):
-        script_run.proc = _FakeProc(comm_raises_timeout=1)
+        script_run.proc = _FakeProc(comm_raises_timeout=1, returncode=None)
         killed: list[object] = []
         monkeypatch.setattr(cron_script, "_kill_proc_group", killed.append)
 
@@ -1561,7 +1576,7 @@ class TestRunCommandSandboxed:
         assert len(result["output"]) < len(payload)
 
     def test_timeout_kills_the_group(self, command_run, monkeypatch):
-        command_run.proc = _FakeProc(comm_raises_timeout=1)
+        command_run.proc = _FakeProc(comm_raises_timeout=1, returncode=None)
         killed: list[object] = []
         monkeypatch.setattr(cron_script, "_kill_proc_group", killed.append)
 

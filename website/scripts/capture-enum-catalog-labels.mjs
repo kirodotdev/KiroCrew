@@ -2,7 +2,7 @@
  * Screenshots for #8487: four wire-enum values that now render through the i18n
  * catalog instead of a raw wire string CSS-capitalized. Evidence has to be a
  * screenshot because the change is a rendered STRING — a diff cannot show that
- * the pane now reads "Conflicting"/"Clean (hooks)"/"Modified"/"Connected", nor
+ * the pane now reads "Modified"/"Connected", nor
  * that an UNMAPPED Jira state still reads "In Review" (capitalized) beside the
  * catalog-cased "Merged" (the Fix-1 casing split). Shot in English AND zh-CN,
  * because a lone English "Modified" is indistinguishable from the old raw
@@ -10,7 +10,7 @@
  * comes from the catalog.
  *
  * Boots Vite in-process to serve capture/enum-catalog-labels.html, which mounts
- * the four REAL components with fixture inputs (see that file). Each frame is
+ * three REAL components with fixture inputs (see that file). Each frame is
  * self-checking: it waits for a catalog label to appear and fails loudly if a
  * surface rendered blank, so a broken frame is never published as evidence.
  *
@@ -43,8 +43,8 @@ const base = `http://127.0.0.1:${port}`
 // One label per surface that ONLY the catalog can produce, per locale — the
 // readiness signal and the proof the string is translated, not CSS-cased.
 const EXPECT = {
-  en: ['Clean (hooks)', 'Modified', 'Merged', 'In Review', 'Connected'],
-  'zh-CN': ['干净（钩子）', '已修改', '已合并', '已连接'],
+  en: ['Modified', 'Merged', 'In Review', 'Connected'],
+  'zh-CN': ['已修改', '已合并', '已连接'],
 }
 
 const browser = await chromium.launch({ executablePath: chromiumExecutable() })
@@ -68,7 +68,7 @@ try {
       await page.getByText(label, { exact: false }).first().waitFor({ state: 'visible', timeout: 25_000 })
     }
 
-    // Crop to the capture root so the four sections are one frame.
+    // Crop to the capture root so the three sections are one frame.
     const root = page.locator('[data-capture-root]')
     await root.screenshot({ path: join(OUT, `enum-labels-${lang}.png`) })
     console.log(`captured enum-labels-${lang}.png`)

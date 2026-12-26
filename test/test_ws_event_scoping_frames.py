@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import ws_event_scoping_helpers
+from wheel_copy_limit_sources import deleted_copies, shipped_pin_names
 from ws_event_scoping_helpers import _allowed, _make_slot, _make_state
 
 from kiro_crew.dashboard.state import SlotOrigin
@@ -188,9 +189,7 @@ class TestEventTableCompleteness:
             )
 
 
-# ---------------------------------------------------------------------------
 # The legacy "*" declaration
-# ---------------------------------------------------------------------------
 
 
 class TestWildcardDeclaration:
@@ -225,9 +224,7 @@ class TestWildcardDeclaration:
         )
 
 
-# ---------------------------------------------------------------------------
 # Notification source: canonical, prefixed, and system-only
-# ---------------------------------------------------------------------------
 
 
 class TestNotificationSourceParsing:
@@ -385,9 +382,7 @@ class TestNotificationSourceParsing:
             )
 
 
-# ---------------------------------------------------------------------------
 # App-published events ride one fixed WS type
-# ---------------------------------------------------------------------------
 
 
 class TestAppEventFrames:
@@ -487,11 +482,9 @@ class TestConstantValuedEventNamesAreClassified:
         )
 
 
-# ---------------------------------------------------------------------------
 # ``approval_resolved`` is slot-scoped, so the gate denies any frame it cannot
 # attribute to a slot. The producers originally sent only {id, approved}, which
 # meant an app received its approval REQUEST but never the RESOLUTION.
-# ---------------------------------------------------------------------------
 
 
 class TestApprovalResolvedCarriesSlot:
@@ -630,11 +623,9 @@ class TestApprovalResolvedCarriesSlot:
         assert found >= 4, f"expected >=4 approval_resolved producers, found {found}"
 
 
-# ---------------------------------------------------------------------------
 # ``/api/status`` after removal from the implicit-allow list: an app that
 # DECLARES it still reaches it, so the tightening does not lock out the
-# shipped consumers (``design_critique`` declares it in app.json).
-# ---------------------------------------------------------------------------
+# apps that use it (Design Critique declares it in app.json).
 
 
 class TestApiStatusRequiresDeclaration:
@@ -672,11 +663,22 @@ class TestApiStatusRequiresDeclaration:
             api = perms.get("api") or []
             if isinstance(api, list) and "/api/status" in api:
                 declared.append(manifest.parent.name)
+        # A pinned app whose wheel copy is gone declared it in the permissions its pin
+        # row froze; the adopted tree it runs from still calls the endpoint.
+        frozen = sorted(
+            app
+            for app, copy in deleted_copies().items()
+            if "/api/status" in ((copy.get("permissions") or {}).get("api") or [])
+        )
 
         # Declaring it must remain a live, exercised path -- otherwise this
         # whole class could pass against a build where nothing can reach the
         # endpoint at all.
-        assert declared, "no builtin declares /api/status; guard is vacuous"
+        assert declared or frozen, "no builtin declares /api/status; guard is vacuous"
+        assert set(frozen) <= shipped_pin_names(), frozen
+        # Design Critique's page polls it, and its frozen copy is the deleted manifest
+        # itself, so this declarer cannot drift away as a shipped manifest can.
+        assert "design-critique" in frozen or "design_critique" in declared, (declared, frozen)
 
         undeclared_callers: list[str] = []
         for app_dir in sorted(builtins.glob("*/app.json")):
@@ -707,12 +709,10 @@ class TestApiStatusRequiresDeclaration:
         )
 
 
-# ---------------------------------------------------------------------------
 # A GLOBAL event must never be judged by a slot field that appears in its
 # payload. ``notify()`` merges meta keys FLAT into the note, so a real caller
 # (the heartbeat in slack/gateway_runtime/result_egress.py: meta={"slot": slot.key})
 # puts a top-level ``slot`` on a ``notification`` frame.
-# ---------------------------------------------------------------------------
 
 
 class TestGlobalEventWithSlotDoesNotBypassScope:
@@ -780,12 +780,10 @@ class TestGlobalEventWithSlotDoesNotBypassScope:
         assert "note[key] = value" in bus
 
 
-# ---------------------------------------------------------------------------
 # Coalesced subagent batches: above SubagentEventCoalescer's threshold ONE
 # frame carries MANY subagents' rows, so there is no top-level slot. They must
 # reach the app (they were falling through to the unknown-event deny, losing
 # ALL subagent status/output) but be filtered per item.
-# ---------------------------------------------------------------------------
 
 
 class TestSubagentBatchFrames:
@@ -861,9 +859,7 @@ class TestSubagentBatchFrames:
         }
 
 
-# ---------------------------------------------------------------------------
 # Owner-only: a crewmate's dashboard field frame
-# ---------------------------------------------------------------------------
 
 
 class TestDashboardFieldFrameIsOwnerOnly:
@@ -919,3 +915,49 @@ class TestDashboardFieldFrameIsOwnerOnly:
         from kiro_crew.dashboard.handlers import member_dashboard_fields
 
         assert member_dashboard_fields.FIELD_FRAME in ws_event_scope._OWNER_ONLY_EVENTS
+
+
+# ---------------------------------------------------------------------------
+# Owner-only: the Kiro Workflows revision frame
+# ---------------------------------------------------------------------------
+
+
+class TestKasWorkflowRevisionFrameIsOwnerOnly:
+    """The revision frame signals runs on the owner-only ``/api/workflows/kas/*``
+    surface; it goes out on ``broadcast_ws_owners``, and its classification makes an
+    app token's denial the audited ``owner_only`` one."""
+
+    FRAME = {"revision": 7}
+
+    def test_a_wildcard_manifest_does_not_receive_it(self):
+        state = _make_state()
+        assert (
+            ws_event_allowed(
+                "kas_workflow_revision",
+                self.FRAME,
+                app="mochi-pet",
+                allowed_events=build_allowed_event_set(["*"]),
+                state=state,
+            )
+            is False
+        )
+
+    def test_the_denial_is_audited_as_owner_only(self):
+        state = _make_state()
+        with patch("kiro_crew.sel.sel") as sel_mock:
+            ws_event_allowed(
+                "kas_workflow_revision",
+                self.FRAME,
+                app="mochi-pet",
+                allowed_events=build_allowed_event_set(["*"]),
+                state=state,
+            )
+        outcomes = [
+            c.kwargs.get("outcome") for c in sel_mock.return_value.log_api_access.call_args_list
+        ]
+        assert outcomes == ["denied:owner_only"]
+
+    def test_it_is_the_name_the_push_actually_broadcasts(self):
+        from kiro_crew.dashboard import kas_workflow_triggers, ws_event_scope
+
+        assert kas_workflow_triggers.KAS_REVISION_FRAME in ws_event_scope._OWNER_ONLY_EVENTS

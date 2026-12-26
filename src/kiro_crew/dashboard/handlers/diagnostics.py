@@ -17,6 +17,7 @@ import asyncio
 import logging
 import urllib.parse
 from pathlib import Path
+from typing import IO
 
 from aiohttp import web
 
@@ -24,12 +25,39 @@ from kiro_crew import diagnostics
 from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.config.loader import config_dir
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+from kiro_crew.dashboard.opened_file_response import OpenedFileResponse, open_checked
 
 logger = logging.getLogger(__name__)
 
 
 def _diagnostics_dir():
     return config_dir() / "diagnostics"
+
+
+def _staged_update_alignment() -> str | None:
+    """``versions.txt``'s ``version_alignment:`` for an update this gateway staged.
+
+    The one side-by-side update known in here: the restart-ready note names it, no
+    live-target pointer sends the next start elsewhere, and ``restart_reaches``
+    confirms a restart still runs it, since a later install can move the stable
+    link without clearing the note. None (not checked) otherwise.
+    """
+    # In-function: the gateway has these loaded already, and the package imports
+    # this module at init time.
+    from kiro_crew import update_restart_ready
+    from kiro_crew.cli_server import _format_version_line
+    from kiro_crew.platform import wheel_apply
+    from kiro_crew.service import live_target
+
+    note = update_restart_ready.current()
+    if note is None or note.reason != update_restart_ready.REASON_STAGED or not note.version:
+        return None
+    try:
+        if live_target.read_target() is not None or not wheel_apply.restart_reaches(note.version):
+            return None
+    except Exception:  # noqa: BLE001 -- one unreadable line must not fail the bundle
+        return None
+    return _format_version_line({"version": diagnostics.__version__}, note.version, note.since)
 
 
 def _sel():
@@ -101,11 +129,13 @@ async def api_diagnostics_collect(request: web.Request) -> web.Response:
     # before the collector reads the owner's logs.
     await _audit_collect_allowed(include_logs)
     try:
+        alignment = await asyncio.to_thread(_staged_update_alignment)
         result = await asyncio.to_thread(
             diagnostics.collect_bundle,
             note=note,
             include_logs=include_logs,
             output_dir=_diagnostics_dir(),
+            version_alignment=alignment,
         )
     except Exception:  # pragma: no cover - defensive
         logger.exception("diagnostics collection failed")
@@ -124,19 +154,23 @@ async def api_diagnostics_collect(request: web.Request) -> web.Response:
     return web.json_response(payload)
 
 
-def _servable_bundle_path(filename: str) -> Path | None:
-    """The bundle ``filename`` names, or ``None`` when it may not be served.
+def _servable_bundle_path(filename: str) -> tuple[Path, IO[bytes]] | None:
+    """The bundle ``filename`` names and the file opened for it, or ``None``.
 
-    Blocking: both ``resolve()`` calls and the ``is_file()`` stat touch the
-    filesystem, so :func:`api_diagnostics_download` runs this with
+    Blocking: both ``resolve()`` calls, the ``is_file()`` stat and the open touch
+    the filesystem, so :func:`api_diagnostics_download` runs this with
     ``asyncio.to_thread``. ``None`` covers a name that escapes the diagnostics
-    directory, a non-``.zip`` name and a name that is not a regular file.
+    directory, a non-``.zip`` name, a name that is not a regular file, and a name
+    that does not open as the file just checked (:func:`open_checked`): the
+    response sends the open file, so a link swapped in after the check is not
+    followed.
     """
     base = _diagnostics_dir().resolve()
     path = (base / filename).resolve()
     if not path.is_relative_to(base) or path.suffix != ".zip" or not path.is_file():
         return None
-    return path
+    fobj = open_checked(base / filename, path)
+    return None if fobj is None else (path, fobj)
 
 
 async def api_diagnostics_download(request: web.Request) -> web.StreamResponse:
@@ -150,9 +184,9 @@ async def api_diagnostics_download(request: web.Request) -> web.StreamResponse:
     if owner_denied is not None:
         return owner_denied
     filename = request.match_info["filename"]
-    path = await asyncio.to_thread(_servable_bundle_path, filename)
+    found = await asyncio.to_thread(_servable_bundle_path, filename)
 
-    if path is None:
+    if found is None:
         _sel().log_tool_invocation(
             session_key="api",
             source="api",
@@ -163,6 +197,7 @@ async def api_diagnostics_download(request: web.Request) -> web.StreamResponse:
         )
         return web.json_response({"error": "forbidden", "code": "forbidden"}, status=403)
 
+    path, fobj = found
     _sel().log_tool_invocation(
         session_key="api",
         source="api",
@@ -172,8 +207,8 @@ async def api_diagnostics_download(request: web.Request) -> web.StreamResponse:
         resources=path.name,
     )
     safe_name = urllib.parse.quote(path.name, safe="")
-    return web.FileResponse(
-        path,
+    return OpenedFileResponse(
+        fobj,
         headers={
             "Content-Type": "application/zip",
             "Content-Disposition": f"attachment; filename*=UTF-8''{safe_name}",

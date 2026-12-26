@@ -30,6 +30,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from dashboard_owner_helpers import as_owner
 
+from conftest import requires_symlinks
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.dashboard import chat_folders, chat_handlers, session_folders
 from kiro_crew.dashboard.session_folders import (
@@ -130,7 +131,7 @@ def test_a_folder_that_cannot_be_made_private_is_removed(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privileges")
+@requires_symlinks
 def test_a_folder_swapped_for_a_link_is_refused(tmp_path, monkeypatch):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -193,10 +194,28 @@ def test_unc_root_is_refused_before_resolution(monkeypatch):
     def must_not_resolve(_raw):
         raise AssertionError("a share path must not be resolved")
 
+    monkeypatch.setattr(session_folders, "os", SimpleNamespace(name="nt", path=os.path))
     monkeypatch.setattr(chat_folders, "_validate_project_dir", must_not_resolve)
     resolved, err = validate_session_folder_root("\\\\server\\share\\sessions")
     assert resolved == ""
     assert err and "local directory" in err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a doubled leading slash names a host on Windows")
+def test_a_local_root_spelled_with_a_doubled_leading_slash_is_accepted(tmp_path):
+    """Off Windows ``//home/x`` is the local ``/home/x`` and names no host."""
+    assert validate_session_folder_root("/" + str(tmp_path)) == (str(tmp_path.resolve()), None)
+
+
+def test_a_root_that_resolves_to_a_share_is_refused(monkeypatch):
+    # Windows realpath turns a mapped network drive into its share path.
+    monkeypatch.setattr(
+        chat_folders, "_validate_project_dir", lambda _raw: ("\\\\server\\share\\work", None)
+    )
+    assert validate_session_folder_root("Z:\\work") == (
+        "",
+        "Session folder root must be a local directory",
+    )
 
 
 def test_data_home_overlap_is_refused(tmp_path, monkeypatch):

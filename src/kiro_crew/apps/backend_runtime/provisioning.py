@@ -33,8 +33,13 @@ from kiro_crew.apps.interpreter import app_deps_dir
 from kiro_crew.apps.manager import _DEPS_STAGING_SWEEP_RE
 from kiro_crew.apps.manifest import REQUIREMENTS_TXT_MAX_BYTES, requirements_in_tree
 from kiro_crew.apps.registry import minimal_env
+from kiro_crew.apps.setup_mask import app_setup_mask_targets
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.sandbox import cgroup_scope_argv, run_limited, wrap_argv
+from kiro_crew.sandbox import (
+    cgroup_scope_argv,
+    run_limited,
+    wrap_argv,
+)
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 
@@ -322,6 +327,9 @@ class _PinnedDir:
 
     The path is pinned exactly as handed in, so the CALLER owns
     :func:`_pinned_ancestors`: splitting it here would guess this one's depth.
+    *what* and *during* name the directory and the transaction in a refusal; an
+    app update pins its app directory and swap trees with the same class
+    (``kiro_crew.apps.manager_tree``).
 
     A path-based check-then-use is a TOCTOU window: a RUNNING app can swap
     ``data/`` for a symlink after the validation and have every later rename
@@ -335,22 +343,26 @@ class _PinnedDir:
     stands, backed by symlink creation being privileged there.
     """
 
-    def __init__(self, path: Path) -> None:
+    def __init__(
+        self, path: Path, *, what: str = "app data directory", during: str = "provisioning"
+    ) -> None:
         self.path = path
+        self.what = what
+        self.during = during
         self.fd: int | None = None
         self._win_id: tuple[int, int] | None = None
         if pinned_fs.supports_pinned_walk():
             # pin_parent walks every component openat+O_NOFOLLOW (see
             # kiro_crew.pinned_fs for the invariants); a link anywhere on
             # the way - or at the target - is refused, not followed.
-            self.fd = pinned_fs.pin_parent(str(path), what="app data directory", refusal=OSError)
+            self.fd = pinned_fs.pin_parent(str(path), what=what, refusal=OSError)
         else:
             # Windows: capture the directory identity (volume serial + file
             # index via st_dev/st_ino) so verify() can detect a junction
             # swapped in mid-transaction - junction creation needs no
             # privilege, so the pre-check alone is a TOCTOU window there.
             if platform_compat.is_link_or_junction(path):
-                raise OSError("app data directory is a symlink/junction; refusing")
+                raise OSError(f"{what} is a symlink/junction; refusing")
             st = os.stat(str(path))
             self._win_id = (st.st_dev, st.st_ino)
 
@@ -374,27 +386,26 @@ class _PinnedDir:
             st_fd = os.fstat(self.fd)
             st_path = os.lstat(str(self.path))
             if (st_fd.st_dev, st_fd.st_ino) != (st_path.st_dev, st_path.st_ino):
-                raise OSError("app data directory was replaced mid-provisioning; refusing")
+                raise OSError(f"{self.what} was replaced mid-{self.during}; refusing")
             return
         if platform_compat.is_link_or_junction(self.path):
-            raise OSError("app data directory was replaced mid-provisioning; refusing")
+            raise OSError(f"{self.what} was replaced mid-{self.during}; refusing")
         st_now = os.stat(str(self.path))
         if self._win_id is not None and (st_now.st_dev, st_now.st_ino) != self._win_id:
-            raise OSError("app data directory was replaced mid-provisioning; refusing")
+            raise OSError(f"{self.what} was replaced mid-{self.during}; refusing")
 
-    def rename(self, src_name: str, dst_name: str) -> None:
+    def rename(self, src_name: str, dst_name: str, also: _PinnedDir | None = None) -> None:
         """Rename WITHIN the pinned dir, immune to a swapped path.
 
         POSIX renames are dir_fd-relative (cannot be redirected at all);
         on Windows the identity is revalidated immediately before the
         path-based rename, shrinking the swap window to the single rename
-        syscall.
+        syscall. See :meth:`_rename_by_path` for the Windows retry.
         """
         if self.fd is not None:
             os.rename(src_name, dst_name, src_dir_fd=self.fd, dst_dir_fd=self.fd)
         else:
-            self.verify()
-            os.rename(str(self.path / src_name), str(self.path / dst_name))
+            self._rename_by_path(self.path / src_name, self.path / dst_name, also)
 
     def rename_out(self, src_name: str, dst: Path) -> None:
         """Move an entry OUT of the pinned dir to a path destination.
@@ -408,8 +419,21 @@ class _PinnedDir:
         if self.fd is not None:
             os.rename(src_name, str(dst), src_dir_fd=self.fd)
         else:
+            self._rename_by_path(self.path / src_name, dst)
+
+    def _rename_by_path(self, src: Path, dst: Path, also: _PinnedDir | None = None) -> None:
+        """Windows rename with ``rename_with_retry``'s budget; :meth:`verify` (and *also*'s,
+        the moved tree's pin) runs before EVERY attempt, so a swap is never renamed."""
+
+        from kiro_crew.atomic_write import _retry_sharing_window
+
+        def _checked_rename(source: str, target: str) -> None:
             self.verify()
-            os.rename(str(self.path / src_name), str(dst))
+            if also is not None:
+                also.verify()
+            os.rename(source, target)
+
+        _retry_sharing_window(_checked_rename, src, dst)
 
 
 def _pinned_remove_entry(pin: "_PinnedDir", parent: Path, name: str) -> None:
@@ -905,6 +929,8 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                         str(req_src),
                     ),
                     mode="standard",
+                    # A source build runs third-party setup code.
+                    extra_hidden_dirs=app_setup_mask_targets(),
                 )
                 pip_cmd = cgroup_scope_argv(pip_cmd)  # cgroup DoS ceiling
                 # check=True: a non-zero pip exit IS a provisioning failure. It
@@ -987,7 +1013,7 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                 _pinned_remove_entry(pin, deps_dir.parent, prior.name)
                 if deps_dir.exists():
                     pin.rename(deps_dir.name, prior.name)
-                pin.rename(staging.name, deps_dir.name)
+                pin.rename(staging.name, deps_dir.name, also=staging_pin)
                 staging_pin.close()
                 _pinned_remove_entry(pin, deps_dir.parent, prior.name)
             except Exception as exc:

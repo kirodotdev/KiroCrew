@@ -53,7 +53,7 @@ export default function ScheduleTemplateGallery({ open, onClose, onPick }: Props
                     <span className="text-[15px] font-semibold text-text-strong leading-snug">{p.title}</span>
                     <span className="text-[13px] leading-[18px] text-muted">{p.description}</span>
                     <span className="flex items-center gap-2 mt-auto pt-1">
-                      <span className="text-[12px] text-muted/80 font-medium">{formatCadence(p.prefill)}</span>
+                      <span className="text-[12px] text-muted font-medium">{formatCadence(p.prefill)}</span>
                       {p.writes && (
                         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-warn-text bg-warn-subtle rounded-full px-2 py-0.5" title={i18nT('pages.schedulePage.writes_badge_tooltip')}>
                           <GitPullRequestArrow size={11} aria-hidden="true" />

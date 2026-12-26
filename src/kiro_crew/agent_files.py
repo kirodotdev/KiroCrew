@@ -1,9 +1,8 @@
 """Canonical filenames of the agent configs KiroCrew generates.
 
 Single source of truth for the names Kiro Crew writes into ``~/.kiro/agents/``.
-A **leaf module** (no intra-package imports): ``agent.py`` imports
-``converge_playwright_servers`` from ``browser/setup.py``, so ``browser/setup.py``
-cannot import ``agent.py`` and reads the names from here instead.
+A **leaf module** (no intra-package imports), so a module that cannot import
+``agent.py`` without a cycle still reads the names from here.
 
 A new managed spec is added to ``OWNED_KIRO_AGENT_FILES`` and every consumer
 (including the boot-time self-heal sweep) picks it up.
@@ -66,13 +65,28 @@ RESEARCH_AGENT_FILENAME = "kirocrew-research.json"
 # agent like research: same ceiling, same install sequence, overwritten on every
 # boot, so a customized copy needs a different name.
 TEAM_LEAD_AGENT_FILENAME = "kirocrew-team-lead.json"
+#: The shipped conductors whose charter says they never do a work item's work
+#: themselves, so their AWS work goes to a worker (the ``[AWS ACCESS]`` line in
+#: ``context_assembly.aws_access``). The team lead does a small item itself and is
+#: not here; the ledger conductor is the goal conductor's deprecated alias and
+#: emits its spec. Pinned to the charters by test.
+DISPATCH_ONLY_CONDUCTORS = frozenset(
+    f[: -len(".json")]
+    for f in (
+        CONDUCTOR_AGENT_FILENAME,
+        LEDGER_CONDUCTOR_AGENT_FILENAME,
+        PIPELINE_CONDUCTOR_AGENT_FILENAME,
+        SECURITY_CONDUCTOR_AGENT_FILENAME,
+    )
+)
 HEARTBEAT_AGENT_FILENAME = "kirocrew-heartbeat.json"
 DASHBOARD_MANAGER_AGENT_FILENAME = "kirocrew-dashboard-manager.json"
 
 # The dashboard manager's agent NAME, derived from its filename: kiro-cli resolves
-# ``<agents dir>/<name>.json``, and the member base prompt routes page work to this
-# name, so a drifted name would fail the turn. It lives here because
-# ``context_assembly.member`` needs it and importing ``agent.py`` would be a cycle.
+# ``<agents dir>/<name>.json``, so a spec whose ``name`` drifted from it cannot be
+# reached. No Bot prompt routes page work to this name: the gateway refuses a
+# subagent's dashboard calls (``no_dashboard_slot``). It lives here, beside the
+# filename, so a reader that cannot import ``agent.py`` can still import it.
 DASHBOARD_MANAGER_AGENT_NAME = DASHBOARD_MANAGER_AGENT_FILENAME[: -len(".json")]
 # The config key of the first crewmate every install creates once (shown as
 # Mate). An ordinary crewmate on the ordinary crewmate template: renameable,
@@ -158,6 +172,25 @@ OWNED_KIRO_AGENT_FILES = (
     HEARTBEAT_AGENT_FILENAME,
     DASHBOARD_MANAGER_AGENT_FILENAME,
 )
+
+#: The agent names Kiro Crew writes those specs under: its service agents and the
+#: ones it derives from the default spec.
+OWNED_KIRO_AGENT_NAMES = frozenset(f[: -len(".json")] for f in OWNED_KIRO_AGENT_FILES)
+
+#: Kiro Crew's own agents whose spec mounts no tool: the background helper, which also
+#: writes a workflow's script, the one a channel guest talks to and the Knowledge
+#: Library's extractor. They only write text, so a prompt built for one leaves out the
+#: parts that teach a tool.
+TOOL_LESS_AGENT_NAMES = frozenset(
+    f[: -len(".json")]
+    for f in (LITE_AGENT_FILENAME, GUEST_AGENT_FILENAME, KNOWLEDGE_AGENT_FILENAME)
+)
+
+
+def is_owned_agent_name(name: object) -> bool:
+    """Whether *name* is one of Kiro Crew's own agents (case-folded)."""
+    return isinstance(name, str) and name.casefold() in OWNED_KIRO_AGENT_NAMES
+
 
 # The specs that MUST exist for the product to work at all. kiro-cli resolves an
 # agent by reading ``<agents dir>/<name>.json``; with the file absent it answers

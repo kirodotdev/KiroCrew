@@ -75,12 +75,13 @@ class TestChatSlot:
         assert slot.messages[0]["content"] == "msg 50"
         assert slot.messages[-1]["content"] == f"msg {count - 1}"
 
-    def test_trim_advances_the_durable_counter_by_durable_rows_only(self):
-        """Transient rows folded into the frozen prefix advance ONLY the all-rows counter.
+    def test_trim_advances_both_counters_by_durable_rows_only(self):
+        """Transient rows folded into the frozen prefix advance neither counter.
 
         ``_disk_older_durable_count`` is the base for absolute message positions, so it
-        counts only rows a durable read returns. The leading transient rows make
-        counting by ``persisted_trim`` or after the ``del`` visibly wrong.
+        counts only rows a durable read returns, and ``_disk_older_count`` counts
+        transcript lines, which a transient row never becomes. The leading transient
+        rows make counting by ``persisted_trim`` or after the ``del`` visibly wrong.
         """
         slot = _ChatSlot("s1")
         # The five oldest window rows: 2 transient, 3 durable.
@@ -99,7 +100,7 @@ class TestChatSlot:
         for i in range(5):
             slot.append("user", f"new {i}")
 
-        assert slot._disk_older_count == 5, "all persisted trimmed rows are credited"
+        assert slot._disk_older_count == 3, "only the trimmed rows on disk are credited"
         assert (
             slot._disk_older_durable_count == 3
         ), "only the durable trimmed rows advance the durable counter"
@@ -578,7 +579,6 @@ class TestChatSlot:
         url = "https://github.com/acme/widgets/pull/12"
         slot.append("assistant", url)
         slot._pr_source_links()
-        # Simulate a pre-upgrade cache entry.
         key, links = slot._source_links_cache
         slot._source_links_cache = (key, [{"provider": "github", "number": 12, "url": url}])
 
@@ -687,7 +687,15 @@ class TestHasReaderFlag:
         assert len(received) == 1
         assert received[0]["role"] == "assistant"
 
-    def test_chunk_never_broadcast(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "role, text",
+        [
+            pytest.param("chunk", "text", id="chunk"),
+            # user messages are added optimistically by the frontend: no SSE broadcast
+            pytest.param("user", "hello", id="user"),
+        ],
+    )
+    def test_never_broadcast(self, tmp_path, monkeypatch, role, text):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
         slot = state.get_or_create_slot("s1")
@@ -695,19 +703,7 @@ class TestHasReaderFlag:
         slot._on_message = lambda key, msg: received.append(msg)
 
         slot._has_reader = False
-        slot.append("chunk", "text")
-        assert len(received) == 0
-
-    def test_user_never_broadcast(self, tmp_path, monkeypatch):
-        """User messages are added optimistically by frontend — no SSE broadcast."""
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-        slot = state.get_or_create_slot("s1")
-        received: list[dict] = []
-        slot._on_message = lambda key, msg: received.append(msg)
-
-        slot._has_reader = False
-        slot.append("user", "hello")
+        slot.append(role, text)
         assert len(received) == 0
 
     def test_tool_and_permission_broadcast(self, tmp_path, monkeypatch):
@@ -776,8 +772,14 @@ class TestSlotsGetWarmsGitLabAllowlist:
 
         monkeypatch.setattr(sp, "ensure_gitlab_hosts_loaded", fake_ensure)
         monkeypatch.setattr(sp, "schedule_check_refresh", lambda *a, **k: [])
+        monkeypatch.setattr(sp, "schedule_visibility_refresh", lambda *a, **k: None)
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.source_providers.chip_refresh.schedule_tiered_check_refresh",
+            lambda *a, **k: None,
+        )
 
         state = MagicMock()
+        state.owner_id = ""
         slot = _ChatSlot("s1")
         slot.append("assistant", f"Opened {url}", ts="t1")
 
@@ -790,7 +792,7 @@ class TestSlotsGetWarmsGitLabAllowlist:
         @web.middleware
         async def dashboard_auth_marker(request, handler):
             request["app"] = ""
-            request["user"] = ""
+            request["user"] = "local-app"  # the owner, with no owner id configured
             return await handler(request)
 
         app = web.Application(middlewares=[dashboard_auth_marker])

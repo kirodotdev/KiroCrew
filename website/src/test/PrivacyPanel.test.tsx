@@ -158,7 +158,7 @@ describe('PrivacyPanel', () => {
     }
     expect(
       screen.getByText(
-        /External registries, local apps, and self-registered apps are never reported/,
+        /It never reports external registries, local apps or self-registered apps/,
       ),
     ).toBeInTheDocument()
   })

@@ -751,9 +751,9 @@ class TestAsyncWaitUntil:
         bounds = []
         real_bounded = wait._bounded
 
-        async def recording(awaitable, bound, predicate=None):
+        async def recording(awaitable, bound, settle, predicate=None):
             bounds.append(bound)
-            return await real_bounded(awaitable, bound, predicate)
+            return await real_bounded(awaitable, bound, settle, predicate)
 
         async def never():
             return False
@@ -1676,9 +1676,14 @@ class TestTheFloorsAreOn:
         assert conftest._AUDIT.pid == os.getpid()
 
     def test_the_floor_fixtures_run_for_every_test(self, request):
-        for name in ("_kiro_crew_package_attr_floor", "_report_only_floor_summary"):
-            assert name in request.fixturenames, name
+        assert "_report_only_floor_summary" in request.fixturenames
         conftest = _root_conftest(request)
+        # The package-attribute floor is a floor guard: it runs for this test when the
+        # segment that holds it is one of this test's fixtures.
+        floor = conftest._kiro_crew_package_attr_floor
+        held = [floor in segment for segment in conftest.FLOORS.sealed_segments()]
+        assert held.count(True) == 1
+        assert conftest.FLOOR_SEGMENT_FIXTURES[held.index(True)] in request.fixturenames
         assert request.node.stash.get(conftest._TZ_STATE, None) is not None
         assert request.node.stash.get(conftest._POOL_STATE, None) is not None
 
@@ -1731,6 +1736,26 @@ class TestTheReportOnlyFloors:
             first.result(_JOIN_CEILING_SECS)
             fake._pool.shutdown(wait=True)
         assert conftest._pool_activity() == {}
+
+    def test_a_pool_whose_worker_waits_is_idle_whatever_its_idle_tokens_say(
+        self, request, monkeypatch
+    ):
+        from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+
+        conftest = _root_conftest(request)
+        fake = types.ModuleType("determinism_probe_executors")
+        fake._recall_pool = EnqueueOnlyThreadPoolExecutor(max_workers=1)
+        monkeypatch.setitem(sys.modules, "kiro_crew.executors", fake)
+        idle = fake._recall_pool._idle_semaphore
+        try:
+            wait.wait_until(lambda: idle._value == 1, describe=lambda: "no parked worker")
+            # The token the parked worker released, taken as a submit takes it when a
+            # busy worker then picks its call up itself.
+            assert idle.acquire(blocking=False)
+            assert idle._value == 0
+            assert conftest._pool_activity() == {}
+        finally:
+            fake._recall_pool.shutdown(wait=True)
 
     def test_the_summary_groups_and_caps_by_floor(self, request, monkeypatch):
         conftest = _root_conftest(request)

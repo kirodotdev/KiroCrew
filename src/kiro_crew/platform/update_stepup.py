@@ -50,13 +50,16 @@ logger = logging.getLogger(__name__)
 #: does not linger as a standing approval-in-waiting.
 PENDING_TTL_SECS = 600
 
-#: Lives under the data home's ``trust/`` directory — a whole-directory
-#: keystone leaf (``security._CREW_SECRET_LEAVES``), so the agent's file gate
-#: and every bash form (cat/tee/redirect/extract) refuse it. Without the
-#: fence, a remote dashboard bearer could instruct the agent to read the
-#: nonce and POST the approval, collapsing the two authorities this split
-#: exists to keep apart. The gateway writes it directly (keystone readers
-#: never route through is_sensitive_path), so arming is unaffected.
+#: Lives in the data home's own ``update-approval`` directory, which every
+#: agent sandbox masks as a whole (``sandbox_leaves._CREW_HIDDEN_LEAVES``) and
+#: the agent's file gate refuses (``security._CREW_SECRET_LEAVES``), so neither
+#: a file tool nor a spawned command can read it. Without the fence, a remote
+#: dashboard bearer could instruct the agent to read the nonce and POST the
+#: approval, collapsing the two authorities this split exists to keep apart.
+#: NOT under ``trust/``: that directory stays sandbox read-write for the SEL
+#: log. The gateway writes it directly (keystone readers never route through
+#: is_sensitive_path), so arming is unaffected.
+_PENDING_DIRNAME = "update-approval"
 _PENDING_FILENAME = "pending-update-approval.json"
 
 #: Serializes every read-validate-remove of the nonce file against arm's
@@ -66,8 +69,8 @@ _PENDING_FILENAME = "pending-update-approval.json"
 #: unlink — accepting A while silently destroying B.
 #: The approval/consumption write plane lives entirely in the gateway, so an
 #: in-process lock closes it. One reader lives elsewhere: `kirocrew update
-#: approve` calls read_pending() from its own CLI process, outside this lock.
-#: Reading never writes by default (clear_expired=False), so that caller
+#: approve` calls read_pending_for_approve() from its own CLI process, outside
+#: this lock. Reading never writes by default (clear_expired=False), so that caller
 #: cannot write at all — the lock covers every writer that exists.
 _PENDING_MUTEX = threading.RLock()
 
@@ -96,7 +99,30 @@ class PendingUpdate:
 
 
 def pending_path() -> Path:
+    return data_home() / _PENDING_DIRNAME / _PENDING_FILENAME
+
+
+def _legacy_pending_path() -> Path:
+    """Where builds before the move kept the request: swept by the gateway, never written.
+
+    For one release :func:`read_pending_for_approve` still reads it, so a CLI upgraded
+    before its gateway restarted can approve what that older gateway armed. Nothing
+    is trusted from it: the gateway checks a nonce only against :func:`pending_path`.
+    """
     return data_home() / "trust" / _PENDING_FILENAME
+
+
+def _sweep_legacy() -> None:
+    """Remove a request an older build left under ``trust/``; :func:`arm` only.
+
+    Before arm writes, never after: ``trust/`` is sandbox read-write, so a link planted
+    there may lead to the current spot, and removing what it leads to then is removing
+    the request arm is about to replace anyway.
+    """
+    try:
+        _legacy_pending_path().unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def arm(version: str, channel: str, *, source: str = "dashboard") -> PendingUpdate:
@@ -118,6 +144,7 @@ def arm(version: str, channel: str, *, source: str = "dashboard") -> PendingUpda
     make_owner_only_dir(path.parent)
     try:
         with _PENDING_MUTEX:
+            _sweep_legacy()
             atomic_write(
                 path, json.dumps({**asdict(pending), "source": source}), restrict_to_owner=True
             )
@@ -146,21 +173,9 @@ def read_pending(*, clear_expired: bool = False) -> PendingUpdate | None:
     Unreadable/malformed files also read as ``None`` —
     an approval must never be minted from a file this module cannot vouch for.
     """
-    path = pending_path()
     with _PENDING_MUTEX:
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        try:
-            pending = PendingUpdate(
-                request_id=str(raw["request_id"]),
-                nonce=str(raw["nonce"]),
-                version=str(raw["version"]),
-                channel=str(raw["channel"]),
-                created_at=float(raw["created_at"]),
-            )
-        except (KeyError, TypeError, ValueError):
+        pending = _parse(pending_path())
+        if pending is None:
             return None
         if pending.expired:
             if clear_expired:
@@ -170,6 +185,38 @@ def read_pending(*, clear_expired: bool = False) -> PendingUpdate | None:
                 clear_pending()
             return None
         return pending
+
+
+def read_pending_for_approve() -> PendingUpdate | None:
+    """:func:`read_pending` for ``kirocrew update approve``, and for one release the old spot.
+
+    Never writes. The old spot is read only when the current one holds no live request,
+    which is what a CLI already upgraded sees while its gateway still runs the
+    older build that armed under ``trust/``.
+    """
+    pending = read_pending()
+    if pending is not None:
+        return pending
+    legacy = _parse(_legacy_pending_path())
+    return None if legacy is None or legacy.expired else legacy
+
+
+def _parse(path: Path) -> PendingUpdate | None:
+    """The request in *path*, expired or not; ``None`` when absent or unreadable."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    try:
+        return PendingUpdate(
+            request_id=str(raw["request_id"]),
+            nonce=str(raw["nonce"]),
+            version=str(raw["version"]),
+            channel=str(raw["channel"]),
+            created_at=float(raw["created_at"]),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def consume(nonce: str) -> PendingUpdate:
@@ -245,4 +292,5 @@ __all__ = [
     "pending_path",
     "public_view",
     "read_pending",
+    "read_pending_for_approve",
 ]

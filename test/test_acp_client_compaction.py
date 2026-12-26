@@ -8,6 +8,7 @@ import pytest
 from acp_client_helpers import _native_projection_for_fake_processes  # noqa: F401 - fixture
 from acp_client_helpers import _pin_the_installed_kiro_cli_version  # noqa: F401 - fixture
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import client_turn as client_turn_mod
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.testing.clock import ManualClock
@@ -253,6 +254,7 @@ class TestCompactionFailureTurnBudget:
         # manual clock, so the turn's length is counted in reads, not host time.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         client._read_message = self._silent_on_clock(clock, [self._failed_msg()])
 
         actions = []
@@ -294,6 +296,7 @@ class TestCompactionFailureTurnBudget:
         # One manual clock for the budget, the turn deadline and the silent reads.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         client._read_message = self._silent_on_clock(
             clock, [self._failed_msg({"status": {"type": "failed", "error": "context too large"}})]
         )
@@ -357,10 +360,11 @@ class TestCompactionFailureTurnBudget:
 
         monkeypatch.setattr(acp_client, "_COMPACTION_FAILED_TURN_BUDGET", 0.3)
         monkeypatch.setattr(acp_client, "_READ_TIMEOUT", 0.02)
-        # The budget and the turn deadline read the product's monotonic clock, so
-        # the stream advances that clock instead of sleeping in real time.
+        # The budget reads the awake clock and the turn deadline the monotonic one;
+        # both are this manual clock, so the stream advances it instead of sleeping.
         clock = ManualClock()
         clock.install(monkeypatch, client_turn_mod)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
 
         client = AcpClient(work_dir=tmp_path)
         client._turn_done.clear()
@@ -578,6 +582,7 @@ class TestCompactionFailureTurnBudget:
         # One manual clock for the budget, the turn deadline and the silent reads.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         # A failed status, then one more frame standing in for the tool's own
         # traffic — after which the backend goes silent for good.
         client._read_message = self._silent_on_clock(
@@ -878,8 +883,8 @@ class TestStaleIdleCompactionStatus:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("source", ["buffered", "live"])
-    async def test_init_drain_counts_an_owed_terminal(self, tmp_path, source):
-        from kiro_crew.acp import stale_compaction
+    async def test_init_drain_counts_an_owed_terminal(self, tmp_path, monkeypatch, source):
+        from kiro_crew.acp import client_transport, stale_compaction
 
         client = AcpClient(work_dir=tmp_path)
         stale_compaction.discard_stale_compaction_status(client, within_secs=0.0)
@@ -888,10 +893,19 @@ class TestStaleIdleCompactionStatus:
             client._mcp_notifications = [terminal]
             duration = 0.0
         else:
+            # The drain's deadline and idle window run on a clock only a silent
+            # read moves, so a coarse host tick cannot end the drain before it
+            # reads the frame. A start of 0 keeps every reading exact, so the
+            # read that waits out the idle window ends the drain.
+            clock = ManualClock(monotonic_start=0.0)
+            clock.install(monkeypatch, client_transport)
             frames = [terminal]
 
             async def _read(timeout: float = 0.0):
-                return frames.pop(0) if frames else None
+                if frames:
+                    return frames.pop(0)
+                clock.advance(timeout)
+                return None
 
             client._read_message = _read
             duration = 0.01

@@ -38,7 +38,14 @@ on:
       # `pull_request` for every PR, forks included, so its payload carries
       # the PR head like Code Review's does.
       - Issue Gate
+      # Blocking through Screenshot Evidence alone, its one policy readiness
+      # reads (the `pr-policy.yml|Screenshot Evidence` spec below). Runs on
+      # `pull_request`, label events included, for every PR.
+      - PR Policy
       - Opus 5.5 Review
+      - GPT 6.2 Review
+      # The GPT workflow's name before it was renamed: a re-run of an older run
+      # keeps that name, and its start must still hold readiness.
       - GPT 6.1 Review
       - Design Review
       - UX Review
@@ -129,7 +136,8 @@ on:
     # evaluation, and no read of the status it is about to replace -- a
     # read-then-decide on the STATUS would reintroduce the stale-success
     # window the publish step's own comments document -- so the whole run is
-    # three requests. The lane's completion then reaches the sweep as
+    # five requests, two of them the single-attempt counts the hold's text
+    # carries. The lane's completion then reaches the sweep as
     # evidence, and the recompute it dispatches publishes the real verdict.
     #
     # Why `requested` carries nothing: it fires when a run is CREATED, which
@@ -221,11 +229,12 @@ concurrency:
   # the two agree on every admission case the gate's own table enumerates.
   # Change one, change the other, or those tests fail.
   #
-  # `Issue Gate` and `Security Scope Review` are exempt unconditionally because
-  # they are the only monitored lanes that start on `labeled`/`unlabeled`, which
-  # this workflow's `pull_request_target` trigger does not subscribe to. For
-  # those two a FIRST attempt can be the only hold a running blocking lane ever
-  # gets. Every other monitored lane's attempt-1 start path is either already
+  # `Issue Gate`, `Security Scope Review` and `PR Policy` are exempt
+  # unconditionally because they are the only monitored lanes that start on
+  # `labeled`/`unlabeled`, which this workflow's `pull_request_target` trigger
+  # does not subscribe to. For those three a FIRST attempt can be the only hold
+  # a running blocking lane ever gets: removing the `no-screenshots` label, say.
+  # Every other monitored lane's attempt-1 start path is either already
   # excluded by the event clauses below (`merge_group`, `push`, `schedule`,
   # `workflow_dispatch`) or an event `pull_request_target` already hears.
   group: >-
@@ -243,7 +252,8 @@ concurrency:
            ((github.event.workflow_run.event == 'pull_request'
              && (github.event.workflow_run.run_attempt > 1
                  || github.event.workflow_run.name == 'Issue Gate'
-                 || github.event.workflow_run.name == 'Security Scope Review'))
+                 || github.event.workflow_run.name == 'Security Scope Review'
+                 || github.event.workflow_run.name == 'PR Policy'))
             || github.event.workflow_run.event == 'dynamic'
             || (github.event.workflow_run.event == 'pull_request_review'
                 && github.event.workflow_run.name == 'Sensitive Change Review (approval)'))
@@ -295,7 +305,8 @@ jobs:
       || (github.event.workflow_run.event == 'pull_request'
           && (github.event.workflow_run.run_attempt > 1
               || github.event.workflow_run.name == 'Issue Gate'
-              || github.event.workflow_run.name == 'Security Scope Review'))
+              || github.event.workflow_run.name == 'Security Scope Review'
+              || github.event.workflow_run.name == 'PR Policy'))
       || github.event.workflow_run.event == 'dynamic'
       || (github.event.workflow_run.event == 'pull_request_review'
           && github.event.workflow_run.name == 'Sensitive Change Review (approval)')
@@ -329,10 +340,12 @@ jobs:
     timeout-minutes: 20
     env:
       # The same-repo workflow-run lanes of the verdict step's spec list, read
-      # by the publish step's pre-success re-check.
+      # by the publish step's pre-success re-check. A red pr-policy.yml run is
+      # read there through its Screenshot Evidence report step, as the verdict
+      # step reads it.
       MONITORED_LANES: >-
         ci.yml fast-gate.yml build.yml code-review.yml pr-hygiene.yml
-        issue-gate.yml internal-content-scan-gate.yml claude-review.yml
+        issue-gate.yml pr-policy.yml internal-content-scan-gate.yml claude-review.yml
         codex-review.yml design-review.yml ux-review.yml
         first-principles-review.yml security-scope-review.yml
     steps:
@@ -384,6 +397,52 @@ jobs:
           SHIM
           } > "$dir/gh" && chmod 755 "$dir/gh" && echo "$dir" >> "$GITHUB_PATH" || true
 
+      # A run that starts on a spent installation pool fails its first read
+      # and publishes nothing, or "could not be evaluated", until an event
+      # after the reset recomputes it. So the job waits for the reset before
+      # it reads anything: every page a verdict is built from is then read
+      # after the wait, and a write never follows a stale read. A pool that
+      # empties later in the run fails that read as before. Only the wait
+      # command is installed (`wrap-gh: "false"`), from the default branch so
+      # a pull request cannot change how long its own verdict waits; no `gh`
+      # call is wrapped or replayed. The 900-second budget leaves this
+      # 20-minute job room for its own work. An `in_progress` run never
+      # waits: its merge-guard hold must replace a stale `success` while the
+      # re-run lane runs, and it needs only a few requests.
+      - name: Check out the rate-limit wait from the default branch
+        if: >-
+          !(github.event_name == 'workflow_run'
+            && github.event.action == 'in_progress')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch || github.ref_name }}
+          path: rate-limit-wait
+          sparse-checkout: |
+            .github/actions/gh-rate-limit
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Install the rate-limit wait
+        if: >-
+          !(github.event_name == 'workflow_run'
+            && github.event.action == 'in_progress')
+        uses: ./rate-limit-wait/.github/actions/gh-rate-limit
+        with:
+          max-wait: "900"
+          wrap-gh: "false"
+
+      # The floor is the run's own draw with room to spare. A reset past the
+      # budget prints an ::error:: naming the rate limit, and the run then
+      # goes on: its reads fail and it publishes "could not be evaluated" as
+      # it did before, rather than skipping the publish step.
+      - name: Wait for a spent API pool before the first read
+        if: >-
+          !(github.event_name == 'workflow_run'
+            && github.event.action == 'in_progress')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh-rate-limit-wait 100 >/dev/null || true
+
       # Transient network/TLS errors between the runner and api.github.com can
       # abort a single-shot `gh` call, and under `set -e` that would end the
       # whole evaluation before the publish step could run, leaving a red
@@ -423,12 +482,26 @@ jobs:
             fi
           }
 
+          # with_read_token <command...>: runs a READ on the pool the "Select
+          # the token pool for reads" step chose. Every `gh_retry` call is a
+          # read and goes through it. A write never does: a status, label or
+          # comment written with any token but GITHUB_TOKEN starts workflow
+          # runs of its own.
+          with_read_token() {
+            if [ -n "${READINESS_READ_TOKEN:-}" ] \
+              && [ "$(cat "$RUNNER_TEMP/readiness-read-pool" 2>/dev/null)" = readiness ]; then
+              GH_TOKEN="$READINESS_READ_TOKEN" "$@"
+            else
+              "$@"
+            fi
+          }
+
           gh_retry() {
             local attempt out err rc=1
             for attempt in 1 2 3; do
               # `bounded` caps a HANGING attempt (gh applies no HTTP request
               # timeout of its own); rc 124 is just another retryable failure.
-              if out="$(bounded "$@" 2>"$RUNNER_TEMP/gh-retry-err")"; then
+              if out="$(with_read_token bounded "$@" 2>"$RUNNER_TEMP/gh-retry-err")"; then
                 cat "$RUNNER_TEMP/gh-retry-err" >&2
                 printf '%s\n' "$out"
                 return 0
@@ -496,7 +569,7 @@ jobs:
           # fails returns 1, the transient code, so the caller publishes its
           # "could not be evaluated" verdict and a recompute reads it again.
           gh_head_runs() {
-            local repo="$1" sha="$2" event="$3" known="${4:-}" known_ids="" page ids id run found=""
+            local repo="$1" sha="$2" event="$3" known known_ids="" page ids id run found=""
             page="$(gh_retry gh api --method GET --paginate \
               "repos/$repo/actions/runs?event=$event&head_sha=$sha&per_page=100" \
               | jq -cs '{workflow_runs: [.[].workflow_runs[]]}')" || return $?
@@ -504,13 +577,16 @@ jobs:
               printf '%s\n' "$page"
               return 0
             fi
-            # The optional fourth argument is a runs page the caller already
+            # Every argument after the third is a runs page the caller already
             # holds for another event. Those runs are known not to be <event>
             # runs, so they are not fetched again: a head with no `dynamic`
-            # run costs one check-runs read, not one read per pull_request run.
-            if [ -n "$known" ]; then
-              known_ids="$(jq -r '.workflow_runs[]?.id' <<<"$known")" || return 1
-            fi
+            # run costs one check-runs read, not one read per pull_request or
+            # pull_request_target run. A run on none of the pages is fetched.
+            # An empty argument is a page the caller does not hold; a page that
+            # cannot be parsed fails the read.
+            for known in "${@:4}"; do
+              known_ids="$known_ids$(jq -r '.workflow_runs[]?.id' <<<"$known")"$'\n' || return 1
+            done
             # filter=all: the default (latest) keeps one check-run per name, so
             # a sibling pull request's newer job on a shared head would hide
             # this one's.
@@ -535,12 +611,70 @@ jobs:
                                | sort_by(.id) | reverse)}
             ' <<<"$found"
           }
+
+          # screenshot_evidence_verdict <repo> <run json>: `pass` or `fail` for
+          # Screenshot Evidence on one completed, red run of PR Policy
+          # (pr-policy.yml). That job runs several policies and is red when any of
+          # them is, and readiness gates on this one alone. Each policy step is
+          # `continue-on-error`, which the jobs API reports as `success` whatever
+          # the step found, so the answer is the job's last step, "Report
+          # Screenshot Evidence to PR Readiness", whose conclusion is this
+          # policy's own. Only that step's `success` passes: a red run whose
+          # report step is missing, skipped or red did not show Screenshot
+          # Evidence green. The jobs are read for the attempt the run object
+          # names, so an attempt that started since is not read in its place. A
+          # failed read prints nothing and returns gh_retry's code. The verdict
+          # step and the publish re-check both call this, so the two cannot
+          # score the lane differently.
+          screenshot_evidence_verdict() {
+            local repo="$1" run="$2" jobs
+            jobs="$(gh_retry gh api --method GET \
+              "repos/$repo/actions/runs/$(jq -r '.id' <<<"$run")/attempts/$(jq -r '.run_attempt // 1' <<<"$run")/jobs?per_page=100")" || return $?
+            jq -r '
+              [.jobs[]? | select(.name == "PR Policy") | .steps[]?
+               | select(.name == "Report Screenshot Evidence to PR Readiness")
+               | .conclusion]
+              | if . == ["success"] then "pass" else "fail" end
+            ' <<<"$jobs"
+          }
           HELPER
+
+      # Reads can draw on a pool of their own, so lane traffic on the shared
+      # installation pool cannot starve the verdict. The step is identical in
+      # pr-readiness-sweep.yml; test_readiness_read_token.py pins that.
+      - name: Select the token pool for reads
+        env:
+          READINESS_READ_TOKEN: ${{ secrets.PR_READINESS_READ_TOKEN }}
+          READ_POOL_FLOOR: "50"
+        run: |
+          # Which pool this job reads from. PR_READINESS_READ_TOKEN is a
+          # separate, read-only token. It is used only when it answers
+          # `/rate_limit` (not counted against the quota) with at least
+          # READ_POOL_FLOOR requests left. Unset, refused or nearly spent,
+          # reads stay on GITHUB_TOKEN. Only counts are printed, never a token.
+          pool=shared
+          if [ -z "${READINESS_READ_TOKEN:-}" ]; then
+            echo "readiness reads: token pool -- shared (GITHUB_TOKEN); PR_READINESS_READ_TOKEN is not set"
+          else
+            bound=""
+            if command -v timeout >/dev/null 2>&1; then bound="timeout 60"; fi
+            left="$(GH_TOKEN="$READINESS_READ_TOKEN" $bound gh api rate_limit \
+              --jq '.resources.core | "\(.remaining)/\(.limit)"' 2>/dev/null || true)"
+            if [[ "$left" =~ ^([0-9]+)/[0-9]+$ ]] && [ "${BASH_REMATCH[1]}" -ge "$READ_POOL_FLOOR" ]; then
+              pool=readiness
+              echo "readiness reads: token pool -- readiness (PR_READINESS_READ_TOKEN), $left remaining"
+            else
+              [[ "$left" =~ ^[0-9]+/[0-9]+$ ]] || left="no reading"
+              echo "::warning::PR_READINESS_READ_TOKEN is set but its pool is unreadable or under $READ_POOL_FLOOR requests ($left); reads use the shared GITHUB_TOKEN pool."
+            fi
+          fi
+          echo "$pool" > "$RUNNER_TEMP/readiness-read-pool"
 
       - name: Resolve current pull request revision
         id: context
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          READINESS_READ_TOKEN: ${{ secrets.PR_READINESS_READ_TOKEN }}
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           INPUT_PR: ${{ inputs.pr }}
@@ -706,6 +840,10 @@ jobs:
             echo "stack_trunk=$STACK_TRUNK"
             echo "ci_on_release=$CI_ON_RELEASE"
             echo "author=$PR_AUTHOR"
+            # For the docs-only rule (.github/scripts/docs_only.py): the base
+            # the PR's own diff is measured from, and how many files it lists.
+            echo "base_sha=$(jq -r '.base.sha' <<<"$pr_rest")"
+            echo "changed_files=$(jq -r '.changed_files' <<<"$pr_rest")"
             echo "default_branch=$DEFAULT_BRANCH"
             # (head repository, head branch) is how a monitored workflow run is
             # bound back to this PR below. Both fields are populated on a fork
@@ -727,6 +865,7 @@ jobs:
         if: steps.context.outputs.stale != 'true' && steps.context.outputs.state != 'OPEN'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          READINESS_READ_TOKEN: ${{ secrets.PR_READINESS_READ_TOKEN }}
           REPO: ${{ github.repository }}
           PR: ${{ steps.context.outputs.pr }}
         run: |
@@ -784,6 +923,7 @@ jobs:
           && steps.context.outputs.state == 'OPEN'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          READINESS_READ_TOKEN: ${{ secrets.PR_READINESS_READ_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ steps.context.outputs.sha }}
           URL: ${{ steps.context.outputs.url }}
@@ -824,6 +964,32 @@ jobs:
             # over the lane's completion is recomputed regardless of evidence.
             hold_description="$READ_FAILURE_TOKEN could not confirm ${LANE:-a monitored lane} is still running; holding $SHA until re-evaluated"
           fi
+          # The hold replaces a verdict that may have named every check still
+          # running, and it stands until the sweep's next recompute, so it
+          # says how many are still running instead of naming only the lane
+          # that started. Two single-attempt counts, each capped at 15 s:
+          # they only shape the text, so a failed read drops the number and
+          # never blocks the hold. The text still opens with the prefix the
+          # sweep matches (RECHECK_HOLD_PREFIX).
+          if [ "${hold_description#"$READ_FAILURE_TOKEN"}" = "$hold_description" ]; then
+            count_bound=""
+            if command -v timeout >/dev/null 2>&1; then count_bound="timeout 15"; fi
+            running=0
+            for check_status in in_progress queued; do
+              if n="$(with_read_token $count_bound gh api \
+                "repos/$REPO/commits/$SHA/check-runs?status=$check_status&per_page=1" \
+                --jq '.total_count' 2>/dev/null)" && [[ "$n" =~ ^[0-9]+$ ]]; then
+                running=$((running + n))
+              else
+                running=""
+                break
+              fi
+            done
+            if [ -n "$running" ] && [ "$running" -gt 0 ]; then
+              hold_description="$hold_description; $running check(s) still running"
+            fi
+          fi
+          hold_description="${hold_description:0:140}"
           # `pending`, written unconditionally once the lane is known (or not
           # known) to be running: a commit status is last-write-wins per
           # SHA+context with no conditional write, so nothing is gained by
@@ -865,7 +1031,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch || github.ref_name }}
-          sparse-checkout: src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts
+          # The docs-only classifier comes from the default branch too, so a
+          # pull request cannot change the rule it is judged by.
+          sparse-checkout: |
+            src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/
+            .github/scripts/docs_only.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       # Issue #6658: the one-lane / one-rationale-per-finding disposition rule
@@ -905,6 +1076,9 @@ jobs:
           && steps.context.outputs.state == 'OPEN'
           && steps.hold.outputs.held != 'true'
         env:
+          # GITHUB_TOKEN only, never the readiness read token: the evaluator
+          # asks for each record author's collaborator permission, and a token
+          # refused that read makes every author a non-writer.
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           PR: ${{ steps.context.outputs.pr }}
@@ -1010,6 +1184,9 @@ jobs:
           && steps.hold.outputs.held != 'true'
           && steps.context.outputs.author != 'dependabot[bot]'
         env:
+          # GITHUB_TOKEN only, never the readiness read token: the evaluator
+          # asks for each record author's collaborator permission, and a token
+          # refused that read makes every author a non-writer.
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           PR: ${{ steps.context.outputs.pr }}
@@ -1020,6 +1197,7 @@ jobs:
 
           ok=false
           dropped=""
+          cause=""
           if [ ! -f "$GATE" ]; then
             echo "pr-readiness: supersession evaluator not found at $GATE" >&2
           elif out="$(python3 "$GATE" --supersession-gate \
@@ -1029,6 +1207,7 @@ jobs:
               ok=true
               dropped="$(jq -r '.blocking_dropped[]' <<<"$out" 2>/dev/null || true)"
             else
+              cause="$(jq -r '.cause // ""' <<<"$out" 2>/dev/null || true)"
               echo "pr-readiness: supersession gate could not evaluate: $(jq -r '.error' <<<"$out" 2>/dev/null)" >&2
             fi
           else
@@ -1041,6 +1220,7 @@ jobs:
           delim="EOF_$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
           {
             echo "ok=$ok"
+            echo "cause=$cause"
             echo "dropped<<$delim"
             printf '%s\n' "$dropped"
             echo "$delim"
@@ -1054,6 +1234,7 @@ jobs:
           && steps.hold.outputs.held != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          READINESS_READ_TOKEN: ${{ secrets.PR_READINESS_READ_TOKEN }}
           REPO: ${{ github.repository }}
           PR: ${{ steps.context.outputs.pr }}
           SHA: ${{ steps.context.outputs.sha }}
@@ -1065,6 +1246,9 @@ jobs:
           STACK_TRUNK: ${{ steps.context.outputs.stack_trunk }}
           CI_ON_RELEASE: ${{ steps.context.outputs.ci_on_release }}
           DEFAULT_BRANCH: ${{ steps.context.outputs.default_branch }}
+          BASE_SHA: ${{ steps.context.outputs.base_sha }}
+          CHANGED_FILES: ${{ steps.context.outputs.changed_files }}
+          DOCS_ONLY_SCRIPT: ${{ github.workspace }}/.github/scripts/docs_only.py
           TRIGGER_EVENT: ${{ github.event_name }}
           TRIGGER_ACTION: ${{ github.event.action }}
           # The edit's time on an `edited` run, read by the `edited_lanes` check.
@@ -1080,11 +1264,13 @@ jobs:
           ADVISORY_UNPUBLISHED: ${{ steps.dispositions.outputs.unpublished }}
           # From the supersession step above, on the same terms: empty means the
           # step did not run, which contributes nothing. Only the dropped-block
-          # list gates; test_prepare_pr_supersession.py pins these two names to
+          # list gates; test_prepare_pr_supersession_gate.py pins these two names to
           # this step's outputs so a rename cannot silently empty the env and
           # leave both `case` arms falling through with every test green.
           SUPERSESSION_OK: ${{ steps.supersessions.outputs.ok }}
           SUPERSESSION_DROPPED: ${{ steps.supersessions.outputs.dropped }}
+          # Why ok=false; test_pr_readiness_supersession_cause.py pins this one.
+          SUPERSESSION_CAUSE: ${{ steps.supersessions.outputs.cause }}
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/gh-retry.sh"
@@ -1164,6 +1350,13 @@ jobs:
           # entry: `PR Readiness` is the one required status, so a lane this
           # list omits is a gate that can go red without reddening the PR.
           workflow_specs+=("issue-gate.yml|Issue Gate")
+          # Screenshot Evidence is a step of PR Policy, which runs on
+          # `pull_request` with no base filter for every PR, forks included. The
+          # lane is that one policy, not the job: a red run counts only when its
+          # Screenshot Evidence report step is red (`screenshot_evidence_verdict`
+          # in the retry helper), so the job's other policies (PR Size, PR Scope,
+          # Cross-Platform Portability; Spec Touch never reds) hold nothing here.
+          workflow_specs+=("pr-policy.yml|Screenshot Evidence")
           # Sensitive Change Review runs on `pull_request_target` for every PR,
           # whatever its base, so its run executes the default branch's file.
           # The loop reads it from those runs alone: a PR can add a workflow
@@ -1216,15 +1409,31 @@ jobs:
               # means here.
               "checkrun:Internal Content Scan|Internal Content Scan|internal-content-scan-pr-|fast-gate.yml"
               "checkrun:Opus 5.5 Review|Opus 5.5 Review|opus-pr-|fast-gate.yml"
-              "checkrun:GPT 6.1 Review|GPT 6.1 Review|gpt-pr-|fast-gate.yml"
+              "checkrun:GPT 6.2 Review|GPT 6.2 Review|gpt-pr-|fast-gate.yml"
               "checkrun:Design Review|Design Review|design-pr-|fast-gate.yml"
               "checkrun:UX Review|UX Review|ux-pr-|fast-gate.yml"
               "checkrun:First Principles Review|First Principles Review|first-principles-pr-|fast-gate.yml"
               "checkrun:Security Scope Review|Security Scope Review|scope-pr-|fast-gate.yml"
             )
           else
+            # A pull request that changes nothing but prose docs skips the
+            # CodeQL scan (codeql.yml), so no results check is owed: list it
+            # as not eligible rather than wait for one. The rule is the default
+            # branch's own classifier over the compare listing, and any read or
+            # parse failure answers "not docs-only", which keeps the lane.
+            docs_only=false
+            if [ "$codeql_ineligible" != "true" ] && [ -f "${DOCS_ONLY_SCRIPT:-}" ] \
+              && [ -n "${BASE_SHA:-}" ] && [ "${CHANGED_FILES:-0}" -le 250 ] 2>/dev/null; then
+              if compare="$(gh_retry gh api "repos/$REPO/compare/$BASE_SHA...$SHA?per_page=300")" \
+                && answer="$(printf '%s' "$compare" \
+                  | python3 "$DOCS_ONLY_SCRIPT" classify --expect-files "$CHANGED_FILES")"; then
+                [ "$answer" = "docs_only=true" ] && docs_only=true
+              fi
+            fi
             if [ "$codeql_ineligible" = "true" ]; then
               skipped+=("CodeQL (only runs on PRs to $DEFAULT_BRANCH)")
+            elif [ "$docs_only" = "true" ]; then
+              skipped+=("CodeQL (docs-only PR)")
             else
               workflow_specs+=("dynamic/github-code-scanning/codeql|CodeQL")
             fi
@@ -1239,7 +1448,7 @@ jobs:
             fi
             workflow_specs+=(
               "claude-review.yml|Opus 5.5 Review"
-              "codex-review.yml|GPT 6.1 Review"
+              "codex-review.yml|GPT 6.2 Review"
               "design-review.yml|Design Review"
               "ux-review.yml|UX Review"
               "first-principles-review.yml|First Principles Review"
@@ -1279,6 +1488,10 @@ jobs:
           # test_pr_readiness_sweep.py fails a site that does not.
           VERDICT_UNPUBLISHED_TOKEN="[verdict-unpublished]"
           verdict_unpublished=false
+          # Marks a pending whose fork lane has no bound check-run, so the sweep
+          # can re-run that lane's run (rerun_stranded_fork_lanes.py).
+          FORK_LANE_UNBOUND_TOKEN="[fork-lane-unbound]"
+          fork_lane_unbound=false
           passed=()
           pending=()
           failed=()
@@ -1342,6 +1555,10 @@ jobs:
               ;;
           esac
           lane_never_started=false
+          # Sensitive Change Review's `pull_request_target` runs page, kept
+          # once its spec has read it: the CodeQL lookup further down the loop
+          # hands it to `gh_head_runs` as a page already in hand.
+          pt_runs=""
 
           # The three whole-design lanes' comment slots, read ONCE here beside
           # the runs read: both readers below score those lanes, and the
@@ -1402,7 +1619,7 @@ jobs:
           # The monitored workflows whose `pull_request` (or, for Sensitive
           # Change Review, `pull_request_target`) trigger lists `edited`.
           # test_pr_readiness_evaluate.py pins this list to those triggers.
-          edited_lanes=" codex-review.yml issue-gate.yml pr-hygiene.yml sensitive-change-review.yml "
+          edited_lanes=" codex-review.yml issue-gate.yml pr-hygiene.yml pr-policy.yml sensitive-change-review.yml "
 
           # `${arr[@]+"${arr[@]}"}` rather than `"${arr[@]}"`: on the transport
           # failure path above the array is EMPTY, and bash < 4.4 (macOS ships
@@ -1548,6 +1765,7 @@ jobs:
                 | select(.status == "completed"
                     and (.conclusion | IN("success","neutral")))] | length' <<<"$cruns")"
               if [ "$total" -eq 0 ] || [ "$incomplete" -gt 0 ]; then
+                fork_lane_unbound=true
                 pending+=("$label (not started)")
               elif [ "$label" = "Design Review" ] || [ "$label" = "UX Review" ] || [ "$label" = "First Principles Review" ]; then
                 # Design, UX and First Principles all BLOCK on a real BLOCK
@@ -1601,7 +1819,7 @@ jobs:
               continue
             fi
             if [ "$file" = "dynamic/github-code-scanning/codeql" ]; then
-              runs="$(gh_head_runs "$REPO" "$SHA" dynamic "$pr_runs")" || {
+              runs="$(gh_head_runs "$REPO" "$SHA" dynamic "$pr_runs" "$pt_runs")" || {
                 rc=$?
                 if [ "$rc" -eq 22 ]; then exit 1; fi
                 transport_failed=true
@@ -1651,6 +1869,7 @@ jobs:
                   transport_failed=true
                   break
                 }
+                pt_runs="$src"
               fi
               # Bind the run to this PR by (head repository, head branch), NOT
               # by `.pull_requests`: that array is empty on every fork run, so
@@ -1683,13 +1902,23 @@ jobs:
             fi
             # Fork approval can start runs out of id order, so the max-id twin gets
             # cancelled; the latest-started same-head run wins (ties: whole seconds).
+            # Runs of one event burst enter their concurrency group out of id
+            # order too, so the max-id run can be cancelled while it waits for an
+            # earlier-started twin. That twin was still in flight when the cancel
+            # landed (it last changed at or after it), so it is the run that
+            # survived and it answers too. A twin that had already finished
+            # before the cancel stays out, so a cancelled re-run still reads red.
             if [ "$(jq -r '.conclusion // ""' <<<"${run:-null}")" = "cancelled" ]; then
               run="$(jq -c --argjson n "$run" '
                 [.workflow_runs[]
                  | select(.path == $n.path and .head_branch == $n.head_branch
                           and .head_repository.full_name == $n.head_repository.full_name
+                          and .head_sha == $n.head_sha
                           and .id != $n.id and .run_started_at != null
-                          and .run_started_at >= $n.run_started_at)]
+                          and (.run_started_at >= $n.run_started_at
+                               or ((.conclusion // "") != "cancelled"
+                                   and .updated_at != null and $n.updated_at != null
+                                   and .updated_at >= $n.updated_at)))]
                 | max_by([.run_started_at, .conclusion != "cancelled"]) // $n
               ' <<<"$src")"
             fi
@@ -1810,6 +2039,22 @@ jobs:
                     fi ;;
                   *) failed+=("$label ($conclusion)") ;;
                 esac
+              # A red PR Policy run may be red for another of its policies alone,
+              # so the lane asks its Screenshot Evidence report step. Every other
+              # conclusion reads as for any lane below: a green run passed every
+              # policy, and a cancelled or timed-out one reported none.
+              elif [ "$file" = "pr-policy.yml" ] && [ "$conclusion" = "failure" ]; then
+                screenshot="$(screenshot_evidence_verdict "$REPO" "$run")" || {
+                  rc=$?
+                  if [ "$rc" -eq 22 ]; then exit 1; fi
+                  transport_failed=true
+                  break
+                }
+                if [ "$screenshot" = "pass" ]; then
+                  passed+=("$label")
+                else
+                  failed+=("$label (failure)")
+                fi
               elif [ "$label" = "Design Review" ] || [ "$label" = "UX Review" ] || [ "$label" = "First Principles Review" ]; then
                 # Design, UX and First Principles all BLOCK on a real BLOCK
                 # verdict. The "gates on BLOCK" step exits 0 for PASS,
@@ -2009,7 +2254,12 @@ jobs:
           # revision. `ok=false` means the question could not be ANSWERED, which
           # is UNKNOWN and therefore `pending`, never a red: that covers both an
           # unreadable edit history and a head where no lane was examined at all.
-          # It is a READ failure, so it is stamped like the disposition one.
+          # An unreadable history is a READ failure, so it is stamped like the
+          # disposition one. A head no lane has commented on (`no-lanes`) is not:
+          # a recompute can only re-derive it, and a lane's first comment comes
+          # with its check-run completing, the evidence the sweep re-fires on. A
+          # lane that comments and completes between that read and this publish
+          # is still seen: they are seconds apart, inside the sweep's 180 s lag.
           case "${SUPERSESSION_OK:-}" in
             true)
               while IFS= read -r lane; do
@@ -2034,7 +2284,7 @@ jobs:
               ;;
             false)
               pending+=("superseded verdicts could not be evaluated")
-              read_failure=true
+              [ "${SUPERSESSION_CAUSE:-}" = "no-lanes" ] || read_failure=true
               ;;
           esac
 
@@ -2093,7 +2343,11 @@ jobs:
             # collaborator"; any other failed read is unknown, so pending.
             while IFS= read -r reviewer; do
               [ -n "$reviewer" ] || continue
-              if permission="$(gh_retry gh api \
+              # Read with GITHUB_TOKEN whatever pool was selected: the
+              # answer depends on what the asking token may see, and a token
+              # that may not see collaborators would read as "not a
+              # collaborator" and drop the block.
+              if permission="$(READINESS_READ_TOKEN="" gh_retry gh api \
                 "repos/$REPO/collaborators/$reviewer/permission" \
                 --jq '.permission // "none"' 2>"$RUNNER_TEMP/review-permission-err")"; then
                 case "$permission" in
@@ -2133,10 +2387,56 @@ jobs:
             state="action_required"
             label="readiness: action required"
             status_state="failure"
+            # Name the blocking items, not just their count, the same way the
+            # pending branch below names its lanes: an author who reads only
+            # the status line then knows which check to fix without opening
+            # the run summary. Each item is shortened to the text before its
+            # first ":" (a disposition violation or a changes-requested hold
+            # carries a long explanation after it), repeats are named once,
+            # the first name is cut to the budget so one is always shown,
+            # and the list is capped with "+N more" so the string stays inside
+            # the 140-char commit-status limit: the count prefix and the
+            # "; N awaiting maintainer approval" tail run to ~65 chars and the
+            # suffix to ~11, so a 60-char names budget leaves margin. This is
+            # diagnostic only -- the same `blockers[]` that sets the count
+            # sets the names, and no state or classification changes.
+            blocker_names=""
+            blocker_seen="|"
+            blocker_unique=0
+            blocker_shown=0
+            blocker_full=false
+            for item in ${blockers[@]+"${blockers[@]}"}; do
+              short="${item%%:*}"
+              case "$blocker_seen" in
+                *"|$short|"*) continue ;;
+              esac
+              blocker_seen="$blocker_seen$short|"
+              blocker_unique=$(( blocker_unique + 1 ))
+              if [ "$blocker_full" = "true" ]; then
+                continue
+              fi
+              if [ -n "$blocker_names" ]; then
+                candidate="$blocker_names, $short"
+              else
+                candidate="${short:0:60}"
+              fi
+              if [ "${#candidate}" -gt 60 ]; then
+                blocker_full=true
+                continue
+              fi
+              blocker_names="$candidate"
+              blocker_shown=$(( blocker_shown + 1 ))
+            done
+            if [ -n "$blocker_names" ]; then
+              blocker_names=": $blocker_names"
+              if [ "$blocker_unique" -gt "$blocker_shown" ]; then
+                blocker_names="$blocker_names (+$(( blocker_unique - blocker_shown )) more)"
+              fi
+            fi
             if [ "${#blockers[@]}" -gt 0 ] && [ "${#awaiting_approval[@]}" -gt 0 ]; then
-              description="${#blockers[@]} blocking readiness item(s); ${#awaiting_approval[@]} awaiting maintainer approval"
+              description="${#blockers[@]} blocking readiness item(s)$blocker_names; ${#awaiting_approval[@]} awaiting maintainer approval"
             elif [ "${#blockers[@]}" -gt 0 ]; then
-              description="${#blockers[@]} blocking readiness item(s)"
+              description="${#blockers[@]} blocking readiness item(s)$blocker_names"
             else
               description="${#awaiting_approval[@]} workflow(s) awaiting maintainer approval"
               if [ "${#passed[@]}" -eq 0 ] && [ "$transport_failed" = "false" ]; then
@@ -2186,6 +2486,9 @@ jobs:
             fi
             if [ "$verdict_unpublished" = "true" ]; then
               prefix="$prefix$VERDICT_UNPUBLISHED_TOKEN "
+            fi
+            if [ "$fork_lane_unbound" = "true" ]; then
+              prefix="$prefix$FORK_LANE_UNBOUND_TOKEN "
             fi
             names_budget=$(( 70 - ${#prefix} ))
             names=""
@@ -2243,6 +2546,7 @@ jobs:
             echo "label=$label"
             echo "status_state=$status_state"
             echo "description=$description"
+            echo "docs_only=${docs_only:-false}"
           } >> "$GITHUB_OUTPUT"
 
           {
@@ -2302,6 +2606,7 @@ jobs:
           && steps.hold.outputs.held != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          READINESS_READ_TOKEN: ${{ secrets.PR_READINESS_READ_TOKEN }}
           REPO: ${{ github.repository }}
           PR: ${{ steps.context.outputs.pr }}
           SHA: ${{ steps.context.outputs.sha }}
@@ -2310,6 +2615,7 @@ jobs:
           TARGET_LABEL: ${{ steps.verdict.outputs.label }}
           STATUS_STATE: ${{ steps.verdict.outputs.status_state }}
           DESCRIPTION: ${{ steps.verdict.outputs.description }}
+          DOCS_ONLY: ${{ steps.verdict.outputs.docs_only }}
           FORK: ${{ steps.context.outputs.fork }}
           HEAD_REPO: ${{ steps.context.outputs.head_repo }}
           HEAD_REF: ${{ steps.context.outputs.head_ref }}
@@ -2364,7 +2670,8 @@ jobs:
             runs_page=""
             if runs_page="$(gh_head_runs "$REPO" "$SHA" pull_request)" \
               && pt_page="$(gh_head_runs "$REPO" "$SHA" pull_request_target "$runs_page")" \
-              && recheck="$(jq -rs --arg repo "$HEAD_REPO" --arg ref "$HEAD_REF" --arg lanes "$MONITORED_LANES" '
+              && recheck="$(jq -rs --arg repo "$HEAD_REPO" --arg ref "$HEAD_REF" --arg lanes "$MONITORED_LANES" \
+                --arg policy ".github/workflows/pr-policy.yml" '
                 ($lanes | split(" ") | map(select(. != "")) | map(".github/workflows/" + .)) as $l
                 | [(.[0].workflow_runs[] | select(.path | IN($l[]))),
                    (.[1].workflow_runs[]
@@ -2374,7 +2681,8 @@ jobs:
                 # Newest run per lane, collapsed exactly as the verdict step
                 # collapses it: max id, and a cancelled max-id run yields to a
                 # LATER-STARTED sibling (fork approval can start runs out of id
-                # order, so the max-id twin is the one that got cancelled).
+                # order, so the max-id twin is the one that got cancelled) or to
+                # a sibling still in flight when that cancel landed.
                 # Reading a lane differently here than the evaluation did would
                 # red a verdict it scored green, deterministically, on every
                 # recompute.
@@ -2382,17 +2690,28 @@ jobs:
                 | map(
                     (max_by(.id)) as $n
                     | if ($n.conclusion // "") == "cancelled" then
-                        ([.[] | select(.id != $n.id and .run_started_at != null
-                                        and .run_started_at >= $n.run_started_at)]
+                        ([.[] | select(.head_sha == $n.head_sha
+                                        and .id != $n.id and .run_started_at != null
+                                        and (.run_started_at >= $n.run_started_at
+                                             or ((.conclusion // "") != "cancelled"
+                                                 and .updated_at != null and $n.updated_at != null
+                                                 and .updated_at >= $n.updated_at)))]
                          | max_by([.run_started_at, .conclusion != "cancelled"])) // $n
                       else $n end)
+                # A red PR Policy run is not red here by its conclusion: like the
+                # verdict step, the arm below asks its Screenshot Evidence report
+                # step, so it leaves as `{id, run_attempt}` in the third field.
                 | (map(select(.status == "completed"
-                              and ((.conclusion // "") | IN("success","neutral","skipped") | not))
+                              and ((.conclusion // "") | IN("success","neutral","skipped") | not)
+                              and (.path != $policy or .conclusion != "failure"))
                         | (.name // .path)) | join(", ")) as $red
                 | (map(select(.status != "completed") | (.name // .path)) | join(", ")) as $open
-                | "\($red)|\($open)"
+                | (map(select(.path == $policy and .status == "completed"
+                              and .conclusion == "failure")
+                       | {id, run_attempt} | tojson) | join("")) as $policy_red
+                | "\($red)|\($open)|\($policy_red)"
               ' <<<"$runs_page"$'\n'"$pt_page")"; then
-              IFS='|' read -r red_lanes open_lanes <<<"$recheck"
+              IFS='|' read -r red_lanes open_lanes policy_red <<<"$recheck"
               # A red lane publishes red: a pending here would overwrite the
               # failure that lane's own evaluation already published.
               if [ -n "$red_lanes" ]; then
@@ -2405,6 +2724,22 @@ jobs:
                 STATUS_STATE=pending
                 TARGET_LABEL="readiness: checking"
                 DESCRIPTION="readiness check(s) changed since evaluation; re-checking $open_lanes"
+              elif [ -n "$policy_red" ]; then
+                # The verdict step's own reading of a red PR Policy run, through
+                # the same function. An unreadable answer is the read failure it
+                # is, stamped so the self-heal sweep re-fires it.
+                if screenshot="$(screenshot_evidence_verdict "$REPO" "$policy_red")"; then
+                  if [ "$screenshot" != "pass" ]; then
+                    echo "pr-readiness: publish re-check -- Screenshot Evidence red since the evaluation"
+                    STATUS_STATE=failure
+                    TARGET_LABEL="readiness: action required"
+                    DESCRIPTION="blocking readiness item(s) since evaluation: Screenshot Evidence"
+                  fi
+                else
+                  STATUS_STATE=pending
+                  TARGET_LABEL="readiness: checking"
+                  DESCRIPTION="[read-failed] Readiness could not be re-checked before publishing success; it will be re-evaluated"
+                fi
               fi
             else
               STATUS_STATE=pending
@@ -2433,8 +2768,10 @@ jobs:
             # evaluation rejected, or blocking a verdict it passed. A fork head
             # cannot run the managed default-setup CodeQL (the verdict step
             # lists it skipped), so this read is same-repo only.
-            if [ "$STATUS_STATE" = "success" ] && [ "${FORK:-}" = "false" ]; then
-              if codeql_state="$(gh_head_runs "$REPO" "$SHA" dynamic "$runs_page" \
+            # A docs-only head owes no CodeQL result: the verdict step listed
+            # it not eligible, so this re-check reads it the same way.
+            if [ "$STATUS_STATE" = "success" ] && [ "${FORK:-}" = "false" ] && [ "${DOCS_ONLY:-}" != "true" ]; then
+              if codeql_state="$(gh_head_runs "$REPO" "$SHA" dynamic "$runs_page" "$pt_page" \
                 | jq -r '
                   [.workflow_runs[]
                    | select(.path == "dynamic/github-code-scanning/codeql")]
@@ -2459,8 +2796,12 @@ jobs:
                               and (.head_branch // "") == $ref)]
                     | (max_by(.id)) as $n
                     | (if $n != null and ($n.conclusion // "") == "cancelled" then
-                         ([.[] | select(.id != $n.id and .run_started_at != null
-                                         and .run_started_at >= $n.run_started_at)]
+                         ([.[] | select(.head_sha == $n.head_sha
+                                         and .id != $n.id and .run_started_at != null
+                                         and (.run_started_at >= $n.run_started_at
+                                              or ((.conclusion // "") != "cancelled"
+                                                  and .updated_at != null and $n.updated_at != null
+                                                  and .updated_at >= $n.updated_at)))]
                           | max_by([.run_started_at, .conclusion != "cancelled"])) // $n
                        else $n end) as $r
                     | if $r == null then "none|"
@@ -2559,7 +2900,7 @@ jobs:
                 | jq -rs --arg pr "$PR" --arg fg "$fast_gate" '
                   {"Internal Content Scan": "internal-content-scan-pr-",
                    "Opus 5.5 Review": "opus-pr-",
-                   "GPT 6.1 Review": "gpt-pr-",
+                   "GPT 6.2 Review": "gpt-pr-",
                    "Design Review": "design-pr-",
                    "UX Review": "ux-pr-",
                    "First Principles Review": "first-principles-pr-",
@@ -2568,7 +2909,12 @@ jobs:
                   | [$lanes | to_entries[]
                      | .key as $name | (.value + $pr + "-" + $fg) as $want
                      | ($rows | map(select((.external_id // "") == $want))) as $bound
-                     | ($bound | map(select(.name == $name)) | max_by(.id)) as $row
+                     # A fork GPT row posted before the check was renamed still
+                     # answers for its bound attempt; the evaluation read binds by
+                     # external_id alone, so the re-check must accept it too.
+                     | ($bound | map(select(.name == $name
+                                            or ($name == "GPT 6.2 Review" and .name == "GPT 6.1 Review")))
+                        | max_by(.id)) as $row
                      | {name: $name, row: $row}]
                   | (map(select(.row != null and .row.status == "completed"
                                 and ((.row.conclusion // "")
@@ -2744,13 +3090,20 @@ jobs:
             printf "rest-calls: workflow=%s job=%s rest=%d graphql=%d paginated=%d other=%d basis=gh-invocations\n",
               wf, job, c["rest"], c["graphql"], c["paginate"], c["other"] }' "$f" || true
 
-      # One line for measuring this workflow's draw on the shared pool.
+      # One line for measuring this workflow's draw on the shared pool, and one
+      # for the readiness pool when the reads used it.
       # `GET /rate_limit` is not counted against the limit it reports.
       - name: Log the remaining REST budget
         if: always()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          READINESS_READ_TOKEN: ${{ secrets.PR_READINESS_READ_TOKEN }}
         run: |
           timeout 60 gh api rate_limit --jq '.resources.core
             | "pr-readiness: core rate limit -- \(.remaining)/\(.limit) remaining, resets \(.reset | todate)"' \
             || echo "pr-readiness: core rate limit could not be read"
+          if [ "$(cat "$RUNNER_TEMP/readiness-read-pool" 2>/dev/null)" = readiness ]; then
+            GH_TOKEN="$READINESS_READ_TOKEN" timeout 60 gh api rate_limit --jq '.resources.core
+              | "pr-readiness: readiness pool rate limit -- \(.remaining)/\(.limit) remaining, resets \(.reset | todate)"' \
+              || echo "pr-readiness: readiness pool rate limit could not be read"
+          fi

@@ -23,14 +23,17 @@ from aiohttp import web
 from kiro_crew.dashboard.origin import check_origin, is_https_request
 from kiro_crew.dashboard.refresh_tokens import (
     MAX_REFRESH_TTL_SECS,
-    REFRESH_COOKIE_PATH,
     _get_state,
-    cookie_jar_needs_pruning,
-    foreign_port_cookies,
     generate_refresh_token,
+    grace_clock_now,
+    prunable_foreign_port_cookies,
     refresh_cookie_name,
+    refresh_cookie_path,
+    refresh_token_ancestors,
     refresh_token_boot,
+    refresh_token_embed_forward_port,
     refresh_token_embed_parent_port,
+    refresh_token_family,
     refresh_token_owner_minted,
     refresh_token_peer_key,
     refresh_token_requires_peer,
@@ -44,16 +47,19 @@ from kiro_crew.dashboard.tailnet import (
     resolve_forwarded_peer,
 )
 from kiro_crew.dashboard.token_auth import (
+    FAMILY_STATE_UNAVAILABLE,
     MAX_SESSION_TTL_SECS,
     _cookie_port_from_host,
     bind_token_ip,
     bind_token_peer,
+    credential_family_refusal,
     extract_numeric_claim,
     generate_token,
     revoke_access_cookie,
 )
 from kiro_crew.sel import sel as _sel_fn
 from kiro_crew.shared_crew.identity import viewer_principal
+from kiro_crew.shared_crew.teammate_rules import owner_only_actions
 
 logger = logging.getLogger(__name__)
 
@@ -254,7 +260,7 @@ def _set_refresh_cookie(
     token: str,
     session_exp: float,
 ) -> None:
-    """Set the per-port refresh cookie, path-restricted to /api/auth/.
+    """Set the per-port refresh cookie at ``refresh_cookie_path`` (``<prefix>/api/auth``).
 
     Path scope covers BOTH /api/auth/refresh and /api/auth/logout so
     the cookie is sent to the logout endpoint (otherwise logout cannot
@@ -276,7 +282,7 @@ def _set_refresh_cookie(
         samesite="Lax",
         # See _set_access_cookie for the conditional-Secure rationale.
         secure=is_https_request(request),
-        path=REFRESH_COOKIE_PATH,
+        path=refresh_cookie_path(request),
         max_age=max_age,
     )
 
@@ -287,7 +293,7 @@ def _clear_refresh_cookie(
 ) -> None:
     port = request.app.get("port", 7777)
     cookie_name = refresh_cookie_name(_cookie_port_from_host(request, port))
-    resp.set_cookie(cookie_name, "", max_age=0, path=REFRESH_COOKIE_PATH)
+    resp.set_cookie(cookie_name, "", max_age=0, path=refresh_cookie_path(request))
 
 
 def _expire_foreign_port_cookies(
@@ -302,15 +308,15 @@ def _expire_foreign_port_cookies(
     because ``/api/auth/refresh`` matches the access (``/``) and refresh
     (``/api/auth``) cookie paths, so one refresh cycle trims the whole jar.
 
-    No-op unless the jar is actually approaching the limit
-    (``cookie_jar_needs_pruning``) so co-existing live gateways in one browser
-    keep their sessions until accumulation genuinely threatens overflow.
+    Only cookies ``prunable_foreign_port_cookies`` picks (none on a small jar,
+    the longest-unissued ports first on a large one), so co-existing live
+    gateways in one browser keep their sessions.
     """
-    if not cookie_jar_needs_pruning(request.cookies):
-        return
     port = request.app.get("port", 7777)
     current = _cookie_port_from_host(request, port)
-    for name, path in foreign_port_cookies(request.cookies, current):
+    for name, path in prunable_foreign_port_cookies(
+        request.cookies, current, refresh_cookie_path(request)
+    ):
         resp.set_cookie(name, "", max_age=0, path=path)
 
 
@@ -407,8 +413,7 @@ async def api_auth_me(request: web.Request) -> web.Response:
     # happens later), so ``token_accepted`` alone says a pasted token
     # authenticated while the owner gate keeps denying it. Imported
     # inside the function because this module sits on the auth path and its
-    # owner is a 7900-line handler module; the name is the one
-    # ``aws_control`` and ``meetings`` already gate on.
+    # owner is a 7900-line handler module.
     owner_ok = False
     try:
         from kiro_crew.dashboard.handlers.source_providers import (
@@ -440,6 +445,10 @@ async def api_auth_me(request: web.Request) -> web.Response:
             # carries a token, a subject or an expiry -- both are one bit about
             # the request the caller just made.
             "owner_ok": owner_ok,
+            # What this caller may not do because only the owner may
+            # (``shared_crew.teammate_rules``), so the dashboard offers no control
+            # the gateway would refuse. Empty for the machine owner.
+            "owner_only_actions": [] if owner_ok else owner_only_actions(),
             # The viewer's Shared Crew principal, as the auth middleware derived
             # it (``shared_crew.identity``): id, kind and display label only.
             # Unknown when no verified evidence named a person.
@@ -480,6 +489,7 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
 
     client_ip = _client_ip(request)
     now = time.time()
+    mono_now = grace_clock_now()
 
     # Per-IP rate limit. Defense-in-depth against an attacker pumping
     # rotations with a stolen refresh cookie.
@@ -598,7 +608,7 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
     # Reuse detection: if this jti is already consumed AND it is NOT
     # within the multi-tab grace window, treat as theft and revoke.
     if state.is_consumed(jti):
-        cached = state.grace_replacement(chain_id, jti, client_ip, now=now)
+        cached = state.grace_replacement(chain_id, jti, client_ip, now=now, mono_now=mono_now)
         if not cached:
             # A duplicate that lands while this jti's own rotation is still being written
             # is the benign race, not reuse: the replacement is installed only once the
@@ -608,7 +618,7 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
             pending = await asyncio.to_thread(
                 state.await_pending_rotation, chain_id, jti, client_ip
             )
-            cached = state.grace_replacement(chain_id, jti, client_ip, now=now)
+            cached = state.grace_replacement(chain_id, jti, client_ip, now=now, mono_now=mono_now)
             if not cached and (pending or not state.is_consumed(jti)):
                 _audit(user_id, "refresh_token_use", "rotation_in_flight", chain_id)
                 return web.json_response(
@@ -702,11 +712,34 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
     carried_owner_mint = refresh_token_owner_minted(refresh_token)
     if carried_owner_mint:
         _carried_claims["owner_mint"] = "1"
+    # The link this chain descends from, and the families that link descends from, onto
+    # both halves, so the owner's revocation of any of them still reaches every session
+    # this rotation mints.
+    carried_family = refresh_token_family(refresh_token)
+    carried_ancestors = refresh_token_ancestors(refresh_token)
+    if carried_family or carried_ancestors:
+        # Checked again here, after the peer-resolution await above: the owner may have
+        # ended the family since validation, and nothing between this check and the mint
+        # below awaits, so no pair this rotation mints can outlive the family record.
+        family_refusal = credential_family_refusal(carried_family, carried_ancestors)
+        if family_refusal:
+            _audit(user_id, "refresh_token_use", "invalid", family_refusal)
+            return web.json_response(
+                {"error": "invalid_refresh", "code": "invalid_refresh"}, status=401
+            )
+    if carried_family:
+        _carried_claims["family"] = carried_family
+    if carried_ancestors:
+        _carried_claims["ancestors"] = carried_ancestors
     # The embedding parent's port, for the CSP frame-ancestors of a framed remote
     # pane. Dropped here, the pane went blank on its first load after a refresh.
     carried_embed_parent_port = refresh_token_embed_parent_port(refresh_token)
     if carried_embed_parent_port:
         _carried_claims["embed_parent_port"] = carried_embed_parent_port
+    # The pane's own forward port, which binds its app web origin record.
+    carried_embed_forward_port = refresh_token_embed_forward_port(refresh_token)
+    if carried_embed_forward_port:
+        _carried_claims["embed_forward_port"] = carried_embed_forward_port
     # The key the checks above proved this request satisfies. Taken from the
     # presented credential rather than re-derived from the resolved peer, for the
     # same reason ``carried_boot`` is: the rotated pair then says what the
@@ -737,7 +770,10 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
         require_peer=require_peer,
         peer_key=bound_peer_key,
         owner_mint=carried_owner_mint,
+        family=carried_family,
+        ancestors=carried_ancestors,
         embed_parent_port=carried_embed_parent_port,
+        embed_forward_port=carried_embed_forward_port,
     )
 
     public_payload = {
@@ -943,7 +979,12 @@ async def api_auth_logout(request: web.Request) -> web.Response:
             # is authentic and revoking it cannot be driven by a forged token.
             # Decided from the validation's own answer, not a second read of the store: an
             # unreadable file can read again in between, and that must not skip the revoke.
-            degraded = _reason.startswith("refresh state unavailable")
+            # An unreadable family denylist is the same case one store over: the family check
+            # runs last, after every other claim passed, so the chain is authentic and must
+            # still be revoked, or it renews once the denylist reads again.
+            degraded = _reason.startswith("refresh state unavailable") or (
+                _reason == FAMILY_STATE_UNAVAILABLE
+            )
             if degraded and chain_id:
                 revocation_persisted = await asyncio.to_thread(
                     _get_state().revoke_chain,

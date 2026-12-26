@@ -29,7 +29,7 @@ import threading
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator, Literal, Optional
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, served_dist, step_progress
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.executors import subprocess_executor
@@ -270,6 +270,10 @@ def ensure_dev_dist_symlink() -> Optional[Path]:
     guidance page — there is no legacy dashboard fallback).
     """
     kiro_crew_pkg_dir = Path(__file__).resolve().parent
+    # The universal macOS app ships its bundle once, beside both backends.
+    shared = served_dist.shared_dist_dir(kiro_crew_pkg_dir)
+    if shared is not None:
+        return shared if _has_index(shared) else None
     tree_dist = kiro_crew_pkg_dir / "static" / "dist"
     repo_root = _repo_root(kiro_crew_pkg_dir)
 
@@ -638,7 +642,9 @@ def _staging_lock(static_parent: Path, timeout: Optional[float] = None) -> Itera
     """
     static_parent.mkdir(parents=True, exist_ok=True)
     lock_path = static_parent / _STAGING_LOCK_NAME
-    with open(lock_path, "a+") as lock_fh:
+    with open(
+        lock_path, "a+"  # owner-only-ok: lock in the install's static folder, outside the data home
+    ) as lock_fh:
         # required=True: Windows msvcrt acquisition failures are otherwise
         # swallowed, and running without exclusion is the very outage this
         # lock exists to prevent.
@@ -654,16 +660,64 @@ def _staging_lock(static_parent: Path, timeout: Optional[float] = None) -> Itera
             yield
 
 
+def _list_build_descendants(pid: int) -> list[tuple[int, str]]:
+    """The timed-out build's descendants as ``(pid, start id)``, read before the root kill.
+
+    Windows reuses process ids quickly, and the root kill has just ended most of
+    this tree, so by the time a listed descendant is ended its number may belong
+    to an unrelated process. On Windows the start id is the creation time read
+    together with its parentage, and :func:`_end_build_tree` ends the descendant
+    only while it is that process. A descendant whose identity cannot be proved
+    is left out rather than killed by number. POSIX lists every descendant as
+    ``process_descendants`` finds it, with no start id.
+    """
+    if platform_compat.IS_WINDOWS:
+        identities = platform_compat.process_descendant_identities(pid)
+        return [(found.pid, found.start_time) for found in identities or ()]
+    return [(child, "") for child in platform_compat.process_descendants(pid)]
+
+
+def _end_build_tree(pid: int, start_id: str, *, by_number: bool) -> None:
+    """SIGKILL *pid*'s tree; on Windows through the process object *start_id* names.
+
+    POSIX signals the tree's group with ``kill_process_tree``. On Windows
+    ``kill_process_tree_pinned`` opens the exact process object behind *pid*,
+    signals nothing when it is gone or was created at another time, and drains the
+    descendants it still anchors, including those of a root that has exited and
+    so is missing from any listing. When the pinned kill does not end the tree
+    (no start id, an identity that does not match, a refusal by the Windows
+    cleanup bound, or a drain that does not complete), only *by_number* falls back
+    to ``taskkill`` by number: the build's own unreaped child keeps its number,
+    while a listed descendant's may already name another process. Raises what the
+    kill raises.
+    """
+    if platform_compat.IS_WINDOWS:
+        try:
+            if start_id and platform_compat.kill_process_tree_pinned(
+                pid, start_id, platform_compat.SIGKILL
+            ):
+                return
+        except OSError as exc:  # WindowsCleanupCapacityError included
+            if not by_number:
+                raise
+            logger.info("Pinned drain of build pid %d did not complete: %s", pid, exc)
+        if not by_number:
+            return
+    platform_compat.kill_process_tree(pid, platform_compat.SIGKILL)
+
+
 def _npm_build_and_stage_locked(
     website_dir: Path,
     proj_path: Path,
     npm: str,
     log: Callable[[str], None],
     build_log: Optional[BinaryIO] = None,
+    progress: Optional[step_progress.Progress] = None,
 ) -> bool:
     """Run ``npm run build`` then stage it. Caller holds the staging lock.
 
-    The build's output goes to ``build_log`` when given, else it is discarded.
+    The build's output goes to ``build_log`` when given, else it is discarded;
+    ``progress``, when given, hears how long the build has run while it runs.
 
     The build is spawned in its own process group and the whole tree is reaped
     on timeout. ``npm run build`` (website/package.json) runs several processes,
@@ -695,26 +749,36 @@ def _npm_build_and_stage_locked(
         stdout=build_log if build_log is not None else subprocess.DEVNULL,
         stderr=subprocess.STDOUT if build_log is not None else subprocess.DEVNULL,
         start_new_session=platform_compat.IS_POSIX,
-        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | platform_compat.CREATE_SUSPENDED,
     )
+    platform_compat.start_in_tree_job(proc)
     try:
-        proc.wait(timeout=_BUILD_TIMEOUT)
+        step_progress.wait_reporting(proc.wait, _BUILD_TIMEOUT, progress)
     except subprocess.TimeoutExpired:
+        # On Windows the root's tree is drained through its creation identity,
+        # which reaches the survivors of a root that has exited, when a listing
+        # of the tree finds no root to start from. The read is safe here: the
+        # unreaped Popen holds the root's process object open, so its number
+        # still names that object.
+        root_start = ""
+        if platform_compat.IS_WINDOWS:
+            root_start = platform_compat.get_process_start_id(proc.pid) or ""
         # Enumerate BEFORE killing: the kill reparents survivors to init and
         # erases the PPID links that identify them. The group kill alone misses
         # a descendant that started its own session, and such an escapee keeps
         # rewriting website/dist after this holder releases the staging lock —
         # the mixed-bundle publication this lock exists to prevent.
-        descendants = platform_compat.process_descendants(proc.pid)
+        descendants = _list_build_descendants(proc.pid)
         try:
-            platform_compat.kill_process_tree(proc.pid, platform_compat.SIGKILL)
+            _end_build_tree(proc.pid, root_start, by_number=True)
         except (ProcessLookupError, OSError, ValueError) as exc:
             log(f"  Warning: Could not reap the timed-out frontend build: {exc}")
-        for child in descendants:
+        for child, start_time in descendants:
             try:
-                platform_compat.kill_process_tree(child, platform_compat.SIGKILL)
+                _end_build_tree(child, start_time, by_number=False)
             except (ProcessLookupError, OSError, ValueError):
-                # Already reaped by the group kill, or no longer signalable.
+                # Already reaped by the group kill, not signalable, or refused
+                # by the Windows cleanup bound (an OSError too).
                 continue
         # Reap the direct child so it is not left a zombie. Bounded, so a
         # survivor cannot hold the staging lock open indefinitely.
@@ -903,11 +967,14 @@ def _discard_path(path: Path) -> None:
     module publishes ``static/dist`` itself via
     :func:`platform_compat.symlink_or_junction`, which falls back to a directory
     JUNCTION on Windows, and ``is_symlink`` reports False for one. A live
-    junction would then reach the ``rmtree`` branch, whose refusal
-    ``ignore_errors=True`` swallows — leaving the entry behind for good; a
-    DANGLING junction answers False to all three and was never removed at all.
-    ``unlink_link_or_junction`` detaches either shape without touching what it
-    points at.
+    junction would then reach the ``rmtree`` branch, which refuses it —
+    leaving the entry behind for good; a DANGLING junction answers False to
+    all three and was never removed at all. ``unlink_link_or_junction``
+    detaches either shape without touching what it points at.
+
+    A real tree goes through ``rmtree_force``: a copy it cannot fully remove
+    is logged once with the count of entries left (no path), and the caller
+    carries on.
     """
     try:
         if platform_compat.is_link_or_junction(path):
@@ -915,7 +982,9 @@ def _discard_path(path: Path) -> None:
         elif path.is_file():
             path.unlink(missing_ok=True)
         elif path.is_dir():
-            shutil.rmtree(path, ignore_errors=True)
+            left: list[str] = []
+            if not platform_compat.rmtree_force(path, failures=left):
+                logger.warning("Cannot remove %d entries of a staged dashboard copy", len(left))
     except OSError:
         pass
 
@@ -1259,6 +1328,7 @@ def build_frontend_sync(
     Returns a :class:`FrontendBuildResult`; the install and build output is
     written to ``<data home>/logs/frontend-build.log``, which it names. Where no
     pinned walk exists (Windows) no log is opened and the output is discarded.
+    While the install or the build runs, it logs how long it has run so far.
     """
     website_dir = proj_path / _DIR_NAME
     if not website_dir.is_dir():
@@ -1309,6 +1379,9 @@ def build_frontend_sync(
     # therefore still possible; it is tracked separately rather than papered over.
     backup = NodeModulesBackup(website_dir / "node_modules", lambda m: log(f"  Warning: {m}"))
 
+    def _indented(message: str) -> None:
+        log(f"  {message}")
+
     def _reap_tree(proc) -> None:
         """Kill the install's whole process group, then wait for it.
 
@@ -1352,14 +1425,20 @@ def build_frontend_sync(
                         stdout=build_log if build_log is not None else subprocess.PIPE,
                         stderr=subprocess.STDOUT if build_log is not None else subprocess.PIPE,
                         start_new_session=platform_compat.IS_POSIX,
-                        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+                        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
+                        | platform_compat.CREATE_SUSPENDED,
                     )
                 except OSError as exc:
                     backup.rollback()
                     log(f"  Warning: Frontend npm install could not start ({exc}) — tree left as it was")
                     return _build_failed(log_path, build_log)
+                platform_compat.start_in_tree_job(proc)
                 try:
-                    proc.communicate(timeout=_INSTALL_TIMEOUT)
+                    step_progress.wait_reporting(
+                        proc.communicate,
+                        _INSTALL_TIMEOUT,
+                        step_progress.still_running(f"npm {install_args[0]}", _indented, log_path),
+                    )
                 except subprocess.TimeoutExpired:
                     # A timeout KILLS npm mid-install, so what it leaves is a
                     # PARTIAL tree -- exactly what the rollback exists for, not a
@@ -1394,7 +1473,8 @@ def build_frontend_sync(
                 _reap_tree(proc)
                 backup.rollback()
                 raise
-            if _npm_build_and_stage_locked(website_dir, proj_path, npm, log, build_log):
+            progress = step_progress.still_running("npm run build", _indented, log_path)
+            if _npm_build_and_stage_locked(website_dir, proj_path, npm, log, build_log, progress):
                 return FrontendBuildResult("built", log_path)
             return _build_failed(log_path, build_log)
     except OSError as exc:

@@ -20,10 +20,11 @@
  * staged; a picture shows as added only once the server has its path, and
  * Start waits while one is uploading.
  *
- * Both texts end with a `key: <mid>:<version>` line naming this card. A reload
- * locks the card again once a later stored user message carries that exact
- * line; the conductor reads the same line to ignore a repeated start. A row the
- * server has not named yet sends no key line, and that card reopens on reload.
+ * Both texts end with a `key: <mid>:0` line naming this card's reply version
+ * (`grillKey`). A reload locks the card again once a later stored user message
+ * carries that exact line; the conductor reads the same line to ignore a
+ * repeated start. A row the server has not named yet, or a version stored
+ * without an id, sends no key line, and that card reopens on reload.
  */
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -34,6 +35,7 @@ import ErrorNotice from '../ErrorNotice'
 import StatusNotice from '../StatusNotice'
 import { X } from 'lucide-react'
 import { withReason } from '../../i18n/format'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** The event the card dispatches. The host serving `slot` sets `result`
  *  before it returns: `staged` when the text only reached the chat box, or
@@ -50,6 +52,9 @@ export interface ComposeSendDetail {
   /** Paths of files the card uploaded itself, sent with `text` (or, where
    *  nothing can go out, put in the chat box beside it). */
   files?: string[]
+  /** Never steer: while a turn runs the text queues behind it, whatever the
+   *  composer's busy mode says (the MCP sign-in notice's button). */
+  queue?: boolean
   result: ComposeSendResult | null
   /** `reason`: why a `refused` send was refused, already framed for the
    *  reader, when the host knows (the main chat's isolated send shows it
@@ -76,6 +81,11 @@ type CardResult = 'pending' | 'staged' | 'sent' | 'unconfirmed' | 'failed'
 interface CardState { q: string; must: string; skip: string; files: string[]; result: CardResult | null; reason?: string }
 const cardStates = new Map<string, CardState>()
 const shown = new Map<string, (r: CardResult, reason?: string) => void>()
+/** Test seam: no card holds edits or a result, as at load. */
+function __resetCardStatesForTests(): void {
+  cardStates.clear()
+}
+registerModuleStateReset(__resetCardStatesForTests)
 
 /** Hand `text` to the page serving `slot`; null when none took it (nothing happened). */
 function composeSend(text: string, files: string[], slot: string | undefined, onOutcome: ComposeSendDetail['onOutcome']): ComposeSendResult | null {
@@ -88,10 +98,11 @@ function composeSend(text: string, files: string[], slot: string | undefined, on
 const OUTCOME: Record<ComposeSendOutcome, CardResult> = { sent: 'sent', refused: 'failed', indeterminate: 'unconfirmed' }
 
 // Grows with what is written (`field-sizing`), up to a cap, then scrolls.
-const FIELD = 'w-full min-w-0 [field-sizing:content] max-h-60 resize-y rounded-md border border-border bg-bg px-2 py-1 text-[13px] leading-5 text-text focus-ring-accent disabled:opacity-70'
+const FIELD = 'w-full min-w-0 [field-sizing:content] max-h-60 resize-y disabled:resize-none rounded-md border border-border bg-bg px-2 py-1 text-[13px] leading-5 text-text focus-ring-accent disabled:opacity-70'
 /** Pictures that go out as image references (`IMG_EXT`); HEIC/HEIF upload as JPEG. */
 const PICTURE_TYPES = '.png,.jpg,.jpeg,.gif,.webp,.bmp,.heic,.heif'
-/** The composer's own per-send cap on files. */
+/** The composer's cap on files in one upload batch (`useChatPaneUploads.ts`),
+ *  applied here to all of the card's pictures together. */
 const MAX_FILES = 20
 const baseName = (p: string) => p.split(/[\\/]/).pop() || p
 const LABEL = 'text-[11px] leading-4 font-semibold text-muted'
@@ -220,6 +231,7 @@ export default function GrillCard({ grill, slotKey, stateKey, wireKey, answered 
       role="group"
       aria-label={t('components.grillCard.label')}
       data-testid="grill-card"
+      data-fills-bubble=""
       data-result={shownResult ?? undefined}
       className="mt-2 min-w-0 flex flex-col gap-2 rounded-lg border border-border bg-card text-card-fg px-3 py-2.5"
     >

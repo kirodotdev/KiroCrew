@@ -163,10 +163,10 @@ def test_a_custom_sign_in_runs_end_to_end_on_the_owners_port_and_refreshes(vendo
     asked: list[tuple[int, str]] = []
     real_bind = crew_oauth.SignIn._bind
 
-    async def _bind(self, wanted, path):
+    async def _bind(self, wanted, path, *, localhost=False):
         # The owner's registered port is asserted; the socket takes any free one.
         asked.append((wanted, path))
-        await real_bind(self, 0, path)
+        await real_bind(self, 0, path, localhost=localhost)
 
     monkeypatch.setattr(crew_oauth.SignIn, "_bind", _bind)
     name = "acme"
@@ -190,16 +190,18 @@ def test_a_custom_sign_in_runs_end_to_end_on_the_owners_port_and_refreshes(vendo
         assert asked == [(port, "/callback")] and "runner" not in crew_oauth_dcr._listener
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
         assert query["redirect_uri"] == [f"http://localhost:{port}/callback"]
-        async with aiohttp.ClientSession() as s:
-            params = {"state": query["state"][0], "code": "c"}
-            target = f"http://127.0.0.1:{sign_in.bound_port}/callback"
-            async with s.get(target, params=params) as r:
-                assert r.status == 200
+        finish = asyncio.ensure_future(sign_in.finish())
         try:
-            await sign_in.finish()
+            async with aiohttp.ClientSession() as s:
+                params = {"state": query["state"][0], "code": "c"}
+                target = f"http://127.0.0.1:{sign_in.bound_port}/callback"
+                async with s.get(target, params=params) as r:
+                    assert r.status == 200
+            await asyncio.wait_for(finish, 30)
         finally:
+            finish.cancel()
             await sign_in.shutdown()
-        return await crew_oauth.access_token(key, force=True)
+        return (await crew_oauth.access_grant(key, force=True))[0]
 
     assert asyncio.run(_run()) == "at2"
     held = TokenStore().read(key)[0]
@@ -238,7 +240,7 @@ def test_a_query_string_never_reaches_the_resource_or_the_audit(vendor, monkeypa
     import kiro_crew.security.exfil_oauth as exfil_oauth
 
     monkeypatch.setattr(
-        exfil_oauth, "_emit_oauth_discovered_endpoint_event", lambda h, p, u: audited.append(u)
+        exfil_oauth, "_emit_oauth_discovered_endpoint_event", lambda h, p, u, s: audited.append(u)
     )
     exfil_oauth._OAUTH_DISCOVERED_ENDPOINTS.clear()
     raw = MCP + "?api_key=SECRET"
@@ -323,6 +325,33 @@ def test_a_declined_switch_keeps_the_client_that_issued_the_pair(vendor):
     # The owner switches to client B, then declines consent: nothing is stored.
     asyncio.run(crew_oauth_dcr.prepare_custom(key, MCP, {"clientId": "B"}))
     assert ClientStore().read(key)[0].client_id == "A"
+
+
+def test_forgetting_an_owner_grant_revokes_it_and_deletes_its_pair_and_client(vendor, monkeypatch):
+    """Only the named server's key goes: its pair revoked once, then its client."""
+    revoked: list[str] = []
+
+    async def _revoke(slug, tokens, store=None):
+        # The revoke still finds the client it authenticates with.
+        assert ClientStore().read(slug)[0] is not None
+        revoked.append(slug)
+        return True
+
+    monkeypatch.setattr(crew_oauth_dcr, "revoke", _revoke)
+    gone, kept = crew_oauth.custom_key("acme", MCP), crew_oauth.custom_key("acme", MCP + "/v2")
+    client = asyncio.run(crew_oauth_dcr.prepare_custom(gone, MCP, {"clientId": "A"})).client
+    for key in (gone, kept):
+        crew_oauth_dcr.keep_client(key, client, crew_oauth.Tokens("at", "rt", None, ""))
+
+    asyncio.run(crew_oauth.forget_owner_grants({"acme": MCP}))
+
+    assert revoked == [gone]
+    assert not TokenStore().present(gone) and ClientStore().read(gone)[0] is None
+    assert TokenStore().present(kept) and ClientStore().read(kept)[0] is not None
+    # A client left without its pair (an expired one was dropped) goes with no revoke.
+    TokenStore().delete(kept)
+    asyncio.run(crew_oauth.forget_owner_grants({"acme": MCP + "/v2"}))
+    assert revoked == [gone] and ClientStore().read(kept)[0] is None
 
 
 def test_a_grant_runs_the_post_grant_hook_once_and_a_failure_does_not(monkeypatch):
@@ -437,15 +466,17 @@ def _signed_in_with(vendor, client_id, token_answer):
         sign_in = crew_oauth.SignIn(crew_oauth.custom_key("acme", MCP), (), custom)
         url = await sign_in.start()
         state = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["state"][0]
-        async with aiohttp.ClientSession() as s:
-            target = f"http://127.0.0.1:{sign_in.bound_port}/callback"
-            async with s.get(target, params={"state": state, "code": "c"}) as r:
-                assert r.status == 200
+        finish = asyncio.ensure_future(sign_in.finish())
         try:
-            await sign_in.finish()
+            async with aiohttp.ClientSession() as s:
+                target = f"http://127.0.0.1:{sign_in.bound_port}/callback"
+                async with s.get(target, params={"state": state, "code": "c"}) as r:
+                    assert r.status == 200
+            await asyncio.wait_for(finish, 30)
         except CrewOAuthError as exc:
             return exc.code
         finally:
+            finish.cancel()
             await sign_in.shutdown()
         return None
 
@@ -540,7 +571,9 @@ def discovered_slack(monkeypatch):
     monkeypatch.setattr(exfil_oauth, "_emit_oauth_discovered_endpoint_event", lambda *a: None)
     monkeypatch.setattr(exfil_oauth, "_OAUTH_DISCOVERED_ENDPOINTS", {})
     parts = urllib.parse.urlsplit(AS_DOC["authorization_endpoint"])
-    assert record_discovered_oauth_endpoint(parts.hostname, parts.path, mcp_url=MCP)
+    assert record_discovered_oauth_endpoint(
+        parts.hostname, parts.path, mcp_url=MCP, server_name="acme"
+    )
 
 
 def _plan(client_id: str, registered: bool = True) -> crew_oauth_dcr.Plan:
@@ -570,9 +603,9 @@ def test_crews_registered_client_id_passes_only_on_its_own_sign_in(discovered_sl
     from kiro_crew.security import oauth_url_contains_credential
 
     url = _link(("client_id", DCR_ID))
-    assert not oauth_url_contains_credential(crew_oauth._vetted_link(url, _plan(DCR_ID)))
+    assert not oauth_url_contains_credential(crew_oauth._vetted_link(url, _plan(DCR_ID)), "acme")
     # The ACP banner path reads the same link whole and still refuses it.
-    assert oauth_url_contains_credential(url)
+    assert oauth_url_contains_credential(url, "acme")
 
 
 @pytest.mark.parametrize(
@@ -593,7 +626,7 @@ def test_everything_but_crews_own_client_id_is_still_scanned(discovered_slack, p
     from kiro_crew.security import oauth_url_contains_credential
 
     vetted = crew_oauth._vetted_link(_link(*pairs), _plan(DCR_ID, registered))
-    assert oauth_url_contains_credential(vetted)
+    assert oauth_url_contains_credential(vetted, "acme")
 
 
 def test_a_custom_server_with_a_long_dcr_client_id_reaches_consent(vendor, monkeypatch):
@@ -617,3 +650,67 @@ def test_a_custom_server_with_a_long_dcr_client_id_reaches_consent(vendor, monke
         await row["client"].shutdown()
 
     asyncio.run(_run())
+
+
+def test_an_owner_servers_unanswered_client_is_replaced_while_the_stored_one_stays(
+    vendor, monkeypatch
+):
+    """The stored client stays until a swap succeeds, so each try without an answer registers anew."""
+    from kiro_crew.connections import mint
+
+    monkeypatch.setattr(crew_oauth_dcr, "DCR_CALLBACK_PORT", 0)
+    monkeypatch.setattr(mint, "_mints", {})
+    doc = vendor.docs[f"{ISS}/.well-known/oauth-authorization-server"]
+    doc["registration_endpoint"] = "https://acme.example/register"
+    doc["token_endpoint_auth_methods_supported"] = ["none"]
+    vendor.posts["https://acme.example/register"] = [
+        (201, {"client_id": "old"}, ""),
+        (201, {"client_id": "new-1"}, ""),
+        (201, {"client_id": "new-2"}, ""),
+    ]
+    key = crew_oauth.custom_key("acme", MCP)
+    custom = {"slug": "acme", "mcp_url": MCP, "entry": {"url": MCP}}
+    stored = asyncio.run(crew_oauth_dcr.prepare_custom(key, MCP, {})).client
+    crew_oauth_dcr.keep_client(key, stored, crew_oauth.Tokens("at", "rt", None, "", client="old"))
+
+    async def _open() -> str:
+        await crew_oauth.start_mint_row(key, (), custom)
+        row = mint._mints["acme"]
+        assert row["state"] == "waiting", row.get("reason")
+        row["watcher"].cancel()
+        await asyncio.gather(row["watcher"], return_exceptions=True)
+        await row["client"].shutdown()
+        return row["client"]._dcr.client.client_id
+
+    assert [asyncio.run(_open()) for _ in range(3)] == ["old", "new-1", "new-2"]
+    # Staged only: the stored client and its pair are still the working ones.
+    assert ClientStore().read(key)[0].client_id == "old"
+    assert TokenStore().read(key)[0].access == "at"
+
+
+def test_declining_the_owners_own_client_keeps_the_mark_of_the_stored_one(vendor, monkeypatch):
+    """The owner's ``clientId`` is not the stored registration, even under the same id."""
+    import aiohttp
+
+    from kiro_crew.connections import mint
+
+    monkeypatch.setattr(crew_oauth_dcr, "DCR_CALLBACK_PORT", 0)
+    monkeypatch.setattr(mint, "_mints", {})
+    key = crew_oauth.custom_key("acme", MCP)
+    entry = {"url": MCP, "oauth": {"clientId": "old"}}
+    crew_oauth_dcr.sign_in_opened(key, "old")
+
+    async def _decline() -> None:
+        await crew_oauth.start_mint_row(key, (), {"slug": "acme", "mcp_url": MCP, "entry": entry})
+        row = mint._mints["acme"]
+        assert row["state"] == "waiting", row.get("reason")
+        sign_in, watcher = row["client"], row["watcher"]
+        params = {"state": sign_in._state, "error": "access_denied"}
+        async with aiohttp.ClientSession() as s:
+            target = f"http://127.0.0.1:{sign_in.bound_port}/callback"
+            async with s.get(target, params=params) as r:
+                assert r.status == 200
+        await asyncio.wait_for(watcher, 30)
+
+    asyncio.run(_decline())
+    assert crew_oauth_dcr._unanswered == {key: "old"}

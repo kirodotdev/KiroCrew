@@ -182,6 +182,8 @@ describe('ja terminology (style/ja.md §2.1)', () => {
   const BANNED: Array<[string, string, string]> = [
     ['write access', 'ライトアクセス', '書き込みアクセス'],
     ['present', 'プレゼント', '在席'],
+    // 地元 is a person's home area; "local" here always means on this computer.
+    ['local', '地元', 'ローカル'],
   ]
 
   for (const [cue, banned, canonical] of BANNED) {
@@ -192,6 +194,13 @@ describe('ja terminology (style/ja.md §2.1)', () => {
       expect(bad, report(bad)).toEqual([])
     })
   }
+
+  it("renders 'colour theme' as カラーテーマ, never 配色テーマ", () => {
+    // The onboarding appearance step shows its description beside its label,
+    // and Settings says カラーテーマ, so a second word reads as a second setting.
+    const bad = Object.keys(ja).filter(k => ja[k].includes('配色テーマ'))
+    expect(bad, report(bad)).toEqual([])
+  })
 })
 
 describe('ja register (style/ja.md §4)', () => {

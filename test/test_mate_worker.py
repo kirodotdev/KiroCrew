@@ -12,11 +12,13 @@ merged result.
 from __future__ import annotations
 
 import json
+import os
+import stat
 from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew import agent, mate_worker
+from kiro_crew import agent, mate_worker, platform_compat
 from kiro_crew.agent_files import (
     MATE_WORKER_AGENT_FILENAME,
     OWNED_KIRO_AGENT_FILES,
@@ -262,6 +264,31 @@ class TestMateFileForMember:
         spec = mate_worker.resolve_worker_spec(dict(BASE), "pixel")
         assert spec["prompt"] == BASE["prompt"]
 
+    @pytest.mark.parametrize(
+        ("file_model", "warned"),
+        [("example-model-9", 1), ("auto", 0), (None, 0)],
+    )
+    def test_a_model_in_the_bots_own_file_is_logged_once_as_unread(
+        self, monkeypatch, tmp_path, caplog, file_model, warned
+    ):
+        from kiro_crew import crewmate_harness
+
+        self._home(monkeypatch, tmp_path)
+        spec = _mate() if file_model is None else _mate(model=file_model)
+        (paths_mod.mate_agents_dir() / "pixel.json").write_text(json.dumps(spec), encoding="utf-8")
+        monkeypatch.setattr(mate_worker, "mate_file_for_member", lambda member_id: "pixel")
+        monkeypatch.setattr(crewmate_harness, "_file_model_logged", set(), raising=False)
+        with caplog.at_level("WARNING", logger=crewmate_harness.logger.name):
+            first = mate_worker.resolve_worker_spec(dict(BASE), "pixel")
+            second = mate_worker.resolve_worker_spec(dict(BASE), "pixel")
+        hits = [r for r in caplog.records if "is not read" in r.getMessage()]
+        assert len(hits) == warned
+        if warned:
+            assert hits[0].levelname == "WARNING"
+            assert "'pixel'" in hits[0].getMessage()
+            assert "'example-model-9'" in hits[0].getMessage()
+        assert "model" not in first and first == second
+
     def test_an_approval_revoked_in_approvals_stays_off_though_the_base_grants_it(
         self, monkeypatch, tmp_path
     ):
@@ -332,6 +359,60 @@ class TestMateFileForMember:
         other = mate_worker.resolve_worker_spec(dict(base), "")["permissions"]["rules"]
         assert fetch in other
 
+    def test_an_enabled_apps_server_launches_as_the_gateway_registers_it_now(
+        self, monkeypatch, tmp_path
+    ):
+        """The file keeps WHICH app servers it has; an upgrade must not strand their launch line."""
+        self._home(monkeypatch, tmp_path)
+        from kiro_crew import agent
+        from kiro_crew.apps import bridges
+        from kiro_crew.config import paths
+
+        stale = {"command": "/old/slot/bin/python3", "args": ["-m", "srv"], "env": {"A": "old"}}
+        user = {"command": "/home/u/.local/bin/uvx", "args": ["user-mcp"]}
+        mate = _mate(
+            prompt="",
+            allowedTools=[],
+            mcpServers={
+                "acme:srv": {**stale, "disabledTools": ["wipe"]},
+                "acme:off": dict(stale),
+                "mine": dict(user),
+                # The user's ``scope-pkg`` holds the alias an app's ``@scope/pkg`` is
+                # keyed by, so the app's own server is mounted as ``scope-pkg-2``.
+                "scope-pkg": dict(user),
+                "scope-pkg-2": dict(stale),
+            },
+        )
+        (paths.mate_agents_dir() / "pixel.json").write_text(json.dumps(mate), encoding="utf-8")
+        live = {"command": "/new/slot/bin/python3", "args": ["-m", "srv"], "env": {"A": "new"}}
+        monkeypatch.setattr(
+            agent,
+            "_app_owned_mcp_keys",
+            lambda: {"acme:srv": True, "acme:off": False, "scope-pkg": True},
+        )
+        monkeypatch.setattr(
+            bridges,
+            "registered_app_mcp_servers",
+            lambda **_: {
+                "acme:srv": {**live, "autoApprove": ["wipe", "read"]},
+                "acme:off": dict(live),
+                "mine": {"command": "uvx", "args": ["other"]},
+                "scope-pkg": {"command": "uvx", "args": ["other"]},
+                "scope-pkg-2": dict(live),
+            },
+        )
+        monkeypatch.setattr(mate_worker, "mate_file_for_member", lambda member_id: "pixel")
+
+        servers = mate_worker.resolve_worker_spec(dict(BASE), "pixel")["mcpServers"]
+
+        # The live entry's approvals stay behind; the file's own tool limit stays.
+        assert servers["acme:srv"] == {**live, "disabledTools": ["wipe"]}
+        assert servers["acme:off"] == stale
+        assert servers["mine"] == user
+        # An alias names a collision family, not one server: both keep the file's line.
+        assert servers["scope-pkg"] == user
+        assert servers["scope-pkg-2"] == stale
+
     def test_an_unreadable_crewmate_file_refuses_the_worker(self, monkeypatch, tmp_path):
         self._home(monkeypatch, tmp_path)
         from kiro_crew.config import paths
@@ -355,6 +436,29 @@ class TestMateFileForMember:
         with pytest.raises(revocations.RevocationsUnreadable):
             revocations.record("pixel", ["@kirocrew-core"], [])
         assert ledger.read_text(encoding="utf-8") == "{torn"
+
+    def test_a_revocation_is_on_disk_with_its_folder_entry_when_record_returns(
+        self, monkeypatch, tmp_path
+    ):
+        from kiro_crew import mate_approval_revocations as revocations
+
+        self._home(monkeypatch, tmp_path)
+        real_fsync = os.fsync
+        synced: list[tuple[bool, int, int]] = []
+
+        def _fsync(fd: int) -> None:
+            st = os.fstat(fd)
+            synced.append((stat.S_ISDIR(st.st_mode), st.st_dev, st.st_ino))
+            real_fsync(fd)
+
+        monkeypatch.setattr(os, "fsync", _fsync)
+        revocations.record("pixel", ["@kirocrew-core"], [])
+        ledger = revocations._path()
+        assert revocations.revoked("pixel") == ["@kirocrew-core"]
+        written, folder = ledger.stat(), ledger.parent.stat()
+        assert (False, written.st_dev, written.st_ino) in synced
+        if not platform_compat.IS_WINDOWS:  # Windows has no directory to sync.
+            assert (True, folder.st_dev, folder.st_ino) in synced
 
 
 @pytest.fixture

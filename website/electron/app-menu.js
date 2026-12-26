@@ -15,6 +15,7 @@
 // Menu.buildFromTemplate stays in main.js.
 
 const { applyWindowControl } = require("./linux-frame");
+const { TEXT_SIZE_TIERS } = require("./text-size");
 
 function buildMenuTemplate(deps) {
   const {
@@ -28,6 +29,8 @@ function buildMenuTemplate(deps) {
     zoomActualSize,
     zoomIn,
     zoomOut,
+    currentFontSize, // px of the stored tier; decides which radio seeds checked
+    setFontSize,
     alwaysOnTop, // initial checked state for Keep on Top (restored preference)
     toggleAlwaysOnTop,
     toggleFocusMode, // ask the focused dashboard to flip focus mode
@@ -37,7 +40,23 @@ function buildMenuTemplate(deps) {
     promptRemoteHost,
     refreshToken,
     openConfigFile,
+    // Connected computers (issue 29949): present only when the shell wires
+    // them; hidden until the desktop host says sharing can run here.
+    shareThisComputer,
+    showSharingStatus,
+    turnOffSharing,
   } = deps;
+
+  // Native, so a page can never open them; window-lifecycle.js flips their
+  // `visible` from the host's state (connected-computers-desktop.menuVisibility).
+  const sharingItems = typeof shareThisComputer === "function"
+    ? [
+        { type: "separator", id: "cc-separator", visible: false },
+        { label: "Share This Computer…", id: "cc-share", visible: false, click: shareThisComputer },
+        { label: "Sharing Status…", id: "cc-status", visible: false, click: showSharingStatus },
+        { label: "Turn Off Sharing", id: "cc-off", visible: false, click: turnOffSharing },
+      ]
+    : [];
 
   // Shared destinations. Settings keeps its Cmd+, accelerator on macOS (the
   // platform convention). Off macOS the caption reads Alt+, and is DISPLAYED
@@ -93,9 +112,16 @@ function buildMenuTemplate(deps) {
           {
             id: "file-menu",
             // Windows/Linux home for Settings; the quit role renders as
-            // "Exit" on Windows and "Quit" on Linux.
+            // "Exit" on Windows and "Quit" on Linux. Electron's role table
+            // gives quit CommandOrControl+Q everywhere except Windows, so the
+            // chord is spelled out here: Ctrl+Q quits on both (#52165), and
+            // the role still runs the quit the menu click runs.
             label: "File",
-            submenu: [settingsItem, { type: "separator" }, { role: "quit" }],
+            submenu: [
+              settingsItem,
+              { type: "separator" },
+              { role: "quit", accelerator: "CommandOrControl+Q" },
+            ],
           },
         ]),
     { id: "edit-menu", role: "editMenu" },
@@ -120,6 +146,22 @@ function buildMenuTemplate(deps) {
         { label: "Actual Size", id: "zoom-actual", accelerator: "CmdOrCtrl+0", click: zoomActualSize },
         { label: "Zoom In", id: "zoom-in", accelerator: "CmdOrCtrl+=", click: zoomIn },
         { label: "Zoom Out", id: "zoom-out", accelerator: "CmdOrCtrl+-", click: zoomOut },
+        { type: "separator" },
+        // Flat radio items, never a submenu: `app-menu:execute` addresses an
+        // item by top-level menu id plus a flat index into that menu, with no
+        // path form, so a nested tier could not be dispatched from the custom
+        // titlebar menu at all. Zoom scales everything; these set Chromium's
+        // default font size, which moves only text with no size pinned in CSS.
+        // No accelerators: the ladder has four stops and no conventional chord.
+        ...TEXT_SIZE_TIERS.map((tier) => ({
+          label: tier.label,
+          type: "radio",
+          id: tier.id,
+          // Strict equality, so a stored value off the ladder or of the wrong
+          // type checks nothing rather than guessing a tier.
+          checked: tier.px === currentFontSize,
+          click: () => setFontSize(tier.px),
+        })),
         { type: "separator" },
         { role: "togglefullscreen" },
         // Focus mode hides the dashboard's top bar, which holds its own toggle,
@@ -179,6 +221,7 @@ function buildMenuTemplate(deps) {
         // terminal system-wide, so Linux (and Windows) add Shift.
         { label: "Refresh Token", accelerator: isMac ? "Cmd+Alt+T" : "Ctrl+Alt+Shift+T", click: refreshToken },
         { label: "Open Config File", click: openConfigFile },
+        ...sharingItems,
       ],
     },
     // Both platforms write the Window menu out: Cmd/Ctrl+W is "close session" in
@@ -215,4 +258,21 @@ function buildMenuTemplate(deps) {
   ];
 }
 
-module.exports = { buildMenuTemplate };
+/**
+ * Show or hide the connected-computers items of a built menu. MenuItem.visible
+ * is a live property, so the menu is not rebuilt. The separator shows with any.
+ *
+ * @param {{getMenuItemById: (id: string) => ({visible: boolean}|null)}|null} menu
+ * @param {{share: boolean, status: boolean, off: boolean}} visibility
+ */
+function applySharingVisibility(menu, visibility) {
+  if (!menu || !visibility) return;
+  const ids = { "cc-share": visibility.share, "cc-status": visibility.status, "cc-off": visibility.off };
+  ids["cc-separator"] = Object.values(ids).some(Boolean);
+  for (const [id, visible] of Object.entries(ids)) {
+    const item = menu.getMenuItemById(id);
+    if (item) item.visible = !!visible;
+  }
+}
+
+module.exports = { buildMenuTemplate, applySharingVisibility };

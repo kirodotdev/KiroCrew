@@ -10,13 +10,16 @@ When an app's executable surfaces are **admitted** and enabled, its in-process b
 
 - Arbitrary `import`, filesystem, and network access
 - Access to anything in the gateway process's memory (including resolved credentials)
-- Manifest `setup` lifecycle scripts run via `/bin/bash -c` (OS-sandbox-wrapped, but
+- Manifest `setup` lifecycle scripts run via the system `bash -c` (OS-sandbox-wrapped, but
   the script body comes from the app's `app.json`)
 
 The `AppContext` capability permissions (`permissions.cron`,
 `permissions.events`, `permissions.spawn`, `permissions.storage`,
-`permissions.jobs`, `permissions.proposeCrewmate`, `permissions.agentTurns` and
-`permissions.workerAutoApprove`) gate only which SDK objects `context.py` populates.
+`permissions.jobs`, `permissions.proposeCrewmate`, `permissions.agentTurns`,
+`permissions.chatSlots`, `permissions.workerAutoApprove`,
+`permissions.webhookSource`, `permissions.webhookConnections`,
+`permissions.mcpInventory` and `permissions.browser`) gate only which SDK
+objects `context.py` populates.
 A non-empty `permissions.mcpTools` scopes the app's OWN agents: when they are
 materialized, every host-managed (`kirocrew-*`) tool the app did not declare is
 added to the agent spec's `managedToolPolicy.exclude`, which the managed servers
@@ -136,6 +139,11 @@ inside the window. The proxy strips caller-sent copies of all these headers, so 
 page cannot choose the nonce. Wire format and verifiers:
 [api-reference](../app-kit/api-reference.md#replay-proof-v2-signature).
 
+PUT and DELETE `/api/mcp/servers/{name}` apply this app-token scope check to an
+internal-secret caller whose calling session belongs to an installed app (its cron
+job, chat slot, sub-agent or workflow step), so that session registers or removes an
+MCP server only through a declared entry the owner approved.
+
 User-session routes add a second, semantic check. An enabled app must declare
 `permissions.sessionApproval: true` before its app token can send a message to
 an existing local user-owned session, choose a generated response option,
@@ -174,7 +182,9 @@ answer the `ask_question` card on a slot it owns, and only there
 gets the same `404 slot_not_found` a missing slot gets, and a refusal for a slot
 that exists is recorded in the security-event log. The decision is keyed by the
 slot in the path. The `/api/approvals` and `/api/sessions` families and
-`POST /v1/chat/completions` are outside it. A request to `POST /api/chat`,
+`POST /v1/chat/completions` are outside it for apps; a dashboard session that is
+neither the owner nor an admitted teammate is refused `403 owner_only` on
+`POST /v1/chat/completions`, as on `POST /api/chat`. A request to `POST /api/chat`,
 `POST /api/chat/slots` or the resume route that names a slot to create is
 decided the same way before anything is created. A persisted transcript that
 records a different app, or none, counts as not owned, and so do member, cron and
@@ -357,6 +367,43 @@ privilege**: an app's loaded Python still runs with full gateway privileges (the
 warning above stands), but an app's own HTTP token cannot reach arbitrary
 gateway or sibling-app endpoints. Dashboard-user tokens (empty app claim) are never
 subject to this gate.
+
+### Owner dialogs an app page raises are guardrails, not boundaries
+
+Some SDK members ask the owner in the dashboard's own dialog before they send a
+change that widens what an app may do. `useBrowserSites().requestAdd` is one: it names
+the site and what the app's agent may then do there, and posts
+`/api/apps/<name>/browser-sites` only when the owner presses Allow. The gateway route
+accepts the change only from an owner dashboard session. It refuses a request that
+carries the app's own token, an internal caller (an agent's MCP tools and kiro-cli,
+including the app's own agent) and any other dashboard session: those callers are held
+off for real.
+
+An app's backend process is not held off. It can mint an owner token through the local
+owner mint (`/api/token/local`, admitted as a gateway-spawned backend, see
+`member_memory_auth.local_owner_bootstrap_provenance`), and that token carries no app
+claim, so the route accepts its `add` and no dialog is shown. That is the same reach a
+backend has over `/api/apps/<name>/enable` today. A real boundary against a hostile
+backend needs backends sandboxed away from the owner mint; that is separate work.
+
+An app page is not held off either. It runs in the same document as the dialog, with the owner's
+session, so its code could press the button or call the route directly. This is the
+same reach it already has over `/api/apps/<name>/enable`, which approves the app's own
+staged permissions, so the dialog gives an app page no power it lacked. It keeps an
+honest app from widening the owner's grants by accident, and it shows the owner every
+widening that goes through the SDK. A real boundary against a hostile page needs app
+pages isolated from the dashboard document (for example, a sandboxed frame with no
+access to the owner's session); that is separate future work. App Python loaded into
+the gateway process is not held off either: it runs with the gateway's privileges, as
+the first section says.
+
+A response from the app's API route (`/apps/<name>/api/`) is served on the
+dashboard's origin like the app page, so the route is for the page's own `fetch()`
+calls. An app must not return bytes it did not author (a workspace file, a proxied
+site, an upload) there as `text/html`, SVG or XML: it sends them as
+`application/octet-stream` or with `Content-Disposition: attachment`, adds its own
+`Content-Security-Policy: sandbox`, or serves such pages on `backend.webOrigin`,
+which by design cannot script the dashboard.
 
 ## Future work
 

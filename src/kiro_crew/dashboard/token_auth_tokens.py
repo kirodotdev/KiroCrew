@@ -27,8 +27,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from kiro_crew import platform_compat
-from kiro_crew.atomic_write import retry_read_sharing_window
+from kiro_crew.atomic_write import atomic_write, fsync_dir, retry_read_sharing_window
 from kiro_crew.dashboard.boot_id import current_boot_id
 from kiro_crew.dashboard.revocation_gen import (
     bump_revocation_gen,
@@ -64,8 +63,10 @@ class RevokedNonceStore:
     gateway restart — unlike the in-memory link-nonce set in
     :class:`TokenStateManager`, which is restart-cleared and intentionally NOT
     consulted for cookies. Each entry stores the token's own ``session_exp`` as
-    an eviction floor: once that passes, the expiry check rejects the token
-    anyway, so the record is dropped and the file cannot grow without bound.
+    an eviction floor: the record is dropped ``REVOCATION_RECORD_MARGIN_SECS``
+    past it (see ``refresh_tokens.revocation_record_lapsed``), so a forward step
+    of the wall clock cannot drop it while the cookie is still inside its real
+    lifetime, and the file cannot grow without bound.
 
     Two locks, so a slow disk never reaches the event loop. ``_lock`` guards the
     in-memory dict only and is never held across I/O: :meth:`is_revoked` runs on
@@ -83,37 +84,44 @@ class RevokedNonceStore:
         # True while the file exists but could not be read (e.g. a Windows handle without
         # read sharing). Cookies fail closed and _persist refuses until a re-read works.
         self._state_path = state_path
+        self._reloading = False  # a background recovery read is in flight
         self._unreadable = not self._load()
 
     def revoke(self, nonce: str, session_exp: float) -> bool:
-        """Record *nonce* as revoked until *session_exp*, evicting expired entries.
+        """Record *nonce* as revoked until *session_exp*, evicting lapsed entries.
 
-        Returns False when the file could not be read, so the record is kept in memory only
-        (the next write after a successful re-read stores it). Callers run it off the loop.
+        Returns False when the file could not be read or written, so the record is kept in
+        memory only (the next write that lands stores it). Callers run it off the loop.
         """
+        from kiro_crew.dashboard.refresh_tokens import revocation_record_lapsed
+
         now = time.time()
         with self._lock:
             self._revoked[nonce] = session_exp
             # Opportunistic eviction so a stream of logouts cannot grow the file.
-            expired = [n for n, exp in self._revoked.items() if exp < now]
+            expired = [n for n, exp in self._revoked.items() if revocation_record_lapsed(exp, now)]
             for n in expired:
                 self._revoked.pop(n, None)
         if not self.readable():
             return False
-        self._persist()
-        return True
+        return self._persist()
 
     def is_revoked(self, nonce: str) -> bool:
         """Return True if *nonce* is on the denylist and not yet past its floor."""
+        from kiro_crew.dashboard.refresh_tokens import revocation_record_lapsed
+
         now = time.time()
         with self._lock:
             exp = self._revoked.get(nonce)
             if exp is None:
                 return False
             if exp < now:
-                # Stale entry — the token is already rejected by the expiry
-                # check, so drop it lazily (no persist on this hot read path).
-                self._revoked.pop(nonce, None)
+                # Past its floor — the token is already rejected by the expiry
+                # check. The record is kept until it lapses, so a wall clock set
+                # ahead and then back finds it again; a lapsed one is dropped
+                # lazily (no persist on this hot read path).
+                if revocation_record_lapsed(exp, now):
+                    self._revoked.pop(nonce, None)
                 return False
             return True
 
@@ -132,7 +140,7 @@ class RevokedNonceStore:
             text = retry_read_sharing_window(lambda: path.read_text(encoding="utf-8"), path)
         except FileNotFoundError:
             return True
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             # The revocations are still on disk; reading them as none would let a logged-out
             # cookie back in, and the next logout would write the empty set over the file.
             logger.warning("could not read revoked-nonce store; failing closed", exc_info=True)
@@ -142,15 +150,21 @@ class RevokedNonceStore:
         except json.JSONDecodeError:
             logger.warning("could not read revoked-nonce store; starting empty", exc_info=True)
             return True
+        entries = data.get("revoked_nonces", []) if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            logger.warning("could not read revoked-nonce store; failing closed")
+            return False
+        from kiro_crew.dashboard.refresh_tokens import revocation_record_lapsed
+
         now = time.time()
         with self._lock:
-            for entry in data.get("revoked_nonces", []):
+            for entry in entries:
                 if isinstance(entry, dict) and "nonce" in entry and "exp" in entry:
                     try:
                         exp = float(entry["exp"])
                     except (TypeError, ValueError):
                         continue
-                    if exp >= now:  # skip already-expired records on load
+                    if not revocation_record_lapsed(exp, now):  # skip lapsed records on load
                         self._revoked[str(entry["nonce"])] = exp
         return True
 
@@ -167,9 +181,32 @@ class RevokedNonceStore:
             self._unreadable = False
         return not self._unreadable
 
-    def _persist(self) -> None:
-        if self._state_path is None or self._unreadable:
-            return
+    def read_ok_in_memory(self) -> bool:
+        """:meth:`readable` without the re-read: no I/O, so the event loop may call it."""
+        return not self._unreadable
+
+    def reload_in_background(self) -> None:
+        """Retry the read on a daemon thread, one at a time, while the file is unreadable."""
+        with self._lock:
+            if not self._unreadable or self._reloading:
+                return
+            self._reloading = True
+
+        def _reload() -> None:
+            try:
+                self.readable()
+            finally:
+                with self._lock:
+                    self._reloading = False
+
+        threading.Thread(target=_reload, name="revoked-nonce-reload", daemon=True).start()
+
+    def _persist(self) -> bool:
+        """Write the denylist; False when it could not be stored (the record stays in memory)."""
+        if self._state_path is None:
+            return True
+        if self._unreadable:
+            return False
         with self._io_lock:
             # Snapshot under _lock, then release it before any I/O (see the
             # class docstring).
@@ -179,36 +216,23 @@ class RevokedNonceStore:
                 }
             try:
                 self._state_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = self._state_path.with_suffix(self._state_path.suffix + ".tmp")
-                # Create the temp file EMPTY, lock it down, and only then write
-                # the nonces. Writing first would leave the denylist under the
-                # parent-inherited DACL for the length of the lockdown call —
-                # brief now that it is in-process, but still a window on a file
-                # whose contents are security state. O_TRUNC also
-                # empties a stale temp file an earlier crash left behind, so the
-                # lockdown never applies on top of someone else's contents.
-                os.close(os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
-                try:
-                    # restrict_to_owner (fail-loud), NOT a raw chmod: on Windows
-                    # os.chmod only toggles the read-only attribute and leaves the
-                    # inherited DACL intact, so the nonces stay readable by other
-                    # local accounts — and because that chmod SUCCEEDS, the
-                    # warning below never fires. Matches token_secret.py and the
-                    # app-token secret written further down this module.
-                    platform_compat.restrict_to_owner(tmp)
-                except OSError:
-                    # Security-sensitive state (revoked session nonces). A
-                    # lockdown failure must be observable, matching token_secret.py.
-                    logger.warning(
-                        "SECURITY: could not restrict revoked-nonce store %s to its owner; "
-                        "file may be readable by other users",
-                        tmp,
-                        exc_info=True,
-                    )
-                tmp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
-                os.replace(tmp, self._state_path)
+                # atomic_write stages under a random O_EXCL|O_NOFOLLOW name, so a link
+                # planted at a fixed temp name cannot redirect the write. The temp is
+                # locked to its owner before the nonces reach it; a lockdown failure
+                # warns and still writes (losing a revocation is worse). The data, then
+                # the rename, are synced: a crash must not revive a logged-out session.
+                atomic_write(
+                    self._state_path,
+                    json.dumps(data, separators=(",", ":")),
+                    fsync=True,
+                    restrict_to_owner=True,
+                    restrict_on_error="warn",
+                )
+                fsync_dir(self._state_path.parent)
             except OSError:
                 logger.warning("could not persist revoked-nonce store", exc_info=True)
+                return False
+        return True
 
 
 _revoked_store_singleton: RevokedNonceStore | None = None
@@ -302,6 +326,14 @@ class TokenStateManager:
         key = _token_pin_key(token)
         with self._lock:
             self._peer_bindings[key] = (peer_key, session_exp, proxied)
+
+    def mark_address_pin_proxied(self, token: str, peer_key: str) -> None:
+        """Record proxy use of a matching address pin without re-keying or renewing it."""
+        key = _token_pin_key(token)
+        with self._lock:
+            entry = self._peer_bindings.get(key)
+            if entry is not None and entry[0] == peer_key and peer_key.startswith("ip:"):
+                self._peer_bindings[key] = (entry[0], entry[1], True)
 
     def proxied_pin_observed(self, now: float) -> bool | None:
         """Report the pin scope of the sessions that are LIVE at *now*.
@@ -413,6 +445,14 @@ _state: TokenStateManager = TokenStateManager(max_concurrent_nonces=MAX_CONCURRE
 LINK_WINDOW_SECS = 300  # 5 minutes
 # Maximum session TTL — cookie cannot exceed this
 MAX_SESSION_TTL_SECS = 20 * 3600  # 20 hours
+#: Signed on every token this gateway mints: its family reaches what it opens, so
+#: :func:`revoke_token_family` may revoke it. A token without it predates families.
+FAMILY_MARKER_CLAIM = "fam_v"
+#: Longest token :func:`generate_token` mints with a ``prompt`` claim. Slack splits
+#: a message line at about 4,000 bytes, which cuts a longer link: the cut token
+#: fails its signature and the link signs nobody in. 3,000 leaves room for the
+#: dashboard origin and the message text around the link.
+LINK_TOKEN_MAX_CHARS = 3000
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -478,6 +518,7 @@ def generate_token(
     extra: dict[str, str] | None = None,
     register_nonce: bool = True,
     session: bool = False,
+    iat_floor: float = 0.0,
 ) -> str:
     """Return ``base64url(payload).base64url(signature)``.
 
@@ -502,10 +543,10 @@ def generate_token(
     prompt/peer_key/kind) cannot be overridden. ``peer_key`` is a dedicated
     parameter because it is an authorization boundary, not generic metadata.
 
-    *session* marks the token ``kind=session``, the only non-app token the
-    session (cookie) path accepts. Pass it only where a session is minted: the
-    middleware's link exchange and the refresh rotation. Every other token is a
-    one-time link.
+    *session* marks the token ``kind=session``, the only non-app token the session
+    (cookie) path accepts. Pass it only where a session is minted: the middleware's link
+    exchange and the refresh rotation. Every other token is a one-time link. *iat_floor*
+    is the least ``iat`` the token carries; both expiries still count from now.
 
     Up to ``_MAX_CONCURRENT_NONCES`` tokens can be valid concurrently.
     When the limit is exceeded, the oldest nonce is evicted (O(1) via OrderedDict).
@@ -546,12 +587,15 @@ def generate_token(
         # that authorized it by up to the full window.
         "exp": now + min(LINK_WINDOW_SECS, session_ttl),
         "session_exp": now + session_ttl,
-        "iat": now,
+        "iat": max(now, iat_floor),
         "nonce": nonce,
         # Revocation generation: validate_token rejects a token whose gen is
         # below the current persisted value, so revoke_all_sessions() kills
         # established cookies (not just the per-process nonce store).
         "gen": current_revocation_gen(),
+        # Minted by a gateway whose exchange and rotation carry the credential
+        # family, so revoking this token's family reaches what it opens.
+        FAMILY_MARKER_CLAIM: "1",
     }
     # A link is printed, posted to chat and kept in history, so the session
     # path accepts only a token its minter declared a session.
@@ -575,12 +619,27 @@ def generate_token(
             "prompt",
             "peer_key",
             "kind",
+            FAMILY_MARKER_CLAIM,
         }
         for k, v in extra.items():
             if k not in _reserved and isinstance(v, str) and v:
                 payload_dict[k] = v
     payload = json.dumps(payload_dict, separators=(",", ":")).encode()
     encoded_payload = _b64url_encode(payload)
+    # A signature is 43 characters plus the dot.
+    token_len = len(encoded_payload) + 44
+    if prompt and token_len > LINK_TOKEN_MAX_CHARS:
+        # A link this long is cut when it is posted, and a cut link signs nobody
+        # in. Drop the prompt rather than shorten it: a cut-down message sent as
+        # the person's first turn says something they did not write.
+        del payload_dict["prompt"]
+        logger.warning(
+            "link prompt dropped: the token would be %d characters (cap %d)",
+            token_len,
+            LINK_TOKEN_MAX_CHARS,
+        )
+        payload = json.dumps(payload_dict, separators=(",", ":")).encode()
+        encoded_payload = _b64url_encode(payload)
     signature = _sign(payload)
     return f"{encoded_payload}.{signature}"
 
@@ -589,6 +648,9 @@ def generate_token(
 CONNECTOR_AUDIENCE = "kirocrew-connected-computer"
 #: :func:`validate_token`'s refusal reason for a connector credential.
 CONNECTOR_CREDENTIAL_REASON = "connector credential"
+#: :func:`validate_token`'s refusal reason for a token whose signature does not
+#: verify with this gateway's key.
+INVALID_SIGNATURE_REASON = "invalid signature"
 
 
 def validate_token(token: str, *, use_session_exp: bool = False) -> tuple[bool, str, str]:
@@ -607,7 +669,7 @@ def validate_token(token: str, *, use_session_exp: bool = False) -> tuple[bool, 
         return False, "", "invalid encoding"
     expected = _sign(payload_bytes)
     if not _ct_eq(sig, expected):
-        return False, "", "invalid signature"
+        return False, "", INVALID_SIGNATURE_REASON
     try:
         data = json.loads(payload_bytes)
     except Exception:
@@ -680,6 +742,12 @@ def validate_token(token: str, *, use_session_exp: bool = False) -> tuple[bool, 
         valid, reason = _state.is_nonce_valid(token_nonce)
         if not valid:
             return False, "", reason
+    # The owner ended this credential family, or one it descends from
+    # (``revoke_token_family``): the link itself and every session descended from it,
+    # on both paths.
+    family_refusal = credential_family_refusal(token_family(data), token_ancestors(data))
+    if family_refusal:
+        return False, "", family_refusal
     return True, data.get("sub", ""), ""
 
 
@@ -743,7 +811,7 @@ def validate_token_with_app(
     if app_name and not _app_token_live(app_name, _app_issued_at(data)):
         # Refused exactly like a forged token: the caller learns nothing about
         # the app's state, and its SDK re-exchanges the secret as it does today.
-        return False, "", "invalid signature", ""
+        return False, "", INVALID_SIGNATURE_REASON, ""
     return valid, user_id, reason, app_name
 
 
@@ -787,6 +855,18 @@ def _app_issued_at(data: dict) -> object:
         return None
 
 
+def issued_after_cutoff(iat: object, cutoff: float) -> bool:
+    """Whether a credential issued at *iat* postdates *cutoff*, the rule every app
+    credential is judged by: an issue time that is not a number passes only while no
+    cutoff was ever set.
+    """
+    if isinstance(iat, bool) or not isinstance(iat, (int, float)):
+        return cutoff <= 0
+    # Strictly after: a token minted in the same clock tick as the disable is from
+    # before it, and a coarse clock (Windows) can make the two equal.
+    return iat > cutoff
+
+
 def _app_token_live(app_name: str, iat: object) -> bool:
     """Whether *app_name* is installed and enabled, and the token postdates its cutoff.
 
@@ -806,11 +886,7 @@ def _app_token_live(app_name: str, iat: object) -> bool:
     cutoff = app_token_cutoff(name)
     if cutoff is None:
         return False
-    if isinstance(iat, bool) or not isinstance(iat, (int, float)):
-        return cutoff <= 0
-    # Strictly after: a token minted in the same clock tick as the disable is from
-    # before it, and a coarse clock (Windows) can make the two equal.
-    return iat > cutoff
+    return issued_after_cutoff(iat, cutoff)
 
 
 def _signed_app_claim(token: str) -> str:
@@ -1022,21 +1098,48 @@ def generate_app_secret() -> str:
     return os.urandom(32).hex()
 
 
+def app_token_mintable(app_name: str) -> bool:
+    """Whether a token minted for *app_name* now would be honoured: the owner-enable
+    marker stands and the app's install record says it is installed and on
+    (``apps.manager.app_token_cutoff``, the check every app-token request makes).
+
+    A removed folder, a disabled record or a record that cannot be read refuses. Only
+    reads, so a read error refuses this one mint and changes nothing on disk.
+    """
+    # circular import: apps.manager imports write_app_secret from token_auth
+    from kiro_crew.apps.host_exec_grants import host_exec_granted
+    from kiro_crew.apps.manager import app_token_cutoff
+
+    return host_exec_granted(app_name) and app_token_cutoff(app_name) is not None
+
+
 def validate_app_secret(app_name: str, provided_secret: str) -> bool:
     """Validate an app secret for an app the owner enabled through the gateway.
 
     The authority is the owner-enable marker ``<crew-home>/host-exec-grants/{app_name}``
     (``apps.host_exec_grants``): a sealed, top-level directory only the unsandboxed
-    gateway writes, on an owner-authenticated enable or first owner registration,
-    and every disable and uninstall revokes. Files under the agent-writable
-    ``apps/{app_name}/`` (``installed.json``, ``app.json``) are never enough. With the
-    marker present, the secret is compared in constant time against the gateway's
-    own record (:func:`read_app_secret`), which no sandbox can read.
+    gateway writes, on an owner-authenticated enable or owner registration
+    (dashboard-token-auth, "Who can mint one"), and every disable and uninstall
+    revokes. Files under the agent-writable
+    ``apps/{app_name}/`` (``installed.json``, ``app.json``) are never enough. The marker
+    is not enough either: :func:`app_token_mintable` also asks the install record
+    whether the app is installed and on, as every request with the token will. With
+    both, the secret is compared in constant time against the gateway's own record
+    (:func:`read_app_secret`), which no sandbox can read.
+
+    An app named after a local owner subject (``local-app`` / ``local-startup``) is
+    refused whatever its marker: its token's subject would be the owner's. Those
+    names are reserved (``apps.manifest_names``), so only an app that reached disk
+    before the reservation can carry one.
     """
     # circular import: apps.manager imports write_app_secret from token_auth
-    from kiro_crew.apps.host_exec_grants import host_exec_granted
+    from kiro_crew.shared_crew.owner import LOCAL_BOOTSTRAP_SUBJECTS
 
-    if not provided_secret or not host_exec_granted(app_name):
+    if (
+        not provided_secret
+        or app_name in LOCAL_BOOTSTRAP_SUBJECTS
+        or not app_token_mintable(app_name)
+    ):
         return False
     stored = read_app_secret(app_name)
     if not stored:
@@ -1129,14 +1232,16 @@ def issue_in_process_app_token(app_name: str) -> str:
     ``AppContext.app_token`` calls this for an app's hooks, which hold no secret to
     exchange: the gateway built that context for this app alone, so the context is the
     proof of identity. The gate is the one :func:`validate_app_secret` applies first,
-    the owner-enable marker, so a hook task that outlives a disable gets nothing. The
-    token is the one the exchange route issues. Reads a sealed record, so never call it
-    on the event loop.
+    :func:`app_token_mintable`, so a hook task that outlives a disable or a removed
+    folder gets nothing. The token is the one the exchange route issues. Reads a sealed
+    record, so never call it on the event loop. A local owner subject is refused as
+    :func:`validate_app_secret` refuses it.
     """
     # circular import: apps.manager imports write_app_secret from token_auth
-    from kiro_crew.apps.host_exec_grants import host_exec_granted
+    from kiro_crew.apps.manager import app_token_iat_floor
+    from kiro_crew.shared_crew.owner import LOCAL_BOOTSTRAP_SUBJECTS
 
-    if not app_name or not host_exec_granted(app_name):
+    if not app_name or app_name in LOCAL_BOOTSTRAP_SUBJECTS or not app_token_mintable(app_name):
         _sel_fn().log_api_access(
             caller=app_name or "unknown",
             operation="app_token_exchange",
@@ -1145,7 +1250,7 @@ def issue_in_process_app_token(app_name: str) -> str:
             error="app not enabled by the owner",
         )
         return ""
-    token = generate_token(app_name, app=app_name)
+    token = generate_token(app_name, app=app_name, iat_floor=app_token_iat_floor(app_name))
     _sel_fn().log_api_access(
         caller=app_name,
         operation="app_token_exchange",
@@ -1224,8 +1329,8 @@ def try_consume(token: str, session_exp: float = 0.0) -> bool:
 def revoke_access_cookie(token: str) -> bool:
     """Revoke a SINGLE access cookie by adding its nonce to the denylist.
 
-    Raises ``OSError`` when the denylist file could not be read, so the record
-    is in memory only and the caller must not report the logout as stored.
+    Raises ``OSError`` when the denylist file could not be read or written, so the
+    record is in memory only and the caller must not report the logout as stored.
 
     Validates the token (signature + session_exp + gen) first — deny-by-default,
     so attacker-controlled junk is never written into the persisted store. Then
@@ -1257,8 +1362,138 @@ def revoke_access_cookie(token: str) -> bool:
     if session_exp <= time.time():
         return False
     if not _get_revoked_store().revoke(nonce, session_exp):
-        # Held in memory only: a restart before the file reads again would forget it.
-        raise OSError("revoked-nonce store could not be read; the logout was not stored")
+        # Held in memory only: a restart before the file is stored would forget it.
+        raise OSError("revoked-nonce store could not be read or written; the logout was not stored")
+    return True
+
+
+#: The signed claim naming the credential a session descends from: the ``nonce`` of
+#: the link it was exchanged from. The exchange stamps it on the session token and the
+#: refresh chain, and every rotation carries it, so one revocation reaches all of them.
+FAMILY_CLAIM = "family"
+#: The families a credential's family descends from, nearest first, comma-separated.
+#: A child link a session lends a phone (``_caller_bounds``) keeps its own nonce as its
+#: family and lists the lender's family and ancestors here, so revoking the lender ends
+#: the child while revoking the child ends only the child and what it opened. Carried
+#: like ``family`` through the exchange, the chain and every rotation.
+ANCESTORS_CLAIM = "ancestors"
+# Family revocations share the revoked-nonce store under their own key prefix, so a
+# family id can never collide with a per-cookie nonce entry.
+_FAMILY_KEY_PREFIX = "family:"
+
+
+def token_family(data: object) -> str:
+    """The credential family of a decoded token payload: its claim, else its own nonce."""
+    if not isinstance(data, dict):
+        return ""
+    family = data.get(FAMILY_CLAIM) or data.get("nonce") or ""
+    return family if isinstance(family, str) else ""
+
+
+def token_ancestors(data: object) -> str:
+    """A decoded token payload's ``ancestors`` claim, or ``""`` when it has none."""
+    if not isinstance(data, dict):
+        return ""
+    ancestors = data.get(ANCESTORS_CLAIM) or ""
+    return ancestors if isinstance(ancestors, str) else ""
+
+
+def token_lineage(data: object) -> str:
+    """The ``ancestors`` a credential this payload lends carries: its family, then its own."""
+    return ",".join(part for part in (token_family(data), token_ancestors(data)) if part)
+
+
+class LegacyFamilyLink(ValueError):
+    """:func:`revoke_token_family` was handed a token minted before credential families."""
+
+
+#: The refusal reason while the family denylist file cannot be read.
+FAMILY_STATE_UNAVAILABLE = "session revocation state unavailable"
+
+#: Margin on a family record's lifetime past ``MAX_REFRESH_TTL_SECS``. A rotation
+#: checks the family in memory just before it mints, with no await between, so a
+#: chain token minted after the check predates the record by no more than the instant
+#: between this module stamping the record's expiry and storing it; an hour covers it.
+_FAMILY_RECORD_MARGIN_SECS = 3600
+
+
+def credential_family_refusal(family: str, ancestors: str = "") -> str:
+    """Why a credential of *family* descending from *ancestors* is refused, or ``""``.
+
+    Revoking any family in the lineage ends the credential. Fails closed while the
+    denylist file cannot be read (a background thread retries the read), so a refresh
+    chain the owner ended cannot rotate on an empty reading of it.
+    """
+    lineage = [part for part in (family, *ancestors.split(",")) if part]
+    if not lineage:
+        return ""
+    store = _get_revoked_store()
+    # Memory only: this runs on the event loop for every family-bearing credential, so
+    # the recovery read goes to a background thread and the credential is refused until
+    # it lands.
+    if not store.read_ok_in_memory():
+        store.reload_in_background()
+        return FAMILY_STATE_UNAVAILABLE
+    if any(store.is_revoked(_FAMILY_KEY_PREFIX + part) for part in lineage):
+        return "session revoked"
+    return ""
+
+
+def revoke_token_family(token: str) -> bool:
+    """End the link *token* and every session and refresh chain it minted.
+
+    Only the signature is checked: the link's own click window and session may have
+    run out while the sessions it minted live on, and those are what this ends. The
+    record outlives everything the family can still hold: a chain token the family
+    mints after the record is refused, and one minted just before it lapses within
+    ``MAX_REFRESH_TTL_SECS``, inside the record's lifetime by
+    ``_FAMILY_RECORD_MARGIN_SECS``. Returns False for a token that is not a signed
+    dashboard credential, and raises :class:`LegacyFamilyLink` for one without
+    :data:`FAMILY_MARKER_CLAIM` or for a session with no :data:`FAMILY_CLAIM`. Raises ``OSError`` when the denylist could not be
+    stored, like :func:`revoke_access_cookie`.
+    """
+    from kiro_crew.dashboard.refresh_tokens import MAX_REFRESH_TTL_SECS
+
+    parts = token.split(".", 1)
+    if len(parts) != 2:
+        return False
+    try:
+        payload = _b64url_decode(parts[0])
+    except Exception:
+        return False
+    if not _ct_eq(parts[1], _sign(payload)):
+        return False
+    try:
+        data = json.loads(payload)
+    except Exception:
+        return False
+    if not isinstance(data, dict) or data.get("aud") == CONNECTOR_AUDIENCE:
+        return False
+    if data.get(FAMILY_MARKER_CLAIM) != "1":
+        # Minted before families: the sessions it opened carry no family, so a
+        # record here would end the link alone while reporting them ended too.
+        raise LegacyFamilyLink("this link predates per-link revocation")
+    if data.get("kind") == "session" and not data.get(FAMILY_CLAIM):
+        # A session rotated from a chain minted before families: it carries the
+        # marker, but its chain carries no family, so a record keyed on the
+        # session's own nonce would end it alone while the chain mints the next.
+        raise LegacyFamilyLink("this session's chain predates per-link revocation")
+    family = token_family(data)
+    if not family:
+        return False
+    key = _FAMILY_KEY_PREFIX + family
+    record_exp = time.time() + MAX_REFRESH_TTL_SECS + _FAMILY_RECORD_MARGIN_SECS
+    if not _get_revoked_store().revoke(key, record_exp):
+        raise OSError(
+            "revoked-nonce store could not be read or written; the revocation was not stored"
+        )
+    _sel_fn().log_api_access(
+        caller="system",
+        operation="dashboard_sessions_revoked",
+        outcome="ok",
+        source="token_auth",
+        resources="action=revoke_family",
+    )
     return True
 
 

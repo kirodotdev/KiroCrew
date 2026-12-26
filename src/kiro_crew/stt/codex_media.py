@@ -77,7 +77,10 @@ def create_peer() -> tuple[Any, Any]:
             frame.planes[0].update(data)
             frame.sample_rate = SAMPLE_RATE
             frame.pts = pts
-            frame.time_base = fractions.Fraction(1, SAMPLE_RATE)
+            # shortcut: PyAV 19.1 stubs type the time_base getter as AVRational and
+            # only the setter as taking Fraction; mypy < 1.16 checks the getter type.
+            # Drop this ignore once mypy is >= 1.16.
+            frame.time_base = fractions.Fraction(1, SAMPLE_RATE)  # type: ignore[assignment]
             return frame
 
     pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))

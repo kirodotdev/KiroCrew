@@ -5,16 +5,12 @@ An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the fa
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 
 from kiro_crew.config.fields import _meta, _safe_bool, _safe_int
 from kiro_crew.config.sections_channels import _clamp_pct, _coerce_int_ids, _threshold_pct
 from kiro_crew.config.sections_defaults import SectionReader
 from kiro_crew.config.sections_slack import ACTIVATION_ALWAYS, ACTIVATION_MENTION, ACTIVATION_OFF
-
-logger = logging.getLogger("kiro_crew.config.loader")
-
 
 #: The activation modes a Telegram forum Topic can express. A subset of
 #: ``_VALID_ACTIVATIONS`` on purpose, and the subset is the point rather than an
@@ -46,9 +42,13 @@ def _validate_telegram_activation(value: str) -> str:
     the documented default is not the same act as asking for something specific
     and being misunderstood.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     if value in TELEGRAM_ACTIVATIONS:
         return value
-    logger.warning(
+    _warn_agent_field_once(
         "telegram.forum_activation=%r is not one of %s; using %r (the narrower mode, "
         "so an unreadable value cannot widen who the bot answers).",
         value,
@@ -119,7 +119,8 @@ class TelegramAccountConfig:
         default_factory=list,
         metadata=_meta(
             "Allowed User IDs",
-            "Numeric Telegram user IDs permitted to DM this bot account.",
+            "Numeric Telegram user IDs allowed to use this Crew through this bot "
+            "account (they run your tools).",
             tags=["telegram"],
         ),
     )
@@ -174,8 +175,21 @@ class TelegramConfig:
         default_factory=list,
         metadata=_meta(
             "Allowed User IDs",
-            "Numeric Telegram user IDs permitted to DM the bot. Empty = deny all "
-            "(fail closed): a Telegram bot is globally reachable by @username.",
+            "Numeric Telegram user IDs allowed to use this Crew (they run your "
+            "tools). Empty = deny all (fail closed): a Telegram bot is globally "
+            "reachable by @username.",
+            tags=["telegram"],
+        ),
+    )
+    owner_user_id: int = field(
+        default=0,
+        metadata=_meta(
+            "Owner User ID",
+            "Your own numeric Telegram user ID, the way KIROCREW_OWNER_ID names "
+            "you on Slack. A /kirocrew dashboard link you request in a DM then "
+            "opens your own dashboard session, chat included; every other "
+            "allow-listed user's link stays theirs. The ID must also be in "
+            "Allowed User IDs. 0 = no owner here.",
             tags=["telegram"],
         ),
     )

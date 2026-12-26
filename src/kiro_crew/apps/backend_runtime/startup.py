@@ -23,7 +23,11 @@ from kiro_crew.apps.backend_runtime.ports import (
 )
 from kiro_crew.apps.backend_runtime.registration import _app_enabled_state, _set_backend_health
 from kiro_crew.apps.backend_runtime.stale_reap import _reap_stale_app_backends
-from kiro_crew.apps.execution import app_execution_denied, shipped_builtin_app_root
+from kiro_crew.apps.execution import (
+    app_execution_denied,
+    exempt_from_admission,
+    shipped_builtin_app_root,
+)
 from kiro_crew.apps.manager import _app_activation_denied, get_app_manifest, list_apps
 from kiro_crew.sel import sel
 
@@ -97,8 +101,9 @@ def start_enabled_app_backends() -> list[str]:
                 _deregister_agents,
                 _deregister_mcp_servers,
                 _deregister_skills,
+                _scrub_legacy_shared_mcp,
                 reconcile_app_skills,
-                register_app,
+                reconcile_enabled_app_resources,
             )
         except Exception as exc:  # noqa: BLE001 — boot must never crash on reconcile
             logger.warning("Boot resource reconcile unavailable: %s", exc)
@@ -110,7 +115,7 @@ def start_enabled_app_backends() -> list[str]:
         try:
             gov_denied = _app_activation_denied(name)
             adm_denied = None
-            if not gov_denied and app_info.get("origin") != "builtin":
+            if not gov_denied and not exempt_from_admission(name, app_info.get("origin", "")):
                 adm_denied = app_admission_denied(
                     name, manifest=get_app_manifest(name), action="boot"
                 )
@@ -129,27 +134,37 @@ def start_enabled_app_backends() -> list[str]:
 
         denied = gov_denied or adm_denied or execution_denied
         if denied:
-            try:
-                _deregister_agents(name)
-                _deregister_skills(name)
-                _deregister_mcp_servers(name)
-            except Exception as exc:  # noqa: BLE001
-                logger.error(
-                    "Boot resource reconcile: FAILED to revoke resources for " "denied app %s: %s",
-                    name,
-                    exc,
-                )
-            else:
+            revoke_failed = False
+            for resource_kind, deregister in (
+                ("agents", _deregister_agents),
+                ("skills", _deregister_skills),
+                ("MCP servers", _deregister_mcp_servers),
+            ):
+                try:
+                    deregister(name)
+                except Exception as exc:  # noqa: BLE001
+                    revoke_failed = True
+                    logger.error(
+                        "Boot resource reconcile: FAILED to revoke resources (%s) for "
+                        "denied app %s: %s",
+                        resource_kind,
+                        name,
+                        exc,
+                    )
+            if not revoke_failed:
                 logger.warning(
                     "Boot resource reconcile: revoked executable resources for "
                     "denied app %s: %s",
                     name,
                     denied,
                 )
+            # _deregister_mcp_servers leaves the legacy shared mcp.json alone; the
+            # boot reconcile is where every enabled app's entries leave it.
+            _scrub_legacy_shared_mcp(name)
             continue
 
         try:
-            registration = register_app(name)
+            registration = reconcile_enabled_app_resources(name)
             if registration.errors:
                 logger.warning(
                     "Boot resource reconcile for app %s completed with errors: %s",
@@ -186,7 +201,7 @@ def start_enabled_app_backends() -> list[str]:
         # across restarts. Builtins (origin == "builtin") are trusted first-party
         # code shipped unsigned, so they are exempt (same carve-out as enable_app)
         # — otherwise a require_signature policy would strand every core app.
-        if app_info.get("origin") != "builtin":
+        if not exempt_from_admission(name, app_info.get("origin", "")):
             try:
                 denied = app_admission_denied(name, manifest=get_app_manifest(name), action="boot")
             except Exception as exc:  # noqa: BLE001 — boot must never crash on re-vet
@@ -229,7 +244,33 @@ def start_enabled_app_backends() -> list[str]:
     for name in admitted:
         if name not in still_enabled:
             logger.info("Boot: %s is no longer enabled — not started", name)
-    return _start_backends_concurrently(still_enabled)
+    started = _start_backends_concurrently(still_enabled)
+    _rederive_stale_worker_spec()
+    return started
+
+
+def _rederive_stale_worker_spec() -> None:
+    """Re-derive ``kirocrew-worker.json`` when the boot app pass changed what it mirrors.
+
+    The boot rebuild derived it from ``kirocrew.json`` before the reconcile wrote each
+    app's MCP servers there again and the start wave registered an adopted backend's
+    live URL; a gateway that now runs from another interpreter moves an app's stdio
+    server to it. Left to the first worker spawn, the MCP broker's first rewrite after
+    the bind would build the worker's overlay from the old entries. The check is the
+    spawn gate's (``_derived_spec_matches_default``), so a boot that changed nothing
+    writes nothing; a default it cannot read is the spawn gate's to refuse.
+    """
+    # Deferred: a name this owner binds at module level becomes a backend facade export.
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.agent_files import WORKER_AGENT_FILENAME
+
+    try:
+        if agent_mod._derived_spec_matches_default(WORKER_AGENT_FILENAME.removesuffix(".json")):
+            return
+    except Exception:  # noqa: BLE001 — boot must never crash on this check
+        logger.debug("Boot: the worker spec could not be checked", exc_info=True)
+        return
+    agent_mod.rederive_worker_agent("the boot app pass")
 
 
 def _preclaim_fixed_ports(names: list[str]) -> None:

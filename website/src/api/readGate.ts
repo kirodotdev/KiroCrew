@@ -12,8 +12,17 @@
  * out. Writes never wait here. A read holds its place until its answer's body has
  * arrived, because the connection is busy until then.
  *
- * A read a person is waiting on goes to the front of the line. One caller uses
- * it: opening a chat reads that chat's page inside `asFrontRead`. Opening the
+ * A read a person is waiting on goes to the front of the line. Opening a chat
+ * reads that chat's page inside `asFrontRead`, an older-history page is read
+ * inside it (both older-page thunks in `store/chatSlice.ts`), an ↑ held for the
+ * chat's sent prompts reads them inside it (`loadPromptHistory`), since nothing
+ * reads them on open, and a Bot's dashboard reads its first page inside it
+ * (`CrewDynamicDashboard`, a member target), since it shows only its skeleton
+ * until that read lands. So does a read a person opens a picker, panel or menu
+ * for: the folder and file pickers and file search (`api/client/files.ts`), the
+ * `/` and `$` menus' lists and the Bot editor's Abilities pane. A panel that
+ * re-reads on its own (the project tree, a chat's edited files) fronts its read
+ * only until one has landed; its poll keeps the ordinary line. Opening the
  * dashboard queues about thirty reads at once, and the chat named in the URL is
  * read only once the session list has answered, so in line order its page would
  * go out behind the fifteen or so reads still waiting by then. A front read
@@ -27,6 +36,8 @@
  * Counts this document only: a second browser tab on the same gateway has its
  * own count.
  */
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 export const READ_GATE_WIDTH = 4
 
 interface Gate {
@@ -45,6 +56,7 @@ export function __resetReadGateForTests(): void {
   gates.clear()
   frontDepth = 0
 }
+registerModuleStateReset(__resetReadGateForTests)
 
 /**
  * Run *read*, and put every gated read it starts before it returns at the front

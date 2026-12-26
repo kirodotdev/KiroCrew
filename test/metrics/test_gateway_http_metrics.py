@@ -16,7 +16,7 @@ label value, proven here against real OpenTelemetry data points.
 from __future__ import annotations
 
 import logging
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import ClientPayloadError, web
@@ -35,9 +35,7 @@ from kiro_crew.metrics.http_metrics import (
 )
 
 
-# ---------------------------------------------------------------------------
 # Capturing recorder (mirrors the repo's other metric tests)
-# ---------------------------------------------------------------------------
 class _CapturingRecorder:
     def __init__(self) -> None:
         self.histograms: list[tuple[str, float, str, dict]] = []
@@ -48,9 +46,7 @@ class _CapturingRecorder:
         self.histograms.append((name, value, unit, dict(attrs or {})))
 
 
-# ---------------------------------------------------------------------------
 # status_class / method_label — fixed low-cardinality domains
-# ---------------------------------------------------------------------------
 class TestStatusClass:
     @pytest.mark.parametrize(
         "code,expected",
@@ -105,9 +101,7 @@ class TestMethodLabel:
         assert method_label("'; DROP TABLE--") == "OTHER"
 
 
-# ---------------------------------------------------------------------------
 # collect_route_templates / route_template — the bounding mechanism
-# ---------------------------------------------------------------------------
 class TestCollectRouteTemplates:
     def test_returns_canonical_templates_not_paths(self):
         async def _h(_r):
@@ -155,9 +149,7 @@ class TestRouteTemplateGating:
         assert route_template(req, known) == UNKNOWN_ROUTE
 
 
-# ---------------------------------------------------------------------------
 # record_boot_to_ready
-# ---------------------------------------------------------------------------
 class TestBootToReady:
     def test_emits_histogram_with_privacy_safe_labels(self):
         rec = _CapturingRecorder()
@@ -200,9 +192,7 @@ class TestBootToReady:
         assert logged == ["record_boot_to_ready failed"]
 
 
-# ---------------------------------------------------------------------------
 # Middleware integration — real aiohttp request pipeline
-# ---------------------------------------------------------------------------
 async def _boom(_request):
     raise RuntimeError("handler exploded")
 
@@ -367,9 +357,82 @@ async def test_telemetry_failure_never_breaks_request():
             assert body == {"ok": True}
 
 
-# ---------------------------------------------------------------------------
+# The session-control routes that can run on a crew record the branch they took
+_SESSION_CONTROL_PATH_CASES = [
+    # (method, url, body, expected ``path``); ``unknown`` cases are refused at the gate
+    ("POST", "/api/session-control/create", {"dry_run": "yes"}, "local"),
+    ("POST", "/api/session-control/create", {"crew": "c1"}, "crew"),
+    ("POST", "/api/session-control/create", {"work_item": {"title": "w"}}, "placed"),
+    ("POST", "/api/session-control/create", {"crew": "c1"}, "unknown"),
+    ("POST", "/api/session-control/send", {"target": "t"}, "local"),
+    ("POST", "/api/session-control/send", {"crew": "c1", "target": "t"}, "crew"),
+    ("POST", "/api/session-control/send", {"crew": "c1", "target": "t"}, "unknown"),
+    ("POST", "/api/session-control/close", {}, "local"),
+    ("POST", "/api/session-control/close", {"crew": "c1", "target": "t"}, "crew"),
+    ("POST", "/api/session-control/close", {"crew": "c1", "target": "t"}, "unknown"),
+    ("POST", "/api/session-control/stop", {}, "local"),
+    ("POST", "/api/session-control/stop", {"crew": "c1", "target": "t"}, "crew"),
+    ("POST", "/api/session-control/stop", {"crew": "c1", "target": "t"}, "unknown"),
+    ("GET", "/api/session-control/read", None, "local"),
+    ("GET", "/api/session-control/read?crew=c1&target=t", None, "crew"),
+    ("GET", "/api/session-control/read?crew=c1&target=t", None, "unknown"),
+]
+# A local case is answered by the local path's own 400, a crew or placed one by
+# the stand-in crew call, and an unknown one by the gate's 403.
+_SESSION_CONTROL_PATH_STATUS = {"local": 400, "crew": 200, "placed": 200, "unknown": 403}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method,url,body,expected", _SESSION_CONTROL_PATH_CASES)
+async def test_session_control_route_records_the_path_it_took(method, url, body, expected):
+    """The real session-control handlers behind the real middleware.
+
+    A local request ends in that path's first refusal (no target, no message, a
+    non-boolean ``dry_run``) and a crew one in a stand-in for the crew call, so
+    nothing past the branch runs. A request the gate refuses keeps ``unknown``,
+    and a route outside session control carries no ``path``.
+    """
+    from kiro_crew.dashboard import session_control as sc
+    from kiro_crew.dashboard.handlers import remote_dispatch_routes as crew_routes
+    from kiro_crew.dashboard.handlers import session_control as routes
+
+    async def crew_call(_request, _verb, _body):
+        return web.json_response({"ok": True})
+
+    refusal = web.json_response({"code": "internal_secret_required"}, status=403)
+    gate = AsyncMock(return_value=refusal if expected == "unknown" else None)
+    rec = _CapturingRecorder()
+    app = web.Application()
+    app["state"] = MagicMock()
+    app.router.add_get("/api/health", _ok_health)
+    app.router.add_post("/api/session-control/create", routes.api_session_control_create)
+    app.router.add_post("/api/session-control/send", routes.api_session_control_send)
+    app.router.add_post("/api/session-control/close", routes.api_session_control_close)
+    app.router.add_post("/api/session-control/stop", routes.api_session_control_stop)
+    app.router.add_get("/api/session-control/read", routes.api_session_control_read)
+    app.middlewares.append(make_route_latency_middleware())
+    with (
+        patch("kiro_crew.metrics.http_metrics.get_recorder", return_value=rec),
+        patch.object(routes, "_require_internal", gate),
+        patch.object(crew_routes, "handle_crew_call", side_effect=crew_call),
+        patch.object(crew_routes, "placement_enabled", AsyncMock(return_value=True)),
+        patch.object(sc, "load_target_window", AsyncMock()),
+        patch.object(sc, "prewarm_app_reach", AsyncMock()),
+        patch.object(sc, "prewarm_enabled_check", AsyncMock()),
+    ):
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.request(method, url, json=body)
+            assert resp.status == _SESSION_CONTROL_PATH_STATUS[expected]
+            await client.get("/api/health")
+
+    (_, _, _, routed), (_, _, _, health) = rec.histograms
+    assert routed["route_template"] == url.split("?")[0]
+    assert routed.get("path") == expected
+    assert health["route_template"] == "/api/health"
+    assert "path" not in health
+
+
 # Bounded-cardinality PROOF against real OpenTelemetry data points
-# ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_bounded_cardinality_under_many_distinct_ids():
     """Hammering /api/items/{id} with 100 distinct ids must yield exactly ONE
@@ -419,9 +482,7 @@ async def test_bounded_cardinality_under_many_distinct_ids():
                         assert "id-" not in str(v)
 
 
-# ---------------------------------------------------------------------------
 # Wiring guard — the real server entrypoints import the helpers
-# ---------------------------------------------------------------------------
 def test_server_module_wires_http_metrics():
     """Regression guard: server.py must import both helpers so the middleware
     and boot metric stay wired into the gateway."""

@@ -49,7 +49,12 @@ nothing runs; so is a name two files share.
 `--agent` takes a crew member or an agent name, resolved as `kirocrew chat --agent`
 resolves it. `--model` is the explicit pick for every scenario session and outranks
 the agent's own model. Both apply to the sessions the scenario drives; the memory
-consolidation between sessions keeps its default agent and model.
+consolidation between sessions keeps its default agent and model. A `--model` that a
+scenario session refuses when it starts (the backend does not serve it) stops the run
+before that session's first turn: it prints
+`Error: <name> is not a model this backend offers` and exits 1, with nothing scored
+or saved, instead of scoring the backend default under that name. `--model auto` pins
+nothing, so it is never stopped this way.
 
 With `--repeat N` each scenario runs N times in a row. The report shows the runs
 passed (`Runs passed: 2/3`), the scenario counts as passed only when every run did,
@@ -68,8 +73,19 @@ kirocrew eval --dir ./evals --baseline eval_results/main.json --junit eval.xml
 ```
 
 A scenario's score is its share of passed assertions (the `assertions` field of the
-JSON summary, `passed/total`), or 1 or 0 when it has no assertions. `--baseline`
-takes a file an earlier run wrote; `--max-drop` is the fall in a score, as a fraction
+JSON summary, `passed/total`), or 1 or 0 when it has no assertions. A turn that errors
+counts every assertion it would have checked as failed, so its scenario's score falls.
+So does a turn the backend cut before the model finished (it ended at `max_tokens`,
+`max_turn_requests`, `timeout`, an `error: ...` stop, or any other stop that is not a
+normal end, or the backend sent no result: it went silent or interrupted the turn's
+tool uses): its partial answer is not graded and not judged. The report prints
+`Error: the turn did not finish (stop reason: max_tokens)` under the turn, and the
+scenario's JSON row lists each errored or cut turn in `turn_errors`. A refusal is the
+model's own answer and is graded as one.
+A scenario that checked nothing because its only assertions are `judge` ones and
+`--judge` is off has no score (see [Assertion types](#assertion-types)). `--baseline`
+takes a file an earlier run wrote, also when a Windows tool re-saved it as UTF-8 with
+a byte-order mark; `--max-drop` is the fall in a score, as a fraction
 from 0 to 1, that is still allowed (default `0`: any fall counts).
 
 With a baseline, one line names each scenario whose score fell by more than
@@ -77,19 +93,26 @@ With a baseline, one line names each scenario whose score fell by more than
 exits 1. The baseline only adds to the exit code: every failed scenario still fails the
 run, as it does without one, so `--max-drop` decides which falls are named regressions,
 never whether a failure counts. A score alone cannot tell a known failure from a new
-one (a turn that errors records no assertion result, so a scenario can fail at an
-unchanged score), which is why the baseline never excuses a failure. A scenario in only
-one of the two runs is printed as `Not compared` and is never a regression.
+one, which is why the baseline never excuses a failure. A scenario this run ran but
+could not score, where the baseline has a score, is named too
+(`Regression: alpha: 1.00 -> not evaluated`). A scenario in only one of the two runs
+is printed as `Not compared` and is never a regression, so a run of a few scenarios
+can be gated on a saved run of all of them. So is a scenario this run ran that the
+baseline holds but did not evaluate (its row's `not_evaluated`):
+`Not compared: alpha (not evaluated in the baseline)`.
 
 `--junit PATH` writes one test case per scenario, with a failure for each failed
-scenario; a regression's failure carries its `score fell from ... to ...` line. The file
-is written whether or not the run passes, through the same guard the benchmark reports
-use: a destination the sensitive-path check protects, or a link at the file name, is
-refused rather than written through.
+scenario and a `<skipped>` for each one that checked nothing; a regression's failure
+carries its `score fell from ... to ...` (or `not evaluated; ...`) line, and any
+failure also names the turns that errored or were cut. The file is written whether or
+not the run passes, through the same guard the benchmark reports use: a destination the
+sensitive-path check protects, or a link at the file name, is refused rather than
+written through.
 
 None of these flags can stop a run that would otherwise go ahead. A baseline that is
-missing, unreadable, refused by the sensitive-path check, or not an eval result file,
-a `--max-drop` that is not a number from 0 to 1, and a `--junit` file that cannot be
+missing, unreadable, refused by the sensitive-path check, not an eval result file, or
+one with only named, unevaluated scenarios (`none of its scenarios was evaluated`), a
+`--max-drop` that is not a number from 0 to 1, and a `--junit` file that cannot be
 written each print one warning that names the file and the reason, and the command
 carries on as it would without that flag. Without any of them the output, files and
 exit code are what they were.
@@ -99,15 +122,53 @@ exit code are what they were.
 
 The command exits 0 only when every scenario passes. It exits 1 when any
 scenario fails (the report is still written first) or when a scenario name is
-unknown (nothing runs), so `kirocrew eval && next` stops on a failure.
+unknown (nothing runs), so `kirocrew eval && next` stops on a failure. A backend
+that refuses to start a session (a signed-out kiro-cli, for one), or a host that
+cannot sandbox it, also exits 1: it prints the refusal's own message as one line
+and writes no report or `--junit` file.
 
 ## Task cases across harnesses
 
-`kirocrew eval run --suite tasks` runs real coding cases from `evals/tasks/`
+`kirocrew eval run --suite tasks` runs coding and report cases from `evals/tasks/`
 unattended on Crew chat, Crew conductor mode and Claude Code, each run in its
 own eval home, and scores them PASSED / FAILED / VOID (`tasks.py`, `arms.py`).
 `--check` proves each case without a model. See
 [`evals/tasks/README.md`](../../../evals/tasks/README.md).
+
+## Save a chat as a scenario
+
+```bash
+# Write ./evals/captured_dashboard_chat-3-1700000000.json from a recorded chat
+kirocrew eval capture chat-3-1700000000
+
+# Choose the file; --force replaces one that exists
+kirocrew eval capture chat-3-1700000000 --out ./evals/refund_bug.json --force
+
+kirocrew eval --file ./evals/refund_bug.json
+```
+
+Each user message of the chat becomes a turn. Every turn is seeded with a
+`tool_called` assertion for each distinct tool the agent called, a `tool_order`
+assertion when it called two or more, and a `judge` criterion that `--judge` scores
+(without `--judge` it is not checked, so a scenario with no tool assertion reads SKIP
+and the run exits 1). Edit them before you rely on the file: the seeds record
+what happened, not what should have. A call counts once even when it left an approval
+or refusal row too. A tool call whose row recorded no tool name is left out and counted
+in the command's output. A turn that a scheduled delivery, an auto-nudge or a subagent's
+completion opened is not a user message: its tool calls are never given to the user turn
+before it, and the output counts how many were left out. A wake steered into a running
+turn opened no turn, so the calls after it stay in the turn it was steered into.
+
+Credentials are redacted from every message before it is written. An incognito or
+temporary chat, or one that cannot be read right now, is never captured: the command
+prints one warning and writes nothing. It also writes nothing for a chat with no user
+message, and it keeps an existing file unless `--force` is given. The default file
+name comes from the chat's transcript key, with every character other than a letter,
+a digit, `-` or `_` written as `_`. An `--out` that
+names an existing folder gets the default file name inside it; any other path is
+written as given. Only the first 200 user messages are kept, each cut to 4,000
+characters, and the first 50 tool calls of a turn; the output says how many were left
+out or cut.
 
 ## Available Scenarios
 
@@ -118,6 +179,15 @@ own eval home, and scores them PASSED / FAILED / VOID (`tasks.py`, `arms.py`).
 | `lesson_application` | 2 | 2 | lesson_application | ~30s |
 | `context_accumulation` | 3 | 3 | context_accumulation, memory_recall | ~2 min |
 | `subagent_policy` | 1 | 1 | delegation_value, delegation_lifecycle | provider-dependent |
+| `guide_first` | 1 | 1 | guide_first | ~30s |
+
+## Guide first
+
+`kirocrew eval guide_first` asks one real where-is question about Kiro Crew
+("How do I turn off the recurring 'Goal / Needs you / Doing' message?") and
+passes only when the turn calls `find_ui` and then `guide_start`, the rule the
+agent and bot prompts state. A turn that reads the source and answers in words
+fails it.
 
 ## Delegation decisions
 
@@ -141,6 +211,9 @@ busy-parent delivery and delayed-startup-memory tests.
 Results print to stdout and save to `eval_results/` under the current working directory:
 - `eval_<timestamp>.md` — full markdown report
 - `eval_<timestamp>.json` — structured JSON for programmatic comparison
+
+A run that finds `eval_<timestamp>.json` already there (another run ended in the same
+second) saves `eval_<timestamp>_2.md` / `.json` instead, then `_3`, and so on.
 
 ### Example Output
 
@@ -263,9 +336,13 @@ Scenarios are JSON files in `src/kiro_crew/eval/scenarios/`. Each defines sessio
 | `not_contains` | Response does not contain value |
 | `regex` | Response matches regex pattern |
 | `equals` | Response equals value exactly (trimmed) |
-| `judge` | Runs only with `--judge`; otherwise it is not scored. A separate LLM judge scores the response 1–5 against the assertion's `value`, else the scenario's top-level `judge_criteria`, else its `description`; it passes at a score of 3 or more (`LLMJudge` `pass_threshold` 3.0, no CLI override). An unparseable judge reply scores 0 and fails |
+| `judge` | Runs only with `--judge`; otherwise it is not checked. A turn, session or scenario whose only assertions are `judge` ones, and in which no turn errored, then reads `SKIP` (not evaluated), never `PASS`: the JSON summary records the count as `not_run` and marks the scenario `not_evaluated`, it is left out of the dimension rates, and it does not count as passed, so the run exits 1. A turn that also has other assertions is scored on those. A separate LLM judge scores the response 1–5 against the assertion's `value`, else the scenario's top-level `judge_criteria`, else its `description`; it passes at a score of 3 or more (`LLMJudge` `pass_threshold` 3.0, no CLI override). The verdict is the one top-level JSON object in the judge's reply that holds a `score`, so prose around it, braces included, does not hide it; a reply with no such object, with two different ones, or whose `score` does not convert (`float()`) to a finite number from 1 to 5, is unparseable, scores 0 and fails, so a numeric string such as `"4"` still scores 4; the log names only the reply's length, while the unparseable verdict's reason is `parse_error:` followed by the reply's first 100 characters. The saved `eval_<timestamp>.md` shows each judged assertion's verdict beside its PASS or FAIL, as the terminal prints it: `(judge 4.0/5 — <reason>)` with the reason redacted, or `(judge failed: <exception class>)` when the judge call raised |
 
-String-matching assertions are case-insensitive by default. Add `case_sensitive: true` to override.
+String-matching assertions are case-insensitive by default. Add `case_sensitive: true` to override. A `case_sensitive` that is not `true` or `false` stops the scenario from loading.
+
+The `value` of `contains`, `not_contains` and `equals` must be text, so quote a number
+or `yes`/`no` in YAML, and a `regex` value must be a pattern that compiles. A scenario
+file that breaks either rule is refused by name when it loads, and nothing runs.
 
 ### Tool-use assertions
 
@@ -312,7 +389,7 @@ is refused by name, as an unknown type is, and nothing runs.
 
 ## Tool Safety
 
-During eval, tool approval uses a name-based allowlist (`_SAFE_TOOL_EXACT` for exact matches, plus `_SAFE_TOOL_PREFIXES_FS` and `_SAFE_TOOL_PREFIXES_API` for prefix matches). Filesystem-prefix tools must expose a path and pass `is_sensitive_path()`; exact and read-only API entries do not take the filesystem path branch. All other tools are rejected. The permission gate (`refusal_for`) runs before the allowlist, and every rejection is preceded by an in-band `[Kiro Crew host notice]` deny steer (`_steer_host_deny`, see [injected messages](../../../docs/system-specs/common/injected-messages.md#turn-recovery-continuations)) so the model knows the host refused the call. The judge session refuses every tool. This keeps eval runs side-effect-free while allowing the agent to use read-only tools.
+During eval, tool approval uses a name-based allowlist (`_SAFE_TOOL_EXACT` for exact matches, plus `_SAFE_TOOL_PREFIXES_FS` and `_SAFE_TOOL_PREFIXES_API` for prefix matches). Filesystem-prefix tools must expose a path and pass `is_sensitive_path()`; exact and read-only API entries do not take the filesystem path branch. All other tools are rejected. The permission gate (`refusal_for`) runs before the allowlist. On a backend where Kiro Crew fires the agent spec's own hooks (KAS, goose, opencode and strands), the spec's PreToolUse hooks run first (`channel_spec_hooks.SessionSpecGate`; on KAS with the user's own `~/.kiro/hooks` PreToolUse files), so a hook that exits 2 refuses the call, and an agent spec that cannot be read refuses every call. Every rejection is preceded by an in-band `[Kiro Crew host notice]` deny steer (`_steer_host_deny`, see [injected messages](../../../docs/system-specs/common/injected-messages.md#turn-recovery-continuations)) so the model knows the host refused the call. The judge session refuses every tool. This keeps eval runs side-effect-free while allowing the agent to use read-only tools.
 
 ## Architecture
 

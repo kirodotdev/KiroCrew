@@ -8,7 +8,8 @@ temporary) carries ``CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`` in
 process env, and in the flag tier's ``settings.env``, which no other settings
 tier's ``env`` overrides; a persistent session's envelope is unchanged. A
 sub-agent spawned with ``include_memory=false`` carries the same switch in any mode,
-and so does a Side Chat or reply thread opened on an incognito or temporary chat.
+and so does a Side Chat or reply thread opened on an incognito or temporary chat, and
+a chat that others read.
 """
 
 from __future__ import annotations
@@ -39,6 +40,15 @@ _RESTRICTED = ["incognito", "temporary"]
 
 #: What a claude session asks for beside its options (``acp.raw_sdk_tasks``).
 _RAW_SDK_FILTER = list(RAW_SDK_MESSAGE_FILTER)
+#: The ask rules every claude session envelope but a zero-tool or Side Chat one
+#: carries for Claude Code's own scheduler tools.
+_SCHEDULER_ASKS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
+#: The shell, file-write and web-fetch asks every session that did not request
+#: Claude's ``auto`` mode carries after them (``_CLAUDE_GATE_ASK_RULES``).
+_GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
+_CREW_ASKS = [*_SCHEDULER_ASKS, *_GATE_ASKS]
+#: The adapter's own idle compaction, off in every claude session's settings.
+_IDLE_OFF = {"idleCompaction": False}
 
 
 def _client(tmp_path, mode: str, **kw) -> AcpClient:
@@ -54,7 +64,11 @@ def _options(client: AcpClient) -> dict:
 @pytest.mark.parametrize("mode", _RESTRICTED)
 def test_a_restricted_session_turns_auto_memory_off(tmp_path, mode):
     """Both the process env and the flag tier carry the switch."""
-    assert _options(_client(tmp_path, mode)) == {"env": _OFF, "settings": {"env": _OFF}}
+    assert _options(_client(tmp_path, mode)) == {
+        "settingsDelivery": "argv",
+        "env": _OFF,
+        "settings": {"env": _OFF, "permissions": {"ask": _CREW_ASKS}, **_IDLE_OFF},
+    }
 
 
 @pytest.mark.parametrize("mode", _RESTRICTED)
@@ -73,7 +87,13 @@ def test_a_settings_tier_cannot_turn_the_switch_back_on(tmp_path, mode):
 
 def test_a_persistent_session_keeps_its_empty_envelope(tmp_path):
     assert _client(tmp_path, "persistent")._claude_session_meta() == {
-        "claudeCode": {"options": {}, "emitRawSDKMessages": _RAW_SDK_FILTER}
+        "claudeCode": {
+            "options": {
+                "settingsDelivery": "argv",
+                "settings": {"permissions": {"ask": _CREW_ASKS}, **_IDLE_OFF},
+            },
+            "emitRawSDKMessages": _RAW_SDK_FILTER,
+        }
     }
 
 
@@ -84,7 +104,9 @@ def test_the_switch_composes_with_a_zero_tool_session(tmp_path, mode):
     options = _options(client)
     assert options["strictMcpConfig"] is True
     assert options.get("env") == (None if mode == "persistent" else _OFF)
-    assert options.get("settings") == (None if mode == "persistent" else {"env": _OFF})
+    assert options.get("settings") == (
+        _IDLE_OFF if mode == "persistent" else {"env": _OFF, **_IDLE_OFF}
+    )
 
 
 @pytest.mark.parametrize("mode", [*_RESTRICTED, "persistent"])
@@ -110,10 +132,15 @@ def test_the_switch_composes_with_the_exclusion_path(tmp_path, mode):
     options = _options(client)
     assert options["settingSources"] == ["user"]
     assert options["allowDangerouslySkipPermissions"] is False
+    asked = {
+        **inline,
+        "permissions": {**inline["permissions"], "ask": _CREW_ASKS},
+        **_IDLE_OFF,
+    }
     if mode == "persistent":
-        assert options["settings"] == inline
+        assert options["settings"] == asked
     else:
-        assert options["settings"] == {**inline, "env": {"AWS_REGION": "us-west-2", **_OFF}}
+        assert options["settings"] == {**asked, "env": {"AWS_REGION": "us-west-2", **_OFF}}
     assert inline == {"env": {"AWS_REGION": "us-west-2"}, "permissions": {"deny": ["Bash(rm:*)"]}}
     assert options.get("env") == (None if mode == "persistent" else _OFF)
 
@@ -188,7 +215,12 @@ def test_a_memory_withholding_subagent_turns_auto_memory_off(tmp_path):
     provider = _claude_factory(tmp_path)("subagent:s1", cwd=str(tmp_path), include_memory=False)
     assert provider._client.backend == ACP_BACKEND_CLAUDE
     assert provider._client.memory_mode == "persistent"
-    assert _options(provider._client) == {"env": _OFF, "settings": {"env": _OFF}}
+    assert _options(provider._client) == {
+        "settingsDelivery": "argv",
+        "env": _OFF,
+        "settings": {"env": _OFF, "permissions": {"ask": _CREW_ASKS}, **_IDLE_OFF},
+        "strictMcpConfig": True,
+    }
 
 
 def _run_kwargs(include_memory: bool) -> dict:
@@ -238,7 +270,11 @@ def _run_kwargs(include_memory: bool) -> dict:
 
 def test_a_memory_withholding_run_hands_the_flag_to_its_session():
     assert _run_kwargs(include_memory=False).get("include_memory") is False
-    assert "include_memory" not in _run_kwargs(include_memory=True)
+    kept = _run_kwargs(include_memory=True)
+    assert "include_memory" not in kept
+    # The run names no agent, so it is a focused sub-agent as well
+    # (test_claude_focused_subagent_builtins.py).
+    assert kept.get("subagent_run") == "focused"
 
 
 @pytest.mark.asyncio
@@ -278,6 +314,46 @@ async def test_a_memory_withholding_session_keeps_the_flag_across_starts():
     mgr._drain_and_claim.assert_not_awaited()
     assert factory.call_args.kwargs["include_memory"] is False
     assert identity["include_memory"] is False
+
+
+# -- A chat that others read ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "key, off",
+    [
+        ("webex:kirocrew:forum:space:R1", True),
+        ("whatsapp:kirocrew-guest:forum:1-2@g.us:guest", True),
+        ("webex:kirocrew:direct:ann@example.com", False),
+        ("dashboard:chat-1", False),
+    ],
+)
+def test_a_chat_others_read_turns_auto_memory_off(tmp_path, key, off):
+    """The project's memory holds what the owner's own chats saved there."""
+    provider = _claude_factory(tmp_path)(key, cwd=str(tmp_path))
+    options = _options(provider._client)
+    assert options.get("env", {}) == (_OFF if off else {})
+    assert options["settings"].get("env", {}) == (_OFF if off else {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend, claims", [(ACP_BACKEND_CLAUDE, 0), ("", 1)])
+async def test_a_chat_others_read_takes_no_pooled_claude_process(backend, claims):
+    """A pooled claude process started with auto-memory on; another harness has none."""
+    from test_aws_project_profiles import _cfg, _recording_factory
+
+    from kiro_crew.session import SessionManager
+
+    cfg = _cfg({}, pool_size=2)
+    cfg.agent.acp_backend = backend
+    manager = SessionManager(cfg, provider_factory=_recording_factory([]))
+    manager._drain_and_claim = mock.AsyncMock(return_value=None)
+    manager._schedule_replenish = mock.MagicMock()
+    try:
+        await manager.get_or_create("webex:kirocrew:forum:space:R1")
+    finally:
+        await manager.close_all()
+    assert manager._drain_and_claim.await_count == claims
 
 
 # -- A Side Chat or reply thread on an incognito or temporary chat -------------

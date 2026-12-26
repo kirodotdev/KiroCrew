@@ -317,6 +317,18 @@ describe('VoicePanel auto-speak', () => {
     await waitFor(() => expect(save).toHaveBeenCalledWith({ autoSpeak: true, enabled: true }))
   })
 
+  it('offers "Auto-speak only replies to dictated messages" only while auto-speak is on, and saves just that flag', async () => {
+    const off = seed({ autoSpeak: false })
+    // Toggle marks a disabled switch aria-disabled (tabIndex -1), not native disabled.
+    expect(await screen.findByRole('switch', { name: 'Auto-speak only replies to dictated messages' })).toHaveAttribute('aria-disabled', 'true')
+    off.unmount()
+    const { save } = seed({ autoSpeak: true, enabled: true })
+    const sw = await screen.findByRole('switch', { name: 'Auto-speak only replies to dictated messages' })
+    expect(sw).not.toHaveAttribute('aria-disabled')
+    fireEvent.click(sw)
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ autoSpeakAfterDictation: true }))
+  })
+
   it('leaves `enabled` alone when auto-speak is switched off', async () => {
     const { save } = seed({ autoSpeak: true, enabled: true })
     const toggle = await screen.findByRole('switch', { name: 'Auto-speak Responses' })

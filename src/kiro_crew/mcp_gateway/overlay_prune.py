@@ -9,6 +9,8 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import shutil
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -84,5 +86,91 @@ def prune_stale_json(folder: Path, keep: Callable[[str], bool]) -> None:
             if name.endswith(".json") and not keep(name):
                 with contextlib.suppress(OSError):
                     os.unlink(name, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+#: Suffix of an overlay folder a gateway start moved aside (``<name>.aside-<ns>``).
+_ASIDE_SUFFIX = ".aside-"
+
+
+def set_aside_overlays(overlay_dir: Path) -> None:
+    """Make last run's overlays unreadable to this run in one rename, never raising.
+
+    The gateway start runs this before its socket binds, since the broker and
+    this run's rewrite start after it: an overlay left from the last run names
+    that run's stubs, so a chat starting in between would launch a server the
+    owner has since removed or disabled. With no overlay folder a chat runs its
+    servers per chat until the rewrite recreates it. One ``rename`` whatever the
+    file count, so the start never waits on the fleet's size;
+    :func:`reclaim_set_aside_overlays` deletes the moved folder after the bind. A
+    link between the data home and the folder (:func:`refuse_linked_parent`, the
+    rule every prune here applies) leaves it untouched, as the rewrite's own
+    prune does; a link above the data home is the operator's layout and is fine.
+    shortcut: a rename that fails (a Windows handle on the folder) leaves the old
+    overlays readable until this run's rewrite replaces them; add a reader-side
+    generation check if that window matters. Blocking.
+    """
+    try:
+        if not os.path.lexists(overlay_dir):
+            return
+        refuse_linked_parent(overlay_dir / _PRUNE_PROBE)
+        aside = overlay_dir.with_name(f"{overlay_dir.name}{_ASIDE_SUFFIX}{time.time_ns()}")
+        # One attempt on the readiness path; a retry would only delay the bind.
+        os.rename(overlay_dir, aside)  # rename-ok: one attempt, the rewrite replaces them
+    except Exception:  # noqa: BLE001 - this run's rewrite replaces them anyway
+        logger.warning("previous MCP overlays could not be moved aside", exc_info=True)
+
+
+def reclaim_set_aside_overlays(overlay_dir: Path) -> None:
+    """Delete every folder :func:`set_aside_overlays` moved aside beside *overlay_dir*.
+
+    Run after the bind; also removes one a crashed start left. Never raising.
+    Only names this module writes (``<name>.aside-<digits>``) are touched, and
+    never through a link: the parent passes the same :func:`refuse_linked_parent`
+    rule as :func:`prune_stale_json`, then is pinned by descriptor where the
+    platform allows it and each folder is removed relative to it. Blocking.
+    """
+    parent = overlay_dir.parent
+    prefix = f"{overlay_dir.name}{_ASIDE_SUFFIX}"
+
+    def _ours(name: str) -> bool:
+        return name.startswith(prefix) and name[len(prefix) :].isdigit()
+
+    try:
+        refuse_linked_parent(parent / _PRUNE_PROBE)
+    except OSError as exc:
+        logger.warning("overlay parent %s is a link or unreadable; skipped: %s", parent, exc)
+        return
+    if not (_PINNED_PRUNE and supports_pinned_walk() and shutil.rmtree.avoids_symlink_attacks):
+        try:
+            names = [p.name for p in parent.iterdir()]
+        except OSError:
+            return
+        for name in names:
+            if _ours(name) and not platform_compat.is_link_or_junction(parent / name):
+                shutil.rmtree(parent / name, ignore_errors=True)
+        return
+    anchored = anchored_parent(parent)
+    try:
+        fd = pin_parent(
+            anchored if anchored is not None else str(parent.parent.resolve() / parent.name),
+            what="overlay parent",
+            refusal=OSError,
+        )
+    except FileNotFoundError:
+        return
+    except (OSError, RuntimeError) as exc:  # RuntimeError: a link loop in resolve()
+        logger.warning("overlay parent %s could not be opened; skipped: %s", parent, exc)
+        return
+    try:
+        try:
+            names = os.listdir(fd)
+        except OSError:
+            return
+        for name in names:
+            if _ours(name):
+                # Relative to the pinned parent; ``rmtree`` follows no link below it.
+                shutil.rmtree(name, dir_fd=fd, ignore_errors=True)
     finally:
         os.close(fd)

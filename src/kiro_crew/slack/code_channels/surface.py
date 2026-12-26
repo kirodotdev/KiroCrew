@@ -17,7 +17,7 @@ Three parts, each in its own module, wired here:
 * :mod:`.actions` -- the context bar's Create PR and Stop buttons
   (``code_channel_action``), each running the path its command or button runs.
 * :mod:`.comments` -- plan-canvas comments read back into the session.
-* :mod:`.views` -- the view tabs at Slack's five-tab cap.
+* :mod:`.views` -- the view tabs at Slack's view limits.
 * :mod:`.tabs` -- the channel's own tabs: native pull-request tabs and the
   interactive Workers tab; :mod:`.worker_stop` answers its Stop button.
 
@@ -34,6 +34,7 @@ import contextlib
 import contextvars
 import logging
 import re
+import weakref
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -123,7 +124,7 @@ def caller_slot_key(state: Any, session_key: str) -> str:
 
 
 async def binding_for_slot(state: Any, slot_key: str) -> Binding | None:
-    """The code channel bound to *slot_key*, when that binding still names it.
+    """The code channel (or Conductor thread) bound to *slot_key*, when that binding still names it.
 
     A binding is the caller's only when its session key IS the slot AND the
     channel's Slack link still resolves to that slot: a channel whose session was
@@ -133,7 +134,13 @@ async def binding_for_slot(state: Any, slot_key: str) -> Binding | None:
         return None
     from kiro_crew.slack.code_channels.binding import bound_slot
 
-    for binding in await asyncio.to_thread(store().bindings):
+    current = store()
+    # A Conductor thread's binding is the same record, kept in its own table; an
+    # ended one is no conductor any more, so it is never the caller's.
+    candidates = await asyncio.to_thread(lambda: (*current.bindings(), *current.thread_bindings()))
+    for binding in candidates:
+        if binding.thread and binding.ended_at:
+            continue
         if binding.session_key != slot_key:
             continue
         slot = bound_slot(state, binding)
@@ -166,7 +173,16 @@ def unfence(channel_id: str) -> None:
 
 
 async def is_archived(binding: Binding) -> bool:
-    """Whether the channel is archived: fenced here, or stamped on the stored binding."""
+    """Whether the channel is archived: fenced here, or stamped on the stored binding.
+
+    A Conductor thread is never archived; the same word answers for a thread that
+    has ENDED (``ended_at`` on the stored binding), which is shown nothing more.
+    """
+    if getattr(binding, "thread", False) is True:
+        thread = await asyncio.to_thread(
+            store().get_thread_binding, binding.channel_id, binding.anchor_ts
+        )
+        return bool((thread or binding).ended_at)
     if binding.channel_id in _archived_here:
         return True
     current = await asyncio.to_thread(store().get_binding, binding.channel_id)
@@ -327,7 +343,7 @@ def policy_gated_handlers() -> tuple[tuple[Any, int], ...]:
     runs; ``commands.sync_commands`` at entry and again after its lock and read,
     before the ``gh`` probe. Every Slack write after that meets the
     policy again in the clients (``SurfaceClient._call`` for ``agents.*``,
-    ``SlackClient``'s ``require_channel`` for ``chat.*``). A slash command's turn
+    ``RealSlackClient``'s ``require_channel`` for ``chat.*``). A slash command's turn
     runs through ``routing.deliver_directed``, which checks before a session is
     bound and again right before the turn (whose admission prepares the
     worktree). ``_bind_channel`` (also reached by a new channel's creation)
@@ -551,7 +567,9 @@ def channel_admits(cfg: Any, binding: Binding) -> bool:
 # ── The Stop fence ────────────────────────────────────────────────────────
 #
 # One fence for every Stop of a code channel (Slack's native Stop and ``!stop``
-# both go through ``routing._stop_bound``, which calls :func:`mark_stopped`).
+# both go through ``routing._stop_bound``, which calls :func:`mark_stopped`). A
+# Conductor thread's ``!stop`` (``thread_stop_gate.decide``) marks the thread's
+# room key instead, which its board's writes are fenced under.
 # A stop gets the next number of one process-wide sequence. A turn records the
 # sequence at its start, and a tool call or wrap-up records it when admitted
 # (:func:`admit`, a context variable that every await below it inherits). Work
@@ -576,13 +594,53 @@ _OWN_PASS: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 
 
+class _Pass:
+    """A running pass, and the unbound channels adopted since it began."""
+
+    def __init__(self) -> None:
+        self.adopted: set[str] = set()
+
+
+#: Weak: a pass goes with the last context that runs in it (a task it started included).
+_passes: weakref.WeakSet[_Pass] = weakref.WeakSet()
+_PASS: contextvars.ContextVar[_Pass | None] = contextvars.ContextVar(
+    "code_channel_adoption_pass", default=None
+)
+
+
+@contextlib.contextmanager
+def adoption_pass() -> Iterator[None]:
+    """Run the block as a pass that :func:`adopted_since_pass` can call out of date."""
+    began = _Pass()
+    _passes.add(began)
+    mark = _PASS.set(began)
+    try:
+        yield
+    finally:
+        _PASS.reset(mark)
+
+
+def mark_adopted(channel_id: str) -> None:
+    """*channel_id* is being adopted (again): refusals the running passes bring are stale."""
+    for running in _passes:
+        running.adopted.add(channel_id)
+
+
+def adopted_since_pass(channel_id: str) -> bool:
+    """Whether *channel_id* was adopted after this context's pass began (a session
+    replaced on a channel that stayed bound is no adoption). False outside a pass."""
+    current = _PASS.get()
+    return current is not None and channel_id in current.adopted
+
+
 @contextlib.contextmanager
 def own_pass() -> Iterator[None]:
     """Run the block as a pass that is no turn (the board's, the comment poll's;
     see :func:`channel_stopped`)."""
     mark = _OWN_PASS.set(True)
     try:
-        yield
+        with adoption_pass():
+            yield
     finally:
         _OWN_PASS.reset(mark)
 
@@ -595,9 +653,11 @@ def outside_passes() -> Iterator[None]:
     it must be fenced by its own start only, never by the pass that routed it.
     """
     marks = (_OWN_PASS.set(False), _ADMITTED.set(None), _SEND_FENCE.set(None))
+    outer = _PASS.set(None)
     try:
         yield
     finally:
+        _PASS.reset(outer)
         _SEND_FENCE.reset(marks[2])
         _ADMITTED.reset(marks[1])
         _OWN_PASS.reset(marks[0])

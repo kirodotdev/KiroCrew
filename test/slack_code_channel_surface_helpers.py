@@ -26,6 +26,7 @@ from kiro_crew.slack.code_channels.surface_store import set_store as set_surface
 from kiro_crew.slack.code_channels.surface_store import store as surface_store
 from kiro_crew.slack.code_channels.workspace import git_ops, service
 from kiro_crew.slack.code_channels.workspace.store import WorkspaceRecord, WorkspaceStore
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 CH = "C0CODE"
 
@@ -57,6 +58,10 @@ def env_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(wt, "sandboxed_spawn_argv", _passthrough_spawn)
     monkeypatch.setattr(git_ops, "sandboxed_spawn_argv", _passthrough_spawn)
+    # The surface, not hook handling: skip the three-git hook scan before every git
+    # read, at both names that bind it; test_git_config_hooks.py covers both.
+    monkeypatch.setattr(wt, "config_hook_disable_args_sandboxed", lambda *_a, **_kw: [])
+    monkeypatch.setattr(git_ops, "config_hook_disable_args_sandboxed", lambda *_a, **_kw: [])
     # No workspace service left installed by an earlier test (a gateway start in
     # another module installs one with its own store): cleanup reads the
     # default store these tests write, unless a test installs its own.
@@ -210,7 +215,13 @@ def _wrap(env: Any) -> tuple[list[dict[str, Any]], str]:
 
 def _git(*args: str, cwd: Path) -> str:
     return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 

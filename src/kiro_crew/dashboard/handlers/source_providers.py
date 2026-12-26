@@ -491,6 +491,8 @@ _OWNED_NAMES: dict[str, tuple[str, ...]] = {
     "issue_search": (),
     # Likewise; importing it installs Linear into issue search and the issue read.
     "linear": (),
+    # Likewise for ServiceNow.
+    "servicenow": (),
     "review": (
         "_branch_pattern_matches",
         "_flatten_paginated",
@@ -949,8 +951,18 @@ def owner_view_for_request(request: web.Request) -> bool:
     unconditional redaction pass. Used only by the owner-view seams
     (``security.redaction_switch``); a gate that must REFUSE on non-owner keeps
     calling the predicate directly.
+
+    A request the pane relay forwarded (it carries ``PANE_RELAY_MARKER``) is
+    never an owner view: it presents the owner's session on behalf of a
+    capability holder, so it reads redacted whatever the owner's switch says.
+    The marker can only take the bypass away, so a caller that sends it
+    unasked only redacts its own view.
     """
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+
     try:
+        if relayed_by_pane(request):
+            return False
         return is_host_owner_dashboard_request(request)
     except Exception:
         return False

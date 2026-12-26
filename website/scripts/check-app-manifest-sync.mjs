@@ -33,7 +33,7 @@
  *     the module through vitest and asserts it there.
  *   - That the nine translated catalogs differ from English. `catalogParity.test.ts`
  *     already requires every key in all of them, and a translator legitimately leaves a
- *     proper noun ("Papyrus") identical.
+ *     proper noun ("Mochi") identical.
  */
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'

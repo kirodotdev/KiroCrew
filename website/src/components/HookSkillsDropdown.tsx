@@ -39,6 +39,7 @@ interface Props {
   filter: string
   setFilter: (v: string) => void
   onClose: () => void
+  catalogStatus: 'pending' | 'error' | 'success'
   selected: string[]
   filtered: CatalogSkill[]
   byKey: Map<string, CatalogSkill>
@@ -48,7 +49,7 @@ interface Props {
 
 export default function HookSkillsDropdown({
   anchorRef, dropdownRef, inputRef, filter, setFilter,
-  onClose, selected, filtered, byKey, onAdd, onRemove,
+  onClose, catalogStatus, selected, filtered, byKey, onAdd, onRemove,
 }: Props) {
   // The menu is a fixed-position portal, so it must be positioned from the
   // trigger's viewport rect. Reading getBoundingClientRect() once during render
@@ -67,6 +68,8 @@ export default function HookSkillsDropdown({
   useLayoutEffect(() => {
     // Sync the rect on mount (the trigger may have moved between the initial
     // state read and the effect) and whenever the layout can shift under us.
+    // Catalog settlement can move the trigger. Failure adds the notice above
+    // it, while success swaps chip labels.
     recompute()
     window.addEventListener('scroll', recompute, true)
     window.addEventListener('resize', recompute)
@@ -74,7 +77,7 @@ export default function HookSkillsDropdown({
       window.removeEventListener('scroll', recompute, true)
       window.removeEventListener('resize', recompute)
     }
-  }, [recompute, selected])
+  }, [catalogStatus, recompute, selected])
 
   if (!rect) return null
   return <OverlayPortal>{

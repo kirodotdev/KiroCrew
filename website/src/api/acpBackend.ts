@@ -23,6 +23,10 @@ export const ACP_BACKEND_KIRO = 'kiro'
  *  which completes first-run setup on kiro-cli ACP support, not a kiro-cli login. */
 export const ACP_BACKEND_KAS = 'kas'
 
+/** The off-by-default setting that lets the built-in engine sign in with a
+ *  `KIRO_API_KEY`, named verbatim where the dashboard says the key is not used. */
+export const KAS_API_KEY_SETTING = 'agent.kas_api_key_sign_in'
+
 /** kiro-cli and its KAS relay: the harnesses backed by the Kiro service. */
 export const KIRO_HARNESS_BACKENDS: readonly string[] = [ACP_BACKEND_KIRO, ACP_BACKEND_KAS]
 
@@ -241,7 +245,7 @@ export function agentChoiceSaved(error: unknown): boolean {
 
 /**
  * What ONE `GET /api/acp-backends` row says about starting its harness, on its
- * own — no host, sandbox or setup facts.
+ * own — no setup facts.
  *
  * First-run setup and Settings > Agent Harness both decide from this, so the two
  * cannot drift on what a probe row means (#14517). Each keeps the checks only it
@@ -250,6 +254,8 @@ export function agentChoiceSaved(error: unknown): boolean {
  *
  * - `unprobed`: no row (query in flight, 403/404, or the payload omits it).
  * - `unselectable`: this build or policy refuses it; a switch would be rejected.
+ * - `sandbox_refused`: every session start refuses it on this host (the row's
+ *   `sandbox_refusal`), so installing, restarting or re-checking cannot help.
  * - `missing`: its components are not installed on this machine.
  * - `restart_required`: installed, but this gateway cached its absence, so a
  *   session started now still fails until the cache is dropped.
@@ -264,6 +270,8 @@ export function agentChoiceSaved(error: unknown): boolean {
 export type AcpProbeState =
   | 'unprobed'
   | 'unselectable'
+  | 'policy_denied'
+  | 'sandbox_refused'
   | 'missing'
   | 'restart_required'
   | 'unknown'
@@ -272,6 +280,10 @@ export type AcpProbeState =
 export function acpProbeState(probe: AcpBackendProbe | undefined): AcpProbeState {
   if (!probe) return 'unprobed'
   if (probe.selectable === false) return 'unselectable'
+  // Listed only as the placeholder of a policy that denies every harness: its
+  // spawn refuses, so no surface may read the row as able to start.
+  if (probe.policy_denied === true) return 'policy_denied'
+  if (probe.sandbox_refusal) return 'sandbox_refused'
   if (probe.installed === 'missing') return 'missing'
   if (probe.restart_required) return 'restart_required'
   if (probe.installed === 'unknown') return 'unknown'
@@ -286,7 +298,13 @@ export function acpProbeState(probe: AcpBackendProbe | undefined): AcpProbeState
  */
 export function acpProbeBlocksUse(probe: AcpBackendProbe | undefined): boolean {
   const state = acpProbeState(probe)
-  return state === 'unselectable' || state === 'missing' || state === 'restart_required'
+  return (
+    state === 'unselectable' ||
+    state === 'policy_denied' ||
+    state === 'sandbox_refused' ||
+    state === 'missing' ||
+    state === 'restart_required'
+  )
 }
 
 /**

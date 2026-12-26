@@ -125,7 +125,7 @@ class _SlackSteerProvider:
             yield event
         yield AcpEvent(kind=EVENT_COMPLETE)
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         self.steered.append(message)
         return True
@@ -203,7 +203,7 @@ async def test_slack_hook_deny_audits_before_the_steer(slack_harness, monkeypatc
     monkeypatch.setattr(h, "sel", lambda: sel_mock)
 
     class _Ordered(_SlackSteerProvider):
-        async def steer(self, message):
+        async def steer(self, message, *, origin: str = "user"):
             order.append("steer")
             return await super().steer(message)
 
@@ -242,7 +242,7 @@ async def test_slack_agent_authored_reason_is_redacted_before_it_reaches_the_mod
 
 @pytest.mark.asyncio
 class _StalledSlack(_SlackSteerProvider):
-    async def steer(self, message):
+    async def steer(self, message, *, origin: str = "user"):
         await asyncio.sleep(3600)
         return True
 
@@ -357,7 +357,7 @@ class _ChannelClient:
         for ev in self._events:
             yield ev
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         self.steered.append(message)
         return True
@@ -442,7 +442,7 @@ async def test_channel_over_bound_card_steers_the_oversize_cause(channel_sel):
 
 @pytest.mark.asyncio
 async def test_channel_expired_card_steers_the_timeout_cause(channel_sel, monkeypatch):
-    monkeypatch.setattr(channel_mod, "_APPROVAL_TIMEOUT_SECS", 0.01)
+    monkeypatch.setattr("kiro_crew.channel_approval_card._APPROVAL_TIMEOUT_SECS", 0.01)
     client = _ChannelClient([_perm(title="Write notes.md"), _done()])
     agent = _make_agent()
     await _stream_task(agent, _make_channel(agent, decide=None), client, "hi")
@@ -478,7 +478,7 @@ async def test_channel_audits_before_the_steer(channel_sel):
     channel_sel.log_tool_invocation.side_effect = lambda **kw: order.append("audit")
 
     class _Ordered(_ChannelClient):
-        async def steer(self, message):
+        async def steer(self, message, *, origin: str = "user"):
             order.append("steer")
             return await super().steer(message)
 
@@ -495,7 +495,7 @@ async def test_channel_audits_before_the_steer(channel_sel):
 @pytest.mark.asyncio
 async def test_channel_cancelled_mid_steer_still_answers_the_wire():
     class _Stalled(_ChannelClient):
-        async def steer(self, message):
+        async def steer(self, message, *, origin: str = "user"):
             await asyncio.sleep(3600)
             return True
 
@@ -556,7 +556,7 @@ class _DriverProvider:
         for ev in self._events:
             yield ev
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         self.steered.append(message)
         return True
@@ -640,7 +640,7 @@ async def test_driver_audits_before_the_steer(monkeypatch):
     monkeypatch.setattr("kiro_crew.messaging.driver.sel", lambda: sel_mock)
 
     class _Ordered(_DriverProvider):
-        async def steer(self, message):
+        async def steer(self, message, *, origin: str = "user"):
             order.append("steer")
             return await super().steer(message)
 
@@ -654,7 +654,7 @@ async def test_driver_audits_before_the_steer(monkeypatch):
 
 
 class _StalledDriverProvider(_DriverProvider):
-    async def steer(self, message):
+    async def steer(self, message, *, origin: str = "user"):
         await asyncio.sleep(3600)
         return True
 
@@ -779,7 +779,9 @@ _SURFACES = {
             _Site('outcome="rejected_over_bound_title"', "host"),
             # One reject line, two provenances: the card expired (host) or the
             # reader clicked Deny (user). The steer sits under the timeout flag.
-            _Site("outcome=decision,", "mixed", steer_guard="if _approval_timed_out:"),
+            _Site("outcome=answer.decision,", "mixed", steer_guard="if answer.expired:"),
+            # The card stays open while the member goes on (``late_approvals``).
+            _Site('metadata={"reason": DENY_CAUSE_APPROVAL_DEFERRED}', "host"),
         ),
     ),
     "driver": _Surface(
@@ -794,7 +796,11 @@ _SURFACES = {
             # The decider said no. ``_steer_deny_cause`` steers ONLY when the
             # decider recorded a host cause (an expired prompt); a human's Deny
             # stays bare. Its audit row is written by the caller after the wire.
-            _Site("await self._steer_deny_cause(event)", "mixed", steer_guard="<decider>"),
+            _Site(
+                "await self._steer_deny_cause(event, answer.cause)",
+                "mixed",
+                steer_guard="<decider>",
+            ),
         ),
         orphan_spellings=("ensure_future(self.provider.reject_tool(",),
     ),

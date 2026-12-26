@@ -28,12 +28,13 @@ from kiro_crew.metrics.recorder import MetricsRecorder
     [
         (
             "kirocrew.tips.feedback",
-            {"action": "helpful", "source": "curated", "feature": "artifacts.md"},
+            {"action": "helpful", "source": "curated", "feature": "artifacts.md", "pick": "other"},
             {
                 "Feature": "tips",
                 "Activity": "helpful",
                 "Entity": "artifacts.md",
                 "source": "curated",
+                "pick": "other",
             },
         ),
         (
@@ -103,6 +104,110 @@ from kiro_crew.metrics.recorder import MetricsRecorder
             "kirocrew.app.installed",
             {"app": "weather-app", "via": "store"},
             {"Feature": "app", "Activity": "installed", "Entity": "weather-app", "via": "store"},
+        ),
+        (
+            "kirocrew.app.updated",
+            {"app": "weather-app", "via": "store", "entity_version": "1.1.0"},
+            {
+                "Feature": "app",
+                "Activity": "updated",
+                "Entity": "weather-app",
+                "via": "store",
+                "entity_version": "1.1.0",
+            },
+        ),
+        (
+            "kirocrew.app.uninstalled",
+            {"app": "private", "entity_version": "private", "keep_data": "true"},
+            {
+                "Feature": "app",
+                "Activity": "uninstalled",
+                "Entity": "private",
+                "entity_version": "private",
+                "keep_data": "true",
+            },
+        ),
+        (
+            "kirocrew.app.session_started",
+            {"app": "weather-app", "entity_version": "1.2.0", "kind": "subagent"},
+            {
+                "Feature": "app",
+                "Activity": "session_started",
+                "Entity": "weather-app",
+                "entity_version": "1.2.0",
+                "kind": "subagent",
+            },
+        ),
+        (
+            "kirocrew.app.run_time",
+            {"app": "weather-app", "entity_version": "2.1.0", "duration": "le_1m"},
+            {
+                "Feature": "app",
+                "Activity": "run_time",
+                "Entity": "weather-app",
+                "entity_version": "2.1.0",
+                "duration": "le_1m",
+            },
+        ),
+        (
+            "kirocrew.app.credits",
+            {"app": "weather-app", "entity_version": "2.1.0"},
+            {
+                "Feature": "app",
+                "Activity": "credits",
+                "Entity": "weather-app",
+                "entity_version": "2.1.0",
+            },
+        ),
+        (
+            "kirocrew.app.present",
+            {
+                "app": "weather-app",
+                "entity_version": "1.1.0",
+                "status": "disabled",
+                "backend": "stopped",
+            },
+            {
+                "Feature": "app",
+                "Activity": "present",
+                "Entity": "weather-app",
+                "entity_version": "1.1.0",
+                "status": "disabled",
+                "backend": "stopped",
+            },
+        ),
+        (
+            "kirocrew.app.opened",
+            {"app": "weather-app", "entity_version": "1.2.3", "surface": "page"},
+            {
+                "Feature": "app",
+                "Activity": "opened",
+                "Entity": "weather-app",
+                "entity_version": "1.2.3",
+                "surface": "page",
+            },
+        ),
+        (
+            "kirocrew.app.foreground_time",
+            {
+                "app": "private",
+                "entity_version": "private",
+                "surface": "popout",
+                "duration": "le_1m",
+            },
+            {
+                "Feature": "app",
+                "Activity": "foreground_time",
+                "Entity": "private",
+                "entity_version": "private",
+                "surface": "popout",
+                "duration": "le_1m",
+            },
+        ),
+        (
+            "kirocrew.onboarding.step",
+            {"step": "start", "action": "skip"},
+            {"Feature": "onboarding", "Activity": "skip", "Entity": "start"},
         ),
     ],
 )
@@ -202,6 +307,8 @@ def test_the_real_export_path_splits_the_scopes(tmp_path, monkeypatch):
                 "Activity": "helpful",
                 "Entity": "artifacts.md",
                 "source": "curated",
+                "pick": "other",
+                "arm": "other",
             },
         )
     ]

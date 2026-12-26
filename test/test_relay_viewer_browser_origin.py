@@ -10,7 +10,10 @@ every open and cuts every relayed WebSocket.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import hashlib
+import re
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
@@ -26,7 +29,7 @@ from kiro_crew.dashboard.handlers import kas_login
 from kiro_crew.dashboard.handlers import relay_viewer as rv
 from kiro_crew.relay_viewer import browser_origin as bo
 from kiro_crew.relay_viewer import cps
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
 
 _PORT = "5476"
 _ALLOWED = {f"http://localhost:{_PORT}", f"http://127.0.0.1:{_PORT}"}
@@ -239,6 +242,34 @@ async def test_redeemed_once_then_relayed_with_the_gateways_header_only(
 
 
 @pytest.mark.asyncio
+async def test_a_cookie_with_an_undecodable_byte_is_refused_and_audited(
+    gateway: TestClient, crew: _Crew, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sid = _open(crew, _Account())
+    await _redeem(gateway, sid)
+    reasons: list[str] = []
+
+    async def audited(_request: web.Request, *, outcome: str, resources: str, error: str) -> None:
+        reasons.append(f"{outcome}: {error}")
+
+    monkeypatch.setattr("kiro_crew.apps.app_web_origin._audit", audited)
+    head = f"GET / HTTP/1.1\r\nHost: {_host(sid)}\r\nConnection: close\r\nCookie: {bo.COOKIE}="
+
+    async def send() -> bytes:
+        # Raw bytes: aiohttp's client cannot send a header that is not UTF-8.
+        reader, writer = await asyncio.open_connection("127.0.0.1", gateway.port)
+        try:
+            writer.write(head.encode() + b"a\xffb\r\n\r\n")
+            return (await reader.read()).split(b"\r\n", 1)[0]
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    assert await finished(send(), "the refusal") == b"HTTP/1.1 401 Unauthorized"
+    assert reasons == ["denied: no matching cookie"]
+
+
+@pytest.mark.asyncio
 async def test_a_wrong_cookie_a_foreign_origin_and_a_service_worker_are_refused(
     gateway: TestClient, crew: _Crew
 ) -> None:
@@ -448,20 +479,23 @@ async def test_browser_open_answers_only_the_tabs_url(viewer) -> None:  # noqa: 
     ("host", "opened"),
     [
         (f"{EP}.us-east-1.relay.kiro.dev", True),
-        (f"{EP}.evil.example.test", False),
-        (f"{EP}.us-east-1.relay.kiro.dev.evil.example.test", False),
+        (f"{EP}.kiro-relay.eu-central-1.on.aws", True),
+        # The address CPS lists is trusted, so any host under the Crew's own name opens.
+        (f"{EP}.us-east-1.relay.kiro.dev.evil.example.test", True),
+        (f"x.{EP}.evil.example.test", False),
+        (f"{EP}.kiro-relay.eu-central-1.on.aws:8443", False),
     ],
 )
-async def test_with_no_setting_the_browser_opens_only_a_crew_in_kiros_relay_zone(
+async def test_with_no_setting_the_browser_opens_only_a_crew_at_its_own_name(
     viewer, monkeypatch, host, opened  # noqa: F811
 ) -> None:
-    """The list's host rule holds for the browser open too: no mint off the zone."""
+    """The list's host rule holds for the browser open too: no mint off the Crew's own name."""
     viewer.enabled = False
     raw = {"endpointId": EP, "crewUrl": f"https://{host}", "name": "Box", "crewType": "TEAM"}
 
     async def _list(url, bearer, *, crew_domain, token_type="", profile_arn=""):
         crew = cps._crew_endpoint(raw, crew_domain)
-        return () if crew is None else (crew,)
+        return cps.CrewList(() if crew is None else (crew,))
 
     monkeypatch.setattr(cps, "list_crew_endpoints", _list)
     async with _route_client() as client:
@@ -857,3 +891,14 @@ async def test_every_browser_open_decision_is_recorded(
         ("relay_viewer.browser_open", "denied", "BROWSER_PORT_NOT_SERVED"),
     ]
     assert all(bo.relay_host("")[:4] not in r[2] for r in rows), "no sid is recorded"
+
+
+def test_the_closed_tab_page_is_styled_by_its_hash_alone() -> None:
+    """The page a closed Crew tab shows carries its own style, and the CSP allows only that."""
+    resp = bo._closed()
+    style = re.search(r"<style>(.*?)</style>", resp.text, re.S)
+    assert resp.status == 401 and style is not None and "<h1>" in resp.text
+    digest = base64.b64encode(hashlib.sha256(style.group(1).encode()).digest()).decode()
+    csp = resp.headers["Content-Security-Policy"]
+    assert f"style-src 'sha256-{digest}'" in csp
+    assert "default-src 'none'" in csp and "unsafe-inline" not in csp

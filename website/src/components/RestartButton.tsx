@@ -3,6 +3,7 @@ import { Zap } from 'lucide-react'
 import { api } from '../api/client'
 
 import { useConfirm } from './ConfirmDialog'
+import { fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import ErrorNotice from './ErrorNotice'
 
@@ -17,8 +18,8 @@ export default function RestartButton() {
     // The reassurance lives at the moment of the click, not only in a hover
     // title: "Restart" reads as breaking something in progress, and a reader
     // who will not press it never gets a saved template change into a running
-    // chat. The confirm says what stays (chats, history) and what stops (a
-    // reply in progress) before anything happens.
+    // chat. The confirm says what stays (chats, history), that a running reply
+    // finishes first, and what does not wait, before anything happens.
     if (await confirm({
       title: i18nT('components.restartButton.apply_restart'),
       body: i18nT('components.restartButton.confirm'),
@@ -33,8 +34,26 @@ export default function RestartButton() {
       // The sessions DID restart, but a failed reconcile means they restarted
       // against a config that may not match the sources — reporting "config
       // applied" there would be the exact lie this button exists to avoid.
-      if (res && res.mcp_sync_ok === false) {
-        setErr(i18nT('components.restartButton.sessions_restarted_but_mcp_sync_failed'))
+      // Both can fail in one restart: one sentence says so, and a server list
+      // the gateway could not read leaves the names out rather than show "()".
+      const syncFailed = res?.mcp_sync_ok === false
+      const names = fmtList(res?.mcp_not_restarted ?? [], { style: 'narrow' })
+      let failure = ''
+      if (res?.mcp_broker_restarted === false) {
+        if (syncFailed) {
+          failure = names
+            ? i18nT('components.restartButton.sessions_restarted_but_mcp_sync_and_broker_failed', { names })
+            : i18nT('components.restartButton.sessions_restarted_but_mcp_sync_and_broker_failed_unnamed')
+        } else {
+          failure = names
+            ? i18nT('components.restartButton.sessions_restarted_but_mcp_broker_failed', { names })
+            : i18nT('components.restartButton.sessions_restarted_but_mcp_broker_failed_unnamed')
+        }
+      } else if (syncFailed) {
+        failure = i18nT('components.restartButton.sessions_restarted_but_mcp_sync_failed')
+      }
+      if (failure) {
+        setErr(failure)
       } else {
         setOk(i18nT('components.restartButton.sessions_restarted_config_applied'))
         // Success is a passing confirmation, so it clears itself. A failure

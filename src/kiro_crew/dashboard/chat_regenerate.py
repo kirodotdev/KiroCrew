@@ -8,8 +8,15 @@ import logging
 
 from aiohttp import web
 
+from kiro_crew.context_assembly.replay import _opens_wake_turn
 from kiro_crew.dashboard.body_numbers import body_int
-from kiro_crew.dashboard.chat_delivery import is_retracted_steer_row, queued_text_for_display
+from kiro_crew.dashboard.chat_delivery import (
+    COMMANDS_OFF_META_KEY,
+    EXPANSIONS_OFF_META_KEY,
+    TURN_ACTOR_META_KEY,
+    is_retracted_steer_row,
+    queued_text_for_display,
+)
 from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
 from kiro_crew.dashboard.chat_runner import (
     RegenerateTarget,
@@ -19,20 +26,27 @@ from kiro_crew.dashboard.chat_runner import (
     release_regenerate_on_done,
 )
 from kiro_crew.dashboard.chat_utils import (
+    CARRIED_USER_SEGMENT_META_KEY,
     GATEWAY_PROMPT_INJECT_KINDS,
+    TEXT_INJECTED_META_KEY,
     adopt_variant_text,
     effective_session_key,
     reject_if_slot_under_construction,
     slot_history_key,
     variant_from_row,
 )
+from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
+from kiro_crew.dashboard.deferred_approvals import retire_cut_cards
+from kiro_crew.dashboard.handlers import source_providers
 from kiro_crew.dashboard.kiro_readiness import (
     refuse_rerun_after_signed_out_turn,
     reject_if_kiro_unverified,
     rerun_signs_in_via_kiro_cli,
     turn_gate_target,
 )
+from kiro_crew.dashboard.outside_text import row_is_outside
 from kiro_crew.dashboard.relay_archive import relay_archive_refusal
+from kiro_crew.dashboard.responsive_chat import withdraw_put_backs
 from kiro_crew.dashboard.slot_buffers import flush_restored_hold
 from kiro_crew.dashboard.slot_ownership import (
     checkpoint_slot_replaced,
@@ -41,6 +55,13 @@ from kiro_crew.dashboard.slot_ownership import (
 )
 from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS, DashboardState, _ChatSlot
 from kiro_crew.dashboard.system_notices import is_system_notice
+from kiro_crew.history_schema import (
+    CHANNEL_ORIGIN_META_KEY,
+    HUMAN_TURN_META_KEY,
+    PERSON_AUTHORITY_WITHHELD_META_KEY,
+)
+from kiro_crew.kas_workflows import chat as kas_chat
+from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 
@@ -106,11 +127,11 @@ def _crew_paused(slot: "_ChatSlot") -> bool:
     return crew_pause.holds_slot(slot)
 
 
-def _crew_paused_response() -> web.Response:
-    return web.json_response(
-        {"error": "this crew is paused; resume it from the Board", "code": "crew_paused"},
-        status=409,
-    )
+def _crew_paused_response(slot: "_ChatSlot") -> web.Response:
+    from kiro_crew import bot_pause
+
+    text = bot_pause.paused_text(slot, "turn")
+    return web.json_response({"error": text, "code": "crew_paused"}, status=409)
 
 
 def _destructive_history_busy(slot: "_ChatSlot") -> web.Response | None:
@@ -135,11 +156,28 @@ def _destructive_history_busy(slot: "_ChatSlot") -> web.Response | None:
     return None
 
 
+#: Row meta key: a person, not an app, sent the request this row holds, though the
+#: row is marked as context (``TEXT_INJECTED_META_KEY``). ``POST /v1/chat/completions``
+#: writes both on a request that carried earlier messages, whose first run had the
+#: person's authority over session directives, so a regenerate of it has it too. It
+#: does not say the person wrote the words, which is ``HUMAN_TURN_META_KEY``'s claim.
+#: A send cannot supply it (``RESERVED_ROW_META_KEYS``).
+PERSON_REQUEST_META_KEY = "personRequest"
+
+
 #: The turn-opening kinds whose row is the gateway's own fixed text (a workflow
 #: follow-up, a heartbeat prompt, the sub-agent synthesis kick-off), so re-running
 #: it repeats the turn's first run. Regenerate refuses the other openers: their row
-#: does not keep the delivery context the turn first ran with.
-_RERUN_INJECT_KINDS = frozenset({*GATEWAY_PROMPT_INJECT_KINDS.values(), "synthesis"})
+#: does not keep the delivery context the turn first ran with. A health notice is
+#: one of them: it states a fact true when it was sent (the gateway checks that at
+#: dispatch), and a rerun would dispatch the stored text with no such check. A
+#: terminal run's row is another: what the command printed is not in it. So is the
+#: answer to an approval card: the approval was for one call, which may have run.
+_RERUN_INJECT_KINDS = frozenset({*GATEWAY_PROMPT_INJECT_KINDS.values(), "synthesis"}) - {
+    "subagent_health",
+    "terminal_run",
+    "approval_answered",
+}
 
 
 def _turn_opening_inject_kind(row: dict) -> str | None:
@@ -156,7 +194,14 @@ def _turn_opening_inject_kind(row: dict) -> str | None:
     if row.get("role") != "inject" or not isinstance(meta, dict):
         return None
     kind = meta.get("injectKind")
-    return kind if kind in TURN_OPENING_INJECT_KINDS else None
+    return kind if isinstance(kind, str) and kind in TURN_OPENING_INJECT_KINDS else None
+
+
+def opens_turn_without_person(row: object) -> bool:
+    """Whether *row* opened a turn without the person: a wake, a report or a turn ``inject``."""
+    return isinstance(row, dict) and (
+        _opens_wake_turn(row) or _turn_opening_inject_kind(row) is not None
+    )
 
 
 async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
@@ -173,8 +218,13 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         # The session the rerun's turn will run on names its harness; the slot
         # is looked up again after the await, so this read only feeds the gate.
         harness_turn, turn_session = turn_gate_target(state, name)
+        # The previous reply stays until a replacement succeeds, so this rerun cuts
+        # no history: a missing engine is installed by its spawn, not refused here.
         blocked = await reject_if_kiro_unverified(
-            request, harness_turn=harness_turn, session_key=turn_session
+            request,
+            harness_turn=harness_turn,
+            session_key=turn_session,
+            rewrites_history=False,
         )
         if blocked is not None:
             return blocked
@@ -209,10 +259,11 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         if busy is not None:
             return busy
         if _crew_paused(slot):
-            return _crew_paused_response()
+            return _crew_paused_response(slot)
 
         msgs = slot.messages
         ai_idx = -1
+        echo_idx = -1
         for i in range(len(msgs) - 1, -1, -1):
             role = msgs[i].get("role")
             # A taken-back steer keeps its row, text cleared, inside the turn it
@@ -233,8 +284,15 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
             # frontend's Regenerate scan runs the same skip.
             if is_system_notice("assistant", msgs[i].get("meta")):
                 continue
+            # A stored alternation placeholder is the target only when its turn has
+            # no other reply, so that turn re-runs (the dashboard offers no press there).
+            if is_stored_echo_row(msgs[i]):
+                echo_idx = i if echo_idx < 0 else echo_idx
+                continue
             ai_idx = i
             break
+        if ai_idx < 0:
+            ai_idx = echo_idx
         if ai_idx < 0:
             return web.json_response(
                 {"error": "no assistant message to regenerate", "code": "no_assistant_message"},
@@ -254,9 +312,13 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
 
         # A reply to an automated message (a cron notification, an app message, an
         # automation notice) would re-run without the delivery context its turn
-        # first ran with, so nothing re-runs and nothing is removed.
+        # first ran with, so nothing re-runs and nothing is removed. A wake or a
+        # sub-agent result after the request opened a turn of its own, so re-running
+        # the request would retire that row and every reply after it.
         opener_kind = _turn_opening_inject_kind(msgs[u_idx])
-        if opener_kind and opener_kind not in _RERUN_INJECT_KINDS:
+        if (opener_kind and opener_kind not in _RERUN_INJECT_KINDS) or any(
+            _opens_wake_turn(m) for m in msgs[u_idx + 1 :]
+        ):
             return web.json_response(
                 {
                     "error": "a reply to an automated message cannot be regenerated",
@@ -277,17 +339,39 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 status=400,
             )
 
+        refusal = app_row_replay_refusal(slot, msgs[u_idx])
+        if refusal is not None:
+            return refusal
+
         user_msg = msgs[u_idx].get("content", "")
         if not user_msg:
             return web.json_response(
                 {"error": "empty user message", "code": "empty_user_message"}, status=400
             )
 
+        # The rewind route's Kiro Workflows guard, on this sibling door: the re-run
+        # retires every row after the request, and the request can start a second
+        # run, so a live run launched from it on is refused. After the refusals
+        # that hold on every press, so stopping the run is the last thing asked.
+        kas_refusal = kas_chat.rewind_refusal(slot.key, msgs[u_idx].get("ts"))
+        if kas_refusal is not None:
+            return web.json_response(
+                {
+                    "error": kas_refusal["error"],
+                    "code": kas_chat.REWIND_REFUSED_CODE,
+                    "runs": kas_refusal["runs"],
+                },
+                status=409,
+            )
+
         ai_msg = msgs[ai_idx]
         _rv = ai_msg.get("variants")
         variants: list[dict] = list(_rv) if isinstance(_rv, list) else []  # type: ignore[arg-type]
         current_entry = variant_from_row(ai_msg)
-        if not any(v.get("content") == current_entry["content"] for v in variants):
+        # The placeholder is not a reply, so it is not kept as a variant.
+        if not is_stored_echo_row(ai_msg) and not any(
+            v.get("content") == current_entry["content"] for v in variants
+        ):
             variants.append(current_entry)
         if len(variants) > _MAX_VARIANTS:
             variants = _cap_keeping_shown(
@@ -324,20 +408,80 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         # with the same limits as the first run (no auto-approval, no person's authority
         # over session directives).
         from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
-        from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 
         _card_row = (msgs[u_idx].get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True
         _regen_kwargs: dict = {}
         if _card_row:
             _regen_kwargs["_card_origin"] = True
         # A gateway prompt or the synthesis kick-off is the gateway's text: it re-runs
-        # as the synthetic payload it first ran as, never as words the person typed.
+        # as the synthetic payload it first ran as, never as words the person typed,
+        # and as injected context, so a picture it names stays a path.
         _gateway_prompt = opener_kind is not None
+        # A gateway prompt a restart handed back drained as a user row, which keeps the
+        # mark, so it re-runs as the gateway's text, the way its first run did. A card's
+        # row is a page's text whatever else its meta holds.
+        _text_injected = (
+            _gateway_prompt
+            or _card_row
+            or (msgs[u_idx].get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True
+        )
+        # The person can send that kept card again with its words unchanged: the row
+        # keeps the mark and its first run was theirs, so the regenerate is theirs too.
+        # The same holds for an API request they sent with earlier messages.
+        _person_sent = any(
+            (msgs[u_idx].get("meta") or {}).get(key) is True
+            for key in (HUMAN_TURN_META_KEY, PERSON_REQUEST_META_KEY)
+        )
+        # A row that names an agent, a cron or an app as its actor reruns without the
+        # person's authority over session directives unless it carries the person's
+        # turn mark (an edit of that queued card, an app relaying what they typed):
+        # pressing Regenerate does not lend it theirs. Only a row that names its actor
+        # is told apart here.
+        _request_meta = msgs[u_idx].get("meta") or {}
+        _sent_by_another_actor = (
+            _request_meta.get(TURN_ACTOR_META_KEY, "") not in ("", "user")
+            and _request_meta.get(HUMAN_TURN_META_KEY) is not True
+        )
+        # The row's first run recorded that it had no such authority, whatever its
+        # other marks say (``turn_entry._record_withheld_person_authority``). A row
+        # written before that record existed is told apart by its marks alone.
+        _first_run_withheld = _request_meta.get(PERSON_AUTHORITY_WITHHELD_META_KEY) is True
+        # A row whose text came through a messaging channel re-runs as that channel's
+        # turn, so every check that reads channel origin holds on the Regenerate too.
+        if _request_meta.get(CHANNEL_ORIGIN_META_KEY) is True:
+            _regen_kwargs["_directive_channel_origin"] = True
+        # A row whose first run had commands or mentions off reruns the same way: the
+        # mark is what a session reopened from History still holds (a local grant's).
+        for _off, _kwarg in (
+            (COMMANDS_OFF_META_KEY, "_commands_off"),
+            (EXPANSIONS_OFF_META_KEY, "_expansions_off"),
+        ):
+            if (msgs[u_idx].get("meta") or {}).get(_off) is True:
+                _regen_kwargs[_kwarg] = True
+        _persons_row = (
+            not _card_row
+            and not _sent_by_another_actor
+            and not _first_run_withheld
+            and (not _text_injected or _person_sent)
+        )
+        # Whoever wrote the row, a Regenerate another person pressed takes no chat mode.
+        # The owner's takes it, unless the row is still not theirs: an app's text, or a
+        # queued card a restart handed back.
+        _owner_sent = source_providers.is_host_owner_dashboard_request(request)
+        if not _owner_sent or (not _persons_row and row_is_outside(msgs[u_idx])):
+            _regen_kwargs["_outside_text"] = True
+        # An API request's row keeps its last user message, the only part read for
+        # skills: the plain text re-run here does not say where it starts.
+        _carried = _request_meta.get(CARRIED_USER_SEGMENT_META_KEY)
+        if _text_injected and isinstance(_carried, str):
+            _regen_kwargs["_carried_user_segment"] = _carried
         # A hold a restart restored into this idle slot is owed to this turn.
         # Regenerate writes no row of its own, so the notes land after the reply it
         # replaces, above the new one, and stay when the swap retires that reply:
         # ``replacing`` was captured above, before these rows existed.
         request_row = msgs[u_idx]
+        # The new turn asks for its own approvals, before the swap retires those rows.
+        retire_cut_cards(slot, slot.messages[: u_idx + 1])
         flush_restored_hold(slot, logger=logger)
         task = asyncio.create_task(
             _run_chat(
@@ -346,13 +490,12 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 user_msg,
                 regenerate_hint=hint,
                 _synthetic_payload=_gateway_prompt,
-                _directive_user_origin=(
-                    not bool(request.get("app", "")) and not _card_row and not _gateway_prompt
-                ),
+                _text_injected=_text_injected,
+                _directive_user_origin=not bool(request_app) and _persons_row,
                 # A regenerated row is not new typed text (it may be an API
                 # request's flattened prompt), so it never starts an MCP sign-in.
                 _message_is_typed=False,
-                _directive_owner_origin=is_owner_dashboard_request(request),
+                _directive_owner_origin=_owner_sent,
                 # See ``api_chat``: an observed app must be NAMED, because the
                 # actor resolver's fallback is ``user``. ``""`` is the parameter's
                 # own default and reads as "not named".
@@ -535,7 +678,11 @@ async def api_chat_slot_switch_variant(request: web.Request) -> web.Response:
 
 
 async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
-    """POST /api/chat/slots/{slot}/edit-resend — edit a user message and resend."""
+    """POST /api/chat/slots/{slot}/edit-resend — edit a user message and resend.
+
+    Body: ``{index?: int, ts?: str, at_message_id?: str, content: str}``. A chat with
+    archived rows is edited by ``at_message_id`` (the row's ``meta.mid``) alone.
+    """
     # Local import, and it must STAY local: ``chat_handlers`` cannot be the first
     # module of the package to import (its own transitive
     # ``validation`` <-> ``artifacts`` cycle resolves only once something else
@@ -635,6 +782,12 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    from kiro_crew.dashboard.chat_fork import message_id_refusal
+
+    at_message_id = body.get("at_message_id")
+    bad_message_id = message_id_refusal(at_message_id)
+    if bad_message_id is not None:
+        return bad_message_id
 
     # The stored conductor mode pause is read (off the loop) before the pause
     # check under the lock, so a paused crew's history is not rewritten
@@ -643,6 +796,42 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
 
     await _crew_pause.ensure_loaded()
     async with slot._lock:
+        # The rewind route's rotated-chat guard, on this sibling door: a rotated
+        # chat's row is placed by its id, against the live file and the
+        # archive, or the edit is refused. It awaits a store read, so
+        # it runs BEFORE the re-authorization and the busy check: a send that
+        # starts during the read is then refused below instead of having its
+        # task handle replaced. Its answer is acted on only once those pass.
+        from kiro_crew.dashboard import rotated_edit
+        from kiro_crew.dashboard.chat_rewind import (
+            _live_tail,
+            _rotated_chat_refusal,
+            _rotated_since,
+            _rotation_probe,
+            _slot_rebound_refusal,
+            refused_save_answer,
+        )
+
+        # The generation is read first: a rotation between the two reads then
+        # shows in one of them, and the truncating save refuses on a newer one.
+        rotation_key = slot_history_key(slot)
+        rotation_basis, rotated = await asyncio.to_thread(
+            _rotation_probe, state.conversation_log, rotation_key
+        )
+        live_tail = (
+            await asyncio.to_thread(
+                _live_tail,
+                state.conversation_log,
+                rotation_key,
+                at_message_id,
+                list(slot.messages),
+                slot._disk_older_generation,
+                rotation_basis,
+            )
+            if rotated
+            else None
+        )
+
         # Reading the body above was an await, and ``linked_session_key`` can
         # be rebound on an already-live slot by a cron or workflow injection, so
         # a slow caller can be authorized against its own session and land on
@@ -655,8 +844,10 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         busy = _destructive_history_busy(slot)
         if busy is not None:
             return busy
+        if rotated and rotated_edit.window_index(slot.messages, live_tail) is None:
+            return _rotated_chat_refusal()
         if _crew_paused(slot):
-            return _crew_paused_response()
+            return _crew_paused_response(slot)
 
         # The session whose native resume identity the discard below clears.
         # Resolved here because the two guards that follow are about THAT
@@ -677,10 +868,10 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         )
         if attached is not None:
             return attached
-        # The probe awaited a store read: a Pause all that landed meanwhile would
+        # The probes awaited store reads: a Pause all that landed meanwhile would
         # drop the edited turn at dispatch after the history was already cut.
         if _crew_paused(slot):
-            return _crew_paused_response()
+            return _crew_paused_response(slot)
         if not kiro_turn:
             signed_out = refuse_rerun_after_signed_out_turn(slot)
             if signed_out is not None:
@@ -688,7 +879,12 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
 
         msgs = slot.messages
 
-        if ts:
+        if live_tail is not None:
+            # Placed again: the probes above awaited store reads.
+            index = rotated_edit.window_index(msgs, live_tail)
+            if index is None:
+                return _rotated_chat_refusal()
+        elif ts:
             index = next(
                 (i for i, m in enumerate(msgs) if m.get("ts") == ts and m.get("role") == "user"),
                 -1,
@@ -698,7 +894,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     {"error": "user message not found for ts", "code": "user_message_not_found"},
                     status=400,
                 )
-        elif isinstance(index, int) and 0 <= index < len(msgs):
+        elif isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(msgs):
             if msgs[index].get("role") != "user":
                 return web.json_response(
                     {"error": "index is not a user message", "code": "index_not_user_message"},
@@ -709,12 +905,38 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                 {"error": "index or ts required", "code": "index_or_ts_required"}, status=400
             )
 
+        # The rewind route's Kiro Workflows guard, on this sibling door: this
+        # edit discards the same native conversation (``discard_conversation``
+        # below), so a live run launched from this message on is refused here
+        # too, before any mutation.
+        kas_refusal = kas_chat.rewind_refusal(slot.key, msgs[index].get("ts"))
+        if kas_refusal is not None:
+            return web.json_response(
+                {
+                    "error": kas_refusal["error"],
+                    "code": kas_chat.REWIND_REFUSED_CODE,
+                    "runs": kas_refusal["runs"],
+                },
+                status=409,
+            )
+
+        # Only the message's author may rewrite it for everyone in the session
+        # (``shared_crew.edit_rule``). Before any mutation, under the lock.
+        from kiro_crew.shared_crew.edit_rule import refuse_unless_author
+
+        not_author = refuse_unless_author(request, msgs[index])
+        if not_author is not None:
+            return not_author
+
         # A hold a restart restored into this idle slot is owed to this turn, above
         # its user row. Flushed on the LIVE slot, not the scratch copy below: the
         # copy shares the hold and its note dicts, so a flush there would retire
         # notes from the live hold for rows a refused edit then throws away. A
         # refused edit leaves the notes delivered here, as the next seam would.
         edited_row = msgs[index]
+        refusal = app_row_replay_refusal(slot, edited_row)
+        if refusal is not None:
+            return refusal
         pre_flush_rows = list(slot.messages)
         pre_flush_ids = {id(row) for row in pre_flush_rows}
         flush_restored_hold(slot, logger=logger)
@@ -727,6 +949,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                 status=400,
             )
         index = edited_at
+        gone = {id(row) for row in slot.messages[index:]}
 
         # Capture routing state BEFORE any live mutation, exactly like rewind:
         # the truncation is a real conversation boundary, so the native ACP
@@ -736,6 +959,9 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         # authorized against (``session_key``, the session whose native resume
         # identity is cleared, was resolved with the busy guards above).
         expected_history_key = slot_history_key(slot)
+        if expected_history_key != rotation_key:
+            # Rebound after the rotation read: that answer is about another transcript.
+            return _slot_rebound_refusal()
 
         # Prepare the truncated+edited window on a COPY. The dirty-slot flush
         # can run while either durable boundary below is pending, so exposing a
@@ -782,6 +1008,10 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         prospective_slot._resumed_count = 0
         prospective_slot.append("user", _bc, "msg msg-u")
         msgs_snapshot = list(prospective_slot.messages)
+        # Paired with the snapshot, so a rotation or a trim of the live window
+        # before the write refuses the save instead of cutting against rows
+        # that moved (``_save_slot_to_history``'s ``expected_disk_older_count``).
+        pre_await_disk_older_count = slot._disk_older_count
         # Which question cards the prospective append retired. Announced at
         # commit time instead, through the LIVE callback the copy was denied.
         retired_question_ids = [
@@ -839,9 +1069,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         # Decided at request time, carried by the dispatch: see ``api_chat``.
         # The edited words are whoever sent THIS request's, so the turn's owner
         # mark is this request's, not the original row's.
-        from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
-
-        _owner_sent = is_owner_dashboard_request(request)
+        _owner_sent = source_providers.is_host_owner_dashboard_request(request)
 
         async def _edit_resend_dispatch() -> None:
             await dispatch_ready.wait()
@@ -916,7 +1144,41 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     error=reason,
                 )
 
+            # The resume pointer the discard clears, and whether it did. A save
+            # that then refuses the edit puts it back: the kiro-cli session file
+            # is only deleted after a commit, so the next turn resumes the
+            # original conversation.
+            prior_pointer: dict | None = None
+            native_dropped = False
+
+            async def _restore_native_pointer() -> str:
+                """Restore the cleared resume pointer; answers the SEL ``native_cleared``."""
+                if not native_dropped or prior_pointer is None:
+                    return "1"
+                try:
+                    if not state.sessions._session_map.restore_cleared_sid(
+                        session_key, prior_pointer
+                    ):
+                        return "1"
+                    await state.sessions.aflush()
+                except Exception:
+                    logger.warning(
+                        "edit-resend: failed to restore the resume sid for %s",
+                        session_key,
+                        exc_info=True,
+                    )
+                    return "unknown"
+                return "restored"
+
+            # A rotation since the probe refuses here, before the teardown, so
+            # the refused edit leaves the native conversation resumable.
+            if await asyncio.to_thread(
+                _rotated_since, state.conversation_log, rotation_key, rotation_basis, live_tail
+            ):
+                state.push_slots_update()
+                return _rotated_chat_refusal()
             if state.sessions is not None:
+                prior_pointer = state.sessions._session_map.pointer_snapshot(session_key)
                 # Shielded and drained for the same reason the history save below
                 # is: ``discard_conversation`` pops the session and calls
                 # ``clear_sid`` BEFORE its own remaining awaits
@@ -932,7 +1194,18 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     # semaphore while ``slot.turn_running`` reads False, so the idle
                     # check above cannot see it -- an unconditional discard would
                     # tear down its provider mid-reply.
-                    state.sessions.discard_conversation(session_key, skip_if_busy=True)
+                    #
+                    # ``refuse_if``: a start still loading the saved conversation
+                    # (the tab's resume prefetch after a focus) has registered
+                    # nothing to pop, so the discard would only clear the pointer,
+                    # and the start would then register the old conversation and
+                    # map it again under the edited transcript. Read in the
+                    # discard's lock hold, where starts reserve the key.
+                    state.sessions.discard_conversation(
+                        session_key,
+                        skip_if_busy=True,
+                        refuse_if=lambda: state.sessions.restoring_start_in_flight(session_key),
+                    )
                 )
                 try:
                     discarded = await asyncio.shield(discard_task)
@@ -1065,6 +1338,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                         },
                         status=503,
                     )
+                native_dropped = True
 
             def _commit_target_intact() -> bool:
                 """Whether the slot is still the one this edit was authorized against.
@@ -1159,6 +1433,8 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     if slot._question_pending.pop(question_id, None) is not None
                 ]
                 slot.messages = prospective_slot.messages + arrived_rows
+                retire_cut_cards(slot, slot.messages)
+                withdraw_put_backs(state, slot, gone)
                 delivered_pending_ids = pre_await_pending_ids - {id(row) for row in slot._pending}
                 slot._pending[:] = [
                     row
@@ -1261,6 +1537,9 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     msgs_snapshot,
                     best_effort=False,
                     expected_history_key=expected_history_key,
+                    expected_disk_older_count=pre_await_disk_older_count,
+                    expected_rotation_generation=rotation_basis,
+                    expected_live_tail=live_tail,
                     # The map-key pin closes both halves of the same-name
                     # recreate race for this edit: the helper's dispatch verify
                     # refuses when the key already changed owner during the
@@ -1328,7 +1607,11 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                 raise
             except Exception:
                 logger.warning("edit-resend: failed to persist", exc_info=True)
-                _sel_native_destroyed("history_save_exception")
+                # The save raised before it committed: the original
+                # conversation is still the transcript's.
+                _sel_native_destroyed(
+                    "history_save_exception", native_cleared=await _restore_native_pointer()
+                )
                 state.push_slots_update()
                 return web.json_response(
                     {
@@ -1347,8 +1630,23 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     "edit-resend: history save refused for %s (concurrent delete or rebind)",
                     slot.key,
                 )
-                _sel_native_destroyed("history_save_refused")
+                # Nothing was written, so the original conversation is still the
+                # transcript's: point the next turn back at it.
+                _sel_native_destroyed(
+                    "history_save_refused", native_cleared=await _restore_native_pointer()
+                )
                 state.push_slots_update()
+                answer = await refused_save_answer(
+                    state.conversation_log,
+                    slot,
+                    expected_history_key,
+                    "edit_resend_slot_rebound",
+                    rotation_basis,
+                    live_tail,
+                )
+                if answer is not None:
+                    # The tab was rebound, or a rotation won the race with this edit.
+                    return answer
                 return web.json_response(
                     {
                         "error": "could not save edited conversation; retry the edit",

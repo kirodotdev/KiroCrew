@@ -17,9 +17,9 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.web import WebClient
 
 from kiro_crew import platform_compat, slack_manifest
-from kiro_crew.acp.client import KIRO_CLI_BIN
 from kiro_crew.agent_sdk import kas_bundle
 from kiro_crew.cli_chat import _ensure_default_agent_in_config
+from kiro_crew.cli_setup_chat_folder import dashboard_chat_folder_lines
 from kiro_crew.cli_setup_progress import SetupProgress, abort_message, rerun_command
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.loader import (
@@ -29,6 +29,7 @@ from kiro_crew.config.loader import (
     CRED_SLACK_BOT_TOKEN,
     ConfigReadError,
     EnvFileWideEncodingError,
+    _create_workspace_root,
     _default_workspace_base,
     _env_name_key,
     _read_saved_workspace_dir,
@@ -49,7 +50,14 @@ from kiro_crew.constants import MIN_NODE_VERSION, format_node_version
 from kiro_crew.dashboard.urls import _resolve_hostname_bounded
 from kiro_crew.hidden_leaf_staging import EnvStagingRefused
 from kiro_crew.host_timezone import LOCAL_TIMEZONE, detect_host_timezone, is_local_timezone
-from kiro_crew.sandbox import unavailable_kind
+from kiro_crew.sandbox import (
+    REMEDY_APPARMOR_USERNS,
+    REMEDY_USERNS_CAP_ZERO,
+    configured_sandbox_mode,
+    effective_sandbox_mode,
+    unavailable_kind,
+    unavailable_remedy,
+)
 from kiro_crew.secrets.migrate import _env_lock_path
 from kiro_crew.security import redact
 from kiro_crew.sel import sel
@@ -68,7 +76,11 @@ def _get_alias() -> str:
         except OSError:
             pass
     if not alias:
-        alias = input("  Your username (e.g. johndoe): ").strip()
+        try:
+            alias = input("  Your username (e.g. johndoe): ").strip()
+        except (EOFError, UnicodeDecodeError):
+            # stdin at EOF or not decodable: no answer, so the error below.
+            alias = ""
     if not alias:
         print(
             "❌ Cannot determine username. Set $USER or re-run with "
@@ -198,7 +210,7 @@ def _ensure_prerequisites() -> bool:
     # calls a missing one not needed, and setup says the same.
     if not shutil.which("node"):
         _header()
-        if kas_bundle.kas_bundle_route():
+        if kas_bundle.kas_selected_for_every_role():
             engine = kas_bundle.installed_bundle()
             own = f"Node {engine.node_version}" if engine and engine.node_version else "Node"
             print(f"  ⏭  node not on PATH; not needed (KAS runs its engine bundle's own {own})\n")
@@ -207,15 +219,27 @@ def _ensure_prerequisites() -> bool:
                 f"  ⚠️  node not found on PATH — install Node.js >= v{format_node_version(MIN_NODE_VERSION)} from https://nodejs.org\n"
             )
 
-    # kiro-cli is the agent backend. Note its absence so the user can install it.
-    if not shutil.which(KIRO_CLI_BIN):
+    # Every KAS chat runs Crew's own engine on Crew's own sign-in, so setup names
+    # that sign-in, never kiro-cli, in every edition.
+    if not _crew_signed_in():
         _header()
         print(
-            "  ℹ️  kiro-cli not found on PATH — install it (the agent backend) "
-            "and run 'kiro-cli login'.\n"
+            "  ℹ️  Kiro is not signed in. Sign in on the dashboard's Kiro account page, "
+            "or run 'kirocrew kas login'.\n"
         )
 
     return True
+
+
+def _crew_signed_in() -> bool:
+    """Whether Kiro Crew's own sign-in serves the engine. True when unknown: a hint
+    that cannot be checked is not printed."""
+    try:
+        from kiro_crew.agent_sdk.engine_sign_in import NONE, engine_sign_in
+
+        return engine_sign_in(warn=False).kind != NONE
+    except Exception:  # noqa: BLE001 - an unreadable vault prints no hint
+        return True
 
 
 def _find_electron_dir() -> Path | None:
@@ -361,9 +385,11 @@ def _setup(
         # so the exit point is deterministic — naming the steps it did not
         # finish and the command that finishes them. Bare `input()` calls still
         # exist in some steps and traceback the old way; converting them all is
-        # a sweep for its own change.
+        # a sweep for its own change. Exit 1 so a provisioning script can tell
+        # a setup that stopped from one that finished.
         command = rerun_command(agent_only=agent_only, clean=clean, slack=slack, whatsapp=whatsapp)
         print(abort_message(str(exc), progress, command))
+        sys.exit(1)
 
 
 def _setup_impl(
@@ -463,7 +489,7 @@ def _setup_impl(
     #     Runs BEFORE the agent-only early return: the servers this unblocks are
     #     the ones install_agent() just wrote, so `--agent-only` needs it too.
     progress.begin("sandbox check")
-    _setup_sandbox_consent()
+    no_agent = _setup_sandbox_consent()
 
     if agent_only:
         # --agent-only returns before the channel steps below, so an explicit
@@ -475,7 +501,7 @@ def _setup_impl(
                 f"\n  ⚠️  {flag} is ignored with --agent-only. Run "
                 f"'kirocrew setup {flag}' for its guided setup."
             )
-        print("\n👻 Done! Try: kirocrew gateway")
+        print(_NO_AGENT_CLOSING if no_agent else "\n👻 Done! Try: kirocrew gateway")
         return
 
     # 3. Messaging channels (optional, configured after setup by default).
@@ -535,7 +561,12 @@ def _setup_impl(
     _maybe_setup_cloud()
 
     # No `&&`: Windows PowerShell 5.1 cannot parse it. The words keep its condition.
-    print("\n👻 Done! Run `kirocrew doctor`; when it reports no issues, run `kirocrew gateway`.")
+    if no_agent:
+        print(_NO_AGENT_CLOSING)
+    else:
+        print(
+            "\n👻 Done! Run `kirocrew doctor`; when it reports no issues, run `kirocrew gateway`."
+        )
 
 
 def _builtin_cloud_lane_offered() -> bool:
@@ -621,7 +652,12 @@ def _setup_workspace_dir() -> None:
     the reason :func:`_prompt_verified_slack_value` gives: a re-ask would read the
     next line of a piped answer file.
     """
-    platform_default = _default_workspace_base() / _WORKSPACE_DIR_NAME
+    try:
+        platform_default = _default_workspace_base() / _WORKSPACE_DIR_NAME
+    except OSError:
+        # The macOS probe of /Volumes/workplace raises when /Volumes cannot be
+        # searched; setup is the step the start-up fallback warning names.
+        platform_default = Path.home() / "workplace" / _WORKSPACE_DIR_NAME
     default = platform_default
     label = "Default"
     configured = _read_saved_workspace_dir(_workspace_dir_file())
@@ -630,7 +666,13 @@ def _setup_workspace_dir() -> None:
         label = "Configured"
     print("── Workspace Directory ──\n")
     print("  LLM sessions and task output are stored in a workspace directory.")
+    print("  Change it later by running `kirocrew setup` again, or with KIROCREW_WORKSPACE.")
     print(f"  {label}: {default}\n")
+    # This answer does not move where dashboard chats start, so name that folder
+    # rather than let the two read as one.
+    for line in dashboard_chat_folder_lines():
+        print(line)
+    print()
     while True:
         # EOF raises _SetupAborted, which _setup reports as a message, not a traceback.
         answer = _input_or_skip(f"  Workspace path [{default}]: ") or ""
@@ -638,7 +680,7 @@ def _setup_workspace_dir() -> None:
         try:
             if not chosen.is_absolute():
                 raise OSError("not an absolute path")
-            chosen.mkdir(parents=True, exist_ok=True)
+            _create_workspace_root(chosen)
             _workspace_dir_file().parent.mkdir(parents=True, exist_ok=True)
             _workspace_dir_file().write_text(str(chosen) + "\n", encoding="utf-8")
             print(f"  ✅ Workspace: {chosen}\n")
@@ -719,10 +761,12 @@ def _verify_slack_secret(key: str, token: str) -> tuple[bool | None, str]:
     vault secret it names; one that cannot be resolved is rejected without a
     call to Slack.
     """
+    from kiro_crew.slack.web_api import proxy_kwargs
+
     token = resolve_env_credential(key, token)
     if not token:
         return False, "the secret:// reference cannot be resolved from the vault"
-    client = WebClient(token=token, timeout=_SLACK_VERIFY_TIMEOUT)
+    client = WebClient(token=token, **proxy_kwargs(timeout=_SLACK_VERIFY_TIMEOUT))
     try:
         if key == CRED_SLACK_APP_TOKEN:
             client.apps_connections_open(app_token=token)
@@ -751,14 +795,16 @@ def _verify_slack_owner_id(bot_token: str, owner_id: str) -> tuple[bool | None, 
     Only :data:`_SLACK_OWNER_REJECTIONS` indicts the id; every other Slack error
     degrades to unverifiable.
     """
-    if not USER_ID_RE.match(owner_id):
+    if not USER_ID_RE.fullmatch(owner_id):
         return False, (
             "not a member ID — 'C…' is a channel and 'B…' is a bot; yours starts "
             "with U (or W on Enterprise Grid), from your profile → ⋯ More → Copy member ID"
         )
+    from kiro_crew.slack.web_api import proxy_kwargs
+
     client = WebClient(
         token=resolve_env_credential(CRED_SLACK_BOT_TOKEN, bot_token),
-        timeout=_SLACK_VERIFY_TIMEOUT,
+        **proxy_kwargs(timeout=_SLACK_VERIFY_TIMEOUT),
     )
     try:
         resp = client.users_info(user=owner_id)
@@ -1080,7 +1126,12 @@ def _setup_whatsapp() -> None:
     """
     from kiro_crew import extras
     from kiro_crew.config.paths import data_home
-    from kiro_crew.whatsapp.client import default_db_path, neonize_available
+    from kiro_crew.doctor_checks.render import _probe_file
+    from kiro_crew.whatsapp.client import (
+        default_db_path,
+        neonize_available,
+        store_has_paired_device,
+    )
 
     print("── WhatsApp ──\n")
     print("  WhatsApp links as a device on your OWN account. There is no bot")
@@ -1102,8 +1153,34 @@ def _setup_whatsapp() -> None:
             print("     see Settings → Messaging Channels → WhatsApp")
 
     store = default_db_path(data_home())
-    if store.exists():
+    # Doctor's WhatsApp row probes the store the same way, so the two cannot
+    # disagree about one store. ``_probe_file`` and not ``Path.exists()``, which
+    # raises a refused ``stat`` (the macOS agent sandbox's answer) on Python 3.12
+    # and 3.13. The Linux agent sandbox binds an empty stand-in over
+    # ``whatsapp/`` instead, so there an absent store proves nothing either.
+    present, refused = _probe_file(store)
+    masked = False
+    if not present and refused is None:
+        # Through the cron script facade, the import path its owner module names.
+        from kiro_crew.cron_script import _vault_is_masked
+
+        masked = _vault_is_masked(store.parent)
+    # The gateway's own reading (`session_exists`): a store it cannot read counts.
+    if present and store_has_paired_device(store) is not False:
         print(f"  ✅ A paired session store already exists: {store}")
+    elif refused is not None or masked:
+        reason = (
+            (refused.strerror or type(refused).__name__)
+            if refused is not None
+            else "hidden from this shell"
+        )
+        # Not "Not paired yet": that would send a paired operator to pair again.
+        print(f"  ⚠  Could not check the session store ({reason}): {store}")
+        print("     If this shell runs inside an agent sandbox, the sandbox hides it:")
+        print("     run 'kirocrew setup --whatsapp' from your own terminal to see")
+        print("     whether a device is paired.")
+        if refused is not None:
+            print("     Otherwise check the ownership and permissions of that folder.")
     else:
         print("  ℹ️  Not paired yet. Pairing is a QR scan from the dashboard:")
         print("     Settings → Messaging Channels → WhatsApp, with the gateway running.")
@@ -1201,7 +1278,7 @@ class _SetupAborted(Exception):
     The wizard is a sequential chain of interactive prompts; if stdin closes at
     ANY prompt, every subsequent bare ``input()`` would traceback. Callers use
     ``_input_or_skip`` for guarded prompts (workspace, slash-command, timezone);
-    the top-level ``_setup`` catches this and exits cleanly, so a
+    the top-level ``_setup`` catches this and exits with code 1, so a
     ``kirocrew setup < /dev/null`` — or a Windows console quirk that closes
     stdin — surfaces one clean message instead of a stack trace.
     """
@@ -1309,7 +1386,13 @@ def _remove_retired_conductor_skill() -> None:
         print(f"  ⚠️  Retired conductor skill cleanup failed: {exc}")
 
 
-def _setup_sandbox_consent() -> None:
+_NO_AGENT_CLOSING = (
+    "\n⚠️  Setup finished, but no agent can run on this host yet: its sandbox"
+    "\n   refuses them. Run `kirocrew doctor` for the fix."
+)
+
+
+def _setup_sandbox_consent() -> bool:
     """Surface the unconfined-exec decision when this host has NO sandbox backend.
 
     Which WAY this step asks depends on what an undeclared key resolves to here,
@@ -1365,12 +1448,25 @@ def _setup_sandbox_consent() -> None:
     ``None`` — leaves the config untouched in BOTH directions, so the host keeps
     this platform's default AND stays undeclared, and a later change to that
     default still reaches it.
+
+    Returns True when the step leaves an undeclared no-backend host on its
+    fail-closed default with the chat agent refused too (effective
+    ``agent.sandbox`` not ``"off"``), so setup's closing line can say so.
     """
     try:
         kind = unavailable_kind()
     except Exception as exc:  # pragma: no cover — defensive
         print(f"  ⚠️  Could not probe for a sandbox backend: {exc}")
-        return
+        return False
+    if kind == "transient" and unavailable_remedy() == REMEDY_USERNS_CAP_ZERO:
+        # Still not grounds for an opt-in (the verdict is uncached, like any
+        # transient one), but the cause is certain, so it is named instead of
+        # being called momentary pressure that a retry clears.
+        print("── Sandbox ──\n")
+        print("  User namespaces are disabled on this host (user.max_user_namespaces=0),")
+        print("  so Kiro Crew cannot build its sandbox and no opt-in is offered.")
+        print("  Run `kirocrew doctor` for the fix.\n")
+        return False
     if kind == "transient":
         # A momentary fork/resource failure is NOT grounds for a permanent
         # bypass: it is not cached, the next spawn re-probes, and the sandbox
@@ -1379,12 +1475,12 @@ def _setup_sandbox_consent() -> None:
         print("  The sandbox probe failed for what looks like a TRANSIENT reason")
         print("  (momentary resource pressure). It re-probes automatically, so no")
         print("  opt-in is offered. Retry the operation instead.\n")
-        return
+        return False
     if kind != "no_backend":
         # "" (a backend exists — the Linux/macOS norm) or "foreign_sandbox",
         # where this host's sandbox works and the remedy hands isolation back to
         # Kiro Crew rather than disabling it. Neither warrants this opt-in.
-        return
+        return False
     # Which way this step ASKS depends on what an undeclared key now resolves to
     # on this platform. Resolved once, up front, because the non-interactive
     # notice, the question and the value written must all describe the same
@@ -1399,7 +1495,12 @@ def _setup_sandbox_consent() -> None:
     # declared the opposite would tell an operator who locked the host down that it
     # runs unconfined.
     if unsandboxed_exec_declared():
-        return
+        return False
+    # Fail-closed refuses the chat agent too, except under "off": it runs unconfined.
+    blocked = (
+        not unconfined_by_default and effective_sandbox_mode(configured_sandbox_mode()) != "off"
+    )
+    apparmor = not unconfined_by_default and unavailable_remedy() == REMEDY_APPARMOR_USERNS
     # A prompt nobody can see is a hang, not consent: `kirocrew update` runs
     # setup with its output captured and stdin on DEVNULL, so a question asked
     # there is invisible and reads EOF. This guard keeps the decision at a real
@@ -1416,10 +1517,13 @@ def _setup_sandbox_consent() -> None:
             print("     agent.sandbox_allow_unsandboxed_exec=false by hand to refuse")
             print("     them instead.\n")
         else:
-            print("  ⚠️  No sandbox backend on this host, so agent subprocesses are")
-            print("     refused. Run `kirocrew setup` from a terminal to decide, or set")
+            print("  ⚠️  The sandbox cannot run on this host, so agent subprocesses are")
+            print("     refused, the chat agent included." if blocked else "     refused.")
+            if apparmor:
+                print("     To fix it, run `kirocrew service install` (needs sudo).")
+            print("     Run `kirocrew setup` from a terminal to decide, or set")
             print("     agent.sandbox_allow_unsandboxed_exec=true by hand to opt in.\n")
-        return
+        return blocked
 
     cfg_file = config_path()
     cfg: dict = {}
@@ -1428,14 +1532,14 @@ def _setup_sandbox_consent() -> None:
             loaded = json.loads(read_config_text(cfg_file))
         except Exception as exc:
             print(f"  ⚠️  Could not read {cfg_file}: {exc}")
-            return
+            return blocked
         # A top-level non-object (`[]`, `"x"`, `null`) is not something this step
         # may repair: writing our own object over it would destroy whatever the
         # operator meant, and `.get()` on it raises. Report and leave it alone —
         # the effective default stays fail-closed either way.
         if not isinstance(loaded, dict):
             print(f"  ⚠️  {cfg_file} does not contain a JSON object; skipping.\n")
-            return
+            return blocked
         cfg = loaded
 
     print("── Sandbox ──\n")
@@ -1462,11 +1566,23 @@ def _setup_sandbox_consent() -> None:
         answer = _input_or_skip("  Refuse unsandboxed execution on this host? [y/N]: ")
         granting = False
     else:
-        print("  This host offers no OS-level sandbox backend (Linux user namespaces")
-        print("  or macOS sandbox-exec), so Kiro Crew currently REFUSES to run agent")
+        if apparmor:
+            print("  This host restricts unprivileged user namespaces through AppArmor,")
+            print("  which blocks Kiro Crew's sandbox, so Kiro Crew REFUSES to run agent")
+        else:
+            print("  This host offers no OS-level sandbox backend (Linux user namespaces")
+            print("  or macOS sandbox-exec), so Kiro Crew currently REFUSES to run agent")
         print("  subprocesses at all — MCP servers, Dev Fleet and the Papyrus")
         print("  compiler will report a sandbox error until you decide.")
+        if blocked:
+            print("  The chat agent is refused too, so no agent can run here yet.")
         print()
+        if apparmor:
+            print("  The fix is `kirocrew service install` (needs sudo): it installs and starts")
+            print("  the gateway as a system service confined by Kiro Crew's AppArmor profile,")
+            print("  so the sandbox can run in it. The other way out is to allow unsandboxed")
+            print("  execution:")
+            print()
         print("  Allowing them to run unconfined means an agent-driven subprocess can")
         print("  read your home directory, including ~/.aws and ~/.ssh, with no OS")
         print("  confinement. Kiro Crew still scrubs credential environment variables,")
@@ -1485,14 +1601,19 @@ def _setup_sandbox_consent() -> None:
             print("     agent.sandbox_allow_unsandboxed_exec=false")
             print(f"     in {cfg_file}\n")
         else:
-            print("  ⏭  Left fail-closed — MCP tooling stays disabled on this host.")
+            if blocked:
+                print("  ⏭  Left fail-closed — no agent can run on this host yet, chat included.")
+            else:
+                print("  ⏭  Left fail-closed — MCP tooling stays disabled on this host.")
+            if apparmor:
+                print("     To fix it, run `kirocrew service install` (needs sudo).")
             print("     To opt in later, set agent.sandbox_allow_unsandboxed_exec=true")
             print(f"     in {cfg_file}\n")
-        return
+        return blocked
 
     if not isinstance(cfg.get("agent"), dict) and "agent" in cfg:
         print("  ⚠️  'agent' section is not an object; leaving config untouched.\n")
-        return
+        return blocked
 
     # Audit BEFORE the write: this persists an execution permission, so it belongs
     # in the tamper-evident log next to the ``denied`` event ``wrap_argv`` emits
@@ -1532,7 +1653,7 @@ def _setup_sandbox_consent() -> None:
         if granting:
             print("     Refusing to grant unsandboxed execution unaudited —")
             print("     left fail-closed. Fix the audit log, then re-run setup.\n")
-            return
+            return blocked
         print("     Recording the restriction anyway: refusing to fail-close this")
         print("     host because the audit log is broken would leave it unconfined.\n")
 
@@ -1572,7 +1693,7 @@ def _setup_sandbox_consent() -> None:
     except ConfigReadError as exc:
         print(f"  ⚠️  Could not read {cfg_file}: {exc}")
         print(f"     Nothing was recorded — {unchanged}.\n")
-        return
+        return blocked
     except OSError as exc:
         # A locked or read-only config (common on Windows when another process
         # holds it) must not abort the whole wizard after the user has already
@@ -1581,11 +1702,12 @@ def _setup_sandbox_consent() -> None:
         print(f"  ⚠️  Could not write {cfg_file}: {exc}")
         print(f"     Nothing was recorded — {unchanged}. Set")
         print(f"     agent.sandbox_allow_unsandboxed_exec={byhand} by hand instead.\n")
-        return
+        return blocked
     if section_clash:
         print("  ⚠️  'agent' section is not an object; leaving config untouched.\n")
-        return
+        return blocked
     print(f"  ✅ Recorded: agent.sandbox_allow_unsandboxed_exec = {str(granting).lower()}\n")
+    return False
 
 
 def _setup_timezone() -> None:
@@ -1744,6 +1866,11 @@ def _maybe_setup_dashboard_url() -> None:
         or ""
     )
 
+    # A Windows console returns Ctrl+D as U+0004, which strip() keeps.
+    if any(c < " " or c == "\x7f" for c in answer):
+        print("  ❌ Not saved: the URL contains a control character.")
+        answer = ""
+
     if answer == "" and current:
         print(f"  ✅ Keeping: {current}\n")
         return
@@ -1794,8 +1921,8 @@ def _maybe_setup_custom_domain() -> None:
         if "mesh.claw" in Path("/etc/hosts").read_text(encoding="utf-8"):
             print("  ⚠  Legacy mesh.claw entry found in /etc/hosts.")
             print(
-                "  To remove it: sudo grep -v 'mesh\\.claw' /etc/hosts > /tmp/hosts.clean"
-                " && sudo mv /tmp/hosts.clean /etc/hosts\n"
+                "  To remove it: sudo sed -i.bak '/mesh\\.claw/d' /etc/hosts\n"
+                "  (the original is kept as /etc/hosts.bak)\n"
             )
     except Exception:
         # An unreadable /etc/hosts only skips this hint.

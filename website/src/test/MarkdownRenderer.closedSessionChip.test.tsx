@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, fireEvent, screen } from '@testing-library/react'
+import { render, fireEvent, screen, act } from '@testing-library/react'
 import i18next from 'i18next'
 import '../i18n/all'
 
@@ -35,6 +35,14 @@ function renderWith(content: string, opts: { sessions?: Map<string, string> | un
 }
 
 describe('closed-session chip', () => {
+  it('a closed title-derived key (#41426) runs no probe and stays plain', () => {
+    // Only `chat-<n>-<ts>` keys are probed; any other shape chips only while open.
+    const TITLE = '_nightly-report-run_the_report_skill_'
+    renderWith(`Earlier: \`${TITLE}\`.`)
+    expect(screen.getByText(TITLE)).not.toHaveAttribute('data-session-key')
+    expect(lookup).not.toHaveBeenCalled()
+  })
+
   it('a backticked closed key becomes a chip that resumes it', async () => {
     renderWith(`Earlier: \`${CLOSED}\`.`)
     await vi.waitFor(() => expect(screen.getByText(CLOSED)).toHaveAttribute('data-session-key', CLOSED))
@@ -392,5 +400,18 @@ describe('closed-session chip', () => {
     const notice = document.querySelector('[data-closed-session-notice]')!
     expect(notice.querySelectorAll('button')).toHaveLength(2)
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+  })
+
+  it('a click a later pick superseded raises no notice and keeps the chip', async () => {
+    let settle!: (v: 'superseded') => void
+    open.mockReturnValueOnce(new Promise(r => { settle = r }))
+    renderWith(`Earlier: \`${CLOSED}\`.`)
+    await vi.waitFor(() => expect(screen.getByText(CLOSED)).toHaveAttribute('data-session-key', CLOSED))
+    fireEvent.click(screen.getByText(CLOSED))
+    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1))
+    await act(async () => { settle('superseded') })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.getByText(CLOSED)).toHaveAttribute('data-session-key', CLOSED)
   })
 })

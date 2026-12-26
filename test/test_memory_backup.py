@@ -717,6 +717,68 @@ class TestAFailedCopyIsCountedAndNotMistakenForASkip:
         assert " 0 failed;" not in out
 
 
+def _cli_backup_exit_code(**flags: object) -> int:
+    """Run ``kirocrew memory backup`` with *flags* and return its exit code."""
+    from types import SimpleNamespace
+
+    from kiro_crew.cli_commands import _memory_backup_cmd
+
+    try:
+        _memory_backup_cmd("backup", SimpleNamespace(keep=7, **flags))
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    return 0
+
+
+class TestTheManualVerbBacksUpOneNamedStore:
+    """``kirocrew memory backup --store <name>`` copies that store alone.
+
+    A job that changes one store reads the exit code as that store's answer, even
+    where another store cannot be copied (a member store inside the agent sandbox).
+    """
+
+    @pytest.mark.parametrize(
+        ("failing", "code", "summary"),
+        [
+            (_FIN, 0, "Backed up 1 store(s); removed 0 old; 0 failed; 0 skipped"),
+            (DEFAULT_MEMORY_STORE, 1, "Backed up 0 store(s); removed 0 old; 1 failed; 0 skipped"),
+        ],
+    )
+    def test_the_named_store_alone_is_copied_and_decides_the_exit_code(
+        self,
+        live_store: VectorMemoryStore,
+        capsys: pytest.CaptureFixture[str],
+        failing: str,
+        code: int,
+        summary: str,
+    ) -> None:
+        real = mb.backup_store
+        broken = resolve_store_path(failing)
+
+        def copy(path: Path, *, now: datetime | None = None) -> Path | None:
+            if path == broken:
+                raise mb.MemoryBackupFailed("read-only file system")
+            return real(path, now=now)
+
+        src = resolve_store_path(DEFAULT_MEMORY_STORE)
+        with mock.patch.object(mb, "backup_store", side_effect=copy) as attempted:
+            assert _cli_backup_exit_code(store=DEFAULT_MEMORY_STORE) == code
+            assert [c.args[0] for c in attempted.call_args_list] == [src]
+            assert capsys.readouterr().out == f"{summary} (nothing to copy).\n"
+            # The whole-install verb, under the same failure, still answers for every store.
+            assert _cli_backup_exit_code() == 1
+
+    @pytest.mark.parametrize("name", ["nosuch", ""])
+    def test_an_undeclared_store_is_refused_before_anything_is_copied(
+        self, live_store: VectorMemoryStore, capsys: pytest.CaptureFixture[str], name: str
+    ) -> None:
+        """Worded as ``backups --store`` words it; an empty name is refused, not read as all."""
+        with mock.patch.object(mb, "backup_store") as attempted:
+            assert _cli_backup_exit_code(store=name) == 1
+        attempted.assert_not_called()
+        assert capsys.readouterr().out == f"{name}: not a declared memory store\n"
+
+
 class TestRetentionIsBoundedAndCannotEmptyItself:
     def test_only_the_newest_keep_survive(self, live_store: VectorMemoryStore) -> None:
         src = resolve_store_path(DEFAULT_MEMORY_STORE)

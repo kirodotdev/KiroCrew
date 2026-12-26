@@ -23,10 +23,12 @@
  * how an approval reaches the OS) and `hooks/websocket/turnCompletion.ts`
  * (chat finished).
  */
+import { sliceCodePoints } from '../utils/codePoints'
 import { isEmbeddedPane } from './embedded'
 import { parseLoopbackOriginPort } from './tunnelOrigin'
-import { appPathname } from './basePath'
+import { appPathname, isRelayedPane } from './basePath'
 import { isElectron } from './electron'
+import { relayedHostOrigin } from './relayHubOrigin'
 
 export const NATIVE_NOTIFY_TYPE = 'mc-native-notify'
 export const NATIVE_NOTIFY_VERSION = 1
@@ -78,6 +80,9 @@ export interface NativeNotifyEnvelope {
  */
 export function relayTargetOrigin(): string | null {
   if (!isEmbeddedPane()) return null
+  // A relayed pane has no referrer (the relay sends no-referrer) and a hub that
+  // is not on loopback: it posts back to the origin the hub's own model came from.
+  if (isRelayedPane()) return relayedHostOrigin()
   try {
     if (appPathname().startsWith('/embed/')) return null
     if (!document.referrer) return null
@@ -118,9 +123,9 @@ export function postNativeNotification(title: string, options: NativeNotifyOptio
       const envelope: NativeNotifyEnvelope = {
         type: NATIVE_NOTIFY_TYPE,
         v: NATIVE_NOTIFY_VERSION,
-        title: String(title).slice(0, NATIVE_NOTIFY_MAX_TITLE),
-        body: String(options.body ?? '').slice(0, NATIVE_NOTIFY_MAX_BODY),
-        tag: String(options.tag ?? '').slice(0, NATIVE_NOTIFY_MAX_TAG),
+        title: sliceCodePoints(String(title), 0, NATIVE_NOTIFY_MAX_TITLE),
+        body: sliceCodePoints(String(options.body ?? ''), 0, NATIVE_NOTIFY_MAX_BODY),
+        tag: sliceCodePoints(String(options.tag ?? ''), 0, NATIVE_NOTIFY_MAX_TAG),
         silent,
       }
       window.parent?.postMessage(envelope, target)
@@ -188,9 +193,9 @@ export function parseNativeNotifyEnvelope(data: unknown): NativeNotifyEnvelope |
   return {
     type: NATIVE_NOTIFY_TYPE,
     v: NATIVE_NOTIFY_VERSION,
-    title: d.title.slice(0, NATIVE_NOTIFY_MAX_TITLE),
-    body: d.body.slice(0, NATIVE_NOTIFY_MAX_BODY),
-    tag: d.tag.slice(0, NATIVE_NOTIFY_MAX_TAG),
+    title: sliceCodePoints(d.title, 0, NATIVE_NOTIFY_MAX_TITLE),
+    body: sliceCodePoints(d.body, 0, NATIVE_NOTIFY_MAX_BODY),
+    tag: sliceCodePoints(d.tag, 0, NATIVE_NOTIFY_MAX_TAG),
     silent: d.silent,
   }
 }

@@ -274,7 +274,7 @@ const PAGE_FACT_PREDICATES = new Set(['has_crewmates', 'phone_connect_available'
  * nothing to stop before it asks anyone to open the panel. Mirrors
  * `UI_OPENER_FACT_PREDICATES` in `src/uiLocations/conditions.ts`.
  */
-export const OPENER_FACT_PREDICATES = new Set(['goal_loop_running', 'monitor_running'])
+export const OPENER_FACT_PREDICATES = new Set(['goal_loop_running', 'monitor_running', 'smart_notification_on'])
 
 export function guidePlanFor(r, loc, ctx) {
   if (ctx.deny.has(r.id) || placesUnderTrustRoot(loc)) return { reason: 'denied' }

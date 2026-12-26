@@ -227,7 +227,7 @@ def test_the_websocket_keeps_its_mapping_of_an_unreadable_set(scope_state, unrea
     assert ws_event_scope.load_declared_events_checked(_SCOPED) == (True, None)
     assert ws_event_scope.load_declared_events_for_connect(_SCOPED) == (True, frozenset())
     # The WebSocket's fields keep the mapping; the marker has its own field.
-    assert ws_event_scope._declared_cache[_SCOPED][1:] == (True, frozenset(), True)
+    assert ws_event_scope._declared_cache[_SCOPED][1:4] == (True, frozenset(), True)
     # A successful read that declares nothing stays an empty set, not the marker.
     assert ws_event_scope.load_declared_events_checked(_BYSTANDER) == (True, frozenset())
 
@@ -302,7 +302,7 @@ async def test_grants_returned_unread_send_nothing_scoped(scope_state, grants_un
     assert (_SCOPED, "stream", "declarations_unreadable") in ws_event_scope._sel_last_audit
     assert ws_event_scope.load_declared_events_checked(_SCOPED) == (True, None)
     assert ws_event_scope.load_declared_events_for_connect(_SCOPED) == (True, frozenset())
-    assert ws_event_scope._declared_cache[_SCOPED][1:] == (True, frozenset(), True)
+    assert ws_event_scope._declared_cache[_SCOPED][1:4] == (True, frozenset(), True)
 
 
 @pytest.mark.asyncio
@@ -363,7 +363,8 @@ async def test_a_scope_revoked_after_connect_is_withheld(scope_state):
     """The stream re-reads the live declarations per note, as the WebSocket does."""
 
     def revoke():
-        ws_event_scope._declared_cache[_WATCHER] = (time.monotonic(), True, frozenset(), False)
+        revoked = (time.monotonic(), True, frozenset(), False, None)
+        ws_event_scope._declared_cache[_WATCHER] = revoked
 
     before = await _read_streams(scope_state, readers=(_WATCHER,))
     assert _slot_rows(before[_WATCHER]) == [_USER_SLOT]
@@ -455,7 +456,7 @@ async def test_log_stream_refuses_unreadable_declarations(scope_state, log_ring,
 
 
 def _revoke_log_scope() -> None:
-    ws_event_scope._declared_cache[_LOGGER] = (time.monotonic(), True, frozenset(), False)
+    ws_event_scope._declared_cache[_LOGGER] = (time.monotonic(), True, frozenset(), False, None)
 
 
 async def _until_eof_or(resp, leaks: list[bytes]) -> bytes:
@@ -515,6 +516,32 @@ async def test_replayed_log_entries_stop_when_the_log_scope_is_revoked(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("revoked_at", [0, 2])
+async def test_a_line_logged_during_a_revoked_replay_is_not_sent(
+    scope_state, log_ring, monkeypatch, revoked_at
+):
+    """Revoked mid-replay, or as it ends: the line queued for the tail meanwhile is not sent."""
+    during = "sse-scope-logged-during-the-replay"
+    root = logging.getLogger("kiro_crew")
+    log_ring.clear()
+    log_ring.extend(json.dumps({"msg": f"{_LOG_LINE}-{n}"}) for n in range(3))
+    real_write = web.StreamResponse.write
+
+    async def write(self, data):
+        await real_write(self, data)
+        if f"{_LOG_LINE}-{revoked_at}".encode() in data:
+            root.error(during)
+            _revoke_log_scope()
+
+    monkeypatch.setattr(web.StreamResponse, "write", write)
+    leaks = [during.encode()] + [f"{_LOG_LINE}-{n}".encode() for n in range(revoked_at + 1, 3)]
+    body = await _logger_body(scope_state, lines=3, leaks=leaks)
+    assert all(f"{_LOG_LINE}-{n}".encode() in body for n in range(revoked_at + 1))
+    assert not any(leak in body for leak in leaks)
+    assert not any(type(h).__name__ == "_QueueLogHandler" for h in root.handlers)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cause", ["revoked", "unreadable"])
 async def test_live_log_entries_stop_when_the_log_scope_is_revoked(
     scope_state, log_ring, corrupt_manifest, cause
@@ -532,7 +559,7 @@ async def test_live_log_entries_stop_when_the_log_scope_is_revoked(
             _revoke_log_scope()
         else:
             _corrupt_and_reread(corrupt_manifest, _LOGGER)
-            assert ws_event_scope._declared_cache[_LOGGER][1:] == (True, frozenset(), True)
+            assert ws_event_scope._declared_cache[_LOGGER][1:4] == (True, frozenset(), True)
 
     async def revoke_then_log(resp):
         replay = await finished(resp.content.readuntil(b"\n\n"), "replay")

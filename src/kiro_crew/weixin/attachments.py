@@ -146,8 +146,6 @@ def _to_attachment(item: dict[str, Any]) -> tuple[Attachment, str] | None:
     if not isinstance(item, dict) or item.get("type") not in _MEDIA_FIELD:
         return None
     name, mimetype, size = _describe(item)
-    if not name:
-        return None
     param, aes_key = media_ref(item, _MEDIA_FIELD[item["type"]])
     suffix = name.rsplit(".", 1)[-1] if "." in name else ""
     return (

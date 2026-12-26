@@ -86,12 +86,12 @@ const OWNER_HOOKS: Record<string, string> = {
 const PAGE_HOOKS = [
   'useNavigate', 'useQueryClient', 'useCloudDeploymentEnabled', 'usePreviewFlag', 'useState', 'useIsMobile',
   'useState', 'useState', 'useState', 'useState', 'useState', 'useSearchParams', 'useArtifactFolders',
-  'useState', 'useInvalidateArtifactFolders', 'useMutation', 'useMutation', 'useState',
+  'useState', 'useInvalidateArtifactFolders', 'useMutation', 'useMutation', 'useMutation', 'useState',
   'useMoveArtifactToFolder', 'useState', 'useState', 'useState', 'useState', 'useRef', 'useState', 'useState',
-  'useMutation', 'useMutation', 'useQuery', 'useQuery', 'useMoveUndo', 'useMoveUndo', 'useDndSensors',
+  'useMutation', 'useMutation', 'useMutation', 'useQuery', 'useQuery', 'useMoveUndo', 'useMoveUndo', 'useDndSensors',
   'useState', 'useState', 'useRef', 'useEffect', 'useQuery', 'useMutation', 'useMutation', 'useQuery',
   'useState', 'useRef', 'useEffect', 'useState', 'useState', 'useEffect', 'useMutation', 'useGuideSelection', 'useConfirm',
-  'useColumnCount', 'useRef', 'useCollapseOnScroll',
+  'useOwnerOnlyAction', 'useOwnerOnlyAction', 'useColumnCount', 'useRef', 'useCollapseOnScroll',
 ]
 
 describe('ArtifactsPage owners', () => {

@@ -115,6 +115,8 @@ export function posture(overrides: Partial<SecurityPostureData> = {}): SecurityP
       },
     ],
     counts: { redaction_paths: 2, sensitive_paths: 30, denied_commands: 137 },
+    // What a gateway on a host with a working sandbox and the default setting sends.
+    sandbox: { state: 'enforced', tier: 'standard', raised_by_policy: false },
     ...overrides,
   }
 }

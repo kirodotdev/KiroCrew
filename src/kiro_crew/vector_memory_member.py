@@ -29,10 +29,12 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import memory_lesson_dedup as lesson_dedup
 from kiro_crew import memory_record_metadata as record_meta
-from kiro_crew import memory_schema, memory_stores, platform_compat, sqlite_wal
+from kiro_crew import memory_record_position as record_position
+from kiro_crew import memory_schema, memory_stores, memory_v2, platform_compat, sqlite_wal
 from kiro_crew.lesson_validation import (
     contains_volatile_lesson_fact,
     extracted_lesson_applies,
+    oversized_lesson_reason,
     utf8_encodable,
 )
 from kiro_crew.memory_kind_routing import (
@@ -42,6 +44,7 @@ from kiro_crew.memory_kind_routing import (
 )
 from kiro_crew.owner_only_files import owner_only_opener
 from kiro_crew.project_scope import canonical_scope, scope_is_admissible
+from kiro_crew.sqlite_uri import read_only_uri
 from kiro_crew.validation import normalize_lesson_category
 from kiro_crew.vector_memory_constants import (
     _MAX_EPISODIC_PER_CONSOLIDATION,
@@ -49,6 +52,7 @@ from kiro_crew.vector_memory_constants import (
     _MAX_SEMANTIC_PER_CONSOLIDATION,
 )
 from kiro_crew.vector_memory_runtime import bulk_ingest as _bulk_ingest
+from kiro_crew.vector_memory_runtime import embedding_repair as _embedding_repair
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -64,9 +68,12 @@ logger = logging.getLogger("kiro_crew.vector_memory")
 
 def consolidation_source_digest(messages: list[dict]) -> str:
     """Fingerprint an exact transcript prefix without retaining another copy."""
+    # A transcript row can hold a lone surrogate (half of an emoji's pair, kept by the
+    # JSON round trip). Strict UTF-8 refuses it, so it is hashed as it is; text that
+    # encodes under strict UTF-8 gives the same bytes either way.
     encoded = json.dumps(
         messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
-    ).encode("utf-8")
+    ).encode("utf-8", "surrogatepass")
     return hashlib.sha256(encoded).hexdigest()
 
 
@@ -146,7 +153,7 @@ def read_member_database_identity(path: Path) -> tuple[str, str]:
         kept = _IDENTITY_CACHE.get(resolved)
         if kept is not None and kept[0] == before:
             return kept[1]
-    db = sqlite3.connect(resolved.as_uri() + "?mode=ro", uri=True)
+    db = sqlite3.connect(read_only_uri(resolved), uri=True)
     try:
         identity = _member_identity(db)
     finally:
@@ -184,6 +191,7 @@ def create_member_database(path: Path, *, member_id: str, store_id: str) -> None
         db.executescript(
             "BEGIN IMMEDIATE;" + memory_schema.CREW_SCHEMA_SQL + memory_schema.MEMBER_SCHEMA_SQL
         )
+        db.execute(memory_schema.MEMBER_FTS_PATH_INDEX_SQL)
         record_meta.ensure_schema(db)
         now = _now_iso()
         db.execute("CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT)")
@@ -209,7 +217,12 @@ def create_member_database(path: Path, *, member_id: str, store_id: str) -> None
 def open_member_database(
     path: Path, *, member_id: str, store_id: str, **vector_options
 ) -> "VectorMemoryStore":
-    """Open a canonically admitted member store without creating or migrating it."""
+    """Open a canonically admitted member store without creating or migrating it.
+
+    A store made before ``memory_schema.MEMBER_FTS_PATH_INDEX_SQL`` gains that index
+    once, and one made before incarnation tokens gains their table once. The file
+    keeps its journal mode.
+    """
     store = _member_store(path, member_id=member_id, store_id=store_id, **vector_options)
     store.init()
     return store
@@ -296,7 +309,11 @@ def _write_history(self: VectorMemoryStore, day: str, content: str) -> None:
             "content=excluded.content,revision=excluded.revision,updated_at=excluded.updated_at",
             (day, content, revision, now),
         )
-        self.db.execute("DELETE FROM memory_fts WHERE path=?", (f"history:{day}",))
+        # By rowid through memory_schema.MEMBER_FTS_PATH_INDEX_SQL: `path` is UNINDEXED.
+        self.db.execute(
+            "DELETE FROM memory_fts WHERE rowid IN (SELECT id FROM memory_fts_content WHERE c0=?)",
+            (f"history:{day}",),
+        )
         self.db.execute(
             "INSERT INTO memory_fts(path,content) VALUES (?,?)", (f"history:{day}", content)
         )
@@ -304,11 +321,16 @@ def _write_history(self: VectorMemoryStore, day: str, content: str) -> None:
 
 def _append_history(self: VectorMemoryStore, entry: str) -> None:
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+    from kiro_crew.memory import memory_zone
 
     datetime = vm.datetime
 
+    # The callers hold the write transaction, so this reads only the zone already
+    # published: each caller finds it once before taking the lock, where finding it
+    # can read the host's zone files.
+    zone = memory_zone(refresh=False)
     with self._db_lock:
-        now = datetime.now().astimezone()
+        now = datetime.now(zone).astimezone(zone)
         day = now.date().isoformat()
         row = self.db.execute("SELECT content FROM memory_history WHERE day=?", (day,)).fetchone()
         content = row[0] if row else f"# {day}\n"
@@ -319,6 +341,9 @@ def _append_history(self: VectorMemoryStore, entry: str) -> None:
 def append_history(self: VectorMemoryStore, entry: str) -> None:
     if self.algorithm_version != "v2":
         raise ValueError("Database history requires member memory")
+    from kiro_crew.memory import memory_zone
+
+    memory_zone()  # Before the lock: see _append_history.
     with self._db_lock:
         self.db.execute("BEGIN IMMEDIATE")
         try:
@@ -385,10 +410,12 @@ def _read_editable_history_for_day(self: VectorMemoryStore, day: str) -> str:
 
 def read_editable_history(self: VectorMemoryStore) -> str:
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+    from kiro_crew.memory import memory_zone
 
     datetime = vm.datetime
 
-    day = datetime.now().astimezone().date().isoformat()
+    zone = memory_zone()
+    day = datetime.now(zone).astimezone(zone).date().isoformat()
     with self._db_lock:
         return self._read_editable_history_for_day(day)
 
@@ -401,10 +428,12 @@ def replace_today_history(
     validate_current: Callable[[str], None],
 ) -> bool:
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+    from kiro_crew.memory import memory_zone
 
     datetime = vm.datetime
 
-    day = datetime.now().astimezone().date().isoformat()
+    zone = memory_zone()
+    day = datetime.now(zone).astimezone(zone).date().isoformat()
     with self._db_lock:
         self.db.execute("BEGIN IMMEDIATE")
         try:
@@ -447,9 +476,17 @@ def search_memory(self: VectorMemoryStore, query: str, *, limit: int = 5) -> lis
 def rebuild_memory_index(self: VectorMemoryStore) -> int:
     with self._db_lock, self.db:
         self.db.execute("DELETE FROM memory_fts")
-        self.db.execute(
-            "INSERT INTO memory_fts(path,content) SELECT id,COALESCE(key,'')||' '||text "
-            "FROM memory_items WHERE is_deleted=0"
+        items = self.db.execute(
+            "SELECT id,kind=?,COALESCE(key,''),text FROM memory_items WHERE is_deleted=0",
+            (memory_schema.KIND_EPISODE,),
+        )
+        # A fact's or rule's text is its value_json: index it as sync_record does.
+        self.db.executemany(
+            "INSERT INTO memory_fts(path,content) VALUES (?,?)",
+            (
+                (item_id, f"{key} {text if episode else memory_v2.visible_text(text)}")
+                for item_id, episode, key, text in items
+            ),
         )
         self.db.execute(
             "INSERT INTO memory_fts(path,content) SELECT 'history:'||day,content FROM memory_history"
@@ -527,18 +564,28 @@ def apply_consolidation(
 
     Embeddings remain NULL until the writer's maintenance sweep. No provider,
     transcript or filesystem operation takes place inside this transaction.
+    After the commit the rows it wrote are queued for that sweep
+    (``embedding_repair.queue_fresh_vectors``), so they get their vector ahead
+    of any backlog instead of waiting their turn behind it.
 
     *kind_routing* is the ``route_consolidation_by_kind`` answer for this
     *result*; its bounded log is written inside the same transaction, so a
     replayed span (which returns the stored receipt) logs nothing twice.
 
     *lesson_dedup_mode* is ``memory.member_lesson_dedup``
-    (:mod:`kiro_crew.memory_lesson_dedup`): a lesson that is a textual copy of a
-    live one is counted, and under ``enforce`` not written; every new lesson row
-    is queued for the vector step the embedding backfill runs.
+    (:mod:`kiro_crew.memory_lesson_dedup`): under ``enforce`` a lesson that is a
+    textual copy of a live one is counted and not written, and every new lesson
+    row is queued for the vector step the embedding backfill runs.
+
+    *session_key* and the first and last rows of *messages* are stored as each
+    written record's position (:mod:`kiro_crew.memory_record_position`), in a
+    savepoint of this transaction, so ``memory_recall`` ``open`` can find the
+    span again. A position write SQLite refuses is rolled back alone: the span's
+    records and receipt still commit, without a position.
     """
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+    from kiro_crew.consolidation_semantic_shape import read_delete_flags
 
     _EPISODIC_TEXT_MAX = vm._EPISODIC_TEXT_MAX
     _EPISODIC_TEXT_MIN = vm._EPISODIC_TEXT_MIN
@@ -551,15 +598,20 @@ def apply_consolidation(
         raise ValueError("Consolidation requires a member database and stable source id")
     if type(source_total) is not int or source_total < len(messages):
         raise ValueError("Consolidation source total cannot precede its message count")
+    result = read_delete_flags(result, vm.logger)
     source_count = len(messages)
     source_digest = consolidation_source_digest(messages)
     source = f"consolidation:{session_key}"
     receipt: dict = {"source_id": source_id, "semantic": 0, "episodic": 0, "lessons": 0}
+    from kiro_crew.memory import memory_zone
+
+    memory_zone()  # Before the lock: see _append_history.
     # Model metadata the schema cannot take: unknown field names dropped from
     # facts that still land, and facts skipped for an invalid known field.
     fields_dropped = metadata_rejected = 0
     dedup = lesson_dedup.DedupLog(lesson_dedup_mode)
     new_lessons: list[str] = []
+    fresh: dict[str, list[str]] = {"fact": [], "episode": [], "directive": []}
     with self._db_lock:
         self.db.execute("BEGIN IMMEDIATE")
         try:
@@ -641,6 +693,7 @@ def apply_consolidation(
                     messages=messages,
                     session_key=session_key,
                 )
+                reaffirmed: list[str] = []
                 rejection = self._write_semantic(
                     key,
                     json.dumps(value, ensure_ascii=False),
@@ -650,9 +703,11 @@ def apply_consolidation(
                     expected_revision=evidence.revision if evidence else None,
                     correction=evidence,
                     _consolidation=True,
+                    _reaffirmed=reaffirmed,
                 )
-                if not rejection:
+                if not rejection and not reaffirmed:
                     receipt["semantic"] += 1
+                    fresh["fact"].append(key)
                     if facets:
                         self.db.execute(
                             memory_schema.FACET_STAMP_SQL,
@@ -670,8 +725,12 @@ def apply_consolidation(
                     importance = float(item.get("importance", 0.5))
                 except (TypeError, ValueError):
                     continue
+                # A lone surrogate is JSON-legal but not UTF-8 encodable: the
+                # lookup below binds the text, and a raise there would roll back
+                # the whole span, so the item is skipped instead.
                 if (
                     not _EPISODIC_TEXT_MIN <= len(text) <= _EPISODIC_TEXT_MAX
+                    or not utf8_encodable(text)
                     or _contains_injection(text)
                     or not isinstance(tags, list)
                     or any(not isinstance(tag, str) for tag in tags)
@@ -712,6 +771,7 @@ def apply_consolidation(
                         memory_schema.facet_stamp_params(item_id, facets),
                     )
                 receipt["episodic"] += 1
+                fresh["episode"].append(item_id)
             lessons = result.get("lessons")
             for item in (lessons if isinstance(lessons, list) else [])[
                 :_MAX_LESSONS_PER_CONSOLIDATION
@@ -733,7 +793,9 @@ def apply_consolidation(
                 ):
                     continue
                 scope = canonical_scope(raw_scope)
-                if contains_volatile_lesson_fact(rule, negative):
+                if contains_volatile_lesson_fact(rule, negative) or oversized_lesson_reason(
+                    rule, negative
+                ):
                     continue
                 # A lone surrogate is JSON-legal but not UTF-8 encodable, and
                 # ``_lesson_key`` hashes rule plus scope via ``str.encode()``; a
@@ -763,10 +825,9 @@ def apply_consolidation(
                 if dedup.mode != lesson_dedup.MODE_OFF:
                     leader = lesson_dedup.text_leader_in_transaction(self, key, value)
                     if leader is not None:
-                        dedup.fold(lesson_dedup.STEP_TEXT, key, leader)
-                        if dedup.mode == lesson_dedup.MODE_ENFORCE:
-                            receipt["lessons_merged"] = receipt.get("lessons_merged", 0) + 1
-                            continue
+                        dedup.fold(lesson_dedup.STEP_TEXT)
+                        receipt["lessons_merged"] = receipt.get("lessons_merged", 0) + 1
+                        continue
                 existed = (
                     self.db.execute(
                         "SELECT 1 FROM semantic_memory WHERE key=? AND is_deleted=0", (key,)
@@ -774,18 +835,22 @@ def apply_consolidation(
                     if dedup.mode != lesson_dedup.MODE_OFF
                     else None
                 )
-                if not self._write_semantic(
-                    key,
-                    json.dumps(value, ensure_ascii=False),
-                    0.9,
-                    source,
-                    metadata={"source_ref": source_id},
-                    _consolidation=True,
+                reaffirmed_lesson: list[str] = []
+                if (
+                    not self._write_semantic(
+                        key,
+                        json.dumps(value, ensure_ascii=False),
+                        0.9,
+                        source,
+                        metadata={"source_ref": source_id},
+                        _consolidation=True,
+                        _reaffirmed=reaffirmed_lesson,
+                    )
+                    and not reaffirmed_lesson
                 ):
                     receipt["lessons"] += 1
-                    # A textual copy shadow already counted is not queued again,
-                    # so shadow counts what enforce would fold, once.
-                    if existed is None and leader is None and dedup.mode != lesson_dedup.MODE_OFF:
+                    fresh["directive"].append(key)
+                    if existed is None and dedup.mode != lesson_dedup.MODE_OFF:
                         new_lessons.append(key)
                     if facets:
                         self.db.execute(
@@ -793,7 +858,9 @@ def apply_consolidation(
                             memory_schema.facet_stamp_params(f"key:{key}", facets),
                         )
             entry = result.get("history_entry")
-            if isinstance(entry, str) and entry.strip():
+            # The history line is stored as text too: one that is not UTF-8
+            # encodable is left out, as a blank one is, and the span applies.
+            if isinstance(entry, str) and entry.strip() and utf8_encodable(entry):
                 self._append_history(entry)
             # Present only when nonzero, so a clean span's receipt keeps its shape.
             if fields_dropped:
@@ -801,15 +868,17 @@ def apply_consolidation(
             if metadata_rejected:
                 receipt["metadata_rejected"] = metadata_rejected
             if kind_routing is not None:
-                record_kind_routing_in_transaction(
-                    self, kind_routing, source, session_key=session_key
-                )
+                record_kind_routing_in_transaction(self, kind_routing, source)
             if dedup.mode != lesson_dedup.MODE_OFF:
                 dedup.count("lessons", receipt["lessons"] + receipt.get("lessons_merged", 0))
                 lesson_dedup.remember_pending_in_transaction(self.db, new_lessons)
-                lesson_dedup.record_in_transaction(
-                    self.db, dedup, session_key=session_key, kept=new_lessons
-                )
+                lesson_dedup.record_in_transaction(self.db, dedup)
+            record_position.record_in_transaction(
+                self.db,
+                record_position.span_position(session_key=session_key, messages=messages),
+                [f"key:{key}" for key in fresh["fact"] + fresh["directive"]] + fresh["episode"],
+                _now_iso(),
+            )
             self.db.execute(
                 "INSERT INTO memory_consolidations VALUES (?,?,?,?,?,?)",
                 (
@@ -826,7 +895,13 @@ def apply_consolidation(
             self.db.rollback()
             raise
     self._invalidate_episodic_scoring()
+    for kind, identities in fresh.items():
+        _embedding_repair.queue_fresh_vectors(self, kind, identities)
     return receipt
+
+
+class CopyReceiptError(RuntimeError):
+    """The new row's undo receipt could not be read; the insert is rolled back."""
 
 
 def seed_item_if_absent(
@@ -836,12 +911,31 @@ def seed_item_if_absent(
     source_store: str,
     source_id: str,
     kind: str,
+    metadata: Mapping[str, str] | None = None,
+    copy_job: str | None = None,
+    on_receipt: "Callable[[str, str, str], None] | None" = None,
+    after_commit: "list[Callable[[], None]] | None" = None,
 ) -> dict:
     """Explicit owner-selected copy; authorization belongs to the API caller.
 
     No source vector or timestamp is transplanted. Copies are new memories,
     with a durable source reference, and cannot replace or retire a target
     row. Their deferred vectors are repaired by the normal backfill sweep.
+    *metadata* is the source's record-metadata fields the copy keeps (its
+    category and validity window), so a fact that expired at the source does
+    not return as current here.
+
+    An imported result carries ``revision``: the bulk edit's revision token
+    for the new row, read inside the transaction that inserts it. An undo
+    that sends it back forgets the copy only while no writer has changed it.
+
+    *copy_job* names the copy job this copy belongs to (``memory_copy_job``);
+    the provenance carries it as ``copy_job``. *on_receipt* is called with the
+    kind, the new row's identity and that revision inside the inserting
+    transaction, so the job's receipt commits with the copy or not at all.
+    *after_commit* means the caller holds the write transaction (a copy job's
+    group): the write takes a SAVEPOINT inside it, a failure raises for the
+    caller to roll that row back, and post-commit work goes on the list.
     """
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
@@ -859,19 +953,57 @@ def seed_item_if_absent(
             "kind": kind,
             "copied_at": _now_iso(),
             "source": str(item.get("source", "")),
+            **({"copy_job": copy_job} if copy_job else {}),
         },
         ensure_ascii=False,
         sort_keys=True,
     )
     facets = memory_schema.MemoryFacets(derived_from=provenance, surface="owner_seed")
+    receipt: dict[str, str] = {}
+    made: list[str] = []  # the new row's identity, from inside its transaction
+
+    def capture(identity: str) -> None:
+        from kiro_crew import memory_edit  # the edit module imports the store facade
+
+        # The same token the bulk forget compares; this connection sees the
+        # insert it has not committed yet. Without it a copy could never be
+        # undone, so the insert is rolled back instead.
+        try:
+            entries = memory_edit.refresh_records(self, [{"kind": kind, "id": identity}])
+        except vm.sqlite3.OperationalError as exc:
+            from kiro_crew.memory_copy_job import retryable
+
+            if retryable(exc):
+                # Busy, locked or I/O: the caller's group rolls back and tries again later.
+                raise
+            raise CopyReceiptError(f"copy receipt for {identity} could not be read") from exc
+        except (ValueError, vm.sqlite3.Error) as exc:
+            raise CopyReceiptError(f"copy receipt for {identity} could not be read") from exc
+        if len(entries["entries"]) != 1:
+            raise CopyReceiptError(f"copy receipt for {identity} is missing")
+        receipt["revision"] = entries["entries"][0]["revision"]
+        made.append(identity)
+        if on_receipt is not None:
+            on_receipt(kind, identity, receipt["revision"])
+
     if kind != memory_schema.KIND_EPISODE:
         key = str(item.get("key", ""))
         try:
             value = json.loads(str(item["value_json"])) if "value_json" in item else item["value"]
         except (ValueError, TypeError, KeyError):
             return {"outcome": "rejected", "reason": "Invalid semantic value", "id": key}
-        outcome = self.set_semantic_if_absent(key, value, 1.0, "user_seed", facets=facets)
-        return {"outcome": outcome, "id": memory_schema.semantic_item_id(key)}
+        outcome = self.set_semantic_if_absent(
+            key,
+            value,
+            1.0,
+            "user_seed",
+            facets=facets,
+            metadata=dict(metadata or {}) or None,
+            before_commit=capture,
+            revive_forgotten=True,
+            after_commit=after_commit,
+        )
+        return {"outcome": outcome, "id": memory_schema.semantic_item_id(key), **receipt}
     text = str(item.get("text", ""))
     raw_tags = item.get("tags", [])
     try:
@@ -887,24 +1019,46 @@ def seed_item_if_absent(
         importance = 0.5
     with self._db_lock:
         # Source identity survives owner corrections and forgetting. A
-        # retry must not re-import the old text after either operation.
+        # retry must not re-import the old text after either operation. The
+        # lookup by the provenance's ``item_id`` is the expression the
+        # ``idx_mi_copy_origin`` index holds (``memory_copy_job``), so it does
+        # not scan every earlier episode; without that index it still answers.
+        from kiro_crew.memory_copy_job import UNDONE_TOMBSTONE
+
+        revivable = (
+            f"CASE WHEN {UNDONE_TOMBSTONE} THEN 1 ELSE 0 END"
+            if self._lineage == memory_schema.LINEAGE_CREW
+            else "0"
+        )
         for previous in self.db.execute(
-            f"SELECT id, derived_from FROM {self._epi_rel} "
-            f"WHERE derived_from != ''{self._epi_guard}"
+            f"SELECT id, derived_from, text, is_deleted, {revivable} AS undone "
+            f"FROM {self._epi_rel} WHERE derived_from IS NOT NULL{self._epi_guard} "
+            "AND json_valid(derived_from) AND json_extract(derived_from, '$.item_id') = ?",
+            (source_id,),
         ).fetchall():
             try:
                 origin = json.loads(previous["derived_from"])
             except (ValueError, TypeError):
                 continue
-            if isinstance(origin, dict) and (
-                origin.get("store"),
-                origin.get("item_id"),
-                origin.get("kind"),
-            ) == (source_store, source_id, kind):
-                return {"outcome": "existing", "id": previous["id"]}
+            # A copy a copy job's undo forgot, with nothing written to it since
+            # (``memory_copy_job.UNDONE_TOMBSTONE``): copying it again imports it.
+            # A restored or edited one is still this source's copy: already
+            # there while it holds the same text, else the target kept its own.
+            if (
+                isinstance(origin, dict)
+                and not previous["undone"]
+                and (
+                    origin.get("store"),
+                    origin.get("item_id"),
+                    origin.get("kind"),
+                )
+                == (source_store, source_id, kind)
+            ):
+                same = not previous["is_deleted"] and previous["text"] == text.strip()
+                return {"outcome": "existing" if same else "kept_own", "id": previous["id"]}
         if self.has_episodic_text(text):
             return {"outcome": "existing", "id": ""}
-        written = self.write_episodic(
+        written = self.write_episodic_outcome(
             text,
             tags=tags,
             importance=importance,
@@ -912,22 +1066,27 @@ def seed_item_if_absent(
             preserve_existing=True,
             defer_embedding=True,
             facets=facets,
+            metadata=dict(metadata or {}) or None,
+            before_commit=capture,
+            after_commit=after_commit,
         )
-        if not written:
-            return {
-                "outcome": "rejected",
-                "reason": "Duplicate, capacity or invalid episode",
-                "id": "",
-            }
+        if written is vm.EpisodicWriteOutcome.DUPLICATE:
+            # The store's own dedup matched an active episode (its text after
+            # the write's normalization): the memory is already there.
+            return {"outcome": "existing", "id": ""}
+        if written is not vm.EpisodicWriteOutcome.WRITTEN:
+            # The text itself is refused (length, injection screen); a full
+            # store is v1 only, and a copy never targets one.
+            return {"outcome": "rejected", "reason": f"Episode refused: {written.value}", "id": ""}
         row = self._fetch_one_locked(
-            f"SELECT id, derived_from FROM {self._epi_rel} "
-            f"WHERE text = ? AND is_deleted = 0{self._epi_guard}",
-            (text.strip(),),
+            f"SELECT id, derived_from FROM {self._epi_rel} WHERE id = ?{self._epi_guard}",
+            (made[0] if made else "",),
         )
         if row is None or row["derived_from"] != provenance:
             # Provenance is essential for owner-selected copies, unlike a
             # best-effort carve facet. Never report a successful untraced copy.
-            if row is not None:
+            # A grouped write is rolled back by its caller's SAVEPOINT instead.
+            if row is not None and after_commit is None:
                 self.delete_episodic(row["id"], source="seed_provenance_failed")
             raise RuntimeError("Memory copy provenance could not be saved")
-    return {"outcome": "imported", "id": row["id"]}
+    return {"outcome": "imported", "id": row["id"], **receipt}

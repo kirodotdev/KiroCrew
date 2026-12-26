@@ -20,7 +20,7 @@ driver of that substrate. TaskRunner is another, stricter product layer: it uses
 the common substrate but keeps its planning, approval, retry, test,
 git/worktree, replan, persistence, and cleanup semantics.
 
-The subsystem lives in `src/kiro_crew/workflows/` (14 modules, including `__init__.py`). This file is the
+The subsystem lives in `src/kiro_crew/workflows/` (16 modules, including `__init__.py`). This file is the
 **frozen contract** those modules cite: `workflows/__init__.py` declares the `ctx`
 Protocol and the event vocabulary and points here, `events.py` says the per-type
 `data` field table lives here, and `validate.py` says never to relax a check here
@@ -31,7 +31,7 @@ Runnable illustrative scripts: [`examples/workflows/`](examples/workflows/README
 ## Interface-first freeze
 
 `workflows/__init__.py` is **deliberately implementation-free**: it declares only
-Protocols, one exception class, the `EVENT_TYPES` tuple, and the `WorkflowEvent`
+Protocols, two exception classes (`BudgetExceeded`, `WorkflowStepInterrupted`), the `EVENT_TYPES` tuple, and the `WorkflowEvent`
 dataclass. Its docstring states that importing it must have **no side effects**,
 which is what lets every other module (and the conformance test) import the
 contract without pulling in the gateway, a session manager, or a model.
@@ -57,15 +57,16 @@ Two type aliases carry meaning:
 intra-package imports per module, so the direction cannot drift:
 
 ```
-__init__, validate, dsl, schema, events, registry, store,
-agent_exec, agent_pool, preview   (leaves: no sibling imports, or __init__ only)
-library                         (definition persistence; may import store)
+__init__, validate, dsl, schema, events, registry, store, step_transcripts,
+agent_exec, agent_pool, preview, budget_watch   (leaves: no sibling imports, or __init__ only)
+library                         (definition persistence; may import store, validate)
 update_from_run                 (run-to-revision update; may import library, validate, registry;
                                  handed the service, never imports it)
     ↑
 context      (may import: __init__, validate)
     ↑
-runner       (may import: __init__, validate, dsl, events, context, schema, registry)
+runner       (may import: __init__, validate, dsl, events, context, schema, registry, budget_watch,
+              step_transcripts)
     ↑
 service      (may import: validate, registry, runner, agent_exec, agent_pool, store, library, events,
               update_from_run)
@@ -84,8 +85,8 @@ adapters**, not engine layers. `runner.py` imports `kiro_crew.sel` and the
 no-op audit and unredacted (still truncated) failure text, so the engine stays
 importable standalone. `store.py` guards only `kiro_crew.config.loader.KiroCrewConfig`
 that way (falling back to `config_dir()/workflows`); its `platform_compat`,
-`config.paths`, `execution_context`, `pinned_fs` and `security` imports are hard
-dependencies.
+`windows_acl`, `atomic_write`, `config.paths`, `execution_context`,
+`owner_only_files`, `pinned_fs` and `security` imports are hard dependencies.
 
 `test/test_workflows_presence.py` additionally fails the build if any
 `workflows/*.py` module is not imported by some `test/test_workflows_*.py`, so a
@@ -110,7 +111,8 @@ param-by-param (name, kind, default) and for async-ness by
 `now` is fixed for the whole run on purpose. `time`, `random`, `uuid` and
 `datetime` are unreachable inside a script (see Sandbox), so `ctx.now` is the only
 clock in script scope, which is what keeps the deterministic call order (and thus
-the resume prefix) stable. The event journal's `ts` is separate: the runner stamps
+the resume prefix) stable; a rerun that replays a prefix keeps the prior run's
+`now` (see Resume and restart-subtree). The event journal's `ts` is separate: the runner stamps
 each event from a HOST wall clock (`host_now_iso`, real UTC) so the journal records
 when each event actually happened, while `ctx.now` stays fixed for the script. The
 runner also uses `time.monotonic()` in **host** code for the wall-clock guard and
@@ -119,7 +121,11 @@ workflow gains no new time capability.
 
 `_RunContext` also exposes `agent_results` (`call_index -> result` for calls
 already settled in this run). It is in `validate.CORE_CTX_SURFACE`, so a script may
-read it.
+read it. A value `ctx.agent()` returns is the script's own deep copy of the stored
+result, so editing it in place does not change the result stored for that call, what
+a rerun replays, or the record of the run a rerun came from. Two cases hand over the
+stored value itself: a result that cannot be copied (one nested hundreds of levels
+deep), and a value read from `agent_results`.
 
 `owner_dm` doubles as the audit `runner` identity: the SEL records use `owner_dm or
 run_id`.
@@ -136,6 +142,7 @@ run_id`.
 async def agent(
     self, prompt: str, *, label=None, phase=None, schema=None, model=None,
     agent=None, effort=None, cwd=None, session=None, nudge=None, backend=None,
+    memory=False,
 ) -> AgentResult
 ```
 
@@ -151,7 +158,8 @@ Semantics, from `runner._RunContext.agent`:
 - `call_index` is the 0-based ordinal of the call within the run; `agent_id` is
   `f"a{call_index}"`.
 - `phase` defaults to whatever the last `ctx.phase()` set.
-- `label` defaults to `prompt[:40]`.
+- `label` defaults to the first 40 characters of the prompt, cut after the
+  whole prompt is redacted (`_fallback_label`; display only).
 - With `schema=`, the call goes through `schema.run_with_schema` and resolves to a
   **validated** value, or `None` after bounded re-asks.
 - **`BudgetExceeded` is the only exception `agent()` raises.** Every other failure
@@ -168,14 +176,19 @@ Semantics, from `runner._RunContext.agent`:
   makes a post-mortem impossible: `"agent returned no result"`, `"no schema-valid
   result after bounded re-asks"`, and an exception rendered by
   `describe_agent_error` (type + message, redacted then truncated to
-  `MAX_AGENT_ERROR_CHARS` = 500, no traceback).
+  `MAX_AGENT_ERROR_CHARS` = 500, no traceback; a message that cannot be printed
+  reads `<unprintable>`).
 
 `label`, `phase`, `schema`, `model`, `agent`, `effort`, `cwd`, `session` and
 `nudge` are all passed to the injected `agent_fn` in one `opts` dict, and `backend`
 joins them only when the call names one, so a call without it keeps the fingerprint
-it had. The shipped adapters read `session`, `agent`, `model`, `cwd`, `effort` and
-`backend`; `label` and `phase` are consumed by the runner for the event stream;
-`schema` is consumed by the runner.
+it had. The shipped adapters read `session`, `agent`, `model`, `cwd`, `effort`,
+`backend` and `schema`; `label` and `phase` are consumed by the runner for the
+event stream; `schema` drives the runner's structured-output loop. A `schema=`
+call's `opts` also carry the runner's own `_on_refusal`, added after the
+fingerprint so a replay still matches: the adapters hand it each person-only
+directive refused in a turn that returns (see "Person-only directives are
+refused out loud" below).
 
 `agent` is the agent spec the step's session runs. Unset, it is the run carrier's
 template: each run start reads `workflow_memory.inherited_step_agent(execution)`
@@ -185,7 +198,14 @@ and attributes their usage rows, as that agent, and the spawn gate vets that
 agent. The `kirocrew` floor, a carrier bound to a member and an app's own agent
 (its chat runs a launch copy no step session carries) and a template with no
 user-level spec (one only a checkout declares) give no default, so those steps run
-the configured pool agent.
+the configured pool agent. Such a step starts as the pool's agent when it claims
+a queued warm-pool process and as the literal `kirocrew` when it cold-starts, so
+`agent_exec.vet_step_spawn` asks `capabilities.spawn` about each of those names
+(`agent_exec.unnamed_step_agents`; the pool's agent only while the warm pool is
+sized or still holds a process, and never on the pooled `wf-pool:` leg or a
+`backend=` step, which always cold-start) and refuses the step when the `agents` scope
+leaves out either one. An unnamed step is never asked about as `""`, which the
+scope does not read.
 
 `effort` is the step's reasoning effort. Both shipped adapters
 (`agent_exec.build_agent_fn`, `agent_pool.build_pooled_agent_fn`) hand it to
@@ -211,7 +231,10 @@ its conversation, because a cold start would only replay the level. There is no
 run-level effort default.
 
 `backend` is the harness the step runs on, named as `spawn_run(backend=)` and a
-governance rule name it (`"kiro"` is Kiro CLI). Both shipped adapters hand it to
+governance rule name it (`"kiro"` is Kiro CLI). A `"kiro"` runs where a Bot's Kiro
+CLI pin runs: on KAS once this process recorded that kiro-cli's help names its v3
+engine and KAS is selectable (`agent_sdk.backends.requested_kiro_pick`, the rule
+`spawn_run(backend="kiro")` follows too), else on the Kiro CLI launch. Both shipped adapters hand it to
 `get_or_create` as `backend_override`, the provider factory's per-session backend,
 which also takes the session past the gateway's warm pool. A name this build cannot
 select (unknown, or denied by policy) fails the step (`WorkflowSpawnRefused`) before
@@ -220,7 +243,39 @@ backend. Unset (`None` or `""`) passes nothing. A named `session=` is scoped to 
 backend (`<name>@<backend>`), because a live session cannot change harness. With no
 `model=`, the session's model comes from the default-model ladder scoped to that
 backend, which is auto when nothing is pinned for it. The spawn and cwd gates and
-the run's memory scope apply as to any other step.
+the run's memory scope apply as to any other step. A step has nobody to ask, so on a
+backend that runs without a guard of its agent's own file and that configuration does
+not give (what the configured default, the member route or a bot's own pin gives the
+run's chat or the step's own key; a backend the chat was created on is not one) it fails with `WorkflowSpawnRefused`. It is judged on the session it obtained,
+before its first prompt (`judge_step_session`), as the agent that session really runs
+(an unnamed step on a warm pooled process is the pool's agent) and on the planned
+backend when the session names none. A warm pooled worker's fresh conversation for its
+next step is judged the same way, against the configuration as it is then, before that
+conversation's first prompt. A configuration that cannot be read fails no agent that
+loses nothing, and gives no configured backend to one that does. On a refusal the task
+that claimed the session gives back its lease. The step's own session is then closed,
+the close shielded from a cancellation. A named session (`session=`) is never closed
+here: its conversation and resume record stay, and its next step is judged again. On a
+configured backend the step runs and the line the sub-agent rule writes is said once,
+in the run's chat or, with no tab, the run's log (`_on_notice`).
+
+`memory=True` makes the step load the memory group (preferences, stored facts,
+history, episodes, memory index) whatever `agent.subagent_memory` says. Unset, the
+setting decides in `WorkflowScope.prompt` (`inclusion.child_groups`): `full`
+(default) loads it, `shadow` loads it and logs each memory block's size on the step's
+first turn, `withhold` builds with `CHILD_GROUPS_WITHOUT_MEMORY`. Only a `True` adds
+`memory` to the call's options, so a call that does not ask keeps its replay
+fingerprint. Memory is injected when a session starts, so a named `session=` is scoped
+to it (`<name>#memory`, after any `@<backend>`). The author turn always loads memory.
+
+A step's text goes to the script, and the author turn's to the runner, so both
+sessions read the rules a sub-agent reads (`sections.AGENT_READ_SOURCES`, by the
+`runtime_source="workflow"` that `WorkflowScope.prompt` passes and by the session key).
+There is no reply style, no order to print a diff, no `[OPTIONS: …]` rule, no card,
+guide or monitor-loop route, and the AWS note is one line. One line keeps
+`dashboard.preferred_language`, because a run's result is also shown to the person who
+started it. See
+[context management § 3](../../architecture/context-management.md#3-sub-agent-sessions-spawn_run).
 
 > Open question: the per-call `nudge` dict is part of the frozen signature and
 > reaches `opts`, but neither shipped `agent_fn` reads it, so today it has no
@@ -247,8 +302,8 @@ every task into `None`. A task that raises resolves to `None` and the call itsel
 never raises, so callers filter falsy entries. The runner records why in a `log`
 event, `parallel task <i> failed: <reason>` (`pipeline item <i> failed: <reason>`
 for a pipeline stage), with the reason bounded and redacted by
-`describe_agent_error`; without it a run of all-`None` results read `finished`
-with no trace of the error. At most 20 such events are written per run, the last
+`describe_agent_error`; without it a run of all-`None` results would read
+`finished` with no trace of the error. At most 20 such events are written per run, the last
 saying further failed tasks are not logged, so a pipeline over thousands of bad
 items cannot flood the event stream and its checkpoints. The one exception is
 `BudgetExceeded`: it is held until every task has settled, so no sibling outlives
@@ -344,8 +399,10 @@ class Budget(Protocol):
     def remaining(self) -> float
 ```
 
-`total` is a **HARD ceiling, not advisory**. The concrete `context.Budget` adds
-`would_exceed(cost=0)` and `charge(cost)`:
+`Budget` itself is a hard ceiling on what is charged to it, but nothing charges it
+today, so a `budget_total` above 0 does not stop a run: a run that passes it is
+warned once and keeps going (see the open question below). The concrete
+`context.Budget` adds `would_exceed(cost=0)` and `charge(cost)`:
 
 - `remaining()` is `math.inf` when `total is None`, else `max(0, total - spent)`.
   A script that returns or records that value gets `null` in the run record
@@ -367,8 +424,9 @@ same terminal path; `parallel` and `pipeline` pass it on rather than resolving i
 `None`.
 
 > Open question: nothing in the shipped engine calls `Budget.charge()`. The
-> ceiling is enforced (`would_exceed` before each call), but `spent()` stays 0 and
-> `remaining()` stays at `total`, so a script's `ctx.budget.remaining()`-based
+> runner checks `would_exceed` before each call, but `spent()` stays 0 and
+> `remaining()` stays at `total`, so that check trips only for a total of 0 or
+> less, a script's `ctx.budget.remaining()`-based
 > early-stop never trips and no `budget_update` event is ever emitted. Wiring
 > per-call token cost into `charge()` is the missing half.
 >
@@ -460,9 +518,9 @@ untouched. On top of those verbs the port adds only:
   `mode_raise_refused` for a mode above the target session's current mode or
   above the launching session's own posture (`_trust` → `trust`, `_trust_reads`
   → `trust_reads`, else `normal`; a launching slot that closed or was replaced
-  reads as `normal`, and a conductor mode card trust (`_trust_card_scoped`), which
-  `approval_posture.trust_carries` keeps from passing to the sessions it
-  starts though it reaches its subagents, counts as no `_trust`). So a session the person lowered stays lowered, and the
+  reads as `normal`, a conductor mode card trust (`_trust_card_scoped`) counts as
+  any `_trust`, and a `_trust` that `approval_posture.trust_carries` withholds, on a
+  job's wake that takes no grant, counts as none). So a session the person lowered stays lowered, and the
   mode write's `trust` arm, which also approves the session's pending tool calls,
   is never reached from a workflow: a request for the mode a session already has
   returns `unchanged` without running the write. A session holding a scoped
@@ -488,7 +546,11 @@ untouched. On top of those verbs the port adds only:
   run with `replay_before > 0` (`rerun@N` with N > 0, or a restart that replays
   finished calls), `open_session` and `send_to_session` raise a `RuntimeError`
   naming the verb ("refused on a rerun that replays earlier calls") before any
-  port call, and the refusal is logged on the run's event stream. The run record
+  port call. The refusal is logged on the run's event stream; these lines are
+  capped per run at the failed-task lines' limit, counted apart from them, the
+  last saying further refusals are not logged. A refused call leaves after one
+  loop turn, so a script that retries it in a loop cannot hold the event loop or
+  flood the stream. The run record
   keeps no per-call proof of which sessions were opened or which messages were
   delivered, so replaying them could either send a message twice or report an
   undelivered one as sent. A fresh run, a rerun from call 0 and an edited rerun
@@ -542,9 +604,9 @@ are allowed** so a journal stays forward-compatible.
 | `run_started` | `name`, `args`, `script_hash`, `budget_total` | first event of every run. `name` comes from `META["name"]` (empty on the author-in-run and validation-failure paths). `budget_total` may be `None` |
 | `phase_started` | `title` | from `ctx.phase()`, and from the runner's own `"Authoring"` phase; also an optional `phase_index`, the phase's 1-based ordinal in the run (counted by `EventStream`) |
 | `agent_started` | `agent_id`, `label`, `phase`, `call_index` | `agent_id` is `a<call_index>`; also an optional `phase_index`, the ordinal of the phase the call runs in (0 when the call names its own `phase=` or runs before any phase) |
-| `agent_progress` | `agent_id`, `turns`, `last_tool`, `elapsed_s` | **builder exists, nothing emits it.** The frontend reads `last_tool` from it |
+| `agent_progress` | `agent_id`, `turns`, `last_tool`, `elapsed_s` | from each live `ctx.agent()` call, on every executor path (`agent_exec.step_on_event` tells the runner's `_on_progress` each tool call the step starts, once per call id). `last_tool` is the call's display `title`, else its `tool_name`, redacted then cut to `PROGRESS_MAX_TOOL_CHARS` (80). On a harness that names a call generically first and sends its real title in a later `tool_call_update` (`refines_tool_call_titles`: claude), that refined title of the newest call replaces it, under the same bound and without counting a call; `turns` counts the tool calls started so far (every re-ask of a `schema=` step together); `elapsed_s` is seconds since the call started. Bounded per call: the first tool call is sent at once, a newer one when `PROGRESS_EVERY_SECS` (30) have passed since the last, by a timer if the step starts nothing more, and a pending send is cancelled when the call settles, so none follows its `agent_finished`. A replayed call emits none. It counts as run activity for the ceiling error's "no event for Ns". The run tree shows `last_tool` on a running row only; the task timeline and `workflow_result` leave it out |
 | `agent_finished` | `agent_id`, `result_summary`, `ok` | plus an optional `error` (bounded, redacted; empty when `ok`). `result_summary` is `str(result)[:120]`, empty when the result is `None`. `error` is deliberately **not** in `REQUIRED_DATA_KEYS` so journals from an older build still deserialize |
-| `log` | `message` | from `ctx.log()`, from authoring progress, and from nudge outcomes |
+| `log` | `message` | from `ctx.log()`, from authoring progress, from nudge outcomes, and from a `schema=` step's refused person-only directive (`agent a<N> "<label>": <refusal>`) |
 | `budget_update` | `spent`, `remaining` | **builder exists, nothing emits it** (see the Budget open question) |
 | `approval_requested` | `prompt`, `approval_id` | **builder exists, nothing emits it**; `ctx.approve` delegates straight to its port |
 | `run_finished` | `result`, `duration_s` | terminal. `result` is the script's return value; `duration_s` is host `time.monotonic()` elapsed |
@@ -575,7 +637,7 @@ hand over. Off, the runner opens no span.
 | `author` | author-in-run raised, or produced no valid script |
 | `validate` | static validation failed, or the script references a ctx primitive this host did not wire |
 | `ceiling` | wall-clock timeout, `BudgetExceeded`, or the per-run agent-call cap |
-| `exec` | the script itself raised, a `BaseException` included (it is in the script's builtins); the background driver also marks the run `failed` on one, so a script's `BaseException` no longer leaves the run `running` with a Cancel that reports success on nothing. A cancel still ends the run `cancelled`; a process `KeyboardInterrupt` or `SystemExit` is recorded, then re-raised; a `GeneratorExit` (a coroutine being closed) is re-raised with nothing awaited |
+| `exec` | the script itself raised, a `BaseException` included (it is in the script's builtins); the background driver also marks the run `failed` on one, so a script's `BaseException` does not leave the run `running` with a Cancel that reports success on nothing. A cancel still ends the run `cancelled`; a process `KeyboardInterrupt` or `SystemExit` is recorded, then re-raised; a `GeneratorExit` (a coroutine being closed) is re-raised with nothing awaited |
 | `interrupted` | the script returned, but a `ctx.agent()` step's turn was stopped from outside (`WorkflowStepInterrupted`); `error` is that step's error |
 
 ### Persistence of the stream
@@ -632,14 +694,23 @@ Static rejections:
 - **Compile-stage syntax errors**: `ast.parse` only parses, so `validate` also
   compiles the parsed tree (nothing runs). `return` / `await` outside a function
   and a `nonlocal` with no binding are reported as `syntax error: ...`; the runner
-  compiles the same way, so each such script already failed at `exec`, and
-  authoring now regenerates it instead of launching a run that cannot start.
+  compiles the same way, so each such script would fail at `exec`, and
+  authoring regenerates it instead of launching a run that cannot start.
   These errors are also kept apart as `ValidationResult.compile_errors`. A run
   (`start`, `author`, `rerun_subtree`) refuses them like any error; a save path
   (`save_definition`, `update_definition`, `promote_run_definition` and the
-  workflow save/update change card) checks only `save_errors`, so it keeps saving
-  such a script as it did before `validate` reported them, and the reply carries
-  them as `warnings` with a log line.
+  workflow save/update change card) checks only `save_errors`, so it saves such a
+  script, and the reply carries them as `warnings` with a log line.
+- **Module-level `class` statements** (`_class_statement_errors`): a `class`
+  statement compiles, but building a class at run time needs the
+  `__build_class__` builtin, which the sandbox namespace does not have. At module
+  level the statement always runs, so such a script would pass every other check
+  and die at `exec` with `NameError`. `validate` reports each one with its name
+  and line and keeps it in `ValidationResult.compile_errors` with the
+  compile-stage errors: a run refuses it and authoring regenerates the script; a
+  save path keeps saving it and returns it as a warning. A `class` statement
+  inside a function or a branch fails only when that path runs, and is not
+  reported.
 - **DSL-contract misuse** (`_DslContractVisitor`). These are structurally legal
   Python, so the security pass and the name pass both wave them through; only a
   contract-aware pass catches them. A type checker would too, but mypy is not
@@ -730,9 +801,14 @@ the `int` `3`.
 `parse_json(text)` is tolerant of the two shapes a model actually returns: a
 fenced ` ```json ` block, and JSON wrapped in prose. Prose recovery delegates to
 the shared `llm_helpers._extract_json_of_type` scanner (stdlib `raw_decode` over
-successive `{` / `[` offsets), so a stray brace or bracket in the prose no longer
-corrupts recovery, and a prose-wrapped array still yields the outer array, not an
-inner object. `coerce_and_validate` derives a prefer predicate from the schema's
+successive `{` / `[` offsets), so a stray brace or bracket in the prose does not
+corrupt recovery, and a prose-wrapped array still yields the outer array, not an
+inner object. A reply that ends inside its JSON value (cut at the output limit)
+is a parse failure, never its first complete nested element.
+When the text up to the first later fence is not JSON, a fenced
+reply whose fence body opens with one JSON value followed only by the closing
+fence parses to that value, so a string field holding its own code block is not
+cut. `coerce_and_validate` derives a prefer predicate from the schema's
 container `type`, so an object schema selects the object even when stray prose
 parses as an array first (and vice versa); two *different* candidates of the
 preferred shape refuse the guess and count as a parse failure, feeding the retry
@@ -759,12 +835,13 @@ None-guard, and `validate` rejects the inline unguarded dereference.
 | Wall clock per run | `runner.DEFAULT_RUN_TIMEOUT_SECS` | 3600s | `run_failed` with `where="ceiling"`; `error` starts with `run exceeded <N>s` and names the still-running agent call(s) and the silence, e.g. `run exceeded <N>s; agent aN "<label>" still running, no event for <M>s` (or `run exceeded <N>s; no agent call in flight, no event for <M>s`); the `RunResult.error` is `"timeout"` and `RunResult.terminal_error` (forwarded to the registry snapshot) holds that enriched text |
 | Wall-clock bounds | `MIN_RUN_TIMEOUT_SECS` / `MAX_RUN_TIMEOUT_SECS` | 60s / 21600s (6h) | a caller value is clamped into the range |
 | Agent calls per run | `context.DEFAULT_MAX_AGENTS_PER_RUN` | 1000 | `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
-| Tool calls per agent step | `agent_exec._MAX_TURNS_PER_STEP` | 200 | `stream_and_collect` stops the step; prevents an infinite tool loop from prompt injection |
-| Token budget | `budget_total` per run | caller-set, `None` = unbounded | `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
+| Tool calls per agent step | `agent_exec._MAX_TURNS_PER_STEP` | 200 | `stream_and_collect` stops reading the turn at the next call and `StepStopWatch` fails the step as `max_turn_requests`, so its cut-off text is never the result; prevents an infinite tool loop from prompt injection |
+| Token budget | `budget_total` per run | caller-set, `None` = unbounded | above 0: one `log` warning once the estimate passes it, the run keeps going; 0 or less: `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
 | Script size | `validate.MAX_SCRIPT_BYTES` | 262144 | validation error |
 | Schema re-asks | `schema.DEFAULT_SCHEMA_RETRIES` | 2 | result is `None` |
 | Tracked runs in memory | `registry.DEFAULT_MAX_RUNS` | 200 | oldest **terminal** run evicted; a running run is never evicted |
 | Persisted agent-error text | `runner.MAX_AGENT_ERROR_CHARS` | 500 | truncated after redaction |
+| Persisted run-error text | `runner.MAX_RUN_ERROR_CHARS` | 2000 | the script's or the author's exception, redacted then cut; a repr that raises is stored as `<Type>(<unprintable>)` |
 
 `clamp_run_timeout(value, default=...)` is the one door to the wall-clock ceiling.
 `None`, non-numeric, and non-positive input fall back to the default, so a bad or
@@ -832,10 +909,10 @@ succeeds. `None` matches what a browser's `JSON.stringify` writes.
 Event data and the terminal `result` go one step further through
 `kiro_crew.strict_json.json_plain`: a value `json` cannot write at all (a set, a
 date, any object) becomes its `str`, and so does a dict key that is not a string,
-number, bool or `None` (a tuple). Without it a set in the result made every
+number, bool or `None` (a tuple). Without it a set in the result would make every
 `GET /api/workflows/runs/{id}` a 500 while the store's `default=str` wrote the
-text, and a tuple key failed every checkpoint, so a restart read the last
-"running" checkpoint back as `failed: interrupted` and the result was lost. A
+text, and a tuple key would fail every checkpoint, so a restart would read the
+last "running" checkpoint back as `failed: interrupted` and lose the result. A
 value `json` already writes is returned as the same object, and a mapping whose
 text key would collide with another key, as Python or as the JSON key it is
 written as (the text `"1"` and the number `1`), becomes its `str` whole, so no
@@ -843,9 +920,12 @@ entry is dropped. The built-in Workflows app's `/run` handler returns its result
 `json_plain` too.
 
 `RunHandle` holds `run_id`, `name`, `status`, the growing `events` list, `result`,
-`error`, `author`, `session_key`, `source`, `args`, `agent_results`,
-`agent_errors`, exact saved-definition provenance, optional `derived_from`
-ancestry, the launch limits `timeout_secs` and `budget_total` and the `admitted_at`
+`error`, `author`, `session_key`, `source` and `source_is_original`, `args`,
+`agent_results`, `agent_errors`, `agent_fingerprints`, the frozen
+`execution_context` and `memory_mode`, the host fields (`driver`, `source_format`,
+`task_id`, `capabilities`, `completion_injection`), the fallback-slot
+`fallback_title` / `fallback_folder_id`, exact saved-definition provenance,
+optional `derived_from` ancestry, the launch limits `timeout_secs` and `budget_total` and the `admitted_at`
 epoch (stored, and read back as `None` from an older record that lacks them), and the driving `task`. Statuses: `running`, `paused`, `finished`,
 `failed`, `cancelled`; `running` and `paused` are active states.
 
@@ -859,6 +939,10 @@ Two distinct serializations:
   rides only on the detail view, exactly like `events` and `source`. The full
   form adds `result`, `events`, `source`, `partial_results`, `agent_results` and
   `agent_errors`.
+  The derived progress and `ended_at` are walked from the events once per
+  change: a later snapshot of a run whose event list, its length, its last event
+  and the run's status are unchanged reuses that walk, so a list poll does not
+  walk every retained run's events again.
   The `on_done` completion snapshot keeps `include_result=True`, so
   result-to-chat injection is unaffected. Partials are keyed on
   **status**, not on `result is None`: a run can finish and legitimately return
@@ -877,7 +961,9 @@ Two distinct serializations:
   finished run's `agent_results` stays a record of every call, a failed one as
   `None`. The
   `workflow_result` MCP projection includes these outputs through the same
-  recursive redaction as the aggregate result and errors. The completion message
+  recursive redaction as the aggregate result and errors. It sends a finished
+  run's result once, as `result`: its `run_finished` event goes out without the
+  copy of the result it holds, unless that copy differs. The completion message
   names the recorded-call count and this field, and explicitly separates a
   returned workflow function from verified required artifacts.
 - `to_store_json()` / `from_store_json()` is the **durable** round-trip of the
@@ -932,6 +1018,12 @@ source publication uses the same queue. The synchronous `ctx.log`/`ctx.phase` co
 and immediate in-memory agent-result settlement are unchanged. `record_agent_result`
 does not force a separate write: durability rides the five-event cadence plus the
 terminal flush. A hard gateway kill can lose payloads no flush has covered yet.
+A checkpoint queued while none of the run's writes is in flight copies the run
+record at once and writes that copy in turn, even if a newer checkpoint follows.
+One queued while a write is in flight copies the record only once it holds the
+run's write lock and is still the newest, so one that a newer checkpoint
+replaced while it waited copies nothing. Every copy a checkpoint builds is
+written.
 A raising `on_event` / `on_done` subscriber is swallowed.
 
 Dynamic registration and host registration both await off-loop eviction and initial
@@ -1007,8 +1099,9 @@ by default, honoring `KIROCREW_HOME`).
 
 Properties that matter:
 
-- **Atomic writes:** temp file plus `os.replace`, then `chmod 0o600`, so a crash
-  mid-write cannot corrupt a run file.
+- **Atomic writes:** the temp file is created owner-only (`OWNER_ONLY_FILE_MODE`;
+  `chmod 0o600` on POSIX) before the payload is written, then `replace_with_retry`
+  renames it over the run file, so a crash mid-write cannot corrupt a run file.
 - **Redaction before disk:** every string **value** in the record passes through
   `redact_exfiltration_urls` then `redact_credentials`, recursively. Mapping keys
   are retained as-is by `WorkflowRunStore`; the HTTP and chat response redactors
@@ -1260,10 +1353,42 @@ same revision rather than silently accepting both and losing one writer's source
 and stops a removal and an update from interleaving so that neither undoes the
 other.
 
+Built-in workflows are a read-only tier shipped as package data in
+`src/kiro_crew/builtin_workflows/` (`setup.cfg` `package_data`). Each
+`<slug>.py` whose name is a slug and whose source passes `validate` reads as a
+record with id `builtin:<slug>`, `builtin: true`, and a `revision` made from the
+first 7 hex digits of its source hash, so a run or a copy that records
+`builtin:<slug>@<revision>` names the exact source. The directory is read on every
+read, like the folder; a missing directory reads as no built-ins, and an
+unreadable or invalid file is skipped with a warning. `list`, `get`, `search`,
+`has_live` and `lineage_candidates` merge the tier with the folder. A built-in's
+id and slug reach the built-in before any tombstone or folder record, so no user
+entry shadows one; slug allocation counts them as taken, so a save or rename gets
+a numbered slug and an `exact_slug` save is refused. A folder record that already
+holds a built-in's slug keeps working by its id, its slug listed in
+`shadowed_refs`. `update` and `remove` on a built-in raise
+`BuiltinWorkflowError` ("save a copy"); the service answers `builtin: true`, the
+PATCH and DELETE routes answer 409 `workflow_definition_builtin`, and a
+`workflow.update` card is refused as `builtin`. A folder record's own `builtin`
+field is dropped on read, so only the package tier is built in. The first
+built-in, `ci-red-triage`, is read-only by instruction (every node prompt
+carries the read-only charter and marks CI text as untrusted data, inside a
+`<check>` fence whose `<` and `>` in the data are escaped so the data cannot close
+it; the nodes run
+with the default agent's tools under the usual sandbox and permission gate): a collect node lists the red checks, a
+pipeline classifies each (`pr`, `main`, `flake`, `infra`, `timeout`) and looks
+for an open fix PR when the cause is `main`, and the script maps each cause to an
+action; a node that fails drops only its own check, listed in `dropped`. A run
+of a built-in is already reusable, so promoting it is refused like any saved
+run; a copy is saved from the source. A built-in keeps only its current
+revision, so lineage to a revision an upgrade replaced no longer resolves.
+
 The library reads every `*.json` file in its folder and keys each record by its
 `id` field, not by its file name, so a copied or restored record file is a live,
 runnable definition under whatever name it has, unless a removed record holds its
-id and slug (below).
+id and slug (below). A file saved as UTF-8 with a byte-order mark reads like one
+without it; a UTF-16 or UTF-32 file is skipped like any unreadable file, and its
+warning names the encoding and says to re-save it as UTF-8.
 
 Removal is a tombstone, not a file delete. `remove(ref)` sets `removed_at` on the
 record and keeps every revision on disk as stored, without re-running the
@@ -1279,7 +1404,7 @@ good, whether a later ref matches as an id or as a slug, so a
 `/workflow <slug>` saved in a cron job or prompt answers not found from then on
 and never runs a different workflow. The reservation covers the id and the slug
 a record holds when it is removed. A rename still frees the old slug at once, so
-a written-down `/workflow <old slug>` can reach a newer workflow (#23680), and
+a written-down `/workflow <old slug>` can reach a newer workflow, and
 the reservation lives in the tombstone: deleting or damaging a removed record's
 file releases its refs, and the library logs a warning once per unreadable file
 until it changes. A revision is written to the file its record was read from,
@@ -1395,6 +1520,30 @@ general definition-create route does not infer lineage from source: a management
 surface must submit an explicit `derived_from` object, which receives the same
 existence check.
 
+Apps that call the Crew API (`/v1/crew/workflows/runs`, `crew_api_workflows`) run a
+saved workflow only when the owner allowed it for apps. The record then holds
+`apps_allowed_revision`, the revision current when the owner allowed it, and
+`library.apps_may_run` is true only while that is still the current revision of a
+saved Python workflow. `WorkflowService.start_definition(..., apps_only=True)`, the Crew API's start, judges it
+on the same read that supplies the source, so an edit
+between the check and the start cannot run. The grant, its scope and its entitlement are
+judged again just before the start and just after it. An app that lost any of them before
+the start is refused as its next one would be. When it lost them while the run started, the
+run is cancelled and the start is answered as made, 202 with that run and no error text, so
+its `Idempotency-Key` keeps the answer and starts no second run. The run's execution context names the grant
+as its app (`local-grant:<grant>`, read through `apps.app_workflows.run_app`); only that
+grant's app lists, reads and cancels it there. Every app run is `temporary`, regardless
+of the grant's memory setting, so it reads and writes no memory. It is never written
+to the run store and ends with a gateway restart. The owner's tick may carry `expected_revision`,
+the revision the owner saw: when the current revision differs the tick is refused, so a
+revision saved in between is never the one allowed.
+
+The `POST /v1/crew/workflows/runs` request body accepts `workflow`, `args` and `input`.
+The `budget_total` request body field is not served yet: any supplied value, including
+null, is `400 invalid_request` with `param: "budget_total"`, for the owner and apps.
+No run starts on that request. The route passes `budget_total=None` to
+`WorkflowService.start_definition`; the engine does not enforce a token ceiling yet.
+
 ### Resume and restart-subtree
 
 Resume is prefix replay, not checkpointing of arbitrary state. `runner.run` takes
@@ -1427,6 +1576,13 @@ the record as `agent_fingerprints`. Each one lands with its call's result at the
 per-call checkpoint (`RunRegistry.record_agent_result`), so a run a gateway restart
 interrupted can still be restarted with replay. A record without fingerprints
 replays nothing: every call of its rerun runs live.
+
+The run's `ctx.now` persists with it too: `RunHandle.now`, written to the record as
+`now`. A rerun that replays (`replay_before > 0`) runs with the prior run's `now`,
+so a prompt built from `ctx.now` keeps its fingerprint and the kept calls replay;
+every call of that rerun, live or replayed, sees the prior run's date. A rerun from
+call 0, an edited rerun, and a rerun of a record stored without `now` take a fresh
+stamp.
 
 `WorkflowService.rerun_subtree(run_id, from_index, source=None)` drives it from the
 stored handle. If `source` is supplied and differs from the stored script, the
@@ -1481,8 +1637,10 @@ off. Shutdown detaches it (`attach_task_admission(None)`).
 
 Entry points: `author`, `start`, `start_from_intent`, `status`, `result`,
 `list_runs`, `cancel`, `rerun_subtree`, `list_definitions`, `get_definition`,
-`save_definition`, `update_definition`, and `start_definition`, plus the trusted
-host lifecycle (`begin_host_run`, `bind_task`, `phase`, `log`, `step`, `pause`,
+`save_definition`, `update_definition`, `promote_run_definition`,
+`preview_run_definition_update`, `update_run_definition`, `remove_definition`,
+`slug_taken` and `start_definition`, plus the trusted host lifecycle
+(`begin_host_run`, `bind_task`, `set_source`, `phase`, `log`, `step`, `pause`,
 `rebind`, `finish`, `fail`, `cancel_host_run`, `delete_run`) and the
 `timeout_secs` property. Every trusted host lifecycle mutation is async when it can
 produce a durable checkpoint, so host drivers await the off-loop persistence path.
@@ -1504,7 +1662,9 @@ Host-driven runs carry `driver`, `source_format`, `task_id`, `capabilities`, and
 saved-definition provenance in every compact and full snapshot. `paused` is an
 active, durable workflow status. A restored paused host run, or a host run
 demoted to failed after interruption, rebuilds its event stream at the next
-sequence number and reopens the same identity when TaskRunner resumes it. Reopening a
+sequence number and reopens the same identity when TaskRunner resumes it. One that
+ends without resuming (a plan cancelled while it waits for approval) rebuilds it the
+same way for its terminal event. Reopening a
 terminal host run first removes its trailing terminal event, so the retried attempt
 still has one terminal event at the end of a contiguous journal. Host drivers keep
 their own completion/reporting path by setting `completion_injection=false`.
@@ -1526,8 +1686,10 @@ See [Atomic run identity allocation](#atomic-run-identity-allocation).
 `author(intent)` turns a natural-language intent into a validated script using the
 same in-session model plumbing as the rest of Kiro Crew. Session creation has its
 own narrow startup retry: up to three total attempts, each with a fresh isolated
-key and deterministic bounded backoff, only for `AcpRequestTimeout`,
-`AcpRuntimeDead`, or an `AcpError` accepted by the shared transient classifier.
+key and deterministic bounded backoff, only for `AcpRuntimeDead`, or an
+`AcpRequestTimeout` or `AcpError` that the shared transient classifier accepts.
+`AcpRuntimeOverloaded` is the `AcpRequestTimeout` whose own verdict is not
+transient, so an author start refused as overloaded is not retried.
 Each failed attempt is destroyed before the next. Authentication, configuration,
 permission, arbitrary, model-prompt, and validation failures are not startup
 retries. Once a session is ready, script validation still loops up to
@@ -1538,7 +1700,9 @@ stops in the same place. A reply counts as cut off when its turn ended with ACP
 stop reason `max_tokens`, even when the script validates, or when it fails to
 parse because it ends mid-construct: a bracket or triple-quoted string still
 open at end of input, or a syntax error on its last line
-(`_ends_mid_construct`). When every attempt fails,
+(`_ends_mid_construct`). A bracket counts only when closing the open brackets at
+the end finishes the script or its last line; a closer missing on an earlier line
+of a complete script is a mistake to fix. When every attempt fails,
 the result's `errors` keeps each attempt's errors, prefixed `attempt N/3:`, so
 the failed run shows what every attempt hit rather than only the last. Because
 that list is stored and served verbatim as the run's error, each attempt
@@ -1547,7 +1711,10 @@ retains at most `_AUTHOR_ERRORS_PER_ATTEMPT` errors, each cut to
 rest; the retry prompt still receives every error in full.
 `_strip_fence` peels only the opening fence line and a trailing fence,
 never splitting on every ``` , because a literal triple backtick inside the
-script body would otherwise truncate it mid-statement.
+script body would otherwise truncate it mid-statement. When what that leaves
+does not parse, a reply with a sentence before its opening fence or after its
+closing fence reads as its first fenced block, ending at the first later line
+holding only `` ``` `` that leaves a script that parses.
 
 Before generation, authoring searches the saved global definition library and
 supplies up to three relevant local examples. The model may adapt one and declare
@@ -1567,7 +1734,11 @@ entry, and deletes any stale SessionMap entry. A workflow's authoring context
 therefore never pollutes (or is polluted by) chat, consolidation, or another run. It
 uses the tool-less `kirocrew-lite` agent with `ToolApprovalPolicy.REJECT_ALL`: the
 dominant cold-start cost is loading the full MCP toolset and system prompt, and
-authoring is pure text generation, so lite is what makes a fresh session cheap.
+authoring is pure text generation, so lite is what makes a fresh session cheap. Its
+prompt teaches no tool either: `[TOOL NAMES]`, `[Memory tools]`, a Bot's on-demand memory
+note and `[AWS ACCESS]` stay out for an agent in `agent_files.TOOL_LESS_AGENT_NAMES`. The
+headings and omission notices of stored memory keep their wording, which names
+`memory_recall`.
 `REJECT_ALL` is belt-and-suspenders against an alternate ACP backend injecting tools
 without `set_mode`.
 
@@ -1595,38 +1766,102 @@ never spawns `kiro-cli` in tests. Two production adapters:
   restarts at `:0`), released with `cleanup=True` afterwards. A `session=<key>`
   call reuses the named session, which persists so a stateful chain keeps its
   history. Each step runs through `llm_helpers.stream_and_collect` with
-  `AUTO_APPROVE` and `max_turns=_MAX_TURNS_PER_STEP`. A turn that ends `cancelled`
-  or `error: cancel unacked` (a gateway stop or session reset cancelled it; a run
-  cancel or step timeout cancels the task instead) raises `WorkflowStepInterrupted`
-  through `StepStopWatch`, in both executors, so its cut-off text never becomes the
-  step's result. The step still resolves to `None`, so the script runs on, but the
+  `AUTO_APPROVE` and `max_turns=_MAX_TURNS_PER_STEP`. Both executors hand it the
+  step session's `channel_spec_hooks.SessionSpecGate`, which asks the step agent's
+  own spec `preToolUse` hooks first on each permission request of a session that
+  reports Crew firing them, so their exit 2 refuses the call before the automatic
+  approval. With `hooks.fail_closed_unattended` on (off by default), both also pass
+  `unattended=True` (`unattended_fail_closed.unattended_kwargs`, read on each step),
+  so a governance evaluation that raises refuses the step's call, as on a cron turn
+  ([governance](governance.md), "Unattended turns at the PreToolUse gate"). A turn
+  that ends `cancelled` or `error: cancel unacked` (a gateway stop or session reset
+  cancelled it; a run cancel or step timeout cancels the task instead) raises
+  `WorkflowStepInterrupted` through `StepStopWatch`, in both executors, so its
+  cut-off text never becomes the step's result. The step still resolves to `None`,
+  so the script runs on, but the
   runner ends a run that holds one `run_failed` with `where="interrupted"`, never
-  `run_finished`. Every executor path (cold, pooled worker, unpooled overflow)
-  writes the turn's usage row before that raise, so a cut-off turn's spend is still
-  recorded. Otherwise the output passes
+  `run_finished`. A turn the engine ended itself (`max_turn_requests`, `max_tokens`,
+  `refusal`, any other `error:` reason, the tool-stall watchdog's `error: tool stall`
+  included, or an unknown one: every class of `classify_stop_reason` but
+  `succeeded` and `cancelled`) raises a plain `RuntimeError`
+  naming the stop, so that step resolves to `None` with its stop on the
+  `agent_finished` error and the run is not marked interrupted; `end_turn` and an
+  absent reason keep their text. Every executor path (cold, pooled worker, unpooled
+  overflow) writes the turn's usage row (`step_usage_row`) before either raise, and
+  when the turn itself raises an `Exception` (a prompt the backend never finished, the
+  pool's per-task bound), so a cut-off turn's spend is still recorded; a run cancel
+  writes none. Otherwise the output passes
   through `redact_credentials` and `redact_exfiltration_urls` before it can reach a
   run record, history, or parent chat. A per-turn usage row is persisted with
   `surface="workflow"` on a best-effort basis, with deliberately **narrow** guards:
   one wide try around import plus context read plus persist would let a single
   import failure silently drop every row from the workflow surface.
 
+  **Whose approval mode answers a step** (`dashboard/workflow_step_mode.py`). A step
+  has nobody to ask, so what `AUTO_APPROVE` leaves to a person is refused unless a mode
+  answers it. A run that a chat's turn started follows that chat, by the rule its
+  sub-agents follow (`deny_override.spawned_child_follows_chat_mode`, `dashboard/answering_mode.py`;
+  [security](security.md), "What Trust and YOLO ask"):
+
+  | Call | The chat on Trust | The chat on YOLO, its own or the gateway's |
+  |---|---|---|
+  | First use of an AWS account and role; the browser's `js`, `cdp`, `http_get` and `upload` (`browser_card_ask.trusts_all_tools`) | passes | passes |
+  | A command an unlocked deny rule refuses; a held Bot limit | passes for a rule that asks only below Trust, and for a kind the owner allowed in that chat (`session_approvals`), else refused | passes |
+  | A rule held for a person (`deny_scope.held_for_a_person`) | refused | refused |
+  | A rule a policy keeps at the YOLO stop | passes once the owner allowed that rule in the chat, else refused | the same |
+
+  In any other mode all of these are refused. A mode's confirm of an AWS identity covers the
+  step's own session. A run that a card's, an app's, a channel's or a teammate's turn
+  started follows nothing, the gateway's YOLO included, and nor does a run or a rerun a
+  Shared Crew teammate starts from the dashboard, whatever session its `X-Session-Key`
+  names (`workflow_step_mode.launch_on_arrival` believes that header from an internal
+  caller and the machine's owner alone). A sub-agent's run follows as the
+  sub-agent does, a run that another run's step starts follows as that run does, and so
+  does a sub-agent a step spawns (`answering_mode.followed_session`), whose denied command shows
+  its card in the chat under Trust. A
+  run no chat started is answered as the session that started it: a scheduled job's run,
+  or for one from a dashboard page the gateway's YOLO alone; and a channel conversation's takes none
+  (`RunLaunch.lender`, `answering_mode.of_session`, `llm_helpers_parts.tool_approval._answer_for`). Whether a run follows is read once,
+  when the start request arrives (`launch_on_arrival`, on each route that starts a run) or
+  `WorkflowService` is asked to start it, before either awaits anything, and
+  `RunLaunches` keeps it in memory; the mode is read on each call, whatever turn the chat
+  runs then. What a request read on arrival counts only while it is served: the run it
+  starts, and each turn that run's end starts, go on in a copy of its context
+  (`_Arrival.served`), and a run started there is read from the turn that asks. The owner's rerun
+  follows as the run it repeats did, and another session's rerun as that session does. A
+  restart forgets every launch, so a rerun of a chat's run from before it follows nothing. The service puts
+  the launch on each step's `opts`, and both executors stream the step's turn under it
+  (`under_launch`), so nothing else in the gateway reads it. Pinned by
+  `test/test_workflow_step_mode.py`.
+
   **Person-only directives are refused out loud.** A step is never a person's
   turn and no session applier reads its stream, so a `USER_ORIGIN_DIRECTIVES`
-  call (`set_project`, `reset_conversation`, `chat_tag`, `suggest_followup`)
-  would otherwise leave only the tool's own "requested" text and no audit row
-  (#32461). Every executor path streams with `person_only_directive_refuser`
-  (`dashboard/session_directive_apply.py`, the one the cron turn uses) as
-  `on_event`: each completed call is refused with
+  call (`set_project`, `reset_conversation`, `chat_tag`, `chat_rename`,
+  `suggest_followup`) would otherwise leave only the tool's own "requested" text
+  and no audit row. Every executor path streams with `agent_exec.step_on_event`
+  as `on_event`, which wraps `person_only_directive_refuser`
+  (`dashboard/session_directive_apply.py`, the one the cron turn uses) and also
+  feeds the call's `agent_progress`: each completed call is refused with
   `refuse_user_origin_directive` (its wording, and a SEL `denied` row on the
   step's own session key), and the refusals lead the step's text before
-  redaction (`agent_exec.step_text`). Nothing is applied. A `schema=` step is
+  redaction (`agent_exec.step_text`, which also drops each line that only quotes
+  a directive marker, `session_directive.strip_quoted_markers`). Nothing is applied. A `schema=` step is
   the exception: its text is parsed as JSON, and a refusal line ahead of a
-  scalar reply would fail that parse and spend the step's re-asks, so there the
-  refusal stays in its SEL row and an INFO log line and the text is left as the
-  model wrote it. The cold path reads the step's `opts`; a pooled worker's
-  `send_message` carries no options, so the pooled `agent_fn` sets the
-  `_STEP_HAS_SCHEMA` context variable around the call (`WorkerPool.send` awaits
-  the worker in the caller's task). Covered by
+  scalar reply would fail that parse and spend the step's re-asks, so there no
+  refusal is put in front of the text and each refusal of a turn that returns
+  goes to the runner's `_on_refusal`, which records it on the run's event
+  stream as a `log` line `agent a<N> "<label>": <refusal>` between that call's
+  `agent_started` and `agent_finished`, where the Workflows run view shows it.
+  The label and the refusal (which names a `session=` step's own key) are each
+  redacted, then cut to `CEILING_MAX_LABEL_CHARS` and `MAX_AGENT_ERROR_CHARS`
+  (`test_a_refusal_log_line_bounds_the_label_and_the_refusal`). These lines
+  are capped per run at the failed-task lines' limit, counted apart from them,
+  the last saying further refusals are not logged
+  (`test_refusal_log_lines_are_capped_per_run`); the SEL row records every
+  refusal. A replayed call runs nothing, so it logs none. The cold path reads
+  the step's `opts`; a pooled worker's `send_message` carries no options, so the
+  pooled `agent_fn` sets the `_STEP_OPTS` context variable to them around the
+  call (`WorkerPool.send` awaits the worker in the caller's task). Covered by
   `test/test_workflow_user_origin_directive_refusal.py`.
 - **`agent_pool.build_pooled_agent_fn`** (warm sessions; the service default,
   `pool_agents=True`). Per-call sessions make every call pay a full cold start
@@ -1652,6 +1887,7 @@ never spawns `kiro-cli` in tests. Two production adapters:
   A `session=<key>` call bypasses the pool entirely, since it needs a stable named
   session rather than a reset-between-uses worker. So does a `backend=` call: every
   warm worker runs the default harness, so it runs on a one-shot unpooled session.
+  A `memory=True` call does too: warm workers follow the setting.
 
   Per-call `agent` / `model` / `cwd` / `effort` overrides each get their **own** warm
   sub-pool, so a multi-specialist fan-out still gets warm reuse per specialist and
@@ -1663,8 +1899,49 @@ never spawns `kiro-cli` in tests. Two production adapters:
   alone would not reap a `wf-pool:` key (its file-cleanup branch only fires for
   `subagent:` keys), leaking a warm `kiro-cli` process across runs.
 
+  **On the launching chat's KAS process** (`workflows/shared_nodes.py`). Both
+  executors acquire a step's session through `acquire_step_session`: when
+  `shared_host` names a runtime, the session opens there through
+  `SessionManager.open_task_session(runtime=...)` (registered like a task-run step,
+  its provider carrying the step key so its per-turn tenancy claim binds it), and a
+  model the step or run names is applied per session (`apply_configured_model`).
+  `shared_host` answers the launching chat's runtime only when `agent.session_sharing`
+  is on, the chat's provider is live and `is_session_sharing_eligible` (on KAS,
+  `runtime_hosts_subagents`), the runtime is KAS, the step names no effort, backend
+  or `session=`, the run carries no `extra_env`, member context or non-persistent
+  memory mode, the agent has no configured session effort, the step's `cwd` is unset
+  or the chat's folder, the chat's process carries no AWS profile the step would not,
+  and fewer than `KAS_SHARED_NODES_PER_PARENT` (8) steps sit on it. Otherwise, and
+  whenever the shared open raises or `open_task_session` takes its own dedicated
+  path, the step gets the `get_or_create` start above with every argument it had.
+  A shared step's session is always destroyed at its end on the cold path, and at
+  `shutdown` on the pool. Covered by `test/test_workflows_shared_nodes.py` and the
+  opt-in live lane `test/test_workflows_shared_nodes_real.py`.
+
   `_MAX_TURNS_PER_STEP` is imported from `agent_exec` rather than duplicated, so
   one edit retunes both paths; `test_workflows_agent_pool.py` pins them equal.
+
+  **A run an app started is governed as that app.** Its execution context carries the
+  app (`ExecutionContext.app`, set by `ctx.workflows`, [app-kit-platform](app-kit-platform.md)
+  §53), and `WorkflowService._runner` hands it to both executors: besides the spawn
+  vetting above, every step streams with `app=<name>` (`agent_exec.step_gate_app_kwargs`),
+  so the gate judges its tool calls under the app's own profile, and every step session
+  opens with `owning_app=<name>` (`shared_nodes.owning_app_kwargs`) on a process of its
+  own, never a chat's shared KAS process. The session-tool-policy route withholds Kiro
+  Crew's own managed servers whole from such a step (`app_workflows.step_session_app`),
+  since a step's key names a run and no app, so nothing a Crew tool starts from it runs
+  as the person; and the auth middleware attributes the step's own internal calls to
+  the run's app (`derive_caller_app`, `app_workflows.live_step_run_app`), so these routes
+  refuse them as they refuse the app, and a step whose run the registry does not hold is
+  `caller_record_missing`. A run nobody attributed to an app passes neither keyword and
+  is unchanged. Pinned by `test/test_app_workflows_sdk.py`.
+
+  **A step's tool calls are judged as the step's agent.** Both executors also stream with
+  `agent=` from `agent_exec.step_gate_agent`: the agent the live session on the step's key
+  runs, when the session manager records one (a `session=` step can reuse a session another
+  agent started), else the agent the step asked for. So a task profile bound to that agent
+  judges the step's tool calls when no app's profile does. Pinned by
+  `test/test_workflow_step_task_profile.py`.
 
 Named workflow sessions retain their provider and conversation, not their turn
 lease. Both adapters release every successfully acquired named lease in a
@@ -1681,7 +1958,7 @@ released.
   `WorkflowService._runner` to WHICHEVER of the two adapters above it chose,
   when a `RunnerAdmission` is attached). Each `ctx.agent()` call becomes the row
   `workflow:{run_id}:agent{n}` (`kind=workflow_agent`, `params={run_id, call,
-  agent, session, lane}`, `provider=<model override>`, class `unknown`):
+  agent, session}`, `provider=<model override>`, class `unknown`):
   written before the call runs (write-before-ack), admitted through the lane
   (memory-pressure defer, effective-cap slot, lease + generation), marked
   `running`, and settled `done` / `failed` / `cancelled` from the outcome. That
@@ -1738,13 +2015,94 @@ caller class:
   `/run_intent`, `/definitions/{ref}/run`, `/runs/{run_id}/rerun`): a dashboard-user request (no
   `internal_auth`, `app == ""`) must be the dashboard owner
   (`require_owner_dashboard_request`, 403 `owner_only`). An `X-Internal-Secret`
-  loopback caller (the chat `workflow_*` MCP tools) and a manifest-scoped app token
-  keep the controls that already govern them. `POST /api/spawn` and
-  `POST /api/crons` gate the dashboard-user class the same way.
+  loopback caller (the chat `workflow_*` MCP tools) keeps the controls that already
+  govern it. `POST /api/spawn` and `POST /api/crons` gate the dashboard-user class
+  the same way. `POST /api/workflows/author` does too, before it reads the body:
+  authoring is a model turn whose prompt carries the owner's saved workflow sources.
+- **A start the model asks for** (an `X-Internal-Secret` caller on the four launch
+  routes: the `workflow_run` and `workflow_rerun_subtree` tools) is held to the
+  sub-agent spawn ladder while the gateway's approval mode
+  (`DashboardState.gateway_approval_mode`: `--approval`, else
+  `agent.approval_mode`, which `service_boot` passes to `start_dashboard` and
+  `start_api_server`; each sets it on its state as soon as it builds it, before its
+  runner serves a request) is `interactive` or `reads`
+  (`dashboard/handlers/workflow_start_ask.model_start_refusal`). It runs after the
+  route's body, memory-scope and folder checks and before admission reserves
+  capacity. The rungs are `subagent_manager/admission/start_rungs.admitting_rung`,
+  the ones `spawn_impl` climbs, read on the caller's own `X-Session-Key` with the
+  launch the start makes (`workflow_step_mode.launch_read`: the session it follows and
+  whether the asking turn follows that session's mode) and the owner's-grants mark read
+  as `POST /api/spawn` reads it (both when the request arrives,
+  `workflow_start_ask.read_arrival`), and the lineage root `spawn_impl` derives
+  (`start_rungs.lineage_root`: a `subagent:` caller's line starts at its live
+  record's root): YOLO, a trusted session (an `auto` approval policy, which a cron
+  job set to `auto` gives its session, or the live Trust of the scheduled job that asks,
+  one its Bot lends it included), `hooks.auto_approve_subagent_spawn`. A start
+  a non-owner's channel turn asks for (`messaging.owner_grants.dispatch_withheld`)
+  climbs none of the three, and its prompt is asked under that mark
+  (`owner_grants.asked_about`), so the approver's YOLO and Trust answers skip it, as
+  for its spawn. Past them, one prompt through
+  the manager's `_on_spawn_approval` with request id `workflow:<hex>` and title
+  `workflow_run(<preview>)` or `workflow_rerun_subtree(<preview>)`
+  (`spawn_preview.spawn_approval_reason`: redacted, screened, clipped); the Telegram
+  and Discord cards read that call and ask "Approve workflow start?"
+  (`spawn_approval_delivery.prompt_heading`). The preview is
+  what would run (the source, the intent, `/workflow <ref> [input]`, or the run and
+  call to rerun from with any edited source), followed by ` args=<JSON>` when the
+  body carries a non-empty `args` object, since the routes hand it to the run and a
+  task plan with no `input` takes `args.input`; the suffix is inside the one
+  `TASK_PREVIEW_CHARS` clip, so a long preview cuts it. `model_start_refusal` reads each
+  CRLF in that text as a line break before it calls the helper, and a lone carriage
+  return still hides the text. A step session (`wf:`, `wf-pool:`,
+  `wf-unpooled:`, `wf-worker:`) asks under its run's origin session, so the card
+  shows in the chat that started the run. The approver answers for the session the start
+  follows (`deny_override.asking_for_session`, `""` for none), so that chat's Trust or
+  YOLO answers a step's start with no card, as its spawns'. The prompt stays open as long as a spawn's does (the callback's
+  own window). The wait holds no MCP worker: the start is parked in
+  `workflow_start_ask._PARKED` under its request id, and the route answers
+  `202 {"code": "workflow_start_pending", "approval": <id>}` as soon as the prompt has
+  started (that first request comes from the MCP dispatch worker, so it waits on no
+  person; a prompt the callback decided before its first wait answers in it).
+  The tool's parked step (`mcp_tools/workflows._StartStep`, a `DeferredTool`) posts the
+  same body again with `approval: <id>`; each of those waits one `ASK_WAIT_SLICE_SECS`
+  slice, and the route answers pending until the prompt is decided, and on a yes runs that request
+  on to admission and start, so its own checks run again; the approval is spent
+  then. A parked start is bound to the asking session, the route and a hash of the
+  start's own fields: any other collect, a second collect, or one after a restart
+  answers 403 `workflow_start_not_approved`. `withdraw: true` with the id (the
+  step's `cancel`) drops it and cancels the prompt. A body carrying `approval` or
+  `withdraw` is answered from `_PARKED` before the mode is read, so under any mode
+  an id the process does not hold answers 403 and a collect or a withdrawal never
+  starts a run of its own. A decided start nobody collects
+  is dropped after `START_ASK_KEEP_SECS`. At most `MAX_PARKED_STARTS` (64) starts are
+  parked at once, open or decided and not yet collected; checked after the last
+  await before the insert, so concurrent starts cannot pass it, a start that would
+  park past it answers 429 `workflow_start_busy` with a warning in the operator log, and the
+  parked ones stay collectable and withdrawable. A denial, a host decline, a failed
+  callback, a cancelled prompt, no manager or no callback answers 403
+  `workflow_start_not_approved`, and `SpawnApprovalUnreachable` answers 403
+  `workflow_start_unanswerable`. Neither reply names a setting; the operator log
+  line does. An approved
+  start is admitted and run like any other, and its steps keep their own approval
+  policy. Under `auto` and `yolo` a start without those two fields, and for every
+  dashboard-user and app caller any start, returns from the check at once. Pinned by `test/test_workflow_start_ask.py` and, through
+  the launch routes, `test/test_workflow_start_ask_routes.py`.
+- **App-owned callers** are refused on every workflow route that runs
+  `_private_memory_refusal` (launch, author, list, detail, cancel, rerun) with 403
+  `dashboard_user_required` and an error that says why: an app token, and an
+  internal caller whose session an app owns, such as a script cron the app
+  registered with `ctx.cron.add_job` (`derive_caller_app` reads the job's
+  `created_by="app:<name>"`). Pinned by `test/test_workflow_definition_handlers.py`.
+  An app runs the workflows it ships through the in-process `ctx.workflows` seam
+  instead ([app-kit-platform](app-kit-platform.md) §53), which leaves these routes as
+  they are.
 - **Definition create and update, run promotion, and update from a run** (its
   preview included) are owner-only for every caller.
 - **Run list, detail, cancel and rerun** go through `workflow_memory.authorize_run`
   (the list keeps only the runs it admits); rerun does so after the owner check above.
+  `authorize_run` takes a dashboard session as the owner, so list, detail and cancel
+  first refuse a dashboard session that is neither the owner nor an admitted teammate
+  with 403 `owner_only`; internal callers keep their run binding.
 
 The session's canonical execution record is captured before asynchronous
 dispatch; missing or malformed member identity refuses instead of selecting Global.
@@ -1756,7 +2114,8 @@ whose Trust the new run's spawns borrow (`slack.gateway._spawn_parent_slot`). Th
 dashboard owner's rerun keeps the prior run's origin. Every other caller's rerun,
 edited or not, is bound to the caller's own `X-Session-Key` (blank when it sends
 none), exactly as a fresh run from that session would be. So another session cannot
-launch a script under a trusted chat's identity.
+launch a script under a trusted chat's identity. Which chat's approval mode the new run's
+steps answer under is decided apart from both ("Whose approval mode answers a step").
 
 | Route | Body / params | Response |
 |-------|---------------|----------|
@@ -1765,6 +2124,7 @@ launch a script under a trusted chat's identity.
 | `POST /api/workflows/run_intent` | `{intent, args?, name?, budget_total?, timeout_secs?}` | `{run_id}` immediately |
 | `GET /api/workflows/runs` | | `{runs: [...]}` compact, newest first |
 | `GET /api/workflows/runs/{run_id}` | | full snapshot incl. `events`; adds `plan` under `?plan=1` when one is readable (404 if the run is absent) |
+| `GET /api/workflows/runs/{run_id}/agents/{agent_id}/transcript` | | `{entries: [{kind, text, status?}], dropped}`, one step's kept transcript ([A step's transcript](#a-steps-transcript)); the owner's or a teammate's dashboard only (403 for an app token and an internal caller), then the run's scope gate; 404 `workflow_step_transcript_missing` when the run is absent or nothing was kept |
 | `POST /api/workflows/runs/{run_id}/promote` | `{name?, description?, slug?}` | save exact source from a finished run or paused TaskRunner plan; 404 when unknown, 409 when not promotable or only a restored redacted source remains |
 | `GET /api/workflows/runs/{run_id}/update-definition` | `?workflow=` id or slug, optional | `{target, diff, unchanged, format_mismatch, run_source_sha256}`: the definition an update would revise (`id`, `slug`, `name`, `revision`, `format` only), the uncapped diff from its current source to the run's (empty when they are equal or their formats differ), and the digest the POST sends back; without `workflow` the target is suggested and may be `null`; refused as the POST is |
 | `POST /api/workflows/runs/{run_id}/update-definition` | `{workflow, expected_revision, expected_source_sha256}` | append the run's exact source as the definition's next revision; 404 `workflow_run_not_found` / `workflow_definition_not_found`, 409 for a saved invocation, an unfinished run, a restored redacted source, a run source that changed since the preview or a stale revision, 400 on an unchanged source, a format mismatch or an invalid script |
@@ -1775,6 +2135,7 @@ launch a script under a trusted chat's identity.
 | `GET /api/workflows/definitions/{id-or-slug}` | | one definition including revisions and lineage |
 | `PATCH /api/workflows/definitions/{id-or-slug}` | `{source, expected_revision, name?, description?, slug?}` | append a revision; 404 when unknown, 409 on stale revision |
 | `DELETE /api/workflows/definitions/{id-or-slug}` | | owner only; tombstone the definition and answer `{ok, id, removed_at}`; 404 `workflow_definition_not_found` when unknown or already removed; one SEL `api_access` row with outcome `completed` per removal |
+| `PUT /api/workflows/definitions/{id-or-slug}/apps` | `{allowed, expected_revision?}`, optional `?expected_id=` | owner only; allow Crew API apps to run the current revision (`apps_allowed_revision` on the record), or stop it; a later revision is not allowed until the owner allows it again; 409 `workflow_definition_conflict` when `expected_revision` is not the current revision; 400 `workflow_apps_unsupported` for a `task-plan` definition, 409 `workflow_definition_builtin` for a built-in, 404 when unknown; one SEL `api_access` row with outcome `completed` |
 | `POST /api/workflows/definitions/{id-or-slug}/run` | `{input?, args?, budget_total?, timeout_secs?}` | run the exact saved revision; 404 when unknown, 409 on execution admission rejection, 409 `app_disabled` for a `task-plan` definition while Task Runner is off, 503 when its executor is unavailable |
 
 Every mutation route that accepts JSON requires a top-level object. A syntactically
@@ -1813,24 +2174,50 @@ A rerun keeps the fallback `title` and `folder` its run was launched with, so a
 rerun whose chat slot is gone lands in the same titled, filed slot as the run it
 repeats.
 
-When the originating chat slot is gone at delivery (the common case for a
+The originating chat slot is the open tab showing the run's session: the key's
+fold (`dashboard_slot_key`), or the published tab name when that is an open Task
+Runner result chat (`task-review-<token>`). A `workflow-<run>` result tab is not
+an originating chat and never receives a second run's result; the lookup keeps
+the fold for its key, so a second run mints its own `workflow-<run_id>` tab. When
+the originating chat slot is gone at delivery (the common case for a
 webhook-driven run, whose ephemeral session is destroyed when its turn ends),
 `inject_workflow_result` falls back to a dedicated `workflow-<run_id>` slot
 instead, titled `Workflow: <name or run_id>` and unfiled. `workflow_run` takes
 two optional arguments that apply ONLY to that fallback slot: `title` sets its
 title (so many runs of one workflow are told apart) and `folder` files it under
-an EXISTING sidebar folder (id or `/`-path, like session_create's `folder`). The
+an EXISTING sidebar folder (an id or a `/`-path). The
 folder is resolved to an id server-side in the `/api/workflows/run` handler,
 AFTER the run body validates and BEFORE the run starts, through the one
 read-only resolver (`_resolve_chat_folder_id`) — NOTHING is created, and a
 folder that does not exist or is ambiguous rejects the run with a 400 the caller
 sees rather than being silently dropped. The fallback slot is filed under that
-id only if it still exists at delivery; a folder deleted meanwhile leaves the
-slot unfiled. The retained `title`/`folder_id` on the run handle are
+id only if it still exists at delivery; a folder deleted meanwhile is not
+used. The retained `title`/`folder_id` on the run handle are
 length-bounded on every construction path, so a direct POST cannot store an
-unbounded value. With neither argument the default title and unfiled placement
-are unchanged. A live originating session is never titled or filed by these
-arguments, and incognito/temporary runs still get no fallback slot.
+unbounded value. The fallback slot is linked to the originating session's
+transcript, so its saves write that transcript's metadata line: a chat closed
+before its run finished keeps its name and filing: with no `title`, the slot
+takes the line's stored title (restored as a reload restores it), and with no
+`folder` that still exists and accepts the run's store, the line's stored folder
+under the same two checks, both read by `inject_bound_workflow_result` before it
+creates the slot. The default title and unfiled placement apply only when the
+line has none or could not be read, and a usable argument always wins over the stored
+value. From the same read
+the slot takes the line's workspace and Crew Mode conductor, and its pin, tags,
+colour, row mute, "mute sessions it opens" and auto-compact threshold
+(`tab_marks.seed_tab_marks`, through the codec's own readers),
+which the line holds as the tab's own, so its first save does not write the chat
+unpinned, untagged and uncoloured. It takes the line's project directory too, and
+the person's pick beside it (`transcript_binding.seed_project_line`, the codec's own
+project reader, so a live tab on the same chat keeps its newer directory), so the
+tab runs in the chat's repository and its first save keeps the directory on the
+line; its agent namespace
+(`agent_kind`) is the one of the agent it gets from the run's record (`member`
+for a member's name, else `template`). Only the delivery that creates
+the fallback slot titles and files it: a re-fire into an existing one leaves its
+title and folder as they are. A live originating session is never titled or
+filed by these arguments, and incognito/temporary runs still get no fallback
+slot.
 
 A new fallback slot is a slot allocation, so it tests the same live-session
 ceiling as every other allocator (`live_slot_count() >= MAX_LIVE_SLOTS`, 500).
@@ -1841,12 +2228,19 @@ stays on the run record (`workflow_status`, the Runs view). The test keeps a
 workflow whose origin is gone on every run from filling the slot table, which
 would answer the person's own new chat with 409 `slot_cap_reached`. A re-fire into an
 existing `workflow-<run_id>` slot and delivery into a live originating chat
-allocate nothing and are not tested.
+allocate nothing and are not tested. A slot an app owns or a script cron opened
+under the `workflow-<run_id>` key is never adopted as the fallback
+(`slot_ownership.app_holds_gateway_key`): the delivery returns `False` and the
+result stays on the run record.
 
 Live progress reaches the browser as a `workflow_run_event` WS broadcast carrying
 the redacted event plus the run's `session_key`, and the frontend
 (`website/src/components/workflows/runModel.ts`) folds the stream into a phase tree and a
-budget snapshot. On a terminal state, `dashboard/workflow_inject.py` posts the
+budget snapshot. A run belongs to the chat tab its `session_key` names (`runBelongsToSlot`):
+the tab's own `dashboard:<key>`, or, for a tab whose turns run on a linked session (a cron
+tab on `cron:<id>`, a channel tab on `slack:<ts>`), the tab's `linked_session_key`, so that
+tab's progress bar, Activity panel run list and sidebar spinner show the runs its own agent
+started. On a terminal state, `dashboard/workflow_inject.py` posts the
 result into the originating chat slot and starts (or queues) an agent turn so the
 user gets a synthesized answer rather than a raw blob. That turn's prompt is the
 gateway's own words: it lands as an `inject` row (`injectKind: workflow`) on both the
@@ -1858,7 +2252,20 @@ that many characters and shown in a `text` block, after a line that says it was
 truncated, gives both sizes and names the `result` field of
 `workflow_result('<run_id>')` as the complete value. A cut JSON document is not JSON,
 so a preview is never labelled `json`. A result `json.dumps` cannot serialize is shown
-as its `str()` form, in a `text` block too.
+as its `str()` form, in a `text` block too. The message also lists the files the
+result names under `Artifacts`: an absolute POSIX path with a file extension (one
+right after `~`, `}` or `)`, such as `~/r.md`, `${HOME}/r.md` or `$(pwd)/r.md`, is
+relative to a home or a variable and is not listed as the root path `/r.md`, nor from
+a later folder on, so `~/C++/n/r.md` is not `/n/r.md`), and on a
+Windows gateway also a drive-letter path (`C:\dir\file.ext` or `C:/dir/file.ext`)
+whose folder names may hold a space between words, parentheses, `~` or a dot
+(`v1.2.3`, `Node.js Projects`), though not end in one. The path takes as many
+folders as it can and then the file, so prose after a file (`and/or`, `km/h`) never
+drops it. The trade-off: a relative path written after a space has a folder's shape,
+so `C:\a\x.py and test\y.py` is listed as one path. A file name with a space is not
+listed, since it cannot be told from prose that names a file further on. On Windows
+a POSIX path right after a drive colon is not listed either, so a drive path or URL
+the grammar rejects never shows as `/x/y.md`.
 
 An agent the run ends before it finishes has no `agent_finished`: `_RunContext.agent()`
 records that event only after its call returns, and a cancel leaves the call by
@@ -1876,11 +2283,63 @@ as a success: the run ended inside it, so the phase did not complete. So does an
 earlier phase the run ended inside: `pipeline()` has no barrier between stages, so a
 later phase can start while an earlier one still has an agent in flight, and that
 phase reads **stopped** rather than ok beside its stopped row. A `finished`
-run's current phase is ok and a `failed` run's is failed. The tree
+run's current phase is ok and a `failed` run's is failed. A resumed host run reuses
+each step's agent id (`taskrunner:<index>`), so a step a pause or a gateway restart
+cut has no finish and then a second `agent_started`: the fold marks the earlier row
+`stopped` when the same id starts again, that row reads **stopped** whatever the run
+status, and both phase verdicts skip it so the retry decides them (pinned by
+`website/src/test/workflowRunModel.cutStep.test.tsx`). The tree
 (`WorkflowRunTree.tsx`) and the graph (`planModel.ts`, `WorkflowRunGraph.tsx`) share
 the rule so one run cannot read two ways; pinned by
 `website/src/test/WorkflowRunTree.cancelledAgents.test.tsx`,
 `WorkflowRunGraph.test.tsx` and `workflowPlanModel.test.ts`.
+
+### A step's transcript
+
+Nothing else keeps a `ctx.agent()` step's turn: its session and the harness's own
+record end with the step. So the runner gives each live call a
+`step_transcripts.StepTranscript` in its opts (`_transcript`, added after the replay
+fingerprint like `_on_progress`), and `agent_exec.step_on_event`, on every executor
+path, adds to it what the step streams: reply text and reasoning, each through its own
+`StreamRedactor` (a chunk opens its entry when it arrives, a sentence's last plain word
+released with it; what the redactor held is released at any other frame into the
+newest entry of its kind, and flushed at the turn's end, as the sub-agent card's
+reasoning is, or by the transcript's `settle()` in the runner's `finally` when the step
+settles without one), and each tool call as one
+entry, kept under a digest of its id, with its latest status and the same redacted,
+cut title `agent_progress` shows, the status cut the same way. Every pass runs in full
+under `redaction_switch.always_scan()`, whatever the owner's redaction setting: a run
+started from the chat turn streams inside its seam, and a teammate reads the
+transcript. A tool's output is not kept.
+Every attempt the stream carries stays, in order (a `schema=` re-ask, a transient
+retry, a dependency re-run), and the first reply or reasoning chunk after an attempt
+ends (`close()`) opens an entry of its own, so a re-ask's reply never reads as the
+end of the rejected one. Memory only, in one table keyed by (run id, call id): a
+transcript joins at its first entry, so a call still queued for a slot holds no room;
+the table keeps `MAX_STEPS` (100) across all runs, each to its latest
+`MAX_CHARS` (50,000, a sub-agent's `STREAMING_TEXT_MAX_CHARS`; each entry counts one
+character beyond its text), dropping its oldest entries and cutting only redacted
+text, and marks it `dropped`. Past `MAX_STEPS` the table lets a settled transcript go
+before a running one: the oldest whose call settled (`settle()`, only in the runner's
+`finally`, never an earlier attempt's `close()`), or the oldest when none has. It keeps
+the keys of the newest `MAX_STEPS` it let go, so such a step reads back with no entries
+and marked `dropped` (the view says earlier parts were dropped) instead of the 404 a
+step that never streamed answers. A text or reasoning entry still empty is left out of
+the read. Every step of a run that left the registry answers 404; what the table still
+holds of it stays in memory, unread, until the table lets it go. A
+replayed call, a step that failed before its first event, and a TaskRunner step
+(`taskrunner:<i>`, run through `execute_single_task`) have none; nothing survives a
+gateway restart.
+
+On the Runs list (`WorkflowsRuns.tsx`) the tree gets the run id, and each `a<N>` row
+becomes a button that opens the step's transcript read-only beneath it
+(`WorkflowStepTranscript.tsx`): reasoning collapsed, reply text as markdown, each tool
+call with its status, re-read every few seconds while the step runs, once more when it
+ends, and on every open. A running step
+with nothing kept yet shows "Waiting for events…"; a settled one says no transcript is
+kept. The chat's progress bar and session-sidebar trees take no run id and stay
+unclickable. Pinned by `test/test_workflows_step_transcripts.py` and
+`website/src/components/workflows/WorkflowRunTree.transcript.test.tsx`.
 
 ### Plan preview and the graph view
 
@@ -1895,16 +2354,24 @@ task-plan source lands there, having no `workflow(ctx)` entrypoint.
 
 Deriving the plan parses the script, and only the graph mode draws it, so it is
 **opt-in**: `GET /api/workflows/runs/{run_id}` reads it only under `?plan=1`. The run
-panel polls that endpoint every couple of seconds, and the tree mode must not pay for
-a parse it never renders.
+panel polls that endpoint every couple of seconds while the run can still change, and
+the tree mode must not pay for a parse it never renders. A workflow run that has ended
+is read once, and again only if its Runs list row then reports another checkpoint
+error; a listed run whose last detail read failed keeps polling until a read
+succeeds, so a transient error notice clears; a run gone from the list is read until a
+read fails, so a deleted run shows its 404, and then not again. A running or paused
+run, a host run (a TaskRunner project, which its host can retry or re-plan under the
+same id), and any run while the list cannot be read keep the poll. Pinned by
+`website/src/components/workflows/WorkflowsRuns.detailPoll.test.tsx`.
 
 Every retained field is bounded. `MAX_PLAN_PHASES` / `MAX_PLAN_NODES` bound how MANY
 rows come back and set `truncated`; `MAX_PHASE_TITLE_CHARS` bounds a phase title, and a
 node label is bounded by whichever cut the RUN will apply to it. A literal `label=` is
 the runner's own label, which it never cuts, so `MAX_LABEL_CHARS` bounds it. A label
 that falls back to the prompt is cut by the runner at `RUNNER_PROMPT_LABEL_CHARS`,
-because the runner emits `label or prompt[:40]` -- and each word of that expression is
-mirrored: a falsy `label=""` loses to the prompt exactly as a missing one does, and
+because the runner emits `label or _fallback_label(str(prompt))`, which cuts the redacted
+prompt at forty characters -- and its `or` and its `prompt` are mirrored: a falsy
+`label=""` loses to the prompt exactly as a missing one does, and
 `prompt` is read under both its positional and keyword spellings. Drawing a label the
 run will not emit makes a planned box rename itself the moment it lights up. Both cuts go through `_bounded`, which
 **redacts first and cuts second**. The order is load-bearing: the response-level
@@ -1917,13 +2384,27 @@ stored row cannot disagree. The bound travels as
 title and the runner emits that title whole: without the number, a cut title would
 read as a phase the plan missed.
 
+A `ctx.agent` box is filed where the runner files the call, under `phase or` the
+current phase, for a plain call and for a literal `ctx.parallel` element alike: a
+string-literal `phase=` names its phase, and a falsy one (`phase=""`) keeps the current
+phase. A box filed under the wrong phase shifts every later box of that phase, because
+the graph pairs boxes by position. A box that may not run (inside a branch or loop) and
+names a phase gets an `unknown` `phase` node in that phase too, since the region's own
+marker sits only in the current phase.
+
 An `unknown` node is the whole safety property. A construct whose shape depends on a
 runtime value is never guessed at: `if` / `for` / `while` / `try` (and `try` with
 `except*`) / `match`, a
-conditional expression, a comprehension, `ctx.parallel` over anything but a literal
+conditional expression, the part of an `and` / `or` or a chained comparison the run may
+skip, an `assert` message (each fenced as an `if` in front of the first node it draws,
+so a part that draws nothing gets no fence), a comprehension, `ctx.parallel`
+over anything but a literal
 list or tuple, `ctx.pipeline`, `ctx.workflow`, a `ctx.phase` whose title is not a
-literal (the title is read positionally or as `title=`, as the runner accepts both), and
-a call into a helper the script defines each contribute exactly one `unknown` node
+literal (the title is read positionally or as `title=`, as the runner accepts both), a
+`ctx.agent` whose `phase=` is neither a string literal nor a falsy constant, and
+a call into a helper the script defines (inside `workflow(ctx)`, or at module level
+and either handed the context or reading the injected global `ctx`, directly or
+through another such helper) each contribute exactly one `unknown` node
 naming the construct, and every node found inside such a region is `certain: false`.
 `MAX_PLAN_PHASES` / `MAX_PLAN_NODES` bound the output and set `truncated`.
 
@@ -1947,8 +2428,8 @@ guarantees a string: `ctx.phase(123)` records a numeric `title`, `ctx.agent(...,
 label=123)` a numeric `label`, and `runModel` reads event fields with a cast and no
 runtime narrowing -- deliberately, since narrowing there would change what the tree view
 renders for a malformed event. The graph does string work on those values (cutting a
-title to the plan's limit, sanitizing a label), so an uncoerced number reached `.slice`
-and blanked the whole view rather than making one node read oddly. The coercion is total
+title to the plan's limit, sanitizing a label), so an uncoerced number would reach
+`.slice` and blank the whole view rather than make one node read oddly. The coercion is total
 and lives only at the two entry maps; the title cut is not a second coercion point,
 because no input can reach it uncoerced. Ordinal
 pairing is what makes planned node *i* the same work as actual node *i* — the
@@ -1986,11 +2467,31 @@ write, so a subagent cannot inherit an ancestor session and inject completion
 into the parent's chat. Saved-definition, ad-hoc `source` and `intent` runs all
 refuse before HTTP when strict identity is unavailable, even if the lenient
 resolver finds an ancestor session. Authoring, cancellation and subtree reruns
-use the same strict identity rule. `workflow_status` reports the same
+use the same strict identity rule. When a start route answers
+`workflow_start_pending` (the start asks a person first, HTTP surface), the three
+`workflow_run` spellings and `workflow_rerun_subtree` return a `DeferredTool`
+(`_StartStep`, phase `waiting_for_approval`) that collects it one slice per step
+with the same body plus `approval`, so no MCP worker waits on the person; each
+step sends its collect first and its keepalive after, so a cancel that lands during
+the keepalive is seen before another collect. A cancelled call withdraws the
+prompt, and six failed round-trips in a row end the call and withdraw it; a call
+sends at most one withdraw, and a cancel sends it from a short-lived thread, so the
+dispatch loop's thread waits on it only when no thread can start. A call that loses a round-trip's reply
+and then, with no pending answer since, ends without a start (refused, giving up,
+or abandoned by the tool server) says the outcome is unknown and points at
+`workflow_list`, since the lost reply may have started the run, and so does a call
+whose first post's reply is lost; a pending answer proves nothing started, so a
+refusal after one stands. `workflow_status` reports the same
 `agent_error_count` and `partial_result_count` the `[Workflow completion event]`
 reports, each appended only when it is a positive integer and naming the
 `workflow_result` field that holds the detail, so a `finished` run whose agent
 calls failed does not read as clean and a clean run's line is unchanged.
+`workflow_status`'s description names all five run statuses and marks `running` and
+`paused` as not ended. The cancel route answers `cancelled: false` both for a run
+that ended and for an id the registry does not hold, so on that answer
+`workflow_cancel` reads the run once and says `no such run` only when the read
+route answers its own 404 body; any other read answer keeps "not cancellable
+(already done?)", and a cancel that takes effect makes one request.
 Durable create and update operations
 are deliberately absent from the model-facing MCP surface: only the dashboard's
 explicit human management, the completed-session confirmation flow and the
@@ -2005,6 +2506,11 @@ driver; there is no user-facing engine choice. The Customize →
 Workflows tab is the human management surface. Its Workflow library view owns
 listing, authoring unsaved drafts, lineage, source edits as new revisions,
 removal behind a confirmation that names the workflow, and exact saved runs; its Runs view owns common history and explicit promotion.
+The library editor holds unsaved source, so picking another workflow, starting a
+new one, switching the Customize rail to another tab or unloading the page asks
+first through the shared confirm dialog, and Discard loads the saved text as it
+stands when the person answers. After a revision conflict, picking the same
+workflow again asks too, since that reload drops source Save can no longer write.
 
 The `workflows` builtin app (`apps/builtins/workflows/`) is `defaultEnabled:
 false` and `hidden: true`; it exposes `/validate`, `/run` and `/examples` over its
@@ -2042,6 +2548,15 @@ event log via `sel().log_tool_invocation` with `source="workflow"`,
 
 `result_hash` is a 16-hex-char sha256 prefix of the JSON-serialized result, never
 the raw data.
+
+The start check above writes one more row per decision, before any run exists:
+`source="workflow"`, `tool_name` `workflow_run` or `workflow_rerun_subtree`, the
+caller's session as identity, and `outcome` `auto_approved_workflow_start`
+(`metadata.reason` is the rung: `yolo`, `parent_trusted`, `tool_calls_gated`),
+`approved_workflow_start`, or `rejected_workflow_start` (`reason` `denied`,
+`withdrawn`, `approval_undeliverable`, `approval_failed`,
+`no_approval_mechanism`, `too_many_pending`). A decision the host made with nobody asked reads
+`host:<cause>` (`HostSpawnDecision.cause`) instead of `approved` or `denied`.
 
 The sink is injectable (`audit=`), and every sink is wrapped by
 `_guarded_audit` so a **raising** sink can never break a run: `_default_audit`
@@ -2141,9 +2656,9 @@ by name; the two together are why a single missed AST pattern is not an escape.
 
 | Gate | Guarantees | Pinned by | Constrains |
 |---|---|---|---|
-| B1 | A workflow script may not `import` anything, and may not reference `eval` / `exec` / `compile` / `open` / `__import__` / `globals` / `locals` / `getattr` / `setattr` / `vars` / `input` / `__builtins__`. The rejection message names the offending symbol. | `test_workflows_invariants.py::test_b1_imports_rejected`, `::test_b1_forbidden_builtins_rejected` | `validate.py` |
+| B1 | A workflow script may not `import` anything, and may not reference `eval` / `exec` / `compile` / `open` / `__import__` / `globals` / `locals` / `getattr` / `setattr` / `vars` / `input` / `__builtins__`, or any other `FORBIDDEN_NAMES` entry (`delattr`, `breakpoint`, `memoryview`, `classmethod`, `staticmethod`, `super`, `type`). The rejection message names the offending symbol. | `test_workflows_invariants.py::test_b1_imports_rejected`, `::test_b1_forbidden_builtins_rejected` | `validate.py` |
 | B2 | No dunder attribute or name access (`().__class__`, `__builtins__`, and the rest), no private (`_`-prefixed) attribute access, and no `.format` / `.format_map` call — their template is interpreted at run time, so a traversal can be assembled from parts no static fold can resolve (f-strings are the replacement: their fields are real AST and are already checked). An inline adversarial-escape corpus is rejected wholesale. | `test_workflows_invariants.py::test_b2_dunder_attribute_rejected`, `::test_b2_adversarial_escapes_rejected` | `validate.py` |
-| B3 | The nondeterminism modules (`time`, `random`, `uuid`) are unreachable, statically (they cannot be imported) and at run time (no `__import__` in the sandbox namespace, and `SAFE_BUILTINS` excludes nondeterministic and I/O builtins). Determinism is what makes a run stream resume-stable. | static: `test_workflows_invariants.py::test_b3_determinism_modules_rejected`, `::test_b3_safe_builtins_exclude_nondeterminism_and_io`; runtime: `test_workflows_context.py::test_import_statement_fails_in_safe_globals`, `::test_hostile_snippet_fails_at_runtime_in_safe_globals` | `validate.py`, `context.py` (`build_safe_globals`) |
+| B3 | The nondeterminism modules (`time`, `random`, `uuid`, `datetime`, `secrets`) are unreachable, statically (they cannot be imported) and at run time (no `__import__` in the sandbox namespace, and `SAFE_BUILTINS` excludes nondeterministic and I/O builtins). Determinism is what makes a run stream resume-stable. | static: `test_workflows_invariants.py::test_b3_determinism_modules_rejected`, `::test_b3_safe_builtins_exclude_nondeterminism_and_io`; runtime: `test_workflows_context.py::test_import_statement_fails_in_safe_globals`, `::test_hostile_snippet_fails_at_runtime_in_safe_globals` | `validate.py`, `context.py` (`build_safe_globals`) |
 | B4 | Event persistence is JSON only: `serialize_events` / `deserialize_events` round-trip through `json`, reject non-JSON and non-array input, and the module imports no `pickle` / `marshal` / `shelve`. | `test_workflows_events.py::test_round_trip_through_json`, `::test_serialize_output_is_pure_json`, `::test_deserialize_rejects_non_json`, `::test_events_module_has_no_pickle_import` | `events.py` |
 | B5 | A wall-clock timeout terminates a runaway run and reports it as a clean `run_failed` with `where == "ceiling"` and a `RunResult` whose `error == "timeout"`. The event error starts with `run exceeded <N>s` and names the agent call(s) still in flight and how long the run had been silent (e.g. `run exceeded <N>s; agent aN "<label>" still running, no event for <M>s`, or `... no agent call in flight, no event for <M>s`), snapshotted at the ceiling before the run's cancellation and cleanup run. That enriched text is also carried on `RunResult.terminal_error` and forwarded to the registry terminal snapshot, so the Runs detail / completion summary show it instead of a bare `timeout`. The ceiling is one deadline for the whole run, taken when `run()` starts: an in-run authoring phase spends it too, and the script gets only what authoring left. The guard must never let an `asyncio.CancelledError` escape `run()` to the caller, during authoring or during the script; a caller cancel returns `error == "cancelled"` with a final `run_cancelled` event. | `test_workflows_runner.py::test_wall_clock_timeout_kills_runaway`, `::test_ceiling_names_the_silent_agent_in_flight`, `::test_ceiling_in_flight_empty_when_no_agent_in_flight`, `::test_ceiling_silence_snapshot_predates_cleanup_logs`, `::test_timeout_never_leaks_cancellederror`, `::test_wall_clock_timeout_covers_in_run_authoring`, `::test_in_run_authoring_and_its_script_share_one_deadline`, `::test_cancel_during_in_run_authoring_returns_a_result`, `::test_wall_clock_timeout_still_ends_an_authored_script` | `runner.py` |
 | B6 | `AgentCounter` caps lifetime `ctx.agent()` calls per run (default `DEFAULT_MAX_AGENTS_PER_RUN = 1000`) and the cap is enforced through the runner: an unbounded agent loop stops at the limit and ends as `run_failed` at the ceiling. | `test_workflows_context.py::test_agent_counter_raises_past_limit`, `::test_agent_counter_default_limit`; `test_workflows_runner.py::test_agent_count_cap_enforced` | `context.py` (`AgentCounter`), `runner.py` |
@@ -2217,7 +2732,7 @@ scripts, so the rate is a measurement and not a tautology.
 |---|---|---|---|
 | G1 | The first-try valid-script rate over the candidate set is at or above `G1_TARGET = 0.80`, every shipped example validates, and each deliberately flawed candidate is actually rejected. | `test_workflows_authoring_eval.py::test_g1_shipped_examples_all_validate`, `::test_g1_first_try_valid_rate_meets_target`, `::test_g1_flawed_candidates_are_caught` | `validate.py`, the shipped example scripts the test resolves |
 | G2 | Every script that validates terminates cleanly against a stub provider: `run_started` first, `run_finished` or `run_failed` last, `seq` contiguous. It never hangs, and no exception escapes the runner (a run that ends `run_failed` still satisfies G2, which is about termination and stream shape). | `test_workflows_authoring_eval.py::test_g2_valid_scripts_run_to_completion`, `::test_g2_simple_authored_script_fully_succeeds` | `runner.py`, `validate.py` |
-| G3 | Author-session startup retries only transient ACP startup failures, uses a fresh isolated key for each attempt, destroys a partial session before retrying, and preserves the final startup error when the bounded attempt budget is exhausted. Successfully acquired author sessions are stateless and destroyed after authoring, so their provider, registry entry, and SessionMap entry do not survive. Arbitrary failures are not retried. | `test_workflows_service.py::test_author_retries_transient_startup_with_fresh_session`, `::test_author_destroys_partial_session_before_startup_retry`, `::test_author_does_not_retry_arbitrary_startup_failure`, `::test_author_startup_retry_exhaustion_preserves_last_error`, `::test_author_uses_isolated_destroyed_lite_session` | `service.py`, `session.py` |
+| G3 | Author-session startup retries only transient ACP startup failures, uses a fresh isolated key for each attempt, destroys a partial session before retrying, and preserves the final startup error when the bounded attempt budget is exhausted. Successfully acquired author sessions are stateless and destroyed after authoring, so their provider, registry entry, and SessionMap entry do not survive. Arbitrary failures are not retried. | `test_workflows_service.py::test_author_retries_transient_startup_with_fresh_session`, `::test_author_destroys_partial_session_before_startup_retry`, `::test_author_does_not_retry_arbitrary_startup_failure`, `::test_author_startup_retry_exhaustion_preserves_last_error`, `::test_author_uses_isolated_destroyed_lite_session`, `test_workflow_author_overload_not_retried.py::test_an_overloaded_cold_start_is_not_retried` | `service.py`, `session.py` |
 
 ### Adding or changing a gate
 
@@ -2287,7 +2802,7 @@ First-use protocol, entirely under that lock:
    atomic replacement, owner-only access, file fsync and parent-directory fsync.
 3. Only after the initial counter is durable, write byte `1` to the permanent
    lock and fsync it and the directory chain. Only then may an ID be allocated.
-4. Select `max(high_water, recovered_floor) + 1`,
+4. Select `max(high_water, floor) + 1`,
    atomically persist the selected number and sync its parent before returning.
 
 A crash before witness publication leaves either no counter or a valid initial
@@ -2329,7 +2844,8 @@ same-inode checks on the opened descriptor.
 Every allocator refusal is a `WorkflowAllocatorError`, a `WorkflowMemoryError`
 subclass. `admission_errors` logs the original refusal text (and its cause) at
 warning level, then answers an allocator refusal with code
-`workflow_allocator_unavailable` and the refusal's own text -- no memory store
+`workflow_allocator_unavailable` and "Workflow run identity could not be
+allocated: <refusal>" -- no memory store
 was consulted, so the memory wording would misname it. Every other
 `WorkflowMemoryError` or `UnknownMemoryStore` keeps code
 `workflow_memory_unavailable` and the guarantee "No Global fallback was used.",
