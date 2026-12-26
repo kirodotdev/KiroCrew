@@ -9684,7 +9684,9 @@ that loader in. The catalog serves each
 row of a catalog root, such as Crew's own skills folder, a `skills.extra_paths` root
 or a trusted workspace's `.kiro/skills`, that an entry matches with `fnmatch`, and,
 for an entry whose literal prefix lies outside those roots, each file that the
-catalog's walk of the mapping lists below that prefix. A `*` in an entry also matches
+catalog's walk of the mapping lists below that prefix. An entry whose first part holds
+a wildcard, a Windows anchor such as `\\?\C:\` or `\\se*rver\share\` included, has
+no literal prefix, and the walk lists nothing for it. A `*` in an entry also matches
 a path separator, and the walk does not descend a folder whose name starts with `.`,
 or a `node_modules`, `__pycache__` or `site-packages` folder
 (`skills_discovery._skippable_skill_dir`). An entry's folder name is the last segment

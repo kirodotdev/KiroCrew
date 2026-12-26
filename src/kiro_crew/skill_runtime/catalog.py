@@ -1585,9 +1585,10 @@ def _scoped_entries(
     # global catalog; do not use glob's unconstrained link traversal.
     for pattern in only:
         canonical = canonicals[pattern]
-        prefix = Path(pattern)
-        while any(char in str(prefix) for char in _GLOB_CHARS):
-            prefix = prefix.parent
+        parts, literal = _literal_split(pattern)
+        if literal == 0:
+            continue
+        prefix = Path(*parts[:literal])
         head = heads[pattern]
         real_prefix = Path(head) if head is not None else prefix
         if any(
