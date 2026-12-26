@@ -149,40 +149,27 @@ def _exit_with_windows_parent(parent: int) -> None:
     import ctypes
     from ctypes import wintypes
 
-    synchronize, query, infinite = 0x00100000, 0x1000, 0xFFFFFFFF
+    from kiro_crew.windows_parent_identity import (
+        PROCESS_QUERY_LIMITED_INFORMATION,
+        started_this_process,
+    )
+
+    synchronize, infinite = 0x00100000, 0xFFFFFFFF
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-    kernel32.GetCurrentProcess.argtypes = ()
-    kernel32.GetProcessTimes.restype = wintypes.BOOL
-    kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4)
     kernel32.CloseHandle.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
     kernel32.WaitForSingleObject.restype = wintypes.DWORD
     kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
 
-    def created(process: int | None) -> int | None:
-        times = [wintypes.FILETIME() for _ in range(4)]
-        if not process or not kernel32.GetProcessTimes(process, *map(ctypes.byref, times)):
-            return None
-        return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
-
     # Opened before it is checked, so the id cannot pass to another process between.
-    handle = kernel32.OpenProcess(synchronize | query, False, parent)
+    handle = kernel32.OpenProcess(synchronize | PROCESS_QUERY_LIMITED_INFORMATION, False, parent)
     if not handle:
         os._exit(0)  # the parent is already gone
         return
-    # An id is reused only once its process has ended, and the host was alive when it
-    # started this process (or the venv launcher running it, this process's parent).
-    # So a process at the host's id created after either of them is not the host.
-    launcher = kernel32.OpenProcess(query, False, os.getppid())
-    started = [created(kernel32.GetCurrentProcess()), created(launcher)]
-    if launcher:
-        kernel32.CloseHandle(launcher)
-    known = [t for t in started if t is not None]
-    host_created = created(handle)
-    if not known or host_created is None or host_created > min(known):
+    # The host started this process, or the venv launcher running it (its parent).
+    if not started_this_process(kernel32, handle, os.getppid()):
         kernel32.CloseHandle(handle)
         os._exit(0)  # the host is gone and its id names another process
         return
