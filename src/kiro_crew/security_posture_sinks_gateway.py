@@ -254,7 +254,7 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "Member capability editor responses",
-        "agent_capabilities.py",
+        "agent_capabilities_masking.py",
         "Owner-facing capability rows, Parent-change previews and impact summaries. "
         "safe_view applies redact_via_context before serialization and masks credential "
         "map values while preserving their structure. A Bot's in-place editor "
