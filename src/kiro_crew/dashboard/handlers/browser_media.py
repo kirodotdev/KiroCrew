@@ -201,6 +201,8 @@ async def api_browser_media(request: web.Request) -> web.Response:
         # The takeover's fence (``LiveHub.op_fence``), as every agent op takes it: a
         # claim waits for this to leave, and one that landed first is seen here.
         async with hub.op_fence(key):
+            if action != "state":
+                hub.page_used(key)
             if hub.in_control(key):
                 result = {"ok": False, "code": "user_in_control", "error": "you are using this tab"}
             elif action == RECIPE_ACTION:

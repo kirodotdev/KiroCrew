@@ -189,6 +189,13 @@ def browser_session_key(session_key: str) -> str:
     return _normalize_slot_key(session_key) or session_key
 
 
+def page_mark(session_key: str) -> str:
+    """What names the page the session's own browser shows now (``LiveHub.page_mark``)."""
+    from kiro_crew.browser_harness.live_hub import get_live_hub
+
+    return get_live_hub().page_mark(browser_session_key(session_key)) if session_key else ""
+
+
 def _eligible(event: Any, client: Any, state: Any) -> bool:
     """Whether *event* is the chat's own ``browser`` call, by an identity the client proved.
 

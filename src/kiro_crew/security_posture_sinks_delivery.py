@@ -104,6 +104,14 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "channel inherits redaction from this one egress.",
     ),
     (
+        "Approval prompt of a channel turn",
+        "messaging/late_cards.py",
+        "The fields a channel's approval card shows: the tool's title, its input, the "
+        "MCP server and tool names, and the option labels. The agent or a server "
+        "writes them, so each goes through messaging/driver.py's credential chain "
+        "(inside URLs too) before the prompt is dispatched to the channel's renderer.",
+    ),
+    (
         "Hook replies and memory refusals (shared channel pipeline)",
         "messaging/dispatch.py",
         "A user-defined `on_message` hook can answer a turn instead of the model, "

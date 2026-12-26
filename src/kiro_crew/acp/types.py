@@ -1169,6 +1169,10 @@ class AcpEvent:
     #: never the agent's text. The read-only tier keeps auto-approving a Windows read
     #: of a share at or under it (``hooks.share_read_needs_card``). ``""`` elsewhere.
     session_cwd: str = ""
+    #: asking_session: on a permission request, the Crew session key the host runs the
+    #: asking session under, never the agent's text. It finds that session's own browser
+    #: (``deferred_approvals.call_key``). ``""`` elsewhere.
+    asking_session: str = ""
     #: scratch_binding: the ``KIROCREW_SCRATCH`` value the host gave this session's
     #: process (``work_scratch_dir``), stamped by the host, never by the agent. ``""``
     #: when it has none or another process runs the call (``runs_in_session_shell``),

@@ -21,6 +21,7 @@ from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_RESULT,
+    STOP_REASON_CANCELLED,
     STOP_REASON_TOOL_STALL,
     STOP_RECOVERY_MAX_RETRIES,
     AcpEvent,
@@ -109,7 +110,8 @@ async def continue_timed_out_calls(
 
     *late*, when given, holds the open approval cards of the turn: a prompt that ended well
     with one open is followed, in the same way, by what its answer is
-    (``LateApprovals.next_prompt``), after a blank line in the turn's text.
+    (``LateApprovals.next_prompt``), after a blank line in the turn's text. The blank line
+    comes before the wait, so a consumer that holds the end of a line back shows it first.
     """
     prompt = message
     used = 0
@@ -139,13 +141,15 @@ async def continue_timed_out_calls(
                     event = _with_usage(event, total)
             yield event
         if held is not None and late is not None:
+            yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="\n\n")
             told = await late.next_prompt()
             total = _add_usage(carried, getattr(held, "usage", None))
             if told is None:
+                if late.stopped:
+                    held = dataclasses.replace(held, stop_reason=STOP_REASON_CANCELLED)
                 yield held if total is None else _with_usage(held, total)
                 return
             carried, prompt = total, told
-            yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="\n\n")
             continue
         if not follow_up:
             return

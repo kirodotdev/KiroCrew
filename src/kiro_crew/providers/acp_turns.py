@@ -140,6 +140,7 @@ def _to_llm_event(e: Any) -> LLMEvent:
         spec_write_allowlist=e.spec_write_allowlist,
         spec_write_cwd=e.spec_write_cwd,
         session_cwd=e.session_cwd,
+        asking_session=e.asking_session,
         # The self-kill floor's real ``$KIROCREW_SCRATCH``; dropping it only refuses.
         scratch_binding=e.scratch_binding,
         # Same row as spec_granted_builtins, with the denies it is checked against.
