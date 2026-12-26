@@ -422,6 +422,10 @@ class _HistoryDeleteClaim:
     #: The crew-log units of a row with NO open slot, listed before the unlink
     #: (:func:`_closed_row_units`). The teardown reads them only when *slot* is None.
     closed_row_units: frozenset[str] = frozenset()
+    #: The deleted conversation's ``created_at``, read under the transcript lock before
+    #: the unlink (:func:`_row_conversation`): what scopes removing its waiting-on-you
+    #: asks to it alone. ``""`` when it could not be read.
+    conversation_created_at: str = ""
 
 
 def _row_slot_spellings(key: str) -> set[str]:
@@ -784,6 +788,25 @@ def _linked_session_key_for_history_key(log: Any, key: str) -> tuple[str, bool]:
     return (linked or ""), True
 
 
+def _row_conversation(log: ConversationLog, key: str, claim: _HistoryDeleteClaim) -> str:
+    """Row *key*'s conversation identity, as a slot restored from it reads it.
+
+    Its metadata line's ``created_at``, else its first row's time, else the claimed
+    live slot's own. Blocking file I/O; ``""`` when none can be read.
+    """
+    from kiro_crew.dashboard.slot_persistence.metadata_values import first_row_time
+
+    try:
+        meta, _state = log._read_metadata_state(key)
+        created = str(meta.get("created_at") or "") or first_row_time(log, key, meta)
+    except Exception:
+        logger.debug("History delete: created_at unreadable for %s", key, exc_info=True)
+        created = ""
+    if not created and claim.slot is not None and claim.path_match_verified:
+        created = str(getattr(claim.slot, "created_at", "") or "")
+    return created
+
+
 def _delete_history_session(
     log: ConversationLog,
     key: str,
@@ -850,6 +873,7 @@ def _delete_history_session(
                 resolved_claim,
                 cron_owner_keys=frozenset(owner_keys),
                 closed_row_units=row_units,
+                conversation_created_at=_row_conversation(log, key, resolved_claim),
             )
             if (
                 exclude is not None

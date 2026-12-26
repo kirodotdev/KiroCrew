@@ -49,6 +49,7 @@ from kiro_crew.mcp_tools.control_parts.monitor import (
     monitor_update,
     monitor_watch,
 )
+from kiro_crew.mcp_tools.control_parts.waiting import waiting_on_you, waiting_on_you_clear
 from kiro_crew.mcp_tools.control_parts.webhook import webhook_connection
 from kiro_crew.security import (
     redact_and_truncate,
@@ -725,6 +726,8 @@ HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
     "webhook_connection": webhook_connection,
     "autonudge_stop": autonudge_stop,
     "ask_question": ask_question,
+    "waiting_on_you": waiting_on_you,
+    "waiting_on_you_clear": waiting_on_you_clear,
     "nothing_to_do": nothing_to_do,
     "monitor_start": monitor_start,
     "monitor_watch": monitor_watch,
@@ -750,12 +753,14 @@ HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
 #   ``control_parts.directive`` -- the directive emitter and the tools whose effect is one directive.
 #   ``control_parts.mcp_wait`` -- waiting for one of the session's MCP servers to finish starting.
 #   ``control_parts.webhook`` -- the calling session's webhook connections to its own chat.
+#   ``control_parts.waiting`` -- pinning and clearing a waiting-on-you ask.
 #   ``control_parts.monitor`` -- the monitoring-loop tools: arm, inspect, update and stop a loop.
 _OWNERS = (
     "kiro_crew.mcp_tools.control_parts.schemas",
     "kiro_crew.mcp_tools.control_parts.directive",
     "kiro_crew.mcp_tools.control_parts.mcp_wait",
     "kiro_crew.mcp_tools.control_parts.webhook",
+    "kiro_crew.mcp_tools.control_parts.waiting",
     "kiro_crew.mcp_tools.control_parts.monitor",
 )
 for _owner in _OWNERS:
@@ -812,6 +817,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _prefers_structured_arming,
         schemas,
         smart_notification_on,
+    )
+    from kiro_crew.mcp_tools.control_parts.waiting import (  # noqa: F401
+        _STAYS,
+        WAITING_NOT_DASHBOARD,
+        _caller,
+        _pinned_line,
+        _refused,
     )
     from kiro_crew.mcp_tools.control_parts.webhook import (  # noqa: F401
         _CONNECTIONS_PATH,
@@ -878,3 +890,12 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         validate_judge_spec,
     )
     from kiro_crew.validation_parts.input_bounds import MAX_MEDIUM_STRING  # noqa: F401
+    from kiro_crew.waiting_on_you_contract import (  # noqa: F401
+        CODE_PLAIN_CHATS_ONLY,
+        CODE_TOO_MANY_ASKS,
+        PLAIN_CHATS_ONLY_MESSAGE,
+        WAITING_ON_YOU_CLEAR_SCHEMA,
+        WAITING_ON_YOU_SCHEMA,
+        AskError,
+        validate_declaration,
+    )

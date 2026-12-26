@@ -59,6 +59,9 @@ export function decideApprovalPath(target: ApprovalTarget, action: DecideAction)
 
 const scopeOf = ({ scope }: ApprovalTarget, action: DecideAction) => (scope && action === 'approve' ? { scope } : {})
 
+const waitingOnYouDismissPath = (slot: string, key: string) =>
+  `/api/chat/slots/${encodeURIComponent(slot)}/waiting-on-you/${encodeURIComponent(key)}/dismiss`
+
 export function createApprovalsEndpoints({ post, j, jfetch: fetch }: ClientTransport) {
   const requests = {
     approvals: (): Promise<{ id: string; instance?: string; source?: string; tool?: string; tool_input?: string; tool_purpose?: string; tool_call_id?: string; aws_first_use?: string; soft_confirm?: string; soft_confirm_why?: string; deny_override_rule?: string; deny_override_reason?: string; deny_override_family?: string; deny_override_detail?: string; deny_override_command?: string; deny_override_irreversible?: string; deny_override_session_only?: string; deny_override_once_only?: string; session_allow?: string; slot?: string; ts?: number; run_task_id?: string; task_index?: number }[]> => fetch('/api/approvals').then(j),
@@ -112,6 +115,10 @@ export function createApprovalsEndpoints({ post, j, jfetch: fetch }: ClientTrans
      *  it lands, and the server refuses rather than retiring the wrong ask. */
     dismissQuestionCard: (slot: string, cardId: string) =>
       post('/api/ask-question/dismiss', { slot, card_id: cardId }).then(j),
+    /** The owner's ✕ on a pinned waiting-on-you ask. An answer has no route of its
+     *  own: it is an ordinary `sendChat` naming its ask (`useWaitingOnYouActions`). */
+    dismissWaitingOnYou: (slot: string, key: string, askId: string) =>
+      post(waitingOnYouDismissPath(slot, key), { ask_id: askId }).then(j) as Promise<{ ok: true }>,
   }
 
   return { requests }

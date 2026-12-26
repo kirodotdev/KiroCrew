@@ -43,6 +43,7 @@ const PINNED: Record<string, Counts> = {
   'src/chat-core/transport/sendTurn.ts': { launch: 1, person: 2, reason: 'the default dashboard wire: a send with `launchOrigin` takes the branch that forwards it, and the other two serve sends that carry none' },
   'src/components/crew/MateWorkerQuestions.tsx': { launch: 0, person: 1, reason: 'the person’s answer to a worker’s question' },
   'src/components/useChatPaneSend.ts': { launch: 0, person: 3, reason: 'a chat pane’s composer: the typed send, the steer and the follow-up the person sends' },
+  'src/components/waitingOnYou/useWaitingOnYouActions.ts': { launch: 0, person: 1, reason: 'the person’s answer to a waiting-on-you card: the option they pick, the note they type, or Done' },
   'src/hooks/useBrowserLive.ts': { launch: 0, person: 1, reason: 'the note the person types when handing the browser back' },
   'src/hooks/useMemberDocumentComments.ts': { launch: 0, person: 1, reason: 'the comments the person wrote, submitted by them' },
   'src/pages/ChatPage.tsx': { launch: 0, person: 1, reason: 'a card’s Start (`mc:compose-send`): the person reads and edits the text, then presses Start' },

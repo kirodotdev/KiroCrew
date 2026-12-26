@@ -3575,14 +3575,17 @@ specified compatibility change.
     per-source cap the note route shares;
   - `slot_note` — the note route, its deferred hold, and `deliver_note`, the
     delivery half the merge-back route (`chat_merge_back.py`) shares;
-  - `chat_send`: the send path (`api_chat`) and the steer-or-queue choice a
+  - `chat_send`: the send path (`_api_chat_send`) and the steer-or-queue choice a
     busy slot's human send asks for;
   - `send_decision`: the `message.steer` decision behind that choice, when the
     send asks Jev to pick (`steer_is_auto`, `decided_message_handling`);
   - `send_gates`: the Shared Crew gates that send passes, the typing lease
     (`_composer_locked_answer`), the send race (`_settle_send_race`) and the
     commit of a claim it won (`_committed_if_accepted`);
-  - `crew_steer` — a person's steer into a Crew Mode worker: whether a send is
+  - `send_preflight`: the harness slash command a message opens with
+    (`_send_harness_command`), checked before the send itself;
+  - `crew_steer` — `POST /api/chat` itself (`api_chat`, which records a steer
+    once the send was accepted) and a person's steer into a Crew Mode worker: whether a send is
     one (`_person_crew_worker_root`), the queue-entry marker the drain records it
     by (`mark_crew_steer`), and the hold on a steer written into a running turn
     until the turn reads, requeues or drops it (`hold_crew_steer`,
@@ -6001,6 +6004,45 @@ Stopping, interrupting, or deleting a slot unblocks its pending blocking questio
 **Non-dashboard surfaces**: a resolved non-`dashboard:` session key, or one with no dashboard surface, is answered with the `[OPTIONS:]`-tag hint instead of a card; a sub-agent resolves no strict key at all and gets the same hint, so it can never address its parent's tab.
 
 Bounds (`validation_parts/ask_question_card.py`, single source of truth): ≤ `_ASK_MAX_QUESTIONS` (4) questions, ≤ `_ASK_MAX_OPTIONS` (6) options each, question 500 / header 50 / label 200 / description 500 chars; answers are bounded by `_ASK_MAX_ANSWER_LEN`, which is derived (not hand-set) so that the header plus four max-length question/answer lines fits `MAX_TOOL_RESULT_CHARS` — any input within the per-field limits is accepted, and the rendered-result cap above is only the backstop for JSON escaping or redaction growing the text. The frontend's custom-answer `maxLength` (`ASK_MAX_ANSWER_LEN`, `utils/askQuestionTool.ts`) mirrors it and `askQuestionTool.test.ts` recomputes the derivation from the Python source.
+
+### Waiting-on-you cards (`waiting_on_you`)
+
+`waiting_on_you` pins an ask above the composer that stays across turns, reloads and restarts; `waiting_on_you_clear` removes one or all. Unlike `ask_question` neither tool blocks: each makes one call and returns. User-facing documentation lives in `src/kiro_crew/docs/waiting-on-you.md`; this section is the contract.
+
+The tools (`mcp_tools/control_parts/waiting.py`) validate the declaration with `waiting_on_you_contract.validate_declaration` (the same function the route runs) and forward it to two STRICT internal routes (`handlers/waiting_on_you.py`): X-Internal-Secret, no cookie fall-through, and the caller is the attested `X-Session-Key`, never a body field. `_agent_slot` refuses in this order. The 403 and 409 `plain_chats_only` refusals are SEL-audited with `source="agent_waiting"`, `outcome="denied"`; the crew worker refusal is audited by `ask_question._crew_worker_refusal` itself:
+
+- `403 session_unattested`: the caller's session is not attested.
+- `403 not_dashboard_session`: the key is not a `dashboard:` session.
+- `403 external_message_turn`: a turn started by a message from outside Kiro Crew cannot pin or clear a card; the tool relays `EXTERNAL_TURN_ERROR` verbatim.
+- `404 slot_not_found`: no open tab shows the session (`ask_question._slot_key_from_session`, the same lookup the question card uses). This one is not an authorization event and is not audited.
+- A conductor-mode worker gets the crew worker refusal that tells it to ask its conductor, the same `ask_question._crew_worker_refusal` the question card uses, audited with `source="dashboard"`, `tool_name="ask_question"`. It is inert while `crew_mode.APPROVAL_ROUTING_LIVE` is off, so today a worker falls through to the next check.
+- `409 plain_chats_only`: the tab is a conductor chat (`crew_mode.runs_crew_mode` on the slot's agent, kind, mode and stamp) or a Bot chat (the slot's `mode` or `agent_kind` is `member`, or the attested execution context's `selection_kind` is `member`), which includes a Bot's own conductor chat. The reply's `error` is `PLAIN_CHATS_ONLY_MESSAGE`, which points a conductor at `work_ask_record` (the Board's **Needs your input**) and a Bot at asking as it does without cards; the tool relays it verbatim. Nothing is pinned or cleared. A plain chat that turns on Crew Mode keeps the asks it pinned, and its `waiting_on_you_clear` is refused from then on; those asks still end when the owner answers or writes, dismisses them, or 7 days pass.
+
+##### `POST /api/agent-waiting/set`
+
+Body `{key, title, detail?, options?}`, bounded as in the user doc; an over-long field is `400 invalid_ask`, never cut. Agent text passes credential and exfiltration-URL redaction before it is stored. Due asks expire first. A fifth new key is `409 too_many_asks` naming the pinned keys. A declaration identical to the pinned ask answers `changed: false` and publishes nothing. Responds `{ok, ask, changed, keys}`. A tab closed or replaced while the route awaited is `404 slot_not_found`; the declaration rechecks that conversation under the store lock before it can create a record.
+
+##### `POST /api/agent-waiting/clear`
+
+Body `{key}` or `{all: true}`, exactly one; anything else is `400 invalid_ask`. Responds `{ok, cleared, keys}`; clearing a key that is not pinned is not an error.
+
+##### `POST /api/chat/slots/{slot}/waiting-on-you/{key}/dismiss`
+
+The owner's ✕. Body `{ask_id}`. `_deny_app_token` and `_deny_non_owner` run first, then `is_host_owner_dashboard_request`: an admitted Shared Crew teammate is `403 owner_only` (audited), since a teammate sees the card read-only. An ask the agent replaced is `409 superseded`, and one already gone is `409 cleared`.
+
+A transport loss after either agent route has accepted the write is an unknown outcome, not a refusal: the MCP tool says that the dashboard did not confirm the result. Re-declaring the same ask is idempotent, and repeating a clear is safe because clearing an absent ask changes nothing.
+
+#### Store and slot field
+
+`dashboard/waiting_on_you.py` keeps the asks in `waiting_on_you.json` under the data home through `signed_json_store` (one keyed MAC per record, shared with the change-card store). The file is read bounded (`STORE_FILE_MAX`, 4 MiB), and no write passes it or drops a slot to make room: a declaration that would grow the file to within `RETIREMENT_HEADROOM` of the cap, or add a record past `MAX_SLOTS` (2,000 records, one per slot key and conversation), is refused `507 store_full`, which the tool relays to the agent, so retiring every pinned ask still fits, and a change that leaves the file no larger is never refused for size; an edited or foreign record is dropped on load, and a read or key error leaves the store unloaded, so every change is refused until a later read succeeds and the file is never replaced from a partial view. Each record is bound to the conversation's stable `created_at`, and the store keeps one record per slot key and conversation: a new conversation that reuses a slot key neither projects nor mutates its predecessor's asks, while restoring that conversation recovers them. The first successful store load publishes every restored slot, including when a startup read failed and a later answer check, turn or sweep retries it. An ask that expires is recorded only in its own conversation's live transcript, never in a successor's on the same key. Records written before this identity field are dropped on load. Frontend drafts and refusal notices use the slot row's opaque `incarnation` with its slot key, so switching away and back to the same conversation preserves them while a new conversation that reuses the key cannot inherit them. For an open conversation, its live mode always decides persistence: persistent slots are written even after an earlier privacy rewrite, while incognito and temporary slots are held in memory only. A record of an open persistent conversation is marked persistent in memory before the write is tried, so a failed write leaves it for the next store write, by any chat, even after its slot closes. A recorded private identity decides persistence only after that conversation is no longer open. Every mutation, including a retry or sweep, reaches one disk-write choke point under the store lock; it reads the live slot mode there, records each memory-only conversation's identity before attempting the write, and omits both those records and every previously recorded private identity for a closed conversation. A failed read or write retains those identities after the live slot closes, so the next successful mutation or sweep removes every older disk copy, including one with no in-memory record. An oversized or foreign file that loaded as empty still counts as a disk copy, so such a write replaces it. Tightening a live slot, a replacement tightened to the private original whose transcript it shares included, records the conversation before loading the store, marks its loaded record non-persisting, and triggers that same write immediately. Every sweep also reconciles the loaded snapshot with the live slot modes: any record still marked persistent for a live memory-only conversation, or any recorded private identity, forces a write even when no ask expired, including the first sweep after a restart. At most `MAX_ASKS` (4) asks per slot; an ask expires 7 days after it last changed. The slot projection carries them as `waiting_on_you` (oldest first). A fork or transfer starts with none and deleting the session removes them only when the transcript identifies its conversation: the delete names the record by the `created_at` read under the transcript lock before the unlink. When that identity cannot be read, no record on the recycled key is removed; the unidentified asks expire after 7 days.
+
+#### Answers and retirement
+
+An answer is an ordinary `POST /api/chat` send whose meta names the ask (`waitingOnYouAnswer: {key, ask_id}`). A non-owner's claim is stripped before the send is admitted. The claim is admitted only while the ask is pinned and has no other answer queued (`waiting_on_you_events.admit_answer`); it is checked again when the user row is written, so two windows cannot both answer one ask. A card answer is never steered and never merged in the queue. The owner's own typed message, chip click or edit-and-resend retires every ask pinned when it was sent (`shown_at_send`), or when a queued message was last edited (`waitingOnYouOwnerEdit`, a mark the queue drain keeps apart when merging, so the owner's edited words never share a row with another person's); an ask whose card answer is queued, being sent or written but not yet retired stays for that answer. Failed message retirements coalesce into one retry per slot and conversation, keyed by both, so a later conversation on a recycled slot key never displaces an earlier one's retry: target ids and the latest unloaded-store cutoff are unioned, while answer exclusions are retained, so retry memory stays bounded by the slot's asks rather than the number of messages sent during an outage. Messages from teammates, channels and automation retire nothing. Whether an ask was answered is decided by the store and the gateway's in-memory answer marks alone, never by a transcript row's `waitingOnYou` stamp, since the transcript is agent-writable: a retirement still unsaved when the gateway restarts leaves the ask pinned.
+
+Each change writes one quiet transcript row through `chat_cards.record_waiting` (`Pinned:`, `Answered:`, `Dismissed:`, `Cleared:`, `Closed:`, `Expired:`), drawn by `cards/WaitingHistoryRow`; see the `waiting` surface in [`history.md`](history.md). Each route captures the originating conversation once before its first store mutation and passes it to every store call and publication in that request. The async publisher requires that conversation and checks it again after loading the transcript window, so it never appends that row to a successor that reused the slot key. A loop that replaces an ask each cycle with new text adds a `Pinned:` row each time; an identical declaration adds none.
+
+Each turn while an ask is pinned, or one ended since the agent's last turn, carries a `[WAITING ON YOU]` context block (under 6,000 characters) that lists the pinned asks and names each ended one once.
 
 ### Tasks & capacity (`handlers/tasks.py`, `pages/system/TasksCapacityCard.tsx`)
 

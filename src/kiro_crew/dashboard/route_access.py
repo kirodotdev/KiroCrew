@@ -208,6 +208,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/file-office-deck"): RouteAccess("files.office_deck.read", UNSTABLE),
     # Owner or the session itself.
     ("PUT", "/api/lessons/trigger"): RouteAccess("lessons.trigger", UNSTABLE),
+    # Attested dashboard session only, on its own slot (handlers/waiting_on_you.py).
+    ("POST", "/api/agent-waiting/set"): RouteAccess("waiting_on_you.set", UNSTABLE),
+    ("POST", "/api/agent-waiting/clear"): RouteAccess("waiting_on_you.clear", UNSTABLE),
     # App token, owner dashboard or internal caller may read (apps/browser_sites_routes.py).
     ("GET", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.read", UNSTABLE),
     # Owner dashboard only: 403 for an app token and an internal caller.
@@ -651,6 +654,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # user drives (dashboard/shared_turn.py). Reads and writes nothing.
     ("POST", "/api/sessions/history-access"): RouteAccess(
         "sessions.history_access.check", UNSTABLE
+    ),
+    # Owner dashboard only: 403 for an app token and a Shared Crew teammate.
+    ("POST", "/api/chat/slots/{slot}/waiting-on-you/{key}/dismiss"): RouteAccess(
+        "waiting_on_you.dismiss", UNSTABLE
     ),
     # Owner gate (crew_api_owner.owner_route); Crew API phase 1a, no preview marking.
     # Contract test: test_crew_api_models.py.

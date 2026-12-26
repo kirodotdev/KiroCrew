@@ -34,6 +34,9 @@
  *
  * A sixth surface, `received`, is memories a `memory.send` card copied into this
  * bot's memory: the same quiet line naming the sender and the count (`MemoryReceivedRow`).
+ *
+ * A seventh surface, `waiting`, records a waiting-on-you ask being pinned or
+ * closed: one quiet line with nothing to press (`WaitingHistoryRow`).
  */
 import type { ChatMessage } from '../types'
 import { useAppSelector } from '../store'
@@ -52,6 +55,7 @@ import { useHeldReadError } from '../utils/queryReadFailed'
 import SelfChangeRow, { type SelfChangeRef, type SelfField } from './SelfChangeRow'
 import LessonSavedRow, { PINNED_STATUSES, PinnedMemoryRow, type LessonSavedRef, type PinnedMemoryRef, type PinnedStatus } from './LessonSavedRow'
 import MemoryReceivedRow, { type MemoryReceivedRef } from './MemoryReceivedRow'
+import WaitingHistoryRow, { isWaitingHistoryStatus, type WaitingHistoryRef } from './WaitingHistoryRow'
 
 export const CARD_ROLE = 'card'
 
@@ -153,6 +157,19 @@ export function readMemoryReceivedRef(m: Pick<ChatMessage, 'role' | 'meta'>): Me
   const count = c.count
   if (!id || typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return null
   return { surface: 'received', id, slot: str(c.slot, 256), sender: str(c.sender, 128), count }
+}
+
+/** The row's waiting-on-you history reference, or null when the row is not one. */
+export function readWaitingHistoryRef(m: Pick<ChatMessage, 'role' | 'meta'>): WaitingHistoryRef | null {
+  if (m.role !== CARD_ROLE) return null
+  const raw = (m.meta as { card?: unknown } | undefined)?.card
+  if (!raw || typeof raw !== 'object') return null
+  const c = raw as Record<string, unknown>
+  if (c.surface !== 'waiting' || !isWaitingHistoryStatus(c.status)) return null
+  const id = str(c.id, 64)
+  const title = str(c.title)
+  if (!id || !title) return null
+  return { surface: 'waiting', id, slot: str(c.slot, 256), title, status: c.status }
 }
 
 /** The row's card reference, or null when the row does not carry a usable one. */
@@ -293,6 +310,14 @@ export default function ConversationCard({ message, slot, shownAgainBelow = fals
     return (
       <div className="min-w-0" data-testid="conversation-card" data-card-surface="received" data-card-id={received.id}>
         <MemoryReceivedRow entry={received} />
+      </div>
+    )
+  }
+  const waiting = readWaitingHistoryRef(message)
+  if (waiting) {
+    return (
+      <div className="min-w-0" data-testid="conversation-card" data-card-surface="waiting" data-card-id={waiting.id}>
+        <WaitingHistoryRow record={waiting} />
       </div>
     )
   }

@@ -1,10 +1,11 @@
 """The slot list's ``needs_full_chat``: a session waits on something ChatEmbed cannot draw.
 
 That is a change card the person can still act on, a live guide offer, a browser
-``ask`` parked on the live card, or an MCP server's question (an elicitation) still
-open. Each is read from the store that owns it, never from transcript rows, which are
-agent-writable. The read runs on every slots frame, so it
-does no disk work: the change-card store is loaded at gateway start.
+``ask`` parked on the live card, an MCP server's question (an elicitation) still
+open, or a waiting-on-you ask the agent pinned. Each is read from the store that owns
+it, never from transcript rows, which are agent-writable. The read runs on every slots
+frame, so it does no disk work: the change-card and waiting-on-you stores are loaded at
+gateway start.
 
 The dashboard state imports this module at boot, so every import of a store module
 below is deferred to first use (``no-new-work-on-gateway-boot-path``).
@@ -199,11 +200,23 @@ def _holds_store_wait(state: Any, slot_key: str) -> bool:
         card_store_for(state).holds_open_card(slot_key)
         or guide_store_for(state).holds_live_guide(slot_key)
         or _parked_browser_ask(slot_key)
+        or _pinned_waiting_ask(state, slot_key)
     )
 
 
+def _pinned_waiting_ask(state: Any, slot_key: str) -> bool:
+    """An ask pinned for the conversation on *slot_key* that is still live."""
+    # Deferred: boot path (module docstring).
+    from kiro_crew.dashboard.waiting_on_you import slot_payload
+
+    slot = (getattr(state, "_slots", None) or {}).get(slot_key)
+    conversation = str(getattr(slot, "created_at", "") or "")
+    return bool(slot_payload(slot_key, conversation))
+
+
 def needs_full_chat(state: Any, slot_key: str) -> bool:
-    """Whether *slot_key* waits on a change card, a guide offer, a browser ask or an MCP question."""
+    """Whether *slot_key* waits on a change card, a guide offer, a browser ask, an MCP
+    question or a pinned waiting-on-you ask."""
     try:
         slot = (getattr(state, "_slots", None) or {}).get(slot_key)
         return (slot is not None and holds_open_question(slot)) or _holds_store_wait(

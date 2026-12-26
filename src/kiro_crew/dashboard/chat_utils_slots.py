@@ -100,6 +100,10 @@ def tighten_live_slot_memory_mode(
     if changed:
         current.memory_mode = tightened
     _resettle_restricted_key(state, name)
+    if changed and getattr(current, "is_restricted", False):
+        from kiro_crew.dashboard.waiting_on_you import live_mode_tightened
+
+        live_mode_tightened(state, name, getattr(current, "created_at", name))
     return changed
 
 
@@ -554,6 +558,12 @@ def tighten_replacement_to_restricted_original(
         )
     replacement.memory_mode = retained
     _resettle_restricted_key(state, name)
+    if getattr(replacement, "is_restricted", False):
+        # Same hook as tighten_live_slot_memory_mode: the replacement's pinned asks
+        # leave disk now, not at the next store write, which a closed tab may never get.
+        from kiro_crew.dashboard.waiting_on_you import live_mode_tightened
+
+        live_mode_tightened(state, name, getattr(replacement, "created_at", name))
     logger.info(
         "Slot %s: the replacement holding this key was tightened from %s to %s because "
         "it shares the transcript of the %s original whose rows are being written",
@@ -682,6 +692,10 @@ async def restore_replacement_if_handover_did_not_land(
         return False
     replacement.memory_mode = rollback_mode
     _resettle_restricted_key(state, name)
+    if not getattr(replacement, "is_restricted", False):
+        from kiro_crew.dashboard.waiting_on_you import live_mode_restored
+
+        live_mode_restored(state, name, getattr(replacement, "created_at", name))
     logger.info(
         "Slot %s: restored the replacement from %s to %s because the failed "
         "hand-over left %s at %s",

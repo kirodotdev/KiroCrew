@@ -245,7 +245,10 @@ here, and `loadOlderMessages` with the slot capture `chatPins.test.tsx` reads.
 `requestStop` stays too, because it dispatches this slice's own actions. The
 transcript-window and
 history-cache owners are listed in
-[history](history.md#the-dashboard-transcript-window-frontend); Side Chat,
+[history](history.md#the-dashboard-transcript-window-frontend);
+the slot's `waiting_on_you` field (its pinned waiting-on-you asks, oldest first)
+and a queued entry's `waiting_on_you_answer` claim (`queue.ts`, `wire.ts`) in
+[learn-cron-dashboard](learn-cron-dashboard.md#waiting-on-you-cards-waiting_on_you); Side Chat,
 sub-agent and MCP App state in [side](side.md), [subagent](subagent.md) and
 [mcp-apps](mcp-apps.md).
 
@@ -6040,6 +6043,13 @@ sent (a steer put back at the head of the queue does not jump ahead of a send th
 waited before it), and anchors the turn on the last. A send
 carrying attachments, a possibly-delivered steer or a send with no written row
 ends the run and drains alone.
+With `dashboard.merge_queued_messages` on, a `[N queued messages merged]` run
+(`_dequeue_next_message`) also stops where the entries' `meta.author` differs or
+the owner's queued-edit mark changes, and a waiting-on-you card answer drains
+alone. So in a Shared Crew chat a teammate's queued message and the owner's
+become two turns: a merged row keeps one author, and only the owner's own row
+retires the asks the owner saw
+([waiting-on-you cards](learn-cron-dashboard.md#waiting-on-you-cards-waiting_on_you)).
 Explicit Stop retains its separate contract. A retained priority cannot drain
 while Stop is pending. Once the matching stop settles, its resolver wakes an idle
 queue under the slot lock and admission reservation, rechecking the slot, session,

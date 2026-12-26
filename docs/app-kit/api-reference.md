@@ -1336,7 +1336,7 @@ approve or reject the tool it waits on, and start a new session without leaving 
 Each session reads as its sidebar row does (title, agent, running, message count, newest
 message, a pending approval). `needsFullChat` is true while the session waits on something
 `ChatEmbed` cannot show or answer: a change card, a guide offer, a browser sign-in or
-other `ask`, or an MCP server's question (a form or link the server asks first). Send the person to the session for those, with
+other `ask`, an MCP server's question (a form or link the server asks first), or an ask the agent pinned with `waiting_on_you`. Send the person to the session for those, with
 `useChatLauncher().openChat({ slotKey })`. A page reading `/api/chat/slots` itself finds the
 same answer in each slot's `needs_full_chat`. It turns false soon after the wait ends,
 also when a card, offer or `ask` expires with nobody acting. It needs `APP_SDK_LEVEL >= 8`, and since a host can report 8

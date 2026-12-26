@@ -1004,6 +1004,11 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # nothing. chat_turn/native_cards.py and chat_turn/permission_prompt.py show it,
         # and chat_turn/turn_stats.py puts the record built from it on the reply row.
         "dashboard/engine_subagent_cards.py",
+        # The whole-message quote record, moved out of dashboard/chat_delivery.py:
+        # it returns the bounded (and, for a non-human sender, redacted) record and
+        # emits nothing of its own. chat_delivery.py, the registered sink, persists
+        # and broadcasts it.
+        "dashboard/chat_quote_meta.py",
         # Slot-detail row JSON is an internal render projection, returned by
         # the existing dashboard handler sink. Its empty-string redaction key
         # shares that sink's policy context; it opens no separate output path.

@@ -64,6 +64,8 @@ import { crewRowOwnState } from './CrewRowState'
 // Moved to ./CrewRowState with the state words; this path keeps serving its callers.
 export { crewRowOwnState, type CrewRowOwnState } from './CrewRowState'
 import { crewWaitingApprovals, openedSessionRunning } from '../chat/command-center/model'
+import { actionForYouRowEntry } from './rowAskEntries'
+import { actionForYouLabel } from '../../components/waitingOnYou/actionForYouLabel'
 import { MemberRowHead } from './MemberRowFace'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { useInterruptedRowLabel } from './interruptedRowLabel'
@@ -143,7 +145,7 @@ const ROW_ICON_PX = 10
 const LIVE_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['running', 'subagents', 'snapshot_live_work'])
 /** The row states that are a decision the session itself owes the person: a crew
  *  member's waiting approval never takes the line from one of them. */
-const OWED_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['pending_approval', 'subagent_awaiting', 'needs_input', 'loop_waiting'])
+const OWED_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['pending_approval', 'subagent_awaiting', 'needs_input', 'waiting_on_you', 'loop_waiting'])
 
 /** Branches that also mean "working right now" but that a full card names on
  *  its own secondary line (a loop, a workflow run, a monitor wake). A title-only
@@ -806,6 +808,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
           </div>
         ),
       },
+      actionForYouRowEntry(s, ROW_STATUS_LINE_CLS, ROW_ICON_PX),
       {
         // An armed loop (goal loop or structured monitor) whose newest reply is
         // an `[OPTIONS:]` ask. Ranked with the owed-decision cluster, above
@@ -1092,6 +1095,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         case 'subagent_awaiting': return subagentApprovalLabel
         case 'crew_approval': return i18nT('components.crewMode.summary_approval', { n: crewWaiting })
         case 'needs_input': return needsInputLabel
+        case 'waiting_on_you': return actionForYouLabel(s)
         case 'loop_waiting': return !goalLoop && !monitorOwnsRunning ? i18nT('pages.chatSidebar.loop_waiting_on_you') : `${i18nT('pages.chatSidebar.loop_waiting_on_you')} · ${goalLoop
           ? (goalLoop.maxCycles > 0
             ? i18nT('pages.chatSidebar.loop_waiting_cycle', { count: fmtNumber(goalLoop.cycleCount), total: fmtNumber(goalLoop.maxCycles) })

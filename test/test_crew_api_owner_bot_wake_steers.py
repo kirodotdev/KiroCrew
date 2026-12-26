@@ -23,6 +23,7 @@ from kiro_crew.dashboard import chat_delivery, chat_runner
 from kiro_crew.dashboard import crew_api_owner_bot_wake as owner_wake
 from kiro_crew.dashboard.session_control import containment_meta
 from kiro_crew.dashboard.turn_dispatch import TURN_CUT
+from kiro_crew.dashboard.waiting_on_you_events import SHOWN_ASKS_META_KEY
 
 #: The data home, the route and a recorded dispatch, as the wake's own tests use them.
 world = wake_tests.world
@@ -88,6 +89,9 @@ def _entry(item: dict[str, Any]) -> dict[str, Any]:
         for k, v in item["meta"].items()
         if k not in ("steer_delivery_id", "requeued_steer_row_mid")
     }
+    shown = meta.get(SHOWN_ASKS_META_KEY)
+    if isinstance(shown, dict):
+        meta[SHOWN_ASKS_META_KEY] = {k: v for k, v in shown.items() if k != "before"}
     return {**{k: v for k, v in item.items() if k not in own}, "meta": meta}
 
 

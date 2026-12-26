@@ -22,6 +22,7 @@ import {
 import { sessionTabMenuGlyph, sessionTabStatusMark } from '../lib/sessionTabMark'
 import { offlineProps } from '../utils/offline'
 import { useGatewayConnecting } from '../hooks/useConnected'
+import { newestAsk } from '../lib/waitingOnYou'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { useLongPressReorder } from '../hooks/useLongPressReorder'
@@ -39,6 +40,7 @@ const STATUS_LABEL_KEY: Record<Exclude<TabStatus, 'idle'>, string> = {
   unread: 'components.sessionTabStrip.status_unread',
   permission: 'components.sessionTabStrip.status_permission',
   question: 'components.sessionTabStrip.status_question',
+  action: 'components.sessionTabStrip.status_action',
 }
 
 /** How long the replacement outline is held at full strength, then faded. */
@@ -191,6 +193,11 @@ const SessionTabStrip = memo(function SessionTabStrip({ tabs, pinned = NO_PINS, 
   const titles = useAppSelector(s => tabs.map(key => slotRowByKey(s.dashboard.slots, key)?.title), shallowEqual)
   const statuses = useAppSelector(
     s => tabs.map(key => tabStatus(slotRowByKey(s.dashboard.slots, key), s.dashboard.unreadSlots, key)),
+    shallowEqual,
+  )
+  // An ask names what it needs, as the sidebar row does.
+  const askTitles = useAppSelector(
+    s => tabs.map(key => newestAsk(slotRowByKey(s.dashboard.slots, key))?.title ?? ''),
     shallowEqual,
   )
   const [attachEdges, edges, remeasure] = useScrollEdges<HTMLDivElement>()
@@ -396,7 +403,7 @@ const SessionTabStrip = memo(function SessionTabStrip({ tabs, pinned = NO_PINS, 
     // which would defeat the point of ranking a blocked session above a
     // running one in the first place. 'idle' contributes nothing, so an
     // ordinary tab is still named by its session and nothing else.
-    const statusWord = status === 'idle' ? '' : i18nT(STATUS_LABEL_KEY[status])
+    const statusWord = status === 'idle' ? '' : i18nT(STATUS_LABEL_KEY[status], status === 'action' ? { title: askTitles[i] } : undefined)
     const accessibleName = statusWord
       ? i18nT('components.sessionTabStrip.tab_name_with_status', { name: title, status: statusWord })
       : title
