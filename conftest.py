@@ -71,9 +71,11 @@ this" contract failed at least once:
   scan are both pinned to inert stand-ins -- the roots to an empty directory,
   the scan to fail-closed -- so no test deletes real orphaned bind-mount
   sources from the developer's machine or depends on host process state.
-* **The repository checkout.** The run fails when it ends with residue anywhere in
-  the checkout, which is how a subprocess spawned without ``cwd=`` announces
-  itself.
+* **The repository checkout.** The run fails when it leaves a new entry at the root
+  or changes what ``git status`` says about the checkout: a tracked file modified or
+  deleted, or a new file in any folder, or moves its HEAD or branch, or writes its own
+  git config or hooks. That is how a subprocess spawned without ``cwd=``, or a path
+  joined onto an empty string, announces itself.
 
 One consequence of living at the rootdir: the module name ``conftest`` is now
 resolvable from the repository root as well as from ``test/``, and 11 test modules
@@ -118,11 +120,13 @@ and tolerate an ImportError so a partial checkout cannot break collection.
 
 from __future__ import annotations
 
+import array
 import asyncio
 import contextlib
 import gc
 import importlib
 import importlib.util
+import inspect
 import linecache
 import os
 import pathlib
@@ -182,6 +186,7 @@ def _floor_monkeypatch():
             "KIROCREW_SANDBOX_LEVEL",
             "PYTHONUTF8",
             "PYTHONIOENCODING",
+            "NoDefaultCurrentDirectoryInExePath",
         )
     }
     try:
@@ -191,7 +196,10 @@ def _floor_monkeypatch():
         for name, value in cli_process_environment.items():
             if value is None:
                 os.environ.pop(name, None)
-            else:
+                if name == "NoDefaultCurrentDirectoryInExePath":
+                    # ensure_utf8_console() sets it with putenv, which os.environ cannot see.
+                    os.unsetenv(name)
+            elif os.environ.get(name) != value:
                 os.environ[name] = value
 
 
@@ -223,6 +231,7 @@ def monkeypatch(_floor_monkeypatch):
 # copy of this file shares one module object per part. No bytecode is written for them, since
 # this runs before ``pytest_configure`` moves bytecode off the checkout.
 _FLOOR_PARTS = (
+    "conftest_floor_guards",
     "conftest_floor_home",
     "conftest_floor_tmp",
     "conftest_floor_configure",
@@ -232,6 +241,8 @@ _FLOOR_PARTS = (
     "conftest_floor_determinism",
     "conftest_floor_reporting",
     "conftest_floor_git",
+    "conftest_floor_read_budget",
+    "conftest_floor_facades",
 )
 
 
@@ -256,6 +267,11 @@ def _load_floor_part(stem: str):
     return module
 
 
+# The guard runner both conftests' guard sets are built on; not a part of either.
+_load_floor_part("per_test_guards")
+# The test helpers' write guard, loaded under the name they import, so the run's
+# registered folders are the ones the helpers see.
+_real_data_home = _load_floor_part("real_data_home")
 for _stem in _FLOOR_PARTS:
     _load_floor_part(_stem)
 
@@ -264,11 +280,15 @@ from conftest_floor_configure import (  # noqa: E402,F401 -- bound for pytest an
     _AsyncFixtureScanGate,
     _gate_pytest_asyncio_fixture_scan,
     _hide_the_hosts_companion_plugins,
+    _mirror_path,
     _pin_crew_log_off_for_the_process,
     _pin_the_profile_standalone_for_the_process,
+    _prune_bytecode_mirror_of_gone_checkouts,
+    _put_the_real_node_first_on_path,
     _put_the_tree_under_test_first_on_child_paths,
     _redirect_bytecode_cache,
     _redirect_hypothesis_database,
+    _refuse_unc_network_paths,
     pytest_warning_recorded,
 )
 
@@ -307,6 +327,22 @@ from conftest_floor_git import (  # noqa: E402,F401 -- bound for pytest and for 
     _git_maintenance_off_entries,
     _git_vars_to_strip,
     _load_git_maintenance_helpers,
+    _no_gateway_checkout_from_the_source_tree,
+)
+
+# The fixtures that run the per-test floors; ``seal_floor_guards`` at the end of
+# this file sorts the floors bound here into them.
+from conftest_floor_guards import (  # noqa: E402,F401 -- bound for pytest and for tests
+    FLOOR_SEGMENT_FIXTURES,
+    FLOORS,
+    _c_floors,
+    _f_floors,
+    _isolate_b_floors,
+    _isolate_l_floors,
+    _j_floors,
+    _rest_floors,
+    floor_guard,
+    seal_floor_guards,
 )
 
 # Data home: the import-time floor and the per-test home, SEL and ~/.kiro pins.
@@ -319,6 +355,7 @@ from conftest_floor_home import (  # noqa: E402,F401 -- bound for pytest and for
     _TMP_ROOT_PREFIX,
     _agent_spec_seam_modules,
     _breadcrumb_guard,
+    _hide_the_operators_kiro_cli,
     _isolate_agent_spec_home,
     _isolate_kiro_sessions_dir,
     _isolate_kirocrew_home,
@@ -358,20 +395,28 @@ from conftest_floor_restores import (  # noqa: E402,F401 -- bound for pytest and
     _EXECUTOR_JOIN_SECS,
     _TELEMETRY_CONSENT_THREAD,
     _cancel_session_tree_checkpoints,
+    _clear_adoption_pin_caches,
+    _close_skills_loaders_the_test_opened,
     _drain_windows_proactor_finalizers,
+    _forget_crew_log_slot_index,
     _join_install_receipt_workers,
+    _join_node_compile_prewarm,
     _join_test_loop_executor,
+    _lift_truststore_injection,
     _live_embed_evictors,
     _live_telemetry_consent_workers,
     _no_leaked_embed_evictor,
     _no_leaked_telemetry_exporter,
+    _record_skill_search_indexes,
+    _restore_boot_wired_globals,
+    _restore_cli_log_file_handlers,
     _restore_hooks_integration_globals,
     _restore_log_queue_listener,
     _restore_log_record_factory,
     _restore_logger_levels,
-    _restore_relay_gateway_ingress,
     _resume_crew_log_eager_fold,
     _retire_crew_log_eager_fold,
+    release_module_tracebacks,
 )
 
 # Host seams and process singletons pinned for every test.
@@ -387,7 +432,9 @@ from conftest_floor_seams import (  # noqa: E402,F401 -- bound for pytest and fo
     _no_default_builtin_skills_sync,
     _no_model_download,
     _pin_agent_state_sidecar,
+    _pin_host_verdicts_not_self,
     _pin_kill_and_reap_group_probe,
+    _pin_own_host_names,
     _reset_member_eventlog_singleton,
     _reset_platform_context,
     _sandbox_mount_source_root,
@@ -402,6 +449,7 @@ from conftest_floor_services import (  # noqa: E402,F401 -- bound for pytest and
     _SERVICE_MANAGERS,
     _block_host_service_mutation,
     _fail_on_refused_real_reclaim_write,
+    _no_engine_install_at_gateway_start,
     _no_real_cgroup_reclaim_write,
     _no_systemd_user_session,
     _refusal_reason,
@@ -411,15 +459,28 @@ from conftest_floor_services import (  # noqa: E402,F401 -- bound for pytest and
 # Temp directories: run naming, the tempfile redirect, the residue report.
 from conftest_floor_tmp import (  # noqa: E402,F401 -- bound for pytest and for tests
     _SHORT_TMP_ROOT_ENV,
+    _TMP_CREATOR_BASE,
+    _TMP_CREATORS,
+    _TMP_ELSEWHERE,
     _TMP_ENV_VARS,
     _TMP_PER_TEST,
     _TMP_PER_TEST_ENV,
+    _TMP_RECORD_FULL,
     _TMP_RESIDUE_STRICT_ENV,
+    _TMP_TEST_STARTS,
+    _check_the_checkout,
+    _checkout_start,
+    _CheckoutStart,
     _create_tmp_root,
+    _note_test_start,
+    _note_tmp_creator,
     _prefer_short_tmp_base,
     _redirect_tempfile_base,
     _remove_tree,
+    _root_residue_leaves,
+    _runner_owned,
     _stop_git_discovery_above_the_temp_roots,
+    _tmp_births,
     _tmp_residue,
     _tmp_residue_report,
 )
@@ -428,8 +489,24 @@ from conftest_floor_tmp import (  # noqa: E402,F401 -- bound for pytest and for 
 if _TMP_PER_TEST:
     from conftest_floor_tmp import _isolate_tempfile_base_per_test  # noqa: E402,F401
 
+# The crew-log read-budget check, and its fixture only when the switch is on.
+from conftest_floor_read_budget import (  # noqa: E402,F401 -- bound for pytest and for tests
+    _READ_BUDGET_ENV,
+    _READ_BUDGET_RAISE,
+    KNOWN_OVER_BUDGET_SITES,
+    check_read_budget,
+)
 
-@pytest.fixture(autouse=True)
+if _READ_BUDGET_RAISE:
+    from conftest_floor_read_budget import _crew_log_read_budget_check  # noqa: E402,F401
+
+# Every mirrored facade imported once per worker, before any test can patch a source name.
+from conftest_floor_facades import (  # noqa: E402,F401 -- bound for pytest
+    _preimport_mirrored_facades,
+)
+
+
+@floor_guard
 def _scrub_inherited_preload_env(_floor_monkeypatch):
     """Hide the entries ``name_grant`` refuses as inherited preloads, then restore them.
 
@@ -521,6 +598,29 @@ _TESTS_SINCE_LINECACHE_CLEAR = 0
 #: the few hundred objects the interpreter had already frozen on its own.
 _FROZEN_AT_COLLECTION: int | None = None
 
+#: This process's RSS when pytest finished configuring, its VmHWM when collection
+#: finished, and how many items it collected before deselection, in KiB and items;
+#: ``None`` where ``/proc/self`` cannot be read. ``test_worker_memory_retention.py`` budgets the
+#: difference per collected item, so a change that makes every item heavier fails
+#: there instead of surfacing as a worker that no longer fits.
+_RSS_AT_CONFIGURE_KIB: int | None = None
+_HWM_AT_COLLECTION_KIB: int | None = None
+_ITEMS_AT_COLLECTION = 0
+#: Items ``-k``/``-m`` (or any plugin, through ``pytest_deselected``) dropped after that.
+_DESELECTED_AT_COLLECTION = 0
+
+
+def _proc_status_kib(field: str) -> int | None:
+    """One ``kB`` field of ``/proc/self/status``, or ``None`` off Linux."""
+    try:
+        with open("/proc/self/status", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith(field + ":"):
+                    return int(line.split()[1])
+    except (OSError, ValueError):
+        return None
+    return None
+
 
 #: Module nodeids whose COLLECTION built the process-global metrics recorder.
 #:
@@ -605,10 +705,13 @@ def pytest_configure(config: pytest.Config) -> None:
     _redirect_hypothesis_database()
     _redirect_bytecode_cache()
     _install_determinism_audit_hook()
+    _refuse_unc_network_paths(str(config.rootpath))
     _put_the_tree_under_test_first_on_child_paths()
+    _put_the_real_node_first_on_path()
     _gate_pytest_asyncio_fixture_scan()
     _hide_the_hosts_companion_plugins()
-    global _SESSION_CWD
+    global _SESSION_CWD, _RSS_AT_CONFIGURE_KIB
+    _RSS_AT_CONFIGURE_KIB = _proc_status_kib("VmRSS")
     try:
         _SESSION_CWD = os.getcwd()
     except OSError:  # pragma: no cover - pytest could not have started here
@@ -656,11 +759,105 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     before this runs, so a bare "is anything frozen" assertion passes with this hook
     deleted.
     """
-    global _FROZEN_AT_COLLECTION
+    global _FROZEN_AT_COLLECTION, _HWM_AT_COLLECTION_KIB
+    _HWM_AT_COLLECTION_KIB = _proc_status_kib("VmHWM")
     gc.collect()
     before = gc.get_freeze_count()
     gc.freeze()
     _FROZEN_AT_COLLECTION = gc.get_freeze_count() - before
+
+
+#: One canonical object per distinct fixture lookup, shared by every collected item.
+#: Keys hold ``id()`` of FixtureDefs the fixture manager keeps alive for the session.
+_SHARED_FIXTUREDEF_TUPLES: dict[tuple, tuple] = {}
+_SHARED_INITIALNAMES: dict[tuple, tuple] = {}
+_SHARED_NAME2FIXTUREDEFS: dict[bytes, dict] = {}
+_SHARED_NAMES_CLOSURES: dict[tuple, list] = {}
+_COMPACTED_FIXTUREINFO: set[int] = set()
+
+
+def compact_collected_item(item: pytest.Item) -> None:
+    """Share one item's fixture bookkeeping with every item that resolved the same fixtures.
+
+    Every test here resolves ~130 fixtures, most of them autouse floors, and pytest
+    stores that resolution per item: a fresh ``(FixtureDef,)`` tuple per name per test
+    function, a ``name2fixturedefs`` dict per function, and a COPY of that dict in the
+    ``TopRequest`` each item gets at construction. Measured over a full collection
+    (283,605 items, 186,161 distinct test functions, ``--collect-only -n0``), those
+    structures are 2,971 MiB of a 5,295 MiB worker, and every xdist worker holds
+    its own copy.
+
+    Three steps, each leaving pytest's view unchanged:
+
+    * The per-item ``TopRequest`` is dropped by setting ``item._request = False``,
+      the state ``_pytest.runner.runtestprotocol`` leaves after every test, and which it
+      re-initialises at the start of the next protocol (the path pytest-rerunfailures
+      relies on). The request is rebuilt from ``name2fixturedefs`` just before setup.
+    * Identical value tuples and ``initialnames`` tuples are interned: equal elements
+      by identity, so lookups return the same FixtureDefs in the same order.
+    * Identical ``name2fixturedefs`` dicts are shared. Only collection writes them
+      (direct parametrization, before ``pytest_itemcollected``); at run time pytest
+      writes only the per-request copy.
+
+    * Identical ``names_closure`` lists are shared, and each item's ``fixturenames``
+      (the same list) is pointed at the shared one, for every test that is not an
+      asyncio test. pytest-asyncio inserts ``event_loop`` into ``item.fixturenames`` at
+      setup of an ``asyncio``-marked test, so a coroutine test or one with the mark
+      keeps its own list. Nothing else writes the list after collection.
+
+    Runs per item, not at collection finish, so the discarded copies are freed while
+    collection is still allocating and the worker's PEAK falls with them: 5,295 ->
+    2,957 MiB VmHWM on the same collection.
+    """
+    if getattr(item, "_request", None):
+        item._request = False  # type: ignore[attr-defined]
+    info = getattr(item, "_fixtureinfo", None)
+    if info is None:
+        return
+    if id(info) in _COMPACTED_FIXTUREINFO:
+        # A parametrized sibling: its ``fixturenames`` was the same list as the first
+        # item's, so it follows that list to the shared copy.
+        if getattr(item, "fixturenames", None) is not info.names_closure:
+            item.fixturenames = info.names_closure  # type: ignore[attr-defined]
+        return
+    _COMPACTED_FIXTUREINFO.add(id(info))
+    lookup = info.name2fixturedefs
+    for name, defs in lookup.items():
+        lookup[name] = _SHARED_FIXTUREDEF_TUPLES.setdefault((name, *map(id, defs)), defs)
+    # FuncFixtureInfo is a frozen dataclass; these replace fields with equal values.
+    object.__setattr__(
+        info, "initialnames", _SHARED_INITIALNAMES.setdefault(info.initialnames, info.initialnames)
+    )
+    # Key: the ids of the interned values, packed 8 bytes each. They stay unique because
+    # the interning table keeps every value alive, and every FixtureDef in
+    # ``lookup[name]`` has ``argname == name``, so the ids fix the names and their order.
+    # A ``(name, id)`` tuple per name kept a tuple and an int per fixture alive for
+    # every distinct dict: 347 MiB of a full collection. (A value may be a list, so the
+    # values themselves cannot be the key.)
+    key = array.array("Q", map(id, lookup.values())).tobytes()
+    object.__setattr__(info, "name2fixturedefs", _SHARED_NAME2FIXTUREDEFS.setdefault(key, lookup))
+    closure = info.names_closure
+    if (
+        getattr(item, "fixturenames", None) is closure
+        and item.get_closest_marker("asyncio") is None
+        and not inspect.iscoroutinefunction(getattr(item, "obj", None))
+    ):
+        shared = _SHARED_NAMES_CLOSURES.setdefault(tuple(closure), closure)
+        object.__setattr__(info, "names_closure", shared)
+        item.fixturenames = shared  # type: ignore[attr-defined]
+
+
+def pytest_itemcollected(item: pytest.Item) -> None:
+    # Counted here, before ``-k``/``-m`` deselect anything: VmHWM pays for every
+    # collected item, so the per-item budget must divide by all of them.
+    global _ITEMS_AT_COLLECTION
+    _ITEMS_AT_COLLECTION += 1
+    compact_collected_item(item)
+
+
+def pytest_deselected(items) -> None:
+    global _DESELECTED_AT_COLLECTION
+    _DESELECTED_AT_COLLECTION += len(items)
 
 
 def pytest_runtest_logfinish(nodeid: str, location) -> None:
@@ -899,6 +1096,11 @@ def pytest_runtest_protocol(item, nextitem):
         item.ihook.pytest_runtest_logreport(report=report)
         if _pytest.runner.check_interactive_exception(call, report):
             item.ihook.pytest_exception_interact(node=item, call=call, report=report)
+    # The escape skipped runtestprotocol's own last step; without it the item keeps
+    # its rebuilt request and fixture values for the rest of the worker.
+    if hasattr(item, "_request"):
+        item._request = False
+        item.funcargs = None
     item.ihook.pytest_runtest_logfinish(nodeid=item.nodeid, location=item.location)
     outcome.force_result(True)
 
@@ -961,11 +1163,16 @@ def pytest_runtest_teardown(item, nextitem):
     # itself call ``get_recorder()`` and schedule a consent re-read, and a worker
     # scheduled by teardown must still be joined under this test's pins.
     wedged_consent_worker = _join_telemetry_consent_worker()
+    wedged_prewarm = _join_node_compile_prewarm(_EXECUTOR_JOIN_SECS)
     resolved_real_home = (
         _resolved_real_default_home() if item.stash.get(_HOME_PIN_ARMED, False) else None
     )
     _restore_session_cwd()
     yield
+    try:
+        release_module_tracebacks(item, nextitem)
+    except Exception as exc:  # noqa: BLE001 - a memory aid must not skip the checks below
+        warnings.warn(f"[traceback release] failed: {exc!r}", stacklevel=1)
     _forget_crew_log_slot_index()
     _publish_runner_timeout(None)
     try:
@@ -981,28 +1188,10 @@ def pytest_runtest_teardown(item, nextitem):
         raise wedged_eager_fold
     if wedged_consent_worker is not None:
         raise wedged_consent_worker
+    if wedged_prewarm is not None:
+        raise wedged_prewarm
     if refused_network is not None:
         raise refused_network
-
-
-def _forget_crew_log_slot_index() -> None:
-    """Drop the crew-log slot index once this test's ``tmp_path`` is gone.
-
-    The index reuses a header it proved for a unit name under a root it knows by
-    (path, device, inode) (``store_units._PROVED_ROWS``). A passing test's ``tmp_path``
-    is removed at its teardown, and pytest cuts the directory name to 30 characters, so
-    the next case of a parametrized test gets the same numbered path, and ext4 hands the
-    freed inodes back. A unit of the same id in the next test's home would then be filed
-    under the slot the earlier test's header named. Clearing ``_slot_index`` alone would
-    do, since both other caches are checked against it by identity; all three are
-    cleared so neither depends on that.
-    """
-    store_units = sys.modules.get("kiro_crew.crew_log.store_units")
-    if store_units is None:
-        return
-    store_units._slot_index = None
-    store_units._SLOT_INDEX_TRUST[0] = None
-    store_units._PROVED_ROWS[0] = None
 
 
 def _restore_session_cwd() -> None:
@@ -1108,6 +1297,7 @@ def pytest_runtest_setup(item):
     every test in the run. A probe failure is swallowed either way -- a host genuinely
     without a sandbox must still run the tests that do not need one.
     """
+    _lift_truststore_injection()
     _determinism_floors_begin(item)
     _resume_crew_log_eager_fold()
     _publish_runner_timeout(_runner_timeout_secs(item))
@@ -1192,14 +1382,14 @@ def _check_pool_leftovers(item) -> None:
             )
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _kiro_crew_package_attr_floor(request):
     """Restore the ``kiro_crew`` module graph a test inherited; report the test that changed it.
 
     Compares, at teardown, every ``kiro_crew.*`` entry of ``sys.modules`` the test
     inherited and its parent package's attribute (plus the root package's own globals,
     which an in-process ``importlib.reload(kiro_crew)`` rebinds) with what they were at
-    setup, using C-level ``map`` comparisons; only a change takes the slow path. A
+    setup, read through one C-level multi-key read per dict; only a change takes the slow path. A
     module the test imported for the first time is checked too: one left in
     ``sys.modules`` without its parent attribute is bound back. Reports by default and
     fails under ``KIROCREW_PKG_ATTR_STRICT=1``; restores either way. A module- or
@@ -1238,42 +1428,6 @@ _AUDIT = _AuditState()
 _AUDIT_INSTALLED = False
 
 
-#: The session temp base ``_isolate_tempfile_base`` owns while it is live, else "".
-_TMP_CREATOR_BASE = ""
-
-#: Entry name directly under that base -> (nodeid of the test running or last run when
-#: ``tempfile`` made it, whether that test was still running, the creating thread's name
-#: when it was not the main thread). The thread matters because a thread one test left
-#: running can create during a LATER test, which the nodeid alone would blame. Bounded so
-#: a suite that makes many bare temp dirs cannot grow it without limit; past the cap a
-#: residue entry is simply reported without a creator, as it was before this existed.
-_TMP_CREATORS: dict[str, tuple[str, bool, str]] = {}
-_TMP_CREATORS_CAP = 200_000
-
-
-def _note_tmp_creator(args: tuple) -> None:
-    """Record which test ``tempfile`` was serving when it made an entry under the base.
-
-    The residue report runs at SESSION teardown, so on its own it can only name the last
-    test a worker ran -- almost never the culprit -- and the per-test mode that does name
-    it changes timing enough that a leak which shows on one CI run in three never shows
-    under it. This answers the same question in the run that leaks, at the cost of a dict
-    entry per bare temp entry. Any thread counts, which is the point: an entry made after
-    its test finished names a thread or callback that test left running.
-    """
-    base = _TMP_CREATOR_BASE
-    if not base or len(_TMP_CREATORS) >= _TMP_CREATORS_CAP:
-        return
-    try:
-        head, name = os.path.split(args[0])
-    except Exception:  # noqa: BLE001 - an audit hook must never break the call it watches
-        return
-    if head == base:
-        thread = threading.current_thread()
-        thread_name = "" if thread is threading.main_thread() else thread.name
-        _TMP_CREATORS[name] = (_AUDIT.nodeid, _AUDIT.active, thread_name)
-
-
 def _install_determinism_audit_hook() -> None:
     global _AUDIT_INSTALLED
     if _AUDIT_INSTALLED:
@@ -1286,10 +1440,12 @@ def _determinism_audit_hook(event: str, args: tuple) -> None:
     if event not in _HOOKED_EVENTS:
         return
     if event in _TMP_AUDITED_EVENTS:
-        _note_tmp_creator(args)
+        _note_tmp_creator(args, _AUDIT.nodeid, _AUDIT.active)
         return
     state = _AUDIT
     if not state.active:
+        return
+    if state.thread is not None and state.thread != threading.get_ident():
         return
     try:
         if os.getpid() != state.pid:
@@ -1319,6 +1475,7 @@ def _determinism_floors_begin(item) -> None:
     state.network_ok = item.get_closest_marker("real_network") is not None
     state.strict_net = os.environ.get(_NET_STRICT_ENV) == "1"
     state.seen = {}
+    _note_test_start(item.nodeid, time.time())  # flake-ok: compared with file times
     state.active = True
 
 
@@ -1469,7 +1626,7 @@ def _isolate_tempfile_base(tmp_path_factory):
     * A test that patches ``tempfile.gettempdir`` or passes its own ``dir=`` still
       wins, as it should.
     """
-    # Resolve pytest's basetemp FIRST, and discard the value: the call is what matters.
+    # Resolve pytest's basetemp FIRST: the call is what matters, and helpers may write there.
     # pytest computes basetemp lazily from `tempfile.gettempdir()` on first use, so
     # forcing it now pins it OUTSIDE the redirect below. Skip this and pytest's whole
     # basetemp lands INSIDE the run's temp root, where the teardown here would delete
@@ -1478,7 +1635,7 @@ def _isolate_tempfile_base(tmp_path_factory):
     # to every temp path in the suite, straight into the Windows 260-character cap and
     # the macOS AF_UNIX 104-byte cap. That ordering was previously accidental: an
     # unrelated fixture 300 lines above happened to call `mktemp` first.
-    tmp_path_factory.getbasetemp()
+    _real_data_home.register(tmp_path_factory.getbasetemp())
     previous_tempdir = tempfile.tempdir
     previous_env = {name: os.environ.get(name) for name in _TMP_ENV_VARS}
     parent = pathlib.Path(tempfile.gettempdir())
@@ -1489,17 +1646,19 @@ def _isolate_tempfile_base(tmp_path_factory):
     # temp root, and pruning that mirror would delete every concurrent run's bytecode.
     _RUN_TEMP_ROOTS.append(str(base))
     _redirect_tempfile_base(base)
-    global _TMP_CREATOR_BASE
     # ``tempfile.tempdir`` verbatim: it is the ``dir`` every bare call joins its name to.
-    _TMP_CREATOR_BASE = tempfile.tempdir
+    # Per-test mode names the culprit by its own base, so nothing is recorded there.
+    _TMP_CREATOR_BASE[0] = "" if _TMP_PER_TEST else (tempfile.tempdir or "")
     previous_ceiling = os.environ.get("GIT_CEILING_DIRECTORIES")
     _stop_git_discovery_above_the_temp_roots(base, tmp_path_factory)
     try:
         yield base
     finally:
-        _TMP_CREATOR_BASE = ""
-        creators = dict(_TMP_CREATORS)
-        _TMP_CREATORS.clear()
+        _TMP_CREATOR_BASE[0] = ""
+        creators, elsewhere = dict(_TMP_CREATORS), dict(_TMP_ELSEWHERE)
+        starts = list(_TMP_TEST_STARTS)
+        for record in (_TMP_CREATORS, _TMP_ELSEWHERE, _TMP_TEST_STARTS):
+            record.clear()
         if previous_ceiling is None:
             os.environ.pop("GIT_CEILING_DIRECTORIES", None)
         else:
@@ -1514,15 +1673,23 @@ def _isolate_tempfile_base(tmp_path_factory):
         # scan depth here cannot disagree with whether that fixture ever ran.
         per_test = _TMP_PER_TEST
         leaked = _tmp_residue(base, per_test=per_test)
+        births = {} if per_test else _tmp_births(base, leaked, starts)
         # Removed even when it is empty, and even when the report below raises:
         # leaving the root behind would itself be the accumulation this guards.
         _remove_tree(base)
-        if not leaked:
-            return
-        report = _tmp_residue_report(base, leaked, per_test=per_test, creators=creators)
-        if os.environ.get(_TMP_RESIDUE_STRICT_ENV):
-            raise AssertionError(report)
-        warnings.warn(report, stacklevel=1)
+        # No `return` here: inside `finally` it is a SyntaxWarning from Python 3.14.
+        if leaked:
+            report = _tmp_residue_report(
+                base,
+                leaked,
+                per_test=per_test,
+                creators=creators,
+                elsewhere=elsewhere,
+                births=births,
+            )
+            if os.environ.get(_TMP_RESIDUE_STRICT_ENV):
+                raise AssertionError(report)
+            warnings.warn(report, stacklevel=1)
 
 
 # ── the repository checkout is host state too ─────────────────────────
@@ -1531,28 +1698,12 @@ def _isolate_tempfile_base(tmp_path_factory):
 #: Repository root. This file lives at the rootdir, so its parent IS the root.
 _REPO_ROOT = pathlib.Path(__file__).resolve().parent
 
-#: Name prefixes the TEST RUNNER owns, exempt regardless of what git says.
-#:
-#: These are created by pytest and coverage, not by a test, so they are outside
-#: what this guard is looking for. They are also all declared in `.gitignore`
-#: (`/.pytest_cache`, `/.coverage`, `/.coverage.*`, `/.cache`), so on a host where
-#: `git check-ignore` classifies them this list changes nothing. It exists because
-#: that classification proved platform-dependent: MEASURED, the same
-#: `.pytest_cache` at the same commit reports ignored on Linux and NOT ignored on
-#: the Windows runner, which fired this guard on three shards where every test
-#: passed. Matched by prefix rather than exact name because coverage writes
-#: per-process files (`.coverage.<host>.<pid>.<rand>`).
-_ROOT_RESIDUE_ALLOWED_PREFIXES: tuple[str, ...] = (".pytest_cache", ".coverage", ".cache")
-
-
-def _runner_owned(name: str) -> bool:
-    """Whether *name* is test-runner scratch rather than something a test wrote."""
-    return name.startswith(_ROOT_RESIDUE_ALLOWED_PREFIXES)
-
-
 #: Root listing taken before collection, so only what the RUN adds is reported.
 #: A developer's own untracked scratch file must not fail their suite.
 _ROOT_BASELINE: set[str] | None = None
+
+#: What the checkout guard read when the controller's session started (``_checkout_start``).
+_CHECKOUT_START: _CheckoutStart | None = None
 
 
 def _root_entries() -> set[str] | None:
@@ -1581,16 +1732,25 @@ def _not_ignored(names: set[str]) -> list[str] | None:
     the question is unanswerable. A guard that cries wolf gets deleted, and then
     it protects nothing -- so the caller reports that it could not check and
     leaves the verdict alone.
+
+    NUL-delimited bytes (``-z``) rather than text lines: in line mode git quotes
+    a path with a byte outside printable ASCII (``core.quotePath``), so an ignored
+    ``測試.scratch`` never matched the name ``iterdir`` gave and was reported as
+    residue. ``os.fsencode``/``os.fsdecode`` round-trip the name byte for byte.
+
+    Asked with the status snapshots' git and environment (``_CHECKOUT_START``), so both
+    checks judge "ignored" by one configuration, whatever a fixture changed meanwhile.
     """
     if not names:
         return []
+    program, env = _CHECKOUT_START.git if _CHECKOUT_START is not None else ("git", None)
     try:
         proc = subprocess.run(
-            ["git", "check-ignore", "--stdin"],
+            [program, "check-ignore", "--stdin", "-z"],
             cwd=str(_REPO_ROOT),
-            input="\n".join(sorted(names)),
+            env=env,
+            input=b"\0".join(os.fsencode(name) for name in sorted(names)),
             capture_output=True,
-            text=True,
             timeout=30,
             check=False,
         )
@@ -1598,23 +1758,24 @@ def _not_ignored(names: set[str]) -> list[str] | None:
         return None
     if proc.returncode not in (0, 1):
         return None
-    ignored = {line.strip() for line in proc.stdout.splitlines() if line.strip()}
+    ignored = {os.fsdecode(entry) for entry in proc.stdout.split(b"\0") if entry}
     return [name for name in sorted(names) if name not in ignored]
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
-    """Snapshot the repository root, on the controller only.
+    """Snapshot the repository root and its ``git status``, on the controller only.
 
     Under ``-n auto`` every worker shares this filesystem, so letting each one
     snapshot and report would turn a single stray file into one failure per
     worker. The controller's session brackets all of them, which is exactly the
     window this guard wants.
     """
-    global _ROOT_BASELINE, _WAIT_CLOCKS
+    global _CHECKOUT_START, _ROOT_BASELINE, _WAIT_CLOCKS
     _WAIT_CLOCKS = (time.monotonic, time.sleep, asyncio.sleep)
     if hasattr(session.config, "workerinput"):
         return
     _ROOT_BASELINE = _root_entries()
+    _CHECKOUT_START = _checkout_start(_REPO_ROOT, os.environ)
 
 
 def _prune_bytecode_mirror_of_this_runs_temp_roots(session: pytest.Session) -> None:
@@ -1649,17 +1810,13 @@ def _prune_bytecode_mirror_of_this_runs_temp_roots(session: pytest.Session) -> N
             absolute = os.path.abspath(root)
         except OSError:  # pragma: no cover - unreadable cwd
             continue
-        # The mirror path is the prefix plus the source's absolute path with its leading
-        # separator dropped; on Windows the drive colon is replaced the same way CPython
-        # does, so the join is done from the parts rather than by string surgery.
-        drive, tail = os.path.splitdrive(absolute)
-        mirrored = os.path.join(prefix, drive.replace(":", "") + tail.lstrip(os.sep))
+        mirrored = _mirror_path(absolute)
         if os.path.isdir(mirrored):
             shutil.rmtree(mirrored, ignore_errors=True)
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    """Fail the run when the suite left new, non-ignored entries at the root.
+    """Fail the run when the suite left residue at the root or changed the checkout's git status.
 
     A test writes there without any ``touch`` or ``open`` in its own source: a
     child process inherits pytest's CWD, which is the repository root, so a
@@ -1685,6 +1842,9 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
 
     _remove_short_tmp_root()
     _prune_bytecode_mirror_of_this_runs_temp_roots(session)
+    rootpath = getattr(session.config, "rootpath", None)
+    if rootpath is not None and not hasattr(session.config, "workerinput"):
+        _prune_bytecode_mirror_of_gone_checkouts(str(rootpath))
 
     # ── Windows ProactorEventLoop teardown cleanup (#4764) ─────────────────
     # On Windows + Python 3.12, asyncio.run() creates and closes a
@@ -1702,14 +1862,18 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if sys.platform == "win32":
         _drain_windows_proactor_finalizers()
 
-    if hasattr(session.config, "workerinput") or _ROOT_BASELINE is None:
+    if hasattr(session.config, "workerinput"):
+        return
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if _CHECKOUT_START is not None:
+        _check_the_checkout(session, _REPO_ROOT, _CHECKOUT_START, _ROOT_BASELINE, _runner_owned)
+    if _ROOT_BASELINE is None:
         return
     current = _root_entries()
     if current is None:
         return
     added = {name for name in current - _ROOT_BASELINE if not _runner_owned(name)}
     residue = _not_ignored(added)
-    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if residue is None:
         # Said out loud rather than skipped silently: if this ever starts
         # happening in CI, the guard has stopped working and the log is the only
@@ -1727,8 +1891,9 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     # INTERNAL_ERROR (3) tell a caller the run did not complete, and overwriting
     # either with TESTS_FAILED would report a finished, failing suite instead.
     # The residue is reported either way, since it is real regardless of how the
-    # run ended.
-    if exitstatus == pytest.ExitCode.OK:
+    # run ended. Read from the session, not the argument: a plugin's earlier
+    # hook (scripts/ci_shard_retry.py, after a green retry) can clear a failure.
+    if session.exitstatus == pytest.ExitCode.OK:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
     if reporter is None:
         return
@@ -1739,6 +1904,8 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     )
     for name in residue:
         reporter.write_line(f"    {name}")
+        for leaf in _root_residue_leaves(_REPO_ROOT / name):
+            reporter.write_line(f"        {leaf}")
     reporter.write_line("")
     reporter.write_line(
         "A test must not write into the checkout. The usual cause is a "
@@ -1816,3 +1983,6 @@ def pytest_terminal_summary(
             f"{_MAX_ANNOTATED_FAILURES} are annotated. The remaining {hidden} are in "
             "this job's short test summary."
         )
+
+
+seal_floor_guards(globals())

@@ -25,8 +25,9 @@ reads only that table) cannot propose one of these keys.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
-from typing import Any
+from typing import Any, get_type_hints
 
 #: Why a read-only row cannot be changed here, as the code the page turns into
 #: plain words (``settings.advanced.why_<code>``).
@@ -38,13 +39,20 @@ WHY_OWNED = "owned"  # another step changes it together with other settings
 WHY_MARKER = "marker"  # Kiro Crew sets it itself as a step is finished
 WHY_ALIAS = "alias"  # read from another setting, so a write here changes nothing
 WHY_TEXT = "text"  # free text such as a path, address or command
-WHY_LOCKED = "locked"  # an organization's policy sets it
+WHY_LOCKED = "locked"  # this edition sets it; no policy term reaches it
 WHY_COMPOUND = "compound"  # several values that must change together
 
 #: Keys the page shows but never changes, each with the reason it shows. A key
 #: with a control of its own elsewhere in Settings is a link row instead
 #: (:data:`_OWNING_PAGES`), so it needs no entry here.
 READONLY_REASONS: dict[str, str] = {
+    # Which memory answers: only ``PUT /api/memory/provider`` switches, so its checks
+    # (mode gaps, consent, the Bot-store pin), the ``switched_at`` stamp that keeps
+    # open chats on their memory, and the audit record always apply.
+    "memory.provider.mode": WHY_OWNED,
+    "memory.provider.id": WHY_OWNED,
+    "memory.provider.switched_at": WHY_OWNED,
+    "memory.provider.stop_learning_ack": WHY_OWNED,
     # What the agent may run.
     "agent.conductor_own_child_verbs": WHY_SAFETY,
     "agent.sandbox_allow_no_isolation": WHY_SAFETY,
@@ -58,27 +66,61 @@ READONLY_REASONS: dict[str, str] = {
     # Off, a KAS web_fetch.blocked entry it cannot apply refuses no fetch
     # (acp/kas_unread_commands.py:237-249, acp/kas_permissions.py:1904-1905).
     "agent.kas_fail_closed_web_fetch_blocked": WHY_SAFETY,
+    # On, Codex builds no sandbox of its own around an approved command
+    # (agent_sdk/backends_routing.permission_value_for).
+    "agent.codex_external_sandbox": WHY_SAFETY,
     # The loader's _clamp_security_bounds raises a non-zero value below
-    # SUBAGENT_TIMEOUT_MIN and logs it as possible tampering; the table range alone
-    # (0..SUBAGENT_TIMEOUT_MAX) would let this page save one.
+    # SUBAGENT_TIMEOUT_MIN and logs it as possible tampering; the page has no
+    # range that says "0 or at least SUBAGENT_TIMEOUT_MIN", so it could save one.
     "agent.subagent_timeout_secs": WHY_SAFETY,
     "mcp.honour_auto_approve": WHY_SAFETY,
     "mcp.protect_kiro_permission_rules": WHY_SAFETY,
+    # Which gh, glab and az a monitor runs with the owner's sign-in; turning it
+    # off loosens what the monitors run, so it is set outside the dashboard.
+    "monitoring.require_system_cli": WHY_SAFETY,
     "hooks.batch_write_guard": WHY_SAFETY,
+    # Off, a workflow or report turn whose governance check fails runs the call
+    # (unattended_fail_closed.py), so turning it off is set outside the dashboard.
+    "hooks.fail_closed_unattended": WHY_SAFETY,
     "skills.project_skills_enabled": WHY_SAFETY,
     "skills.generate_scripts": WHY_SAFETY,
     "skills.approval_required": WHY_SAFETY,
     "dashboard.terminal.shell": WHY_SAFETY,
+    # Reads or Trust, a new chat runs tools without asking. Its own Settings row
+    # links here; kept read-only too so a missing registry cannot make it a generic write.
+    "dashboard.default_approval_mode": WHY_SAFETY,
     # Sign-ins, credentials and governance.
     # The browser spec keeps the live view's password cover on, with no control.
     "browser.live.mask_passwords": WHY_SIGN_IN,
-    "agent.kas_persist_mcp_sign_in": WHY_SIGN_IN,
+    # On, pages in Kiro's Chromium reach private-network addresses; its switch is
+    # Settings -> Security -> Browser.
+    "browser.local_network_access": WHY_REACH,
+    "agent.kas_api_key_sign_in": WHY_SIGN_IN,
+    # On, chats use KIRO_API_KEY ahead of the stored Kiro sign-in; Settings ->
+    # Kiro account's key form writes it (kas_api_key.py).
+    "agent.kas_api_key_first": WHY_SIGN_IN,
+    # Whether new pods sign in with the saved pod key; POST /api/pods/sign-in
+    # writes it with its checks (a key must be saved first).
+    "pods.sign_in": WHY_SIGN_IN,
+    # The owner's consent to lend this computer's sign-in to pods; the same route.
+    "pods.host_login_allowed": WHY_SIGN_IN,
     "agent.kas_refuse_plain_http_mcp_headers": WHY_SIGN_IN,
+    # Which credential Crew's engine runs on (machine mode reads a host token file).
+    "agent.kas_auth": WHY_SIGN_IN,
     "agent.mcp_registry_mode": WHY_SIGN_IN,
     "dashboard.sso_login_flags": WHY_SIGN_IN,
     "dashboard.qr_session_until_restart": WHY_SIGN_IN,
     "dashboard.qr_session_persist_across_restart": WHY_SIGN_IN,
     "wakatime.oauth_client_id": WHY_SIGN_IN,
+    # Off, a vault read leaves no row in the security event log
+    # (secrets/read_audit.py note_reads), so only the operator turns it.
+    "dashboard.audit_secret_reads": WHY_SIGN_IN,
+    # Whether a session-less internal call from a sandboxed process is refused
+    # (dashboard/token_auth_sessionless.py): only the operator turns it.
+    "dashboard.sessionless_internal_calls": WHY_REACH,
+    # Whether an unattested declared session key over TCP is refused
+    # (token_auth_callers.unattested_session_key_mode): only the operator turns it.
+    "dashboard.unattested_session_keys": WHY_REACH,
     # The decision judge's provider timeout: its owner control lives behind the
     # consent route, not in config.json.
     "decisions.provider.timeout_ms": WHY_OWNED,
@@ -99,26 +141,44 @@ READONLY_REASONS: dict[str, str] = {
     # Which direct messages share one session: one person's DM could read another's.
     "messaging.dm_scope": WHY_REACH,
     "instances.crew_reads_enabled": WHY_REACH,
+    "instances.pane_relay": WHY_REACH,
     "mcp_gateway.enabled": WHY_REACH,
     "mcp_gateway.forward_declared_env": WHY_REACH,
     "tunnel.enabled": WHY_REACH,
     "tunnel.name_mode": WHY_REACH,
     "tunnel.relay_enabled": WHY_REACH,
+    # Where the Crew's lease credential goes; `kirocrew config set` writes it.
+    "tunnel.relay_lease_region": WHY_REACH,
     "tunnel.relay_viewer_enabled": WHY_REACH,
     "dashboard.tailscale.bind_refresh_chains": WHY_REACH,
     "dashboard.tailscale.pin_scope": WHY_REACH,
+    "dashboard.tailscale.https_port": WHY_REACH,
     "dashboard.shared_crew.containment_enabled": WHY_REACH,
     "dashboard.shared_crew.hard_limits": WHY_REACH,
     "dashboard.shared_crew.ssm_port": WHY_REACH,
+    # A second loopback listener for a reverse proxy that forwards other machines
+    # (dashboard/entry_gate.py); the config file or `kirocrew config set` writes it.
+    "dashboard.entry_port": WHY_REACH,
     # Outbound activity reports.
     "wakatime.enabled": WHY_SHARE,
     "wakatime.send_heartbeats": WHY_SHARE,
     # Lets memory and knowledge text leave this machine for a remote Ollama host.
     "memory.ollama_allow_remote": WHY_SHARE,
+    # On, every request to that host is signed with the AWS credentials the
+    # default chain or memory.ollama_aws_profile resolves; `kirocrew config set`
+    # writes it.
+    "memory.ollama_auth": WHY_SIGN_IN,
     # On, each turn's spans go to the collector the config or the gateway's
     # environment names (tracing/otlp.py:206-237); this route refuses the same
     # for telemetry.enabled (core_config_patch.py:664-690).
     "telemetry.traces_enabled": WHY_SHARE,
+    # On, a build destination that lists ``personal`` gets each personal app's
+    # random id (metrics/personal_app_ids.py); the config file turns it off.
+    "telemetry.personal_app_ids": WHY_SHARE,
+    # On, a webhook caller that sends wait gets the agent's answer back
+    # (dashboard/handlers/hooks.py _answer_fields): agent output leaves to an
+    # outside system.
+    "hooks.return_answer": WHY_SHARE,
     # Markers the product sets; flipping one by hand skips a step a person must see.
     "dashboard.privacy_acked": WHY_MARKER,
     "dashboard.privacy_ack_version": WHY_MARKER,
@@ -141,20 +201,17 @@ READONLY_PATHS: frozenset[str] = frozenset(READONLY_REASONS)
 #: Keys whose control lives on a Settings page that the settings registry does
 #: not tie to the key (no ``configKey`` on the control): the row links to that
 #: page instead of drawing a second control. ``highlight`` names the registry id
-#: of the exact control where one exists. Each row was checked against the
-#: page's own writer.
-_OWNING_PAGES: dict[str, dict[str, str]] = {
+#: of the exact control where one exists; ``params`` is the query the page reads
+#: to open the tab that holds it. Each row was checked against the page's own
+#: writer.
+_OWNING_PAGES: dict[str, dict[str, Any]] = {
     # Settings -> Agent Harness: the harness, the warm pool and subagent budgets.
     "agent.acp_backend": {"tab": "agent"},
     "session.pool_size": {"tab": "agent"},
     "session.pool_agent": {"tab": "agent"},
     "session.pool_ttl_secs": {"tab": "agent"},
-    "agent.subagent_max_turns": {"tab": "agent"},
     "agent.max_subagents": {"tab": "agent"},
     "agent.subagent_auto_max": {"tab": "agent"},
-    # The Strands setup card, shown when Strands is the harness.
-    "agent.strands_provider": {"tab": "agent"},
-    "agent.strands_model": {"tab": "agent"},
     # Settings -> Developer -> Configuration.
     "agent.approval_mode": {"tab": "developer", "sub": "config"},
     "agent.sandbox": {"tab": "developer", "sub": "config"},
@@ -177,8 +234,8 @@ _OWNING_PAGES: dict[str, dict[str, str]] = {
     "stt.dictation_panel": {"tab": "voice", "highlight": "voice.dictation-panel"},
     "stt.transcribe_region": {"tab": "voice", "highlight": "voice.aws-region-transcribe"},
     "stt.transcribe_profile": {"tab": "voice", "highlight": "voice.aws-profile-transcribe"},
-    # Settings -> Display, Computer Use, Remote Crew, Browser.
-    "dashboard.recent_tint_count": {"tab": "display"},
+    # Settings -> Chat -> Sessions (Session colors), Computer Use, Remote Crew, Browser.
+    "dashboard.recent_tint_count": {"tab": "chat", "sub": "sessions"},
     "computer_use.max_tree_nodes": {
         "tab": "computer-use",
         "highlight": "computer-use.max-tree-nodes",
@@ -195,7 +252,6 @@ _OWNING_PAGES: dict[str, dict[str, str]] = {
         "tab": "computer-use",
         "highlight": "computer-use.show-cursor-motion",
     },
-    "instances.warm_set_cap": {"tab": "instances"},
     "instances.default_destination": {"tab": "instances"},
     "browser.credentials.enabled": {"tab": "browser"},
     "browser.credentials.domains": {"tab": "browser"},
@@ -220,40 +276,20 @@ _OWNING_PAGES: dict[str, dict[str, str]] = {
     "dashboard.shared_crew.principal_concurrency": {"tab": "people"},
     "dashboard.shared_crew.crew_concurrency": {"tab": "people"},
     "dashboard.shared_crew.typing_idle_seconds": {"tab": "people"},
-    # Settings -> Developer -> Memory: the embedding-model card changes the model
+    # Settings -> Memory -> Settings: the embedding-model card changes the model
     # and its width together and re-embeds; a width alone breaks the loaded model.
-    "memory.embedding_dim": {"tab": "developer", "sub": "memory"},
-    "memory.embed_model_path": {"tab": "developer", "sub": "memory"},
-    # Settings -> Overview -> Memory: PUT /api/memory/settings keeps at least 7 days
+    "memory.embedding_dim": {"tab": "memory", "params": {"focus": "settings"}},
+    "memory.embed_model_path": {"tab": "memory", "params": {"focus": "settings"}},
+    # Settings -> Memory -> Settings: PUT /api/memory/settings keeps at least 7 days
     # and 0.5 hours. A generic 0 days would prune every past day's history.
-    "memory.history_max_days": {"tab": "overview"},
-    "memory.history_idle_hours": {"tab": "overview"},
-    # Settings -> Overview -> Memory: the repeated-failures card's toggle.
-    "memory.repeated_failures_notice": {"tab": "overview"},
+    "memory.history_max_days": {"tab": "memory", "params": {"focus": "settings"}},
+    "memory.history_idle_hours": {"tab": "memory", "params": {"focus": "settings"}},
     # Settings -> Developer -> Logs: the level picker (POST /api/logs/level).
     "agent.log_level": {"tab": "developer", "sub": "logs"},
+    # Settings -> Agent Harness, the KAS row's engine choice.
+    "agent.kas_bundle": {"tab": "agent", "highlight": "agent.engine"},
     # Settings -> Developer -> Feature Previews.
-    "agent.kas_bundle": {
-        "tab": "developer",
-        "sub": "feature-previews",
-        "highlight": "developer.run-kas-on-kiro-crew-s-own-engine",
-    },
-    "dashboard.crewmate_threads": {
-        "tab": "developer",
-        "sub": "feature-previews",
-        "highlight": "developer.reply-threads-on-bot-chat-messages",
-    },
     "decisions.bucket": {
-        "tab": "developer",
-        "sub": "feature-previews",
-        "highlight": "developer.decisions",
-    },
-    "decisions.nudge_wake.provider": {
-        "tab": "developer",
-        "sub": "feature-previews",
-        "highlight": "developer.decisions",
-    },
-    "decisions.nudge_wake.llm_model": {
         "tab": "developer",
         "sub": "feature-previews",
         "highlight": "developer.decisions",
@@ -314,7 +350,7 @@ def _registry_setting_ids() -> dict[str, str]:
     return out
 
 
-def owning_page(entry: Any) -> dict[str, str] | None:
+def owning_page(entry: Any) -> dict[str, Any] | None:
     """The Settings page that holds *entry*'s own control, or ``None``."""
     page = _OWNING_PAGES.get(entry.path)
     if page is not None:
@@ -337,14 +373,18 @@ TEXT_EDIT_PATHS: frozenset[str] = frozenset(
         "mcp_gateway.keep_alive_servers",
         "knowledge.auto_ingest_artifact_kinds",
         "timezone",
+        # What the Company SSO sign-in form starts with (auth/company_sign_in.py).
+        "agent.kas_sso_start_url",
+        "agent.kas_sso_region",
     }
 )
 
 #: Bounds for a generic rule. A key the loader bounds for security takes the
-#: loader's own range (:func:`_security_bounds`). shortcut: any other key gets
-#: these wide bounds, and its loader may clamp it to a narrower range at read time,
-#: so a save outside that range reads back clamped; give such a key its loader
-#: range here once one turns up in a report.
+#: loader's own range (:func:`_security_bounds`), and a number field that declares
+#: ``min`` or ``max`` takes that side (:func:`_declared_bounds`). shortcut: any other
+#: key gets these wide bounds, and its loader may clamp it to a narrower range at
+#: read time, so a save outside that range reads back clamped; a loader that
+#: replaces such a value instead declares its range on the field.
 _INT_LIMIT = 10**12
 #: Integer keys whose loader takes a negative value as a mode, though the
 #: default is not negative: each floor matches the loader (`sections_session`
@@ -373,6 +413,71 @@ def _security_bounds() -> dict[str, tuple[int, int]]:
     from kiro_crew.config.loader_builders import _SECURITY_BOUNDED_FIELDS
 
     return {f"{section}.{key}": (lo, hi) for section, key, lo, hi in _SECURITY_BOUNDED_FIELDS}
+
+
+def _fields_declaring(*keys: str) -> dict[str, Any]:
+    """Dotted path -> ``_meta`` of each config field that sets one of *keys* there.
+
+    The walk follows the schema's: a ``X | None`` section is ``X``, and a class
+    whose annotations do not resolve is skipped, as the schema reads its fields as
+    strings, which take no number rule.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.schema import _optional_inner
+
+    found: dict[str, Any] = {}
+
+    def walk(cls: Any, prefix: str) -> None:
+        try:
+            hints = get_type_hints(cls)
+        except Exception:
+            return
+        for f in dataclasses.fields(cls):
+            tp, _nullable = _optional_inner(hints.get(f.name, str))
+            if dataclasses.is_dataclass(tp):
+                walk(tp, f"{prefix}{f.name}.")
+            elif any(key in f.metadata for key in keys):
+                found[prefix + f.name] = f.metadata
+
+    walk(KiroCrewConfig, "")
+    return found
+
+
+@functools.cache
+def _declared_bounds() -> dict[str, tuple[Any, Any]]:
+    """Dotted path -> (min, max) for each config field that declares one in ``_meta``.
+
+    A field declares a side where its loader keeps only values up to it and replaces
+    one past it with the default or an off value (``monitoring.max_runtime_secs``),
+    so a save past it would read back as another value. ``None`` for a side not
+    declared. An ``off_value`` the field also declares is the one value kept outside
+    them (:func:`_declared_off_values`).
+    """
+    found = _fields_declaring("min", "max")
+    return {path: (meta.get("min"), meta.get("max")) for path, meta in found.items()}
+
+
+@functools.cache
+def _declared_exclusive_mins() -> dict[str, float]:
+    """Dotted path -> ``exclusive_min`` for each number field that declares one in ``_meta``.
+
+    Its loader runs a value at or below it as the default but keeps a small value
+    above it (``work_ledger.remote_dispatch_memory_gb`` reads ``0`` as 5 GB and
+    ``0.5`` as 0.5 GB), which no inclusive ``min`` can say.
+    """
+    found = _fields_declaring("exclusive_min")
+    return {path: float(meta["exclusive_min"]) for path, meta in found.items()}
+
+
+@functools.cache
+def _declared_off_values() -> dict[str, int]:
+    """Dotted path -> ``off_value`` for each integer field that declares one in ``_meta``.
+
+    The one value its loader keeps outside its declared ``min``..``max``
+    (``resource_limits.slice_reclaim_trigger_pct`` runs ``0`` as off and 50..99 as
+    written), which one range cannot say.
+    """
+    return {path: meta["off_value"] for path, meta in _fields_declaring("off_value").items()}
 
 
 def _is_string_list(entry: Any) -> bool:
@@ -405,10 +510,29 @@ def _control_from_schema(entry: Any) -> dict[str, Any] | None:
             return {"type": "int", "min": bounded[0], "max": bounded[1]}
         low = default if isinstance(default, int) and default < 0 else 0
         low = min(low, _SENTINEL_FLOORS.get(entry.path, 0))
-        return {"type": "int", "min": low, "max": _INT_LIMIT}
+        declared_low, declared_high = _declared_bounds().get(entry.path, (None, None))
+        int_rule: dict[str, Any] = {
+            "type": "int",
+            "min": low if declared_low is None else declared_low,
+            "max": _INT_LIMIT if declared_high is None else declared_high,
+        }
+        off = _declared_off_values().get(entry.path)
+        if off is not None:
+            int_rule["off_value"] = off
+        return int_rule
     if entry.type == "number":
         low_f = float(default) if isinstance(default, (int, float)) and default < 0 else 0.0
-        return {"type": "float", "min": low_f, "max": float(_INT_LIMIT)}
+        declared_low, declared_high = _declared_bounds().get(entry.path, (None, None))
+        rule: dict[str, Any] = {
+            "type": "float",
+            "min": low_f if declared_low is None else float(declared_low),
+            "max": float(_INT_LIMIT if declared_high is None else declared_high),
+        }
+        above = _declared_exclusive_mins().get(entry.path)
+        if above is not None:
+            del rule["min"]  # one lower bound: the one a save enforces
+            rule["exclusive_min"] = above
+        return rule
     if entry.path not in TEXT_EDIT_PATHS:
         return None
     if entry.type == "string":
@@ -440,7 +564,7 @@ def _dashboard_setting_ids() -> dict[str, str]:
 _THEME_ROUTE_SETTING_IDS = {
     "dashboard.theme_mode": "display.mode",
     "dashboard.translucent_panels": "display.translucent-panels",
-    "dashboard.language": "display.language",
+    "dashboard.language": "general.language",
 }
 
 
@@ -519,8 +643,9 @@ def descriptor(entry: Any) -> dict[str, Any] | None:
     ``None`` when the page does not list the key. Otherwise ``mode`` is
     ``"edit"``, ``"readonly"``, or ``"control"`` with the ``settingId`` of the
     Settings control that owns it; an editable key also names its ``control`` and,
-    where the rule has them, its ``values`` / ``min`` / ``max``. ``resettable`` is
-    true when ``unset`` may remove the stored value.
+    where the rule has them, its ``values`` / ``min`` / ``exclusive_min`` / ``max`` /
+    ``off_value``.
+    ``resettable`` is true when ``unset`` may remove the stored value.
     """
     if not _shown(entry):
         return None
@@ -536,14 +661,23 @@ def descriptor(entry: Any) -> dict[str, Any] | None:
         if curated["type"] not in _CURATED_CONTROLS or "values_fn" in curated:
             return {"mode": "readonly", "reason": WHY_COMPOUND}
         spec: dict[str, Any] = curated
-        resettable = False
+        resettable = curated.get("resettable") is True
     else:
         generic = generic_spec(entry.path)
         if generic is None:
             return {"mode": "readonly", "reason": _readonly_reason(entry)}
         spec, resettable = generic, True
     out: dict[str, Any] = {"mode": "edit", "control": spec["type"], "resettable": resettable}
-    for key in ("values", "min", "max", "max_len", "max_items", "max_item_len"):
+    for key in (
+        "values",
+        "min",
+        "exclusive_min",
+        "max",
+        "off_value",
+        "max_len",
+        "max_items",
+        "max_item_len",
+    ):
         if key in spec:
             out[key] = spec[key]
     return out
@@ -551,15 +685,37 @@ def descriptor(entry: Any) -> dict[str, Any] | None:
 
 def _timezone_error(value: str) -> str | None:
     """Refuse a zone the cron scheduler cannot load; ``""`` clears it to the host's."""
-    from kiro_crew.cron_service.schedule import is_valid_timezone
+    from kiro_crew.cron_service.schedule import timezone_setting_error
 
-    if value == "" or is_valid_timezone(value):
+    return timezone_setting_error(value)
+
+
+def _sso_start_url_error(value: str) -> str | None:
+    """Refuse a portal URL sign-in would refuse; ``""`` clears it to the edition's."""
+    from kiro_crew.auth.service import InvalidStartUrlError, _canonical_start_url
+
+    try:
+        _canonical_start_url(value)
+    except InvalidStartUrlError as exc:
+        return str(exc)
+    return None
+
+
+def _sso_region_error(value: str) -> str | None:
+    """Refuse a region outside the AWS region-name grammar; ``""`` clears it."""
+    from kiro_crew.auth.service import _REGION_RE
+
+    if value == "" or _REGION_RE.fullmatch(value):
         return None
-    return "must be an IANA timezone name such as America/Los_Angeles, or local"
+    return "must be an AWS region name such as us-east-1"
 
 
 #: Free-text keys whose value must also mean something to its reader.
-_TEXT_CHECKS = {"timezone": _timezone_error}
+_TEXT_CHECKS = {
+    "timezone": _timezone_error,
+    "agent.kas_sso_start_url": _sso_start_url_error,
+    "agent.kas_sso_region": _sso_region_error,
+}
 
 
 def generic_value_error(path: str, value: object) -> str | None:

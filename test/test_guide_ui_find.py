@@ -19,16 +19,18 @@ from kiro_crew import guide_catalog, mcp_guide, ui_index
 from kiro_crew.dashboard.guide_runs import REASON_NOT_FOUND, GuideError, GuideStore
 
 
+@pytest.fixture(scope="module")
+def _no_auto_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """One missing auto tier for the whole module. The index and catalog caches key on
+    each source's path and stat, so a fixed path lets them hit from case to case, and a
+    case that points ``_UI_INDEX_PATH`` at its own index changes the key itself."""
+    return tmp_path_factory.mktemp("guide-ui-find") / "no-auto.json"
+
+
 @pytest.fixture(autouse=True)
-def _no_auto_tier(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
-    _floor_monkeypatch.setattr(guide_catalog, "_UI_AUTO_INDEX_PATH", tmp_path / "no-auto.json")
-    _floor_monkeypatch.setattr(ui_index, "AUTO_INDEX_PATH", tmp_path / "no-auto.json")
-    guide_catalog.ui_find_routes.cache_clear()
-    guide_catalog.guidable_settings.cache_clear()
-    ui_index._cache.update(key=None, index=None)
-    yield
-    guide_catalog.ui_find_routes.cache_clear()
-    ui_index._cache.update(key=None, index=None)
+def _no_auto_tier(_floor_monkeypatch: pytest.MonkeyPatch, _no_auto_path: Path) -> None:
+    _floor_monkeypatch.setattr(guide_catalog, "_UI_AUTO_INDEX_PATH", _no_auto_path)
+    _floor_monkeypatch.setattr(ui_index, "AUTO_INDEX_PATH", _no_auto_path)
 
 
 def _find(**params: Any) -> dict[str, Any]:
@@ -642,23 +644,27 @@ def test_the_agents_own_ceiling_is_never_offered_as_a_guide(
 def test_a_preview_feature_is_answered_in_words_not_by_flipping_its_switch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    out = _next_for(monkeypatch, "webhooks")
+    out = _next_for(monkeypatch, "artifact deploy")
     ids = [r["id"] for r in out["results"]]
-    assert "setting:developer.webhooks" in ids  # the switch is found, never offered
+    assert "setting:developer.artifact-deploy" in ids  # the switch is found, never offered
     assert out["next"].startswith("This is a preview feature")
-    # Once the user's tab shows the page reachable, the preview is on: guide
-    # normally, never to the switch. The Webhooks page has no entry to point
-    # at, so the tie goes to the Settings tab of the same name that opens it.
+    # Once the user's tab shows the control, the preview is on: guide normally, never to
+    # the switch.
     rows = [{**r, "live": {"status": "pointable"}} for r in out["results"]]
-    assert out["ambiguous"] is True
     hint = mcp_guide._find_ui_next({**out, "results": rows}) or ""
-    assert hint.startswith("settings.tab.webhooks has a find_ref")
-    # The page alone, preview on: no guide, its path is given in words.
-    page = [r for r in rows if r["id"] == "page.webhooks"]
-    assert (
-        mcp_guide._find_ui_next({**out, "results": page, "ambiguous": False})
-        == mcp_guide._NO_GUIDE_NOTE
-    )
+    assert hint.startswith("artifacts.deploy has a find_ref")
+
+
+def test_webhooks_is_guided_to_its_settings_tab(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The full page has no entry to point at, so the tie goes to the Settings tab of
+    # the same name, which links it.
+    out = _next_for(monkeypatch, "webhooks")
+    assert out["ambiguous"] is True
+    assert out["next"].startswith("settings.tab.webhooks has a find_ref")
+    # The page alone: no guide, its path is given in words.
+    page = [r for r in out["results"] if r["id"] == "page.webhooks"]
+    alone = mcp_guide._find_ui_next({**out, "results": page, "ambiguous": False})
+    assert alone == mcp_guide._NO_GUIDE_NOTE
 
 
 def test_find_ui_tells_the_agent_to_start_the_find_ref(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -682,6 +688,10 @@ def test_instances_settings_are_guidable_and_the_trust_root_is_not() -> None:
     assert "instances.enable-remote-crew-management" in ids
     assert "instances.auto-connect-crews" in ids
     assert "developer.chat-on-a-crew" not in ids
+    # The owner's start mode: Reads auto-approves read-only tools in every new chat.
+    assert "chat.approval-mode-for-new-chats" not in ids
+    # Its successor: the start mode, Trust included, and moving every open chat.
+    assert "chat.default-approval-mode" not in ids
     assert not any(e["tab"] in {"security", "secrets", "computer-use"} for e in ids.values())
 
 
@@ -891,13 +901,13 @@ def test_a_known_label_is_bound_to_its_control_and_an_unplaceable_one_left_alone
 
 
 def test_another_name_of_a_control_becomes_the_label_the_page_shows() -> None:
-    # The tooltip of New artifact is not its accessible name: searched as
+    # The tooltip of the Doc tile is not its accessible name: searched as
     # written it would miss; bound by id it reads as the page does.
     out = ui_index.authoritative_find(
         {"label": "Start a new blank document in the library", "route": "/artifacts"},
         label_lang="en",
     )
-    assert out == {"label": "New artifact", "route": "/artifacts", "location_id": "artifacts.new"}
+    assert out == {"label": "Doc", "route": "/artifacts", "location_id": "artifacts.new"}
     # A flipping label keeps the state the agent named.
     out = ui_index.authoritative_find({"label": "Collapse sidebar"}, label_lang="en")
     assert out == {"label": "Collapse sidebar", "location_id": "shell.nav-toggle"}

@@ -23,6 +23,7 @@ from kiro_crew.mcp_panel import (
     _validate_args,
     run_mcp_server,
 )
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 #: A verified caller. Every test that is not ABOUT the identity gate needs one,
 #: or it exercises the refusal instead of the behaviour under test.
@@ -139,8 +140,8 @@ class TestRefusalProseIsRedacted:
     # literals. One per detector, so one pattern regressing still fails the test.
     CREDENTIALS = [
         "-".join(["xoxb", "123456789012", "1234567890123", "abcdefghijklmnopqrstuvwx"]),
-        "_".join(["ghp", "1234567890abcdefghijklmnopqrstuvwxyz"]),
-        "".join(["Qh4Tm2Vx9KpRc/Z8Nw3Hd", "/Jf1Lb5Gs0Ye9Ua2WkE"]),
+        github_classic(seed=89),
+        "aws_secret_access_key=" + "".join(["Qh4Tm2Vx9KpRc/Z8Nw3Hd", "/Jf1Lb5Gs0Ye9Ua2WkE"]),
     ]
 
     @pytest.mark.parametrize("secret", CREDENTIALS)
@@ -317,7 +318,7 @@ class TestDashboardFields:
     def test_a_field_list_carrying_a_credential_comes_back_scrubbed(self) -> None:
         """The prose is built from gateway state this module does not author, so
         the whole rendered answer goes through the redactor, not just a refusal."""
-        secret = "_".join(["ghp", "1234567890abcdefghijklmnopqrstuvwxyz"])
+        secret = github_classic(seed=89)
         with patch(
             "kiro_crew.mcp_panel._get",
             return_value={
@@ -330,6 +331,57 @@ class TestDashboardFields:
 
         assert secret not in out
         assert "REDACTED" in out
+
+
+class TestDashboardFieldsNames:
+    """``names`` narrows the read to the fields a crewmate is about to write."""
+
+    PAGE = {
+        "template": {"id": "oncall", "version": 3},
+        "instance_version": 7,
+        "fields": [
+            {"field": "alpha", "type": "number", "source": "agentic"},
+            {"field": "beta", "type": "string", "source": "agentic"},
+            {"field": "gamma", "type": "number", "source": "fold", "fold": "usage", "path": "n"},
+        ],
+        "mistakes": [
+            {"code": "wrong_type", "field": "alpha", "count": 2, "reason": "wants a number"},
+            {"code": "unknown_field", "field": "alfa", "count": 1, "use_instead": "alpha"},
+            {"code": "wrong_type", "field": "beta", "count": 3, "reason": "wants a string"},
+        ],
+    }
+
+    def _read(self, args: dict[str, Any]) -> str:
+        with patch("kiro_crew.mcp_panel._get", return_value=self.PAGE):
+            return _call_tool_inner("dashboard_fields", _validate_args("dashboard_fields", args))
+
+    def test_only_the_named_field_and_its_mistakes_come_back(self) -> None:
+        out = self._read({"names": ["alpha"]})
+
+        assert "alpha (number) -- YOURS to write" in out
+        assert "beta" not in out and "gamma" not in out
+        assert "2 times: wrong_type on `alpha`" in out
+        assert "once: unknown_field on `alfa` -- use `alpha` instead" in out
+
+    def test_an_unknown_name_is_named_with_the_fields_the_page_has(self) -> None:
+        out = self._read({"names": ["alpha", "delta"]})
+
+        assert "Not a field on your page: `delta`. Its fields are: alpha, beta, gamma." in out
+
+    def test_a_named_field_outside_the_shown_mistakes_is_not_called_unrefused(self) -> None:
+        # The route sends only the most-repeated mistake groups, so a field with none
+        # of them may still have refusals further down the book.
+        out = self._read({"names": ["gamma"]})
+
+        assert "None of your most-repeated refused writes is to these fields." in out
+        assert "has been refused" not in out
+
+    def test_without_names_every_field_and_mistake_is_listed(self) -> None:
+        out = self._read({})
+
+        assert out == _render_fields(self.PAGE)
+        assert all(name in out for name in ("alpha", "beta", "gamma", "alfa"))
+        assert "Not a field on your page" not in out
 
 
 # dashboard write tool
@@ -433,7 +485,9 @@ class TestDashboardWrite:
         secret = "".join(["Qh4Tm2Vx9KpRc/Z8Nw3Hd", "/Jf1Lb5Gs0Ye9Ua2WkE"])
         with patch(
             "kiro_crew.mcp_panel._post",
-            return_value={"error": f"wrong_type: 'risk_note' wants string, got {secret}"},
+            return_value={
+                "error": f"wrong_type: 'risk_note' wants string, got aws_secret_access_key={secret}"
+            },
         ):
             out = _call_tool_inner("dashboard_write", {"field": "risk_note", "value": 1})
 

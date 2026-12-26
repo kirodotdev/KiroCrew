@@ -131,7 +131,13 @@ def test_channel_switch_api_answers_locked_and_writes_nothing(lts, tmp_path, mon
     assert not (tmp_path / "channel").exists()
 
 
-def test_schema_marks_locked_config_paths(lts):
+def test_schema_marks_locked_config_paths(lts, monkeypatch):
+    from kiro_crew.knowledge import extraction_backend
+
+    # The extraction harness list asks this host's sandbox, which needs a composed
+    # platform context this test does not build; the locks are what it reads.
+    monkeypatch.setattr(extraction_backend, "configured_harness_sandbox_mode", lambda _b: "auto")
+    monkeypatch.setattr(extraction_backend, "sandbox_floor_refusal", lambda _b, _m: "")
     req = MagicMock()
     req.query = {}
     entries = json.loads(asyncio.run(api_config_schema(req)).body)["entries"]

@@ -25,7 +25,7 @@ from unittest.mock import patch
 import pytest
 
 from kiro_crew.cron import CronJob, CronService
-from kiro_crew.cron_service.store import CronStoreUnreadable
+from kiro_crew.cron_service.store import _CRONS_FILE, CronStoreUnreadable
 
 # One xdist worker for the whole file, matching the sibling cron suites. One
 # group PER FILE, never shared: a shared group would serialize unrelated modules.
@@ -329,7 +329,8 @@ def test_a_failed_save_over_an_unreadable_store_refuses_every_later_write(
     svc = CronService(base_dir=tmp_path)
     job = svc.add_job(name="pausable", message="m", every_secs=3600)
     other = svc.add_job(name="other", message="m", every_secs=3600)
-    store = tmp_path / "crons.json"
+    store = tmp_path / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
     real_read = Path.read_bytes
     reads = {"n": 0}
 

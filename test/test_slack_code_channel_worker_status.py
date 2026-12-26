@@ -13,6 +13,8 @@ from typing import Any
 
 import pytest
 import test_slack_code_channel_workspace as _ws
+from code_channel_tree_helpers import channel_tree
+from slack_code_channels_helpers import store_channel_binding
 
 from kiro_crew.slack.code_channels import binding as cc_binding
 from kiro_crew.slack.code_channels import status
@@ -21,6 +23,7 @@ from kiro_crew.slack.code_channels import status
 _no_sandbox = _ws._no_sandbox
 _feature_on = _ws._feature_on
 audits = _ws.audits
+_repo_template = _ws._repo_template
 repo = _ws.repo
 
 
@@ -62,6 +65,7 @@ def slack():
 def _channel_with_a_running_worker(tmp_path, repo, monkeypatch):
     h = _ws.Harness(tmp_path)
     dash = _ws.FakeDashboard()
+    store_channel_binding(tmp_path, monkeypatch)
 
     async def create_folder(state, parent_id, name, project_dir):
         return state.add_folder(f"F{len(state._folders)}", name, parent_id, project_dir)
@@ -120,8 +124,8 @@ def test_turning_code_channels_off_mid_run_clears_the_worker_status(
 
 def _channel_worktree(h, dash) -> str:
     record = h.svc._store.get("T1", "C1")
-    assert record is not None and record.worktree
-    return record.worktree
+    assert record is not None
+    return str(channel_tree(record))
 
 
 def test_an_unfiled_worker_on_the_worktree_is_watched(tmp_path, repo, audits, monkeypatch, slack):

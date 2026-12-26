@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { ReactNode } from 'react'
 import { render } from '@testing-library/react'
 import type { RootState } from '../store'
@@ -22,6 +22,12 @@ import notificationsReducer from '../store/notificationsSlice'
  * conversation, drawn in the transcript where it was offered,
  * and a reload (the slot-detail read below) puts it back in the same place. */
 
+// The phone-layout cases flip this; every other case is a desktop window.
+const layout = vi.hoisted(() => ({ phone: false }))
+vi.mock('../hooks/useIsMobile', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../hooks/useIsMobile')>()),
+  useIsMobile: () => layout.phone,
+}))
 vi.mock('react-virtuoso', () => ({
   Virtuoso: ({ data, itemContent }: { data?: unknown[]; itemContent: (index: number, item: unknown) => ReactNode }) => (
     <div data-testid="virtuoso">{data?.map((d: unknown, i: number) => <div key={i}>{itemContent(i, d)}</div>)}</div>
@@ -73,7 +79,7 @@ installApiTransport({
 let SLOT = 'chat-card-column-0'
 let slotSeq = 0
 
-function renderPane() {
+function renderPane({ followContentWidth = false } = {}) {
   const store = configureStore({
     reducer: { dashboard: dashboardReducer, chat: chatReducer, notifications: notificationsReducer },
     preloadedState: {
@@ -97,7 +103,7 @@ function renderPane() {
       <QueryClientProvider client={qc}>
         <ThemeProvider>
           <MemoryRouter>
-            <ChatPane slotKey={SLOT} frameless />
+            <ChatPane slotKey={SLOT} frameless followContentWidth={followContentWidth} />
           </MemoryRouter>
         </ThemeProvider>
       </QueryClientProvider>
@@ -150,5 +156,37 @@ describe('a guide offer is part of the conversation', () => {
     expect(drawn.compareDocumentPosition(after) & FOLLOWING).toBeTruthy()
     // And the column above the composer comes after the whole transcript.
     expect(after.compareDocumentPosition(column) & FOLLOWING).toBeTruthy()
+  })
+})
+
+/* A pane that follows Settings -> Chat -> Content Width (a bot's own chat) fills
+ * its pane in the phone layout, so the rows' and the composer's own px-4 is the
+ * whole side inset: the page gutter every other page keeps on a phone. From md
+ * up the setting applies as before. */
+describe('ChatPane column width in the phone layout', () => {
+  const widths = () => {
+    const host = document.querySelector<HTMLElement>(`[data-pane-slot="${SLOT}"]`)!
+    return { messages: host.style.getPropertyValue('--mc-content-width'), input: host.style.getPropertyValue('--mc-input-width') }
+  }
+  beforeEach(() => { localStorage.removeItem('mc-chat-config') })
+  afterEach(() => { layout.phone = false; localStorage.removeItem('mc-chat-config') })
+
+  it.each(['compact', 'comfortable', 'full'] as const)('fills the pane whatever Content Width is set to (%s)', (contentWidth) => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ contentWidth }))
+    layout.phone = true
+    renderPane({ followContentWidth: true })
+    expect(widths()).toEqual({ messages: '100%', input: '100%' })
+  })
+
+  it('fills the pane when the setting was never set on this browser', () => {
+    layout.phone = true
+    renderPane({ followContentWidth: true })
+    expect(widths()).toEqual({ messages: '100%', input: '100%' })
+  })
+
+  it('keeps applying Content Width from md up', () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ contentWidth: 'comfortable' }))
+    renderPane({ followContentWidth: true })
+    expect(widths()).toEqual({ messages: '84%', input: '85%' })
   })
 })

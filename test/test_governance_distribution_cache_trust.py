@@ -37,15 +37,14 @@ from governance_distribution_helpers import (
     _write_policy,
 )
 
+from conftest import requires_symlinks
 from kiro_crew import security
 from kiro_crew.hooks import validate_file_path
 from kiro_crew.platform import governance
 from kiro_crew.platform import policy_distribution as pd
 from kiro_crew.platform.context import PlatformCompositionError
 
-# ──────────────────────────────────────────────────────────────────────────
 # Keystone — the cache is a trust root
-# ──────────────────────────────────────────────────────────────────────────
 
 
 _CACHE_PATHS = [
@@ -628,7 +627,7 @@ class TestTheCacheIsHiddenFromAgentSubprocesses:
         "of which Windows has -- and ``_build_launcher_script`` calls POSIX-only "
         "os.getuid. Guarded rather than listed in windows-expected-failures.txt: that "
         "list is a burn-down backlog, and an OS sandbox Windows does not implement is a "
-        "permanent boundary. Same route as test_sandbox_mount_checked.py (#2041)."
+        "permanent boundary. Same route as test_sandbox_mount_checked.py."
     ),
 )
 class TestAnExposedCacheIsStillReadOnly:
@@ -833,14 +832,7 @@ class TestTheCachePairIsWrittenUnderOneLock:
         assert refreshed is not None
         assert refreshed.age_secs() < 60, "an unchanged document's age must restart"
 
-    @pytest.mark.skipif(
-        not hasattr(os, "symlink") or os.name == "nt",
-        reason=(
-            "planting the link needs SeCreateSymbolicLinkPrivilege, which the Windows CI "
-            "account does not hold. The guard's Windows arm is "
-            "platform_compat.is_link_or_junction, which has its own coverage."
-        ),
-    )
+    @requires_symlinks
     def test_the_lock_file_is_neither_leaf_nor_a_followed_link(self, tmp_path):
         """It carries no content, so it must not be readable as a policy — and a planted
         link must not get its target truncated by the next write."""

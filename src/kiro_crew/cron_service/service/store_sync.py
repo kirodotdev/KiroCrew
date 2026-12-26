@@ -11,21 +11,34 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_jobs``, ``_last_digest``, ``_last_mtime``,
-``_last_mtime_ns``, ``_last_size``, ``_load_failed``.
+Instance fields written: ``_announced_pauses``, ``_auto_pause_alert``, ``_jobs``,
+``_last_digest``, ``_last_mtime``, ``_last_mtime_ns``, ``_last_size``,
+``_load_failed``, ``_path``, ``_path_writable``, ``_vouch_recheck_owed``.
 
-Instance fields read: ``_dir``, ``_held_run_records_guard``, ``_path``, ``_running``.
+Instance fields read: ``_dir``, ``_held_run_records_guard``, ``_loop``,
+``_push_refresh``, ``_running``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Mapping
 from contextlib import contextmanager
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Iterator
 
+from kiro_crew.cron_service.auto_vouch import (
+    baseline_missing,
+    ensure_baseline,
+    hold_unchecked,
+    publish_store,
+    strip_unvouched_jobs,
+    unchecked_job_ids,
+    vouch_digest,
+    vouch_loaded_jobs,
+)
 from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.readers import enabled_count_from_disk
 from kiro_crew.cron_service.store import (
@@ -39,12 +52,19 @@ from kiro_crew.cron_service.store import (
     decode_store,
     encode_store,
 )
+from kiro_crew.cron_service.store_location import (
+    CronStoreMigrationError,
+    store_path,
+    writable_store_path,
+)
 from kiro_crew.cron_service.zone_default_migration import (
     DEFERRED_STORE_VERSION,
     store_extra_for_save,
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from kiro_crew.cron import CronService
 
 #: The cron service's logger: operators filter, and tests ``caplog``, on ``kiro_crew.cron``.
@@ -75,6 +95,7 @@ def count_enabled_from_disk(self: CronService) -> int:
     status pusher; it counts 0 there. The ``loadable`` half of
     :func:`enabled_count_from_disk` is dropped: the pusher needs a number.
     """
+    self._refresh_read_path()
     return enabled_count_from_disk(self._path)[0]
 
 
@@ -98,27 +119,47 @@ def _snapshot(jobs: list[CronJob], include_disabled: bool) -> list[CronJob]:
     return [j for j in jobs if j.enabled]
 
 
-def _synced_snapshot(self: CronService, include_disabled: bool) -> list[CronJob]:
+def _synced_snapshot(
+    self: CronService, include_disabled: bool, strict: bool = False
+) -> list[CronJob]:
     """Refresh from disk under the store lock, then snapshot. WORKER-THREAD ONLY.
 
     Runs the blocking read/hash/parse + bounded lock spin OFF the event
     loop (via :meth:`list_jobs_async` / :meth:`get_job_async` /
     :meth:`run_job` -> ``asyncio.to_thread``). Degrades to the current
     in-memory snapshot if the store is too contended to lock, so a read
-    never raises :class:`CronStoreBusy` into a caller. A worker-thread
-    ``_sync()`` may reach ``_arm_timer``, which hands the (re)arm back to
-    the bound event loop thread-safely (see :meth:`_arm_timer`), so no
-    caller-side drain is required.
+    never raises :class:`CronStoreBusy` into a caller -- unless *strict*,
+    which re-raises it for a caller that must not decide on a stale cache, and
+    raises :class:`CronStoreUnreadable` when the store file could not be read.
+    A worker-thread ``_sync()`` may reach ``_arm_timer``, which hands the
+    (re)arm back to the bound event loop thread-safely (see :meth:`_arm_timer`),
+    so no caller-side drain is required.
     """
     try:
         with self._file_lock():
             self._sync()
+            if strict and self._load_failed:
+                # The store could not be read, so _jobs is the cache: refuse.
+                raise self._unreadable_error()
+            if strict and not self._path.exists():
+                # _sync keeps _jobs when the store is gone (an unsaved reaper
+                # update); a strict reader sees the store as it is: no jobs.
+                return []
     except CronStoreBusy:
-        pass  # too contended for a guaranteed-fresh read — use the cache
+        if strict:
+            raise
+        # too contended for a guaranteed-fresh read — use the cache
+    except CronStoreMigrationError as exc:
+        if strict:
+            # The old-location store is not moved yet, so _jobs is the cache: refuse.
+            raise CronStoreUnreadable(f"cannot read the cron store: {exc}") from exc
+        # a read never fails because the store is not moved yet — use the cache
     return self._snapshot(list(self._jobs), include_disabled)
 
 
-async def list_jobs_async(self: CronService, include_disabled: bool = False) -> list[CronJob]:
+async def list_jobs_async(
+    self: CronService, include_disabled: bool = False, *, strict: bool = False
+) -> list[CronJob]:
     """Freshness-guaranteed :meth:`list_jobs`: offloads a locked sync to a worker.
 
     For the rare loop-side caller that must observe a write made by another
@@ -127,14 +168,24 @@ async def list_jobs_async(self: CronService, include_disabled: bool = False) -> 
     ``asyncio.to_thread`` worker so the event loop is never blocked; the
     deferred timer arm (if the worker's ``_sync()`` reloaded an external
     change) is drained back on the loop.
+
+    *strict* raises :class:`CronStoreBusy` or :class:`CronStoreUnreadable` instead of
+    answering from the cache, for a caller that decides, writes or deletes from the list.
     """
-    jobs = await asyncio.to_thread(self._synced_snapshot, include_disabled)
+    jobs = await asyncio.to_thread(self._synced_snapshot, include_disabled, strict)
     return jobs
 
 
-async def get_job_async(self: CronService, job_id: str) -> CronJob | None:
-    """Freshness-guaranteed :meth:`get_job` — see :meth:`list_jobs_async`."""
-    jobs = await asyncio.to_thread(self._synced_snapshot, True)
+async def get_job_async(self: CronService, job_id: str, *, strict: bool = False) -> CronJob | None:
+    """Freshness-guaranteed :meth:`get_job` — see :meth:`list_jobs_async`.
+
+    *strict* raises :class:`CronStoreBusy` instead of answering from the cache
+    when the store lock cannot be taken; an access check passes it so a stale
+    owner never reads as the current one.
+    """
+    # The plain read keeps its one-argument call, which run-path tests patch.
+    extra = (True,) if strict else ()
+    jobs = await asyncio.to_thread(self._synced_snapshot, True, *extra)
     for job in jobs:
         if job.id == job_id:
             return job
@@ -171,8 +222,54 @@ def _file_lock(
     :class:`CronLoopSafetyError` (strict) or warns if entered on a running loop.
     """
     self._guard_off_event_loop()
+    self._prepare_writable_path()
     with cron_store_lock(self._dir, timeout=timeout, poll=poll):
         yield
+
+
+def _prepare_writable_path(self: CronService) -> None:
+    """Move an old-location store into place before a write, once per service.
+
+    Construction reads through ``store_path`` and writes nothing, so a read-only caller
+    (``cron list``, a sandboxed reader) never needs the move and the async factory never
+    waits on its lock. A writer reaches this before it takes the store lock, because the
+    move takes that lock itself. Raises :class:`CronStoreBusy` when the move only waited
+    on a held store lock, and :class:`CronStoreMigrationError` when anything else stopped
+    it, so nothing is saved beside the old-location jobs.
+    """
+    if self._path_writable:
+        return
+    path = writable_store_path(self._dir)
+    if path != self._path:
+        self._path = path
+        self._reset_fingerprint()
+    self._path_writable = True
+
+
+def _refresh_read_path(self: CronService) -> None:
+    """Point a service that has not written yet at where the store is now.
+
+    Construction resolves :func:`store_path` once, and until this service writes nothing
+    re-resolves it, but another writer can move an old-location store in between: a
+    startup migration of the same gateway or another process. A read of the old path
+    after that would find no store. Every disk read of a not-yet-writable service starts
+    here, so it reads the moved store; the fingerprint is reset so the next sync reloads.
+    """
+    if self._path_writable:
+        return
+    path = store_path(self._dir)
+    if path != self._path:
+        self._path = path
+        self._reset_fingerprint()
+
+
+def _fingerprint(store_dir: Path, store_digest: bytes) -> bytes:
+    """What :meth:`_sync` compares: the store's digest and the approval record's.
+
+    A change to the record alone (an owner revoking auto in another process) must
+    reload, so a cached job never keeps a grant whose record was dropped.
+    """
+    return store_digest + vouch_digest(store_dir)
 
 
 def _record_fingerprint(self: CronService) -> None:
@@ -194,7 +291,7 @@ def _record_fingerprint(self: CronService) -> None:
     self._last_mtime = st.st_mtime
     self._last_mtime_ns = st.st_mtime_ns
     self._last_size = st.st_size
-    self._last_digest = seams.store_digest(raw)
+    self._last_digest = _fingerprint(self._dir, seams.store_digest(raw))
 
 
 def _keep_store_document(self: CronService, document: StoreDocument) -> None:
@@ -244,7 +341,11 @@ def _sync(self: CronService) -> None:
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
+    self._refresh_read_path()
     if not self._path.exists():
+        if baseline_missing(self._dir):
+            # The start-up baseline was skipped (its lock was busy): retry it.
+            ensure_baseline(self._dir)
         # A GONE store is not an unreadable one: clear the refusal latch, or
         # "move the unreadable file aside" never unblocks a live gateway.
         # Not a call to _load(): it empties _jobs, losing a reaper update made
@@ -269,9 +370,29 @@ def _sync(self: CronService) -> None:
         self._reset_fingerprint()
         self._load_failed = True
         return
-    if seams.store_digest(raw) != self._last_digest:
+    if _fingerprint(self._dir, seams.store_digest(raw)) != self._last_digest:
         logger.info("Cron file changed externally, reloading")
         self._load(_preread=raw)
+        # Another process wrote the store (`kirocrew cron add`, pause, update,
+        # remove, adopt): no writer in this process announced it, so an open
+        # Schedule page would keep the old list. Only a process with a refresh
+        # callback (the gateway) announces; this process's own saves record their
+        # digest and never reach this branch. The callback writes to asyncio
+        # queues, so from this worker thread it is handed to the bound loop, as
+        # ``_arm_timer`` hands its arm; a loop-less process calls it inline.
+        # A load that could not read the store announces nothing: it forgets the
+        # digest, so every later sync is a reload, and the page answers each
+        # refresh with a read that syncs again.
+        push = self._push_refresh
+        if push is not None and not self._load_failed:
+            bound = self._loop
+            if bound is None:
+                push("crons")
+            elif not bound.is_closed():
+                try:
+                    bound.call_soon_threadsafe(push, "crons")
+                except RuntimeError:
+                    pass  # the loop closed between the check and the hand-off
 
 
 def _keep_unzoned_jobs_on_utc(
@@ -319,18 +440,22 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
     ``_preread`` lets :meth:`_sync` hand in the bytes it already read for
     the change check so the file is not read twice for one reload.
 
-    Clears :attr:`_load_failed` on entry and re-raises it only on the paths
+    Clears :attr:`_load_failed` on entry and sets it again only on the paths
     that could not read the store, so a load that DOES resolve — including
     a missing file and an honestly empty one — leaves the store writable,
     and a store repaired between two loads heals itself.
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
+    if _preread is None:
+        self._refresh_read_path()
     self._load_failed = False
     self._forget_store_document()
     if not self._path.exists():
         self._jobs = []
         self._reset_fingerprint()
+        # A store written later starts from a recorded empty vouch (auto_vouch).
+        ensure_baseline(self._dir)
         return
     try:
         st = self._path.stat()
@@ -356,15 +481,29 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
         self._last_mtime = st.st_mtime
         self._last_mtime_ns = st.st_mtime_ns
         self._last_size = st.st_size
-        self._last_digest = seams.store_digest(raw)
+        self._last_digest = _fingerprint(self._dir, seams.store_digest(raw))
+        self._vouch_recheck_owed = False  # this load checked the approval record again
         # The disk copies never received a run whose merge the lock refused.
         # They become the job list only once they carry it: a reader of the
         # list while this reload runs (the timer's due check on the loop,
         # with the reload on a worker thread) never sees a copy without it.
         # Under the guard, as the hold's lookup and apply are.
+        # The DISK's pause states, read before the held-record applies below
+        # re-land a pause in memory: a pause read from disk is not this
+        # process's transition — it was announced by the save that landed it
+        # (here or in another process), or predates this boot — but a held
+        # pause re-applied over a fresh copy is still unannounced, and the
+        # save that persists it must see the edge. Only a SAVE announces.
+        disk_pauses = {job.id: job.auto_paused for job in document.jobs}
+        # A grant only a sandboxed writer could have put there is not honoured.
+        stripped = strip_unvouched_jobs(self._dir, raw, document.jobs)
+        vouch_loaded_jobs(
+            self._dir, raw, document.jobs, stripped, document.unknown_fields, deferred=not settled
+        )
         with self._held_run_records_guard:
             self._apply_held_run_records_to(document.jobs)
             self._jobs = document.jobs
+        self._announced_pauses = disk_pauses
         self._keep_store_document(document)
         if not settled:
             # Saves keep the older version, so a load that can read the config
@@ -465,6 +604,7 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     _enable_job_locked              _file_lock  enable_job_async → to_thread; sync CLI/MCP
     _ack_job_locked                 _file_lock  ack_job_async → to_thread; sync
     _unack_job_locked               _file_lock  unack_job_async → to_thread; sync
+    _record_crew_api_stop_locked    _file_lock  record_crew_api_stop_async → to_thread
     _merge_job_result               _file_lock  _run_job_isolated → to_thread; BACKGROUND
     _merge_terminal_state_locked    _file_lock  _force_reap / cancel → to_thread; BACKGROUND
     _drain_pending_removals_locked    (caller)  _tick_scan_locked holds _file_lock; BACKGROUND
@@ -481,7 +621,10 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     if self._load_failed:
         raise self._unreadable_error()
     self._dir.mkdir(parents=True, exist_ok=True)
+    # Read once: a load without the store lock (start) may replace the list meanwhile.
     written = self._jobs if jobs is None else jobs
+    # The jobs it writes that a load could not check are not signed by this save (auto_vouch).
+    unchecked = unchecked_job_ids(self._dir, written)
     document = encode_store(
         written,
         version=self._store_version,
@@ -498,9 +641,13 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     # the rename itself survives a sudden host restart. Without both syncs a
     # save that returned can come back as an empty or missing crons.json.
     # Deferred import to avoid a circular dependency.
-    from kiro_crew.atomic_write import atomic_write, fsync_dir
+    from kiro_crew.atomic_write import fsync_dir
 
-    atomic_write(self._path, document, fsync=True)
+    record_before = vouch_digest(self._dir) if unchecked else b""
+    if not publish_store(self._dir, self._path, document, unchecked=unchecked):
+        # The record could not be checked, so this save signed none of its grants: they
+        # wait, with the list it saves, for a load that checks the record (auto_vouch).
+        hold_unchecked(self._dir, [*written, *self._jobs])
     # Best-effort: the replace has already published the new store, so a
     # filesystem that refuses a directory fsync must not turn a committed
     # save into a reported failure.
@@ -508,3 +655,101 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     # Refresh the (mtime_ns, size) fingerprint so _sync recognizes this as
     # our own write and does not reload it back over the in-memory state.
     self._record_fingerprint()
+    if unchecked and vouch_digest(self._dir) != record_before:
+        # This save changed the approval record its load could not check, so it may
+        # have dropped what stopped the check (a stale pending mark): the next sync
+        # reloads and checks every record again, as a restart would (auto_vouch). A
+        # later save before that load keeps the reload owed.
+        self._vouch_recheck_owed = True
+    if self._vouch_recheck_owed:
+        self._reset_fingerprint()
+    self._announce_saved_pause_edges(written, document)
+
+
+def set_auto_pause_alert(self: CronService, cb: Any) -> None:
+    """Set the sync callback ``cb(job, streak, reason)`` for a persisted auto-pause.
+
+    The gateway sets its auto-pause notice here, as it sets the timeout and
+    interrupt alerts. The save that detects the rising edge runs on a worker
+    thread under the store lock, so the callback must be thread-safe, must not
+    block, and hands delivery to the gateway loop itself. ``streak`` and
+    ``reason`` are read from the serialized document the save wrote; ``job``
+    carries the stable routing identity. A one-shot's pause is never handed
+    over — its failure alert is already unconditional. Without one, the pause
+    reaches the audit trail and the Schedule page and no one is told.
+    """
+    self._auto_pause_alert = cb
+
+
+def _announce_saved_pause_edges(self: CronService, written: list[CronJob], document: str) -> None:
+    """Announce each auto-pause this save's *document* newly persisted.
+
+    The auto-pause notice, on the ``_announced_pauses`` snapshot's RISING
+    edge, after the write has published: the one owner for every pause writer
+    (the merge, the terminal reap/cancel, the held-record flush, the
+    loop-stall breaker), all serialized by the store lock the save runs
+    under. It never outruns the disk — a pause a failed save rolled back
+    never reached here — and never doubles: whichever save lands the pause
+    first advances the snapshot, and the next save sees no edge. ``_load``
+    rebuilds the snapshot silently, so a pause read from disk (boot, a reload
+    of another process's write) is never announced by this one. The falling
+    edge only advances the snapshot: a clear has its own delivery. Everything
+    — the edge, the streak, the reason — is read from the DOCUMENT just
+    written, never from the live objects: a concurrent ``record_failure`` on
+    a shared job between serialization and this loop could otherwise announce
+    a pause the disk does not hold (persist-before-you-publish). The live job
+    supplies only routing identity. Best-effort: a failing callback logs.
+    """
+    # Notification bookkeeping must never fail a COMMITTED save: the write and
+    # the fingerprint are already published, so an exception past this point
+    # would report failure for a save that happened, and the caller's rollback
+    # would diverge from disk. Hence the blanket except, and the defensive
+    # reads: ``encode_store`` appends RETAINED MALFORMED records after the
+    # valid jobs, one of which can share a valid job's id and carry fields of
+    # any shape — only the first record per ``written`` id (the valid job,
+    # serialized first) is read, and its fields are type-checked, not cast.
+    cb = self._auto_pause_alert
+    if cb is None:
+        # No gateway registered (CLI, MCP, tests): the snapshot still
+        # advances, so a later registration sees no stale edges.
+        self._announced_pauses = {
+            job.id: job.auto_paused for job in written if isinstance(job.id, str)
+        }
+        return
+    try:
+        by_id = {job.id: job for job in written}
+        snapshot = self._announced_pauses
+        current: dict[str, bool] = {}
+        for rec in json.loads(document).get("jobs", []):
+            if not isinstance(rec, dict):
+                continue
+            jid = rec.get("id")
+            if not isinstance(jid, str) or jid not in by_id or jid in current:
+                continue
+            paused = bool(rec.get("auto_paused"))
+            current[jid] = paused
+            live = by_id[jid]
+            if (
+                paused
+                and not snapshot.get(jid, False)
+                and not live.delete_after_run
+                and live.schedule.kind != "at"
+            ):
+                # The streak is the CAUSE only when it reached the stored
+                # limit; the loop-stall breaker pauses jobs whose incidental
+                # failures sit below it, and a notice blaming those failures
+                # would misattribute the stall (its explanation is the written
+                # last_error). The limit is config, read from the live job:
+                # the written record omits it at its default.
+                raw_cnt = rec.get("consecutive_failures")
+                cnt = raw_cnt if isinstance(raw_cnt, int) else 0
+                raw_reason = rec.get("last_error")
+                reason = raw_reason if isinstance(raw_reason, str) else ""
+                limit = live.auto_pause_limit()
+                try:
+                    cb(live, cnt if (limit is not None and cnt >= limit) else 0, reason)
+                except Exception:
+                    logger.debug("Cron '%s': auto-pause alert failed", live.name, exc_info=True)
+        self._announced_pauses = current
+    except Exception:
+        logger.warning("auto-pause notice bookkeeping failed after a committed save", exc_info=True)

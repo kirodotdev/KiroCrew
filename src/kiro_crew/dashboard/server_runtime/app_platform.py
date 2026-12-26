@@ -1,14 +1,13 @@
 """The app platform's boot work in ``start_dashboard``.
 
 Warming the PreToolUse gate's builtin app names and the materialized-agent snapshot,
-reconciling every enabled app's resources, and starting the app backends, in one
-wave, with the App SDK gateway hooks system.
+and starting the app backends (whose boot pass also reconciles each admitted enabled
+app's resources), in one wave, with the App SDK gateway hooks system.
 """
 
 from __future__ import annotations
 
 import asyncio
-import functools
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -33,44 +32,17 @@ if TYPE_CHECKING:
 
 
 async def _warm_builtin_app_names() -> None:
-    """Warm the PreToolUse gate's first-party (builtin) app-name set from the
-    shipped manifests, ONCE, on the executor (the discovery walk touches the
-    filesystem and must not run on the event loop). The gate's app-own-server
-    auto-approve then does a pure in-memory membership test with zero I/O; an
-    empty set (should this fail) simply fails closed (owns-server calls prompt).
+    """Warm the PreToolUse gate's first-party (builtin) app sets on the executor.
 
-    A former built-in adopted from its pin joins all three sets for the servers
-    ``adopted_app_own_mcp_servers`` keeps, so adoption leaves the grant as it was.
+    The discovery walk touches the filesystem and must not run on the event loop.
+    The gate's app-own-server auto-approve then does a pure in-memory membership
+    test with zero I/O; an empty set (should this fail) fails closed (owns-server
+    calls prompt). ``publish_gate_app_trust`` does the work, and the gateway runs it
+    again after every app lifecycle or trust change, so this is only the first fill.
     """
-    try:
-        from kiro_crew.apps.builtin_adoption_gate import adopted_app_own_mcp_servers
-        from kiro_crew.apps.execution import (
-            builtin_app_agents,
-            builtin_app_mcp_servers,
-            builtin_app_names,
-        )
-        from kiro_crew.hooks import (
-            set_builtin_app_agents,
-            set_builtin_app_mcp_servers,
-            set_builtin_app_names,
-        )
+    from kiro_crew.apps.builtin_adoption_gate import publish_gate_app_trust
 
-        loop = asyncio.get_running_loop()
-        adopted = await loop.run_in_executor(subprocess_executor(), adopted_app_own_mcp_servers)
-        # An app name holds no ":", so the key's first segment is its app.
-        adopted_apps = frozenset(key.partition(":")[0] for key in adopted)
-        names = await loop.run_in_executor(subprocess_executor(), builtin_app_names)
-        set_builtin_app_names(names | adopted_apps)
-        servers = await loop.run_in_executor(subprocess_executor(), builtin_app_mcp_servers)
-        set_builtin_app_mcp_servers(servers | adopted)
-        # Agent → owning app, so a builtin whose UI is not an app iframe
-        # (empty Slot._app) can still auto-approve calls to its OWN server.
-        agents = await loop.run_in_executor(
-            subprocess_executor(), functools.partial(builtin_app_agents, adopted_apps)
-        )
-        set_builtin_app_agents(agents)
-    except Exception:  # noqa: BLE001 — a warm failure only costs an extra prompt
-        logger.warning("Failed to warm builtin app-name set for the gate", exc_info=True)
+    await asyncio.get_running_loop().run_in_executor(subprocess_executor(), publish_gate_app_trust)
 
 
 async def _warm_materialized_agents() -> None:
@@ -85,23 +57,6 @@ async def _warm_materialized_agents() -> None:
         )
     except Exception:  # noqa: BLE001 — a warm failure only costs one fallback
         logger.debug("Failed to warm materialized agent names", exc_info=True)
-
-
-async def _reconcile_app_resources() -> None:
-    """Reconcile resources (agents / skills / crons / MCP) for every ENABLED app.
-    Registration otherwise happens only in the enable path, so an app that
-    gains agents or skills in a later version never registers them for a user
-    who already enabled it. Runs on the executor: it walks the apps tree and
-    writes into ~/.kiro/agents.
-    """
-    from kiro_crew.apps.bridges import reconcile_enabled_app_resources
-
-    try:
-        await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), reconcile_enabled_app_resources
-        )
-    except Exception as exc:  # noqa: BLE001 — never block gateway startup
-        logger.warning("App resource reconcile failed: %s", exc)
 
 
 async def _start_app_backends(app: web.Application, state: DashboardState) -> None:
@@ -175,7 +130,7 @@ async def _start_app_backends(app: web.Application, state: DashboardState) -> No
 
     app.on_startup.append(_hooks_startup)
 
-    async def _hooks_shutdown(app_: web.Application) -> None:
+    async def _run_app_shutdown() -> None:
         # Stop the background pollers BEFORE the gateway hook shutdown sweep.
         # The reconciler and the dev-mode watcher can each LOAD/START app hooks
         # on a tick; if either is still live while on_gateway_shutdown() tears
@@ -206,6 +161,18 @@ async def _start_app_backends(app: web.Application, state: DashboardState) -> No
         except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
             logger.exception("Gateway hook shutdown sweep failed")
 
+    # One shutdown task, shared: the gateway's stop starts it BEFORE it closes the listener,
+    # so a routed backend's SIGTERM drain can still post its queued audit rows, and waits a
+    # bounded time for it. The cleanup hook awaits the same task, so a sweep that outlasts
+    # that wait is neither cancelled nor run again (each app's hook runs once per stop).
+    from kiro_crew.dashboard.shared_task import once
+
+    _shutdown_once = once(_run_app_shutdown)
+
+    async def _hooks_shutdown(app_: web.Application) -> None:
+        await asyncio.shield(_shutdown_once())
+
+    state._app_shutdown_before_close = _shutdown_once
     app.on_cleanup.append(_hooks_shutdown)
 
 
@@ -253,15 +220,15 @@ async def _apply_builtin_adoptions(app: web.Application) -> None:
 def _kick_builtin_adoption_staging(state: DashboardState) -> None:
     """Fetch pinned former built-ins in the background, after the listener serves.
 
-    Never mutates an app record; the swap happens at the next boot. Nothing
-    waits on it, and it returns at once when nothing is pinned.
+    An app whose wheel copy is gone is swapped in as soon as it is fetched; any other
+    at the next boot. Nothing waits on it, and it returns at once when nothing is pinned.
     """
     from kiro_crew.apps.builtin_adoption import stage_builtin_adoptions
     from kiro_crew.apps.builtin_adoption_pins import adoption_pin_names
 
     if not adoption_pin_names():
         return
-    task = asyncio.create_task(stage_builtin_adoptions())
+    task = asyncio.create_task(stage_builtin_adoptions(state=state))
     state._background_tasks.add(task)
     task.add_done_callback(state._background_tasks.discard)
 
@@ -272,10 +239,23 @@ def _kick_interrupted_update_sweep(state: DashboardState) -> None:
     A tracked background task (``manager.sweep_interrupted_updates``): it lists the
     apps directory and may delete whole retired trees, so it never runs before the
     bind. Nothing waits on it; each app is swept under its lifecycle lock.
-    """
-    from kiro_crew.apps.manager import sweep_interrupted_updates
 
-    task = asyncio.create_task(sweep_interrupted_updates())
+    Then, with every tree back in place, the installed Apps' Crew API grants get what
+    an uninstall, a disable or an update could not write
+    (``crew_api_grant.reconcile_after_listen``, which only takes access away), and the apps an older build installed get the
+    copy of their UI scripts the UI route serves (``protected_app_ui``), once per
+    data home; a script read before this finishes takes the same copy itself.
+    """
+    from kiro_crew.apps import protected_app_ui
+    from kiro_crew.apps.crew_api_grant import reconcile_after_listen
+    from kiro_crew.apps.manager import apps_dir, sweep_interrupted_updates
+
+    async def _sweep_then_capture() -> None:
+        await sweep_interrupted_updates()
+        await reconcile_after_listen()
+        await asyncio.to_thread(protected_app_ui.capture_existing, apps_dir())
+
+    task = asyncio.create_task(_sweep_then_capture())
     state._background_tasks.add(task)
     task.add_done_callback(state._background_tasks.discard)
 

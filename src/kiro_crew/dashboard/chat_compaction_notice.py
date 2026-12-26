@@ -30,6 +30,7 @@ import asyncio
 import logging
 from typing import Any
 
+from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
 from kiro_crew.messaging.egress import channel_egress_parts, send_channel_parts
 from kiro_crew.messaging.link import SLACK_NAMESPACE, channel_namespace_of
 from kiro_crew.platform.context import PlatformCompositionError
@@ -38,11 +39,16 @@ from kiro_crew.session_compaction import (
     COMPACT_OUTCOME_CANCELLED,
     COMPACT_OUTCOME_COMPACTED,
     COMPACT_OUTCOME_RECYCLED,
+    COMPACT_OUTCOME_RESET,
     COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE,
     COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS,
 )
 
 logger = logging.getLogger(__name__)
+
+#: The governance audit name of the compaction notice; a caller delivering another
+#: notice through this module passes its own.
+_COMPACTION_TOOL_NAME = "chat.compaction_notice"
 
 #: Notices are plain text: a channel session may be read on a client with no
 #: markdown rendering, and the dashboard's own notice copy does not transfer
@@ -61,6 +67,13 @@ CHANNEL_COMPACT_WAITING_NOTICE = (
 CHANNEL_COMPACT_FAILED_NOTICE = (
     "Context reached {pct:.0f}% but auto-compact failed. It retries after a "
     "cooldown — send {cmd} to compact now, or {new_cmd} to start fresh."
+)
+#: The restart of a backend that cannot compact did not start its new session, so
+#: the old one was kept. Only {new_cmd} is offered: this backend has no compaction.
+CHANNEL_RESTART_UNCOMPACTABLE_FAILED_NOTICE = (
+    "Context reached {pct:.0f}% and this backend cannot compact, but the session "
+    "could not be restarted, so it was kept. The restart retries after a cooldown — "
+    "send {new_cmd} to start fresh."
 )
 #: Shared tail of both restart notices. The successor's first turn IS built from a
 #: recent excerpt of the transcript (``ContextBuilder`` thread history), so the
@@ -92,6 +105,16 @@ CHANNEL_RESTART_NOTICE = (
 CHANNEL_RESTART_UNCOMPACTABLE_NOTICE = (
     "Context reached {pct:.0f}% and this backend cannot compact at all, so this "
     "session was restarted. " + _CHANNEL_RESTART_MEMORY_TAIL
+)
+#: The compaction ran but freed too little, so the session was reset with its
+#: conversation cleared. No excerpt is replayed, so unlike the restart notices this
+#: one promises no memory of the conversation. The reset ends the conversation, so
+#: it drops what was queued during the compaction: the sender is asked to resend.
+CHANNEL_COMPACT_RESET_NOTICE = (
+    "Context reached {pct:.0f}% and compaction freed too little room, so this session "
+    "was reset. The agent's next reply starts without the earlier conversation, and a "
+    "message sent while it was compacting may not have been delivered: if it got no "
+    "answer, send it again."
 )
 
 #: Manual fallbacks differ per channel: the bang-prefixed transports own their
@@ -130,6 +153,9 @@ def notice_text(
     if outcome == COMPACT_OUTCOME_CANCELLED:
         _, new_cmd = _MANUAL_COMMANDS.get(namespace, _DEFAULT_COMMANDS)
         return CHANNEL_COMPACT_CANCELLED_NOTICE.format(pct=pct, new_cmd=new_cmd)
+    if not success and outcome == COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE:
+        _, new_cmd = _MANUAL_COMMANDS.get(namespace, _DEFAULT_COMMANDS)
+        return CHANNEL_RESTART_UNCOMPACTABLE_FAILED_NOTICE.format(pct=pct, new_cmd=new_cmd)
     if not success:
         compact_cmd, new_cmd = _MANUAL_COMMANDS.get(namespace, _DEFAULT_COMMANDS)
         return CHANNEL_COMPACT_FAILED_NOTICE.format(pct=pct, cmd=compact_cmd, new_cmd=new_cmd)
@@ -139,6 +165,8 @@ def notice_text(
     if outcome == COMPACT_OUTCOME_RECYCLED:
         _, new_cmd = _MANUAL_COMMANDS.get(namespace, _DEFAULT_COMMANDS)
         return CHANNEL_RESTART_NOTICE.format(pct=pct, new_cmd=new_cmd)
+    if outcome == COMPACT_OUTCOME_RESET:
+        return CHANNEL_COMPACT_RESET_NOTICE.format(pct=pct)
     return CHANNEL_COMPACT_NOTICE.format(pct=pct)
 
 
@@ -168,7 +196,25 @@ async def deliver_channel_compaction_notice(
     await _deliver_via_transport(state, key, pct, success=success, outcome=outcome)
 
 
-def _channel_egress_permitted(session_key: str, channel_type: str) -> bool:
+async def deliver_channel_text(state: Any, key: str, text: str, *, tool_name: str) -> None:
+    """Post *text*, as is, into the conversation behind *key*, for a session with no tab.
+
+    The same governed legs as the compaction notice; ``tool_name`` is the audit name
+    of the Slack leg's governance record. A silent no-op for a key that is not
+    channel-originated, and for a channel session whose reply target cannot be resolved.
+    """
+    namespace = channel_namespace_of(key)
+    if not namespace:
+        return
+    if namespace == SLACK_NAMESPACE:
+        await _deliver_slack(state, key, text, tool_name)
+        return
+    await _deliver_via_transport(state, key, 0.0, success=True, text=text)
+
+
+def _channel_egress_permitted(
+    session_key: str, channel_type: str, tool_name: str = _COMPACTION_TOOL_NAME
+) -> bool:
     """Vet an outbound notice against the ``channels`` governance scope.
 
     The non-Slack leg inherits this from ``_resolve_channel_target``. Slack is
@@ -186,7 +232,7 @@ def _channel_egress_permitted(session_key: str, channel_type: str) -> bool:
             "channels",
             channel_type,
             session_key=session_key,
-            tool_name="chat.compaction_notice",
+            tool_name=tool_name,
             fail_closed=True,
         )
     except PlatformCompositionError:
@@ -205,11 +251,12 @@ def _channel_egress_permitted(session_key: str, channel_type: str) -> bool:
     return bool(getattr(decision, "permitted", False))
 
 
-async def _deliver_slack(state: Any, key: str, text: str) -> None:
+async def _deliver_slack(
+    state: Any, key: str, text: str, tool_name: str = _COMPACTION_TOOL_NAME
+) -> None:
     """Post into the Slack thread the session is bound to."""
-    client = getattr(state, "slack_client", None)
     sessions = getattr(state, "sessions", None)
-    if client is None or sessions is None:
+    if sessions is None:
         return
     try:
         thread_ts, channel_id = sessions.get_slack_link(key)
@@ -218,9 +265,14 @@ async def _deliver_slack(state: Any, key: str, text: str) -> None:
         return
     if not channel_id:
         return
+    # A reconnect may have taken the client: post through the one it publishes.
+    await wait_for_slack_reconnect(state)
+    client = getattr(state, "slack_client", None)
+    if client is None:
+        return
     # Off-loop: the gate walks the profile directory (iterdir + stat, with a
     # possible reload), which is unbounded on slow or networked storage.
-    if not await asyncio.to_thread(_channel_egress_permitted, key, SLACK_NAMESPACE):
+    if not await asyncio.to_thread(_channel_egress_permitted, key, SLACK_NAMESPACE, tool_name):
         return
     try:
         # thread_ts is optional: a session bound to a channel without a thread
@@ -237,8 +289,11 @@ async def _deliver_via_transport(
     *,
     success: bool,
     outcome: str = COMPACT_OUTCOME_COMPACTED,
+    text: str | None = None,
 ) -> None:
     """Send through the governed cross-surface ladder (Discord and friends).
+
+    ``text``, when given, is sent as is in place of the compaction wording.
 
     The notice text is rendered from the RESOLVED channel type rather than the
     key's namespace, so a ``unified:`` DM bucket still quotes the right manual
@@ -276,14 +331,22 @@ async def _deliver_via_transport(
     if target is None:
         return
     resolved, transport = target
-    text = notice_text(resolved.channel_type, pct, success=success, outcome=outcome)
+    # The fixed compaction wording is markdown (its commands are code spans on the
+    # channels that take them); caller text is sent as written.
+    markdown = text is None
+    if text is None:
+        text = notice_text(resolved.channel_type, pct, success=success, outcome=outcome)
     # Outside the best-effort ``try``: ``redact_via_context`` re-raises an invalid
     # governance ceiling (``PlatformCompositionError``), which this module never
     # degrades, the same as the gate above. Only the send itself is best-effort.
     parts = await channel_egress_parts(text, transport.capabilities)
     try:
         await send_channel_parts(
-            transport, resolved.channel_id, parts, thread_id=resolved.thread_id
+            transport,
+            resolved.channel_id,
+            parts,
+            thread_id=resolved.thread_id,
+            markdown=markdown,
         )
     except Exception:
         logger.debug(

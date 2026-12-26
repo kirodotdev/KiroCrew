@@ -42,6 +42,13 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX exec bits and tar
 _NODE_VERSION = "22.23.3"
 
 
+@pytest.fixture(autouse=True)
+def _unread_glibc(_floor_monkeypatch):
+    """The host's pin depends on its glibc, so no test here reads the runner's own:
+    unreadable glibc means the normal pin. A test that needs a glibc sets one."""
+    _floor_monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: None)
+
+
 # ── fixtures: a fake engine tarball and a fake Node tarball ────────────────────
 
 
@@ -306,6 +313,32 @@ class TestInstall:
         # No staging residue beside the published version.
         assert [p.name for p in root.iterdir() if p.name.startswith(".staging-")] == []
 
+    def test_installs_a_pinned_engine_source_as_one_byte_text(
+        self, source_dir, tmp_path, monkeypatch
+    ):
+        # A character above U+00FF makes V8 hold the whole source two bytes per char.
+        shipped, escaped = "var r=/^[-*•]\\s+/;\n".encode(), b"var r=/^[-*\\u2022]\\s+/;\n"
+        monkeypatch.setattr(
+            kas_bundle,
+            "_ONE_BYTE_SOURCES",
+            {hashlib.sha256(shipped).hexdigest(): hashlib.sha256(escaped).hexdigest()},
+        )
+        pkg = "node_modules/@kiro/agent"
+        engine = _tar_bytes(
+            {
+                f"{pkg}/package.json": json.dumps({"name": "@kiro/agent"}).encode(),
+                f"{pkg}/dist/server/acp-server.js": shipped,
+            }
+        )
+        (source_dir / "kas-linux-x64.tar.xz").write_bytes(engine)
+        manifest = json.loads((source_dir / "manifest.json").read_text(encoding="utf-8"))
+        manifest["platforms"]["linux-x64"] = _ref("kas-linux-x64.tar.xz", engine)
+        (source_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        installed = _install(source_dir, tmp_path / "root")
+
+        assert installed.acp_server.read_bytes() == escaped
+
     def test_resolves_what_it_installed(self, source_dir, tmp_path):
         root = tmp_path / "root"
         installed = _install(source_dir, root)
@@ -384,6 +417,72 @@ class TestInstall:
         assert kas_bundle.installed_bundle(root=root, version="0.66.33") is not None
         assert [p.name for p in root.iterdir() if p.name.startswith(".staging-")] == []
 
+    @pytest.mark.parametrize("won_at", ["the-lookup", "the-manifest-fetch", "the-publish"])
+    def test_a_pinned_install_that_lost_the_race_uses_the_winners_engine(
+        self, source_dir, tmp_path, monkeypatch, won_at
+    ):
+        """The gateway and a CLI chat both install a missing pin on a first run; the one
+        that publishes second runs the winner's engine instead of failing its chat."""
+        root = tmp_path / "root"
+        manifest = _manifest(source_dir)
+        monkeypatch.setattr(kas_bundle, "host_pin_version", lambda: "0.66.33")
+        monkeypatch.setattr(kas_bundle, "KAS_PIN_MANIFESTS", {"0.66.33": "unused"})
+        monkeypatch.setattr(kas_bundle, "_require_loadable_glibc", lambda *_a: None)
+        monkeypatch.setattr(kas_bundle, "host_platform_key", lambda *_a: "linux-x64")
+        monkeypatch.setattr(kas_bundle, "host_node_key", lambda *_a: "linux-x64")
+        raced = False
+
+        def win(moment):
+            nonlocal raced
+            if moment == won_at and not raced:
+                raced = True
+                _install(source_dir, root)
+                (root / "0.66.33" / "winner").write_text("won")
+
+        real_lookup, real_probe = kas_bundle.installed_bundle, kas_bundle._probe_node
+
+        def lookup(**kwargs):
+            found = real_lookup(**kwargs)
+            win("the-lookup")
+            return found
+
+        def fetch(*_args, **_kwargs):
+            win("the-manifest-fetch")
+            return manifest, str(source_dir)
+
+        def probe(node_bin, version):
+            real_probe(node_bin, version)
+            win("the-publish")
+
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lookup)
+        monkeypatch.setattr(kas_bundle, "fetch_manifest", fetch)
+        monkeypatch.setattr(kas_bundle, "_probe_node", probe)
+        refusal = None
+        try:
+            kas_bundle.install_pinned("https://unused.example", root=root)
+        except kas_bundle.KasBundleError as exc:
+            refusal = exc
+        assert raced
+        assert refusal is None
+        installed = kas_bundle.installed_bundle(root=root, version="0.66.33")
+        assert installed is not None
+        assert (installed.root / "winner").read_text() == "won"
+
+    def test_a_pinned_install_replaces_a_damaged_one(self, source_dir, tmp_path, monkeypatch):
+        """A directory at the pin's name that does not resolve is not another's install."""
+        root = tmp_path / "root"
+        (root / "0.66.33").mkdir(parents=True)
+        manifest = _manifest(source_dir)
+        monkeypatch.setattr(kas_bundle, "host_pin_version", lambda: "0.66.33")
+        monkeypatch.setattr(kas_bundle, "KAS_PIN_MANIFESTS", {"0.66.33": "unused"})
+        monkeypatch.setattr(
+            kas_bundle, "fetch_manifest", lambda *_a, **_k: (manifest, str(source_dir))
+        )
+        monkeypatch.setattr(kas_bundle, "_require_loadable_glibc", lambda *_a: None)
+        monkeypatch.setattr(kas_bundle, "host_platform_key", lambda *_a: "linux-x64")
+        monkeypatch.setattr(kas_bundle, "host_node_key", lambda *_a: "linux-x64")
+        assert kas_bundle.install_pinned("https://unused.example", root=root).version == "0.66.33"
+
     def test_a_forced_install_over_an_engine_in_use_is_a_named_refusal(
         self, source_dir, tmp_path, monkeypatch
     ):
@@ -446,7 +545,11 @@ class TestInstall:
         ]
         assert (outside / "downloads" / "engine.tgz").is_file()
         # The link is skipped, not walked through and refused by rmtree.
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == kas_bundle.logger.name and r.levelno >= logging.WARNING
+        ]
 
     def test_a_zstd_engine_archive_installs_like_the_published_one(
         self, source_dir, tmp_path, monkeypatch
@@ -623,13 +726,14 @@ class TestBundledRoot:
 
 class TestArgv:
     def test_bundle_argv_is_the_engine_cli(self):
-        argv = build_kas_bundle_argv("/n/bin/node", "/e/acp-server.js")
+        argv = build_kas_bundle_argv("/n/bin/node", "/e/acp-server.js", environ={})
         assert argv == [
             "/n/bin/node",
             KAS_BUNDLE_NODE_FLAG,
             "/e/acp-server.js",
             KAS_BUNDLE_TRANSPORT_ARG,
             KAS_BUNDLE_AUTH_ARG,
+            "--cloud-config-endpoint=https://app.kiro.dev",
         ]
         assert "--auth-method" not in " ".join(argv)  # no kiro-cli owner on this route
 
@@ -655,16 +759,15 @@ class TestSpawnRoute:
         root = tmp_path / "root"
         installed = _install(source_dir, root)
         with (
-            patch("kiro_crew.acp.harness.kas._bundle_route_selected", return_value=True),
             patch.object(kas_bundle, "installed_bundle", return_value=installed),
             patch(
-                "kiro_crew.acp.harness.kas.vault_holds_identity_off_loop",
+                "kiro_crew.acp.kas_host_auth.vault_holds_identity_off_loop",
                 side_effect=AssertionError("the vault is not consulted on the bundle route"),
             ),
         ):
             plan = await KasHarness().resolve_spawn(_ctx(tmp_path))
         assert plan.argv == build_kas_bundle_argv(
-            str(installed.node_bin), str(installed.acp_server)
+            str(installed.node_bin), str(installed.acp_server), environ={}
         )
         assert plan.host_auth is True
         assert plan.spawn_label == KAS_BUNDLE_SPAWN_LABEL
@@ -686,14 +789,13 @@ class TestSpawnRoute:
             return installed
 
         with (
-            patch("kiro_crew.acp.harness.kas._bundle_route_selected", return_value=True),
             patch.object(kas_bundle, "installed_bundle", return_value=None),
             patch.object(kas_bundle, "install_pinned", side_effect=fake_install_pinned),
         ):
             plan = await KasHarness().resolve_spawn(_ctx(tmp_path))
         assert len(calls) == 1
         assert plan.argv == build_kas_bundle_argv(
-            str(installed.node_bin), str(installed.acp_server)
+            str(installed.node_bin), str(installed.acp_server), environ={}
         )
         assert plan.host_auth is True
 
@@ -705,7 +807,6 @@ class TestSpawnRoute:
             raise kas_bundle.KasBundleError("could not fetch https://h.test/kas: no route to host")
 
         with (
-            patch("kiro_crew.acp.harness.kas._bundle_route_selected", return_value=True),
             patch.object(kas_bundle, "installed_bundle", return_value=None),
             patch.object(kas_bundle, "install_pinned", side_effect=offline),
         ):
@@ -717,45 +818,34 @@ class TestSpawnRoute:
         assert "`kirocrew kas install`" in text
 
     @pytest.mark.asyncio
-    async def test_bundle_off_keeps_the_relay(self, tmp_path):
-        """The default route is byte-for-byte what it was: kiro-cli's relay, with the
-        auth owner decided from the vault."""
+    async def test_a_saved_bundle_off_still_spawns_the_engine_and_never_kiro_cli(
+        self, source_dir, tmp_path, monkeypatch
+    ):
+        """``agent.kas_bundle`` is read and ignored: a saved ``false`` changes
+        nothing, and no KAS spawn resolves kiro-cli."""
         import kiro_crew.acp.client as client_mod
-
-        async def _bin(*, environ=None, home=None):
-            return "/opt/kiro/kiro-cli"
-
-        with (
-            patch("kiro_crew.acp.harness.kas._bundle_route_selected", return_value=False),
-            patch.object(
-                kas_bundle,
-                "installed_bundle",
-                side_effect=AssertionError("the bundle is not consulted on the relay route"),
-            ),
-            patch.object(client_mod, "_resolve_kiro_bin_for_spawn", _bin),
-            patch("kiro_crew.acp.harness.kas.vault_holds_identity_off_loop", return_value=False),
-        ):
-            plan = await KasHarness().resolve_spawn(_ctx(tmp_path))
-        assert plan.argv == [
-            "/opt/kiro/kiro-cli",
-            "acp",
-            "--agent-engine",
-            "v3",
-            "--auth-method",
-            "cli",
-        ]
-        assert plan.host_auth is False
-
-    def test_the_route_reads_the_config_field(self, tmp_path, monkeypatch):
-        from kiro_crew.acp.harness.kas import _bundle_route_selected
         from kiro_crew.config.loader import KiroCrewConfig
 
-        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / "config.json").write_text(json.dumps({"agent": {"kas_bundle": False}}))
+        monkeypatch.setenv("KIROCREW_HOME", str(home))
         KiroCrewConfig.reset_cache() if hasattr(KiroCrewConfig, "reset_cache") else None
-        assert _bundle_route_selected() is False
-        (tmp_path / "config.json").write_text(json.dumps({"agent": {"kas_bundle": True}}))
-        KiroCrewConfig.reset_cache() if hasattr(KiroCrewConfig, "reset_cache") else None
-        assert _bundle_route_selected() is True
+        installed = _install(source_dir, tmp_path / "root")
+
+        async def _no_kiro_cli(*_a, **_k):
+            raise AssertionError("a KAS spawn resolved kiro-cli")
+
+        with (
+            patch.object(kas_bundle, "installed_bundle", return_value=installed),
+            patch.object(client_mod, "_resolve_kiro_bin_for_spawn", _no_kiro_cli),
+        ):
+            plan = await KasHarness().resolve_spawn(_ctx(tmp_path))
+        assert plan.argv == build_kas_bundle_argv(
+            str(installed.node_bin), str(installed.acp_server), environ={}
+        )
+        assert plan.engine_bundle is True
+        assert plan.host_auth is True
 
 
 # ── the leaf is sealed ─────────────────────────────────────────────────────────
@@ -852,7 +942,7 @@ class TestThePin:
     ):
         root = tmp_path / "root"
         installed = _install(source_dir, root)
-        monkeypatch.setattr(kas_bundle, "KAS_PIN_VERSION", "0.66.33")
+        monkeypatch.setattr(kas_bundle, "host_pin_version", lambda *a, **k: "0.66.33")
         monkeypatch.setattr(
             kas_bundle,
             "fetch_manifest",
@@ -876,9 +966,86 @@ class TestThePin:
             "sha256": kas_bundle.KAS_PIN_MANIFEST_SHA256,
         }
 
+    @pytest.mark.parametrize(
+        "machine, glibc, want",
+        [
+            ("x86_64", (2, 26), "al2"),
+            ("x86_64", (2, 27), "al2"),
+            ("x86_64", (2, 28), "normal"),
+            ("x86_64", (2, 34), "normal"),
+            ("x86_64", None, "normal"),
+            ("aarch64", (2, 34), "normal"),
+        ],
+    )
+    def test_install_pinned_fetches_this_hosts_pin(
+        self, tmp_path, monkeypatch, machine, glibc, want
+    ):
+        """Only a Linux host below glibc 2.28 fetches the AL2 pin, with its own
+        digest; every other host fetches the normal pin."""
+        seen = {}
+
+        def fake_fetch(base, *, version, sha256, opener=None):
+            seen.update(version=version, sha256=sha256)
+            raise kas_bundle.KasBundleError("stop here")
+
+        monkeypatch.setattr(kas_bundle.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(kas_bundle.platform, "machine", lambda: machine)
+        monkeypatch.setattr(kas_bundle, "fetch_manifest", fake_fetch)
+        with _patch_glibc(glibc), pytest.raises(kas_bundle.KasBundleError, match="stop here"):
+            kas_bundle.install_pinned("https://h.test", root=tmp_path / "empty")
+        if want == "al2":
+            assert seen == {
+                "version": kas_bundle.KAS_PIN_AL2_VERSION,
+                "sha256": kas_bundle.KAS_PIN_AL2_MANIFEST_SHA256,
+            }
+        else:
+            assert seen == {
+                "version": kas_bundle.KAS_PIN_VERSION,
+                "sha256": kas_bundle.KAS_PIN_MANIFEST_SHA256,
+            }
+
+    @pytest.mark.parametrize(
+        "installed_pin, glibc, fetches",
+        [
+            ("al2", (2, 34), "normal"),  # the host moved to glibc 2.28+: normal pin
+            ("al2", (2, 26), None),  # still below 2.28: the AL2 install stays
+            ("normal", (2, 34), None),  # normal host keeps the normal pin
+            ("normal", (2, 26), "al2"),  # glibc dropped below 2.28: AL2 pin
+        ],
+    )
+    def test_an_installed_pin_is_kept_only_while_the_host_still_picks_it(
+        self, tmp_path, monkeypatch, installed_pin, glibc, fetches
+    ):
+        normal, al2 = kas_bundle.KAS_PIN_VERSION, kas_bundle.KAS_PIN_AL2_VERSION
+        root = tmp_path / "root"
+        on_disk = al2 if installed_pin == "al2" else normal
+        present = object()
+        monkeypatch.setattr(
+            kas_bundle,
+            "installed_bundle",
+            lambda root=None, version=None: present if version == on_disk else None,
+        )
+        seen = {}
+
+        def fake_fetch(base, *, version, sha256, opener=None):
+            seen["version"] = version
+            raise kas_bundle.KasBundleError("stop here")
+
+        monkeypatch.setattr(kas_bundle.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(kas_bundle.platform, "machine", lambda: "x86_64")
+        monkeypatch.setattr(kas_bundle, "fetch_manifest", fake_fetch)
+        with _patch_glibc(glibc):
+            if fetches is None:
+                assert kas_bundle.install_pinned("https://h.test", root=root) is present
+                assert seen == {}
+            else:
+                with pytest.raises(kas_bundle.KasBundleError, match="stop here"):
+                    kas_bundle.install_pinned("https://h.test", root=root)
+                assert seen == {"version": al2 if fetches == "al2" else normal}
+
 
 class TestExistingRoutesAreUntouched:
-    """Default config: kiro-cli users and KAS-over-relay users see no change."""
+    """Default config: kiro-cli users see no change."""
 
     def test_kas_bundle_defaults_off(self):
         from kiro_crew.config.sections import AgentConfig
@@ -898,7 +1065,7 @@ class TestExistingRoutesAreUntouched:
                 kas_bundle, "installed_bundle", side_effect=AssertionError("bundle consulted")
             ),
             patch(
-                "kiro_crew.acp.harness.kas._bundle_route_selected",
+                "kiro_crew.acp.harness.kas.KasHarness._bundle_spawn_plan",
                 side_effect=AssertionError("kas route read on the kiro harness"),
             ),
             patch.object(client_mod, "_resolve_kiro_bin_for_spawn", _bin),
@@ -922,13 +1089,14 @@ def _patch_glibc(version: tuple[int, int] | None):
 
 
 class TestOldGlibcRefusal:
-    """A Linux host below the official Node glibc floor (Amazon Linux 2 ships glibc
-    2.26) cannot run the bundle: the Node build needs glibc 2.28, and AL2-era hosts
-    below glibc 2.27 also lack the glibc 2.27 the engine's onnxruntime library
-    needs. The install refuses up front with a message naming the found glibc, the
-    minimum, and onnxruntime, before anything is downloaded or published -- not the
+    """A Linux host below the release's glibc floor cannot run the bundle. A
+    release on nodejs.org's Node needs glibc 2.28 (and its npm onnxruntime 2.27);
+    the pinned AL2 release needs 2.26 on linux-x64 and still 2.28 on linux-arm64.
+    The install refuses up front with a message naming the found glibc, the
+    minimum, and the reason, before anything is downloaded or published -- not the
     raw loader line the probe would surface after a download. Every other host is
-    unchanged. The glibc reader is mocked, so results do not depend on the CI libc."""
+    unchanged. The glibc reader is mocked, so results do not depend on the CI libc;
+    glibc 2.17 stands for a host below every floor."""
 
     def test_old_glibc_refuses_before_download_naming_the_reason(self, source_dir, tmp_path):
         root = tmp_path / "root"
@@ -958,8 +1126,8 @@ class TestOldGlibcRefusal:
             "fetch_manifest",
             lambda *a, **k: pytest.fail("fetched the manifest on a host that cannot run it"),
         )
-        with _patch_glibc((2, 26)):
-            with pytest.raises(kas_bundle.KasHostUnsupported, match=r"glibc \(2\.26\)"):
+        with _patch_glibc((2, 17)):
+            with pytest.raises(kas_bundle.KasHostUnsupported, match=r"glibc \(2\.17\)"):
                 kas_bundle.install_pinned("https://h.test", root=tmp_path / "empty")
 
     def test_modern_glibc_installs_as_before(self, source_dir, tmp_path):
@@ -975,13 +1143,54 @@ class TestOldGlibcRefusal:
             installed = _install(source_dir, root)
         assert installed.version == "0.66.33"
 
+    @pytest.mark.parametrize("glibc", [(2, 25), (2, 26), (2, 27), (2, 28)], ids=str)
+    @pytest.mark.parametrize("machine", ["x86_64", "aarch64"])
+    def test_the_host_pin_sets_the_floor_per_arch(self, glibc, machine):
+        """With no version named, the floor is this host's pin's: a linux-x64 or
+        linux-arm64 host below 2.28 runs the AL2 pin (floor 2.26)."""
+        floor = (2, 26)
+        key = "linux-x64" if machine == "x86_64" else "linux-arm64"
+        with _patch_glibc(glibc):
+            if glibc >= floor:
+                kas_bundle._require_loadable_glibc("Linux", machine)
+            else:
+                with pytest.raises(kas_bundle.KasHostUnsupported) as exc:
+                    kas_bundle._require_loadable_glibc("Linux", machine)
+                msg = str(exc.value)
+                assert f"glibc ({glibc[0]}.{glibc[1]})" in msg and key in msg
+                assert f"glibc {floor[0]}.{floor[1]}+" in msg
+
+    @pytest.mark.parametrize("glibc", [(2, 25), (2, 26), (2, 27), (2, 28)], ids=str)
+    @pytest.mark.parametrize("machine", ["x86_64", "aarch64"])
+    @pytest.mark.parametrize("pin", ["normal", "al2"])
+    def test_each_named_pin_keeps_its_own_floor(self, glibc, machine, pin):
+        """Naming a pin checks that pin's floor whatever the host would pick."""
+        version = kas_bundle.KAS_PIN_AL2_VERSION if pin == "al2" else kas_bundle.KAS_PIN_VERSION
+        floor = (2, 26) if pin == "al2" else (2, 28)
+        with _patch_glibc(glibc):
+            if glibc >= floor:
+                kas_bundle._require_loadable_glibc("Linux", machine, version)
+            else:
+                with pytest.raises(kas_bundle.KasHostUnsupported, match=f"KAS {version}"):
+                    kas_bundle._require_loadable_glibc("Linux", machine, version)
+
+    def test_an_al2_floor_does_not_reach_another_version(self):
+        """The lowered floor describes the AL2 pin's bytes only: any other version
+        (``--unpinned``, ``--from``, the override) is held to the nodejs.org floor."""
+        with _patch_glibc((2, 26)):
+            kas_bundle._require_loadable_glibc("Linux", "x86_64")
+            with pytest.raises(kas_bundle.KasHostUnsupported, match="onnxruntime"):
+                kas_bundle._require_loadable_glibc("Linux", "x86_64", "0.66.33")
+            with pytest.raises(kas_bundle.KasHostUnsupported, match="onnxruntime"):
+                kas_bundle._require_loadable_glibc("Linux", "x86_64", "0.66.117-node22.23.4-al3")
+
     def test_non_linux_never_consults_glibc(self):
         # The refusal is Linux-only; a non-Linux host never reads glibc.
-        with _patch_glibc((2, 26)) as reader:
+        with _patch_glibc((2, 17)) as reader:
             kas_bundle._require_loadable_glibc("Darwin", "arm64")
             reader.assert_not_called()
             # The same old glibc on Linux is refused, so the Darwin pass is the OS gate.
-            with pytest.raises(kas_bundle.KasBundleError, match="2.26"):
+            with pytest.raises(kas_bundle.KasBundleError, match="2.17"):
                 kas_bundle._require_loadable_glibc("Linux", "x86_64")
 
 
@@ -1043,6 +1252,26 @@ def _fake_arch(tmp_path: Path, log: Path) -> str:
     return _tool(tmp_path / "arch", f'echo "$1" >> "{log}"\nshift\nexec "$@"\n')
 
 
+def _time_out_x86_64_probes(monkeypatch, *, times: int) -> list[int]:
+    """Make the first *times* ``arch -x86_64 ... --version`` probes time out.
+
+    Returns the list that records each x86_64 probe call; every other
+    subprocess call runs for real.
+    """
+    real_run = kas_bundle.subprocess.run
+    calls: list[int] = []
+
+    def run(argv, *args, **kwargs):
+        if "-x86_64" in argv and argv[-1] == "--version":
+            calls.append(len(calls) + 1)
+            if len(calls) <= times:
+                raise kas_bundle.subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(kas_bundle.subprocess, "run", run)
+    return calls
+
+
 class TestUniversalNode:
     def test_one_root_serves_both_architectures(self, tmp_path):
         src = _darwin_source(tmp_path)
@@ -1086,6 +1315,37 @@ class TestUniversalNode:
         assert (installed.root / "install.json").read_text() == before
         assert [p.name for p in root.iterdir()] == ["0.66.33"]
         assert [p.name for p in installed.node_bin.parent.iterdir()] == ["node"]
+
+    def test_a_slice_probe_that_times_out_once_is_rerun(self, tmp_path, monkeypatch):
+        # Rosetta's first translation of the x86_64 slice can outlast the probe
+        # timeout; the rerun then starts fast. Only the timed-out slice reruns.
+        src = _darwin_source(tmp_path)
+        installed = _darwin_install(src, tmp_path / "kas")
+        log = tmp_path / "arch.log"
+        x86_calls = _time_out_x86_64_probes(monkeypatch, times=1)
+        kas_bundle.make_universal_node(
+            _manifest(src),
+            installed,
+            source=str(src),
+            lipo=_fake_lipo(tmp_path),
+            arch=_fake_arch(tmp_path, log),
+        )
+        assert x86_calls == [1, 2]
+        assert sorted(log.read_text().split()) == ["-arm64", "-x86_64"]
+
+    def test_a_slice_probe_that_keeps_timing_out_fails(self, tmp_path, monkeypatch):
+        src = _darwin_source(tmp_path)
+        installed = _darwin_install(src, tmp_path / "kas")
+        x86_calls = _time_out_x86_64_probes(monkeypatch, times=99)
+        with pytest.raises(kas_bundle.KasBundleError, match="timed out"):
+            kas_bundle.make_universal_node(
+                _manifest(src),
+                installed,
+                source=str(src),
+                lipo=_fake_lipo(tmp_path),
+                arch=_fake_arch(tmp_path, tmp_path / "arch.log"),
+            )
+        assert x86_calls == [1, 2]
 
     def test_a_non_mac_install_is_refused(self, source_dir, tmp_path):
         installed = _install(source_dir, tmp_path / "kas")

@@ -10,7 +10,7 @@
  * conductor's agentic `needs_you` lines, and its own `panel` note. Every value is
  * text, so a value that looks like markup must stay text.
  */
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
@@ -65,12 +65,30 @@ function publish(fields: Record<string, unknown>, agentic: string[] = ['needs_yo
   }
 }
 
+// Each mount runs the page script again in the same window; an earlier mount's
+// listeners must not draw into this one's body.
+const added: [string, EventListenerOrEventListenerObject][] = []
+
+function runPage(code: string) {
+  const spy = vi.spyOn(window, 'addEventListener')
+  try {
+    new Function(code)()
+  } finally {
+    for (const [type, listener] of spy.mock.calls) if (listener) added.push([type, listener])
+    spy.mockRestore()
+  }
+}
+
+afterEach(() => {
+  for (const [type, listener] of added.splice(0)) window.removeEventListener(type, listener)
+})
+
 function mount(fields: Record<string, unknown>, agentic: string[] = ['needs_you']) {
   setState(fields, agentic)
   const { code, body } = halves()
   document.body.replaceChildren(...Array.from(body.childNodes))
   publish(fields, agentic)
-  new Function(code)()
+  runPage(code)
 }
 
 /** Refill the mounted document without running its script again. */
@@ -155,7 +173,7 @@ describe('kirocrew-conductor page', () => {
     const { code, body } = halves()
     document.body.replaceChildren(...Array.from(body.childNodes))
     const ready = vi.spyOn(document, 'readyState', 'get').mockReturnValue('loading')
-    new Function(code)()
+    runPage(code)
 
     // The composed frame's bootstrap registered first and fills on DOMContentLoaded.
     publish(fields)
@@ -266,6 +284,29 @@ describe('kirocrew-conductor page', () => {
   it('lists a task whose worker asked under needs you, from the record', () => {
     mount({ items: [item({ title: 'stuck one', status: 'blocked', reason: 'approval' })] })
     expect(text('#cb-you .v')).toBe('stuck one \u2014 is stuck (approval)')
+  })
+
+  it("drops an answered ask from needs you when the host's awaits_person says so", () => {
+    mount({
+      items: [
+        item({ item_id: 'a', title: 'answered', status: 'question', awaits_person: false }),
+        item({ item_id: 'b', title: 'still asking', status: 'blocked', reason: 'needs_human', awaits_person: true }),
+      ],
+    })
+    expect(text('#cb-you .v')).toBe('still asking \u2014 is stuck (needs a person)')
+    expect(all('#cb-you .v')).toHaveLength(1)
+    const pills = all('#cb-tasks .card').map((c) => [c.querySelector('.t')?.textContent, c.querySelector('.pill')?.textContent])
+    expect(pills).toContainEqual(['still asking', 'needs you'])
+    expect(pills).not.toContainEqual(['answered', 'needs you'])
+  })
+
+  it('redraws a task card once its ask is answered and nothing else changed', () => {
+    const asked = { item_id: 'a', title: 'one', status: 'question', reason: 'approval', worker: 'idle' }
+    mount({ items: [item({ ...asked, awaits_person: true })] })
+    expect(text('#cb-tasks .card .pill')).toBe('needs you')
+    refill({ items: [item({ ...asked, awaits_person: false })] })
+    expect(text('#cb-tasks .card .pill')).not.toBe('needs you')
+    expect(document.querySelector('#cb-tasks .card button.reply')).toBeNull()
   })
 
   it('shows the published note as the Bot wrote it', () => {

@@ -15,6 +15,7 @@ import { renderWithProviders, createTestStore } from './helpers'
 import NotificationBanner, { computeExitDelta, exitTarget } from '../components/notifications/NotificationBanner'
 import { SWIPE_CLICK_SWALLOW_MS } from '../components/notifications/SwipeToDismiss'
 import { MC_LIVE_NOTIFICATION_EVENT, dispatchLiveNotification } from '../hooks/notificationEvent'
+import { SMART_NOTIFICATION_CACHE_KEY, keepSmartNotification } from '../utils/smartNotification'
 import { BANNER_AUTO_HIDE_MS, BANNER_ENABLED_KEY, MEMBER_MESSAGE_CHANNEL, STOPPED_CHAT_CHANNEL, saveBannerEnabled, shouldBannerNote, targetsCurrentView } from '../hooks/notificationBanner'
 import { _resetViewedThreadForTests, setViewedThreadSlot } from '../lib/viewedThread'
 import { addNotification, dismissNotificationByTs } from '../store/notificationsSlice'
@@ -129,6 +130,20 @@ describe('NotificationBanner: arrival', () => {
     expect(region.getAttribute('aria-live')).toBe('polite')
   })
 
+  it('a card waiting when Smart notification turns on leaves unless the inbox lists its note', () => {
+    renderBanner()
+    arrive(mkN({ title: 'Digest ready' }))
+    arrive(mkN({ title: 'Pick one', inbox: 'waiting' }))
+    expect(cards()).toHaveLength(2)
+    try {
+      act(() => { keepSmartNotification(true) })
+      expect(cards()).toHaveLength(1)
+      expect(screen.getByText('Pick one')).toBeTruthy()
+    } finally {
+      act(() => { keepSmartNotification(false) })
+    }
+  })
+
   it('stacks host `after` content in flow below a live card, in the same fixed region', () => {
     // The file-menu result toast shares this corner; rendering it inside the region
     // (not as a second fixed overlay) is what keeps it from covering a feed card.
@@ -166,6 +181,15 @@ describe('NotificationBanner: arrival', () => {
     arrive(mkN())
     expect(document.activeElement).toBe(input)
     input.remove()
+  })
+
+  it('only a critical card hides a relay Crew pane; a passing note leaves the Crew on screen', () => {
+    renderBanner()
+    arrive(mkN())
+    expect(cards()[0].hasAttribute('data-relay-pane-overlay')).toBe(false)
+    arrive(mkN({ priority: 'critical', kind: 'approval' }))
+    const critical = cards().find(c => c.getAttribute('data-priority') === 'critical')
+    expect(critical?.hasAttribute('data-relay-pane-overlay')).toBe(true)
   })
 
   it('switches to an alert region while a critical card is pending', () => {
@@ -274,10 +298,32 @@ describe('shouldBannerNote / targetsCurrentView (pure)', () => {
     expect(shouldBannerNote(mkN({ priority: 'passive' }), base)).toBe(false)
     expect(shouldBannerNote(mkN({ silenced: true }), base)).toBe(false)
   })
+  it('with Smart notification on, banners only a note that waits; off, every note as before', () => {
+    const held = mkN({ inbox: 'held' })
+    const unstamped = mkN()
+    const waiting = mkN({ inbox: 'waiting' })
+    expect([held, unstamped, waiting].map(n => shouldBannerNote(n, base))).toEqual([true, true, true])
+    localStorage.setItem(SMART_NOTIFICATION_CACHE_KEY, '1')
+    try {
+      expect([held, unstamped, waiting].map(n => shouldBannerNote(n, base))).toEqual([false, false, true])
+    } finally {
+      localStorage.removeItem(SMART_NOTIFICATION_CACHE_KEY)
+    }
+  })
   it('treats a deep link to the current route as already on screen', () => {
     expect(targetsCurrentView(mkN({ url: '/schedule?job=1' }), { pathname: '/schedule', activeSlot: null, windowFocused: true })).toBe(true)
     expect(targetsCurrentView(mkN({ url: '/schedule' }), { pathname: '/schedule', activeSlot: null, windowFocused: false })).toBe(false)
     expect(targetsCurrentView(mkN({ url: '/schedule' }), { pathname: '/settings', activeSlot: null, windowFocused: true })).toBe(false)
+  })
+  it('a relay Crew tab over the Notifications page lets a note banner', () => {
+    const onFeed = { enabled: true, popoverOpen: false, pathname: '/notifications', activeSlot: null, windowFocused: true }
+    expect(shouldBannerNote(mkN(), onFeed)).toBe(false)
+    expect(shouldBannerNote(mkN(), { ...onFeed, relayCovered: true })).toBe(true)
+  })
+  it('a relay Crew tab in front means no local view is on screen, so the note banners', () => {
+    expect(targetsCurrentView(mkN({ url: '/schedule' }), { pathname: '/schedule', activeSlot: null, windowFocused: true, relayCovered: true })).toBe(false)
+    expect(targetsCurrentView(mkN({ slot: 's1' }), { pathname: '/chat', activeSlot: 's1', windowFocused: true, relayCovered: true })).toBe(false)
+    expect(targetsCurrentView(mkN({ slot: 's1' }), { pathname: '/chat', activeSlot: 's1', windowFocused: true, relayCovered: false })).toBe(true)
   })
   it("treats a mate's message as on screen only while its own thread is", () => {
     const ada = mkN({ channel: MEMBER_MESSAGE_CHANNEL, kind: 'agent', slot: 'member-ada', url: '/members?member=Ada', member: { slug: 'ada', name: 'Ada' } })
@@ -306,6 +352,15 @@ describe('shouldBannerNote / targetsCurrentView (pure)', () => {
     expect(targetsCurrentView(died, { pathname: '/chat', activeSlot: null, windowFocused: true })).toBe(false)
     // Away from the window: nothing is on screen.
     expect(targetsCurrentView(died, { pathname: '/chat', activeSlot: 'chat-A', windowFocused: false })).toBe(false)
+  })
+  it("treats a Bot's stopped-chat alert as on screen while its DM thread is open", () => {
+    const died = mkN({ channel: STOPPED_CHAT_CHANNEL, kind: 'agent', slot: 'member-ada', url: '/members?member=Ada' })
+    const onMembers = { pathname: '/members', activeSlot: null, windowFocused: true }
+    expect(targetsCurrentView(died, { ...onMembers, viewedThread: 'member-ada' })).toBe(true)
+    // Another Bot's thread, or no thread open: the stop is elsewhere.
+    expect(targetsCurrentView(died, { ...onMembers, viewedThread: 'member-bo' })).toBe(false)
+    expect(targetsCurrentView(died, { ...onMembers, viewedThread: null })).toBe(false)
+    expect(targetsCurrentView(died, { ...onMembers, viewedThread: 'member-ada', windowFocused: false })).toBe(false)
   })
 })
 
@@ -451,8 +506,8 @@ describe('NotificationBanner: auto-hide', () => {
     const dismissals = screen.getAllByTestId('notification-banner-dismiss')
     expect(dismissals).toHaveLength(2)
     act(() => { dismissals[1].focus() })
-    // Escape dismisses the TOP card; focus is in the second one, which stays.
-    fireEvent.keyDown(document, { key: 'Escape' })
+    // The TOP card's close goes; focus is in the second one, which stays.
+    fireEvent.click(dismissals[0])
     expect(cards()).toHaveLength(1)
     act(() => { vi.advanceTimersByTime(BANNER_AUTO_HIDE_MS * 2) })
     expect(cards()).toHaveLength(1)
@@ -465,7 +520,7 @@ describe('NotificationBanner: auto-hide', () => {
     arrive(mkN({ title: 'Newest' }))
     const stack = cards()[0].parentElement!
     fireEvent.pointerEnter(stack)
-    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.click(screen.getByTestId('notification-banner-dismiss'))
     // The container's box did not move, so the pointer still rests on it and
     // its hold is still owned. Only a real pointerleave releases it.
     expect(cards()).toHaveLength(1)
@@ -614,13 +669,18 @@ describe('NotificationBanner: stack and interaction', () => {
     expect(cards()).toHaveLength(0)
   })
 
-  it('Escape dismisses the topmost card only', () => {
+  it('Escape dismisses the whole stack, so the page under it is reachable at once', () => {
+    // Dismissing only the top card would let the next one take its place over
+    // the page's own controls; one press clears every card, critical included.
     renderBanner()
-    arrive(mkN({ title: 'First' }))
+    arrive(mkN({ title: 'First', priority: 'critical' }))
     arrive(mkN({ title: 'Second' }))
+    arrive(mkN({ title: 'Third' }))
+    arrive(mkN({ title: 'Fourth' }))
+    const region = screen.getByTestId('notification-banner-region')
+    expect(region.getAttribute('data-banner-count')).toBe('4')
     fireEvent.keyDown(document, { key: 'Escape' })
-    expect(cards()).toHaveLength(1)
-    expect(cards()[0].textContent).toContain('First')
+    expect(region.getAttribute('data-banner-count')).toBe('0')
   })
 
   it('an Escape pressed the moment a card appears still dismisses it', async () => {
@@ -666,10 +726,10 @@ describe('NotificationBanner: stack and interaction', () => {
   })
 
   it('leaves the cards alone when a focused surface already handled the Escape', () => {
-    // The composer's Escape-to-stop and dictation-discard both preventDefault
+    // The composer's optimize-cancel and dictation-discard both preventDefault
     // the Escape they claim, before it bubbles to document. The banner must
-    // read that and keep its card, so one Escape in the composer stops the
-    // turn (or discards the dictation) without also dismissing a card (#22315).
+    // read that and keep its card, so one Escape in the composer cancels the
+    // optimize (or discards the dictation) without also dismissing a card.
     renderBanner()
     arrive(mkN({ title: 'First' }))
     const handled = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })

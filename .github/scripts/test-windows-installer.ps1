@@ -53,6 +53,16 @@ public static class KiroInstallerCapture {
 
   [DllImport("user32.dll")]
   public static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+
+  [DllImport("user32.dll")]
+  public static extern bool PostMessage(IntPtr handle, uint message, IntPtr wParam, IntPtr lParam);
+
+  // The temp directory exactly as the Win32 call returns it. NSIS sets TEMP
+  // from this call, so it is the base of the uninstaller's move root. .NET's
+  // Path.GetTempPath can expand an 8.3 user folder (RUNNER~1) to its long name,
+  // which makes the same directory several characters longer.
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+  public static extern uint GetTempPathW(uint length, System.Text.StringBuilder buffer);
 }
 "@
 
@@ -355,17 +365,11 @@ New-Item -ItemType Directory -Path $gatewayHome -Force | Out-Null
 # so readiness needs no real model, no network and no sign-in. It must be a .cmd:
 # KIROCREW_KIRO_BIN names something CreateProcess can run, and a .py would rely
 # on a shebang, which Windows has no equivalent for. The shim runs the INSTALLED
-# interpreter, so nothing outside the artifact is involved. `-B`: the gateway
-# spawns its agent backend with the Python bytecode variables stripped
-# (`sandbox._PYTHON_ENV_PREFIXES`, by design, so a foreign interpreter never
-# inherits our cache settings), so the PYTHONPYCACHEPREFIX set below does not
-# reach this shim; without `-B` its interpreter writes `__pycache__` beside the
-# `kiro_crew.testing` sources, which ship without precompiled bytecode, and
-# those files survive the uninstall as residue this script created.
+# interpreter, so nothing outside the artifact is involved.
 $fakeBackend = Join-Path $evidence "kiro-backend.cmd"
 Set-Content -Encoding ascii -LiteralPath $fakeBackend -Value @(
   '@echo off',
-  "`"$bundledPython`" -s -B -m kiro_crew.testing.fake_acp_backend %*"
+  "`"$bundledPython`" -s -m kiro_crew.testing.fake_acp_backend %*"
 )
 
 $savedGatewayEnv = @{
@@ -383,6 +387,8 @@ $savedGatewayEnv = @{
 }
 $gatewayProcess = $null
 $gatewayReady = $false
+$gatewayExitedEarly = $false
+$gatewayExitCode = $null
 $gatewayTimer = [System.Diagnostics.Stopwatch]::StartNew()
 try {
   $env:KIROCREW_HOME = $gatewayHome
@@ -395,17 +401,18 @@ try {
   # Embeddings are default-on; a ~610MB download inside a 50-second readiness
   # ceiling would fail the gate for a reason unrelated to the artifact.
   $env:KIROCREW_SKIP_MODEL_DOWNLOAD = "1"
-  # Bytecode this boot compiles goes OUTSIDE the installed tree, which is what the
-  # shipped desktop app does (it exports the same variable at
-  # `<data home>/cache/pycache` to keep bytecode out of the codesigned bundle).
-  # Leaving it unset writes `__pycache__` beside the bundled sources instead, and
-  # NSIS removes only what its install log recorded -- so those post-install files
-  # survive the uninstall, keep the directory non-empty, and the "silent uninstall
-  # left the install directory behind" assertion below then fails on residue this
-  # script created rather than on anything the uninstaller got wrong. Measured: 3
-  # such files, and the startup-pyc floor is unaffected because it counts the
-  # SHIPPED payload before the gateway ever runs.
-  $env:PYTHONPYCACHEPREFIX = Join-Path $gatewayHome "pycache"
+  # Boot the way the packaged Windows app does: no cache prefix, so CPython reads
+  # the `__pycache__` files shipped beside the bundled sources
+  # (`website/electron/gateway-env.js`, `gatewayBytecodeEnvironment`, which sets
+  # it empty; PowerShell cannot hold an empty variable, so it is removed). A set
+  # prefix makes CPython ignore those caches and compile every module from
+  # source, which measured 1.8x to 2.8x slower against the readiness ceiling.
+  # Writes stay allowed, as in the app: modules outside the precompiled closure
+  # write their `__pycache__` beside the bundled sources, and the uninstaller
+  # removes the install directory recursively (`RMDir /r $INSTDIR` in
+  # electron-builder's uninstaller.nsh; installer.nsh defines no
+  # customRemoveFiles), so those files do not outlive the silent uninstall below.
+  Remove-Item -Path Env:PYTHONPYCACHEPREFIX -ErrorAction SilentlyContinue
   $env:PYTHONPATH = $null
   $env:PYTHONNOUSERSITE = "1"
   $env:PYTHONUTF8 = "1"
@@ -432,6 +439,12 @@ try {
     -not $gatewayProcess.HasExited -and
     $gatewayTimer.Elapsed.TotalSeconds -lt $MaxGatewayReadySeconds
   )
+  # Read before the finally block ends the tree, so a failure can say whether the
+  # gateway died or was still starting when the ceiling ran out.
+  if (-not $gatewayReady -and $gatewayProcess.HasExited) {
+    $gatewayExitedEarly = $true
+    $gatewayExitCode = $gatewayProcess.ExitCode
+  }
 } finally {
   $gatewayTimer.Stop()
   # The gateway's CHILDREN are what block the uninstall, so end the TREE and then
@@ -463,7 +476,7 @@ if (-not $gatewayReady) {
   Get-Content -LiteralPath $gatewayStderr -Tail 30 -ErrorAction SilentlyContinue
   $probeTimedOut = [bool](Select-String -LiteralPath $gatewayStderr -Pattern 'probe timed out' `
     -SimpleMatch -Quiet -ErrorAction SilentlyContinue)
-  throw "Installed gateway was not ready within $MaxGatewayReadySeconds seconds (Kiro CLI probe timed out: $probeTimedOut)."
+  throw "Installed gateway was not ready within $MaxGatewayReadySeconds seconds (Kiro CLI probe timed out: $probeTimedOut; exited before ready: $gatewayExitedEarly; exit code: $gatewayExitCode)."
 }
 Write-Host "Installed gateway became ready in $gatewayElapsed seconds ($startupPycCount pycs)."
 if ($env:GITHUB_STEP_SUMMARY) {
@@ -812,6 +825,163 @@ function Invoke-SilentReinstall {
 # 1. Nothing running.
 Invoke-SilentReinstall "Re-install with nothing running" @()
 
+# An update that stopped after the previous version's uninstaller removed the
+# registration leaves the app's executable without the bundled Python and
+# nothing registered. Running the installer again must repair that root in
+# place, not install a second copy one folder below it.
+foreach ($registration in @(Find-InstallerRegistrations $expectedDisplayName)) {
+  $appKey = Join-Path $registration.InstallRoot $registration.Entry.PSChildName
+  Remove-Item -LiteralPath $appKey -Recurse -Force
+  Remove-Item -LiteralPath $registration.Entry.PSPath -Recurse -Force
+}
+$hadBundledPython = Test-Path -LiteralPath $pathBudgetPython -PathType Leaf
+if ($hadBundledPython) {
+  Remove-Item -LiteralPath $pathBudgetPython -Force
+}
+Invoke-SilentReinstall "Re-install over an install with no registration left" @()
+if ($hadBundledPython -and -not (Test-Path -LiteralPath $pathBudgetPython -PathType Leaf)) {
+  throw "Re-install over an install with no registration left did not restore $pathBudgetPython."
+}
+
+# An installed file too deep for the previous version's uninstaller to move. It
+# moves each file to $PLUGINSDIR\old-install\<path below the install root>,
+# $PLUGINSDIR being $TEMP\nsXXXX.tmp, and a move target past 259 characters
+# fails. Each probe's target is 262 characters while its installed path stays
+# short enough to create. The installer deletes an over-limit bytecode cache
+# before that uninstaller runs (customInit, KiroClearUnmovableFiles), so the
+# first re-install below must finish like any other; for any other over-limit
+# file it must stop with exit code 2 before moving anything.
+#
+# The move root is measured from the Win32 temp path, which is what NSIS's $TEMP
+# is: .NET's Path.GetTempPath can return a longer form of the same directory,
+# and a probe sized from it is not over the limit the installer measures.
+$win32TempBuffer = New-Object System.Text.StringBuilder 1024
+if ([KiroInstallerCapture]::GetTempPathW(1024, $win32TempBuffer) -eq 0) {
+  throw "GetTempPathW failed; the move probes cannot be sized."
+}
+$win32Temp = $win32TempBuffer.ToString().TrimEnd("\")
+Write-Host "Move root base: Win32 temp '$win32Temp' ($($win32Temp.Length) characters); .NET temp '$([IO.Path]::GetTempPath().TrimEnd("\"))'."
+$moveRootLength = $win32Temp.Length + "\nsa0000.tmp\old-install".Length
+$probeRoot = Join-Path $installLocationFull "resources\kc-move-probe"
+
+function New-UnmovableProbe {
+  param([string]$Leaf, [string]$FileName)
+
+  $template = "resources\kc-move-probe\{0}\$Leaf\$FileName"
+  $fillerLength = 262 - $moveRootLength - 1 - ($template.Length - 3)
+  if ($fillerLength -lt 1 -or $fillerLength -gt 255) {
+    throw "Cannot size a move probe: filler length $fillerLength (move root $moveRootLength characters)."
+  }
+  $relative = $template -f ("d" * $fillerLength)
+  $installed = Join-Path $installLocationFull $relative
+  if ($installed.Length -gt 259 -or (Split-Path -Parent $installed).Length -gt 247) {
+    throw "The move probe's installed path is $($installed.Length) characters; this runner cannot create it."
+  }
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $installed) | Out-Null
+  Set-Content -LiteralPath $installed -Value "probe" -Encoding ascii
+  Write-Host "Move probe: $($moveRootLength + 1 + $relative.Length)-character move target for $relative"
+  return $installed
+}
+
+$cacheProbe = New-UnmovableProbe "__pycache__" "deep.cpython-312.pyc"
+Invoke-SilentReinstall "Re-install over a bytecode cache too deep to move" @()
+if (Test-Path -LiteralPath $cacheProbe) {
+  throw "Re-install over a bytecode cache too deep to move left that cache in place."
+}
+if (Test-Path -LiteralPath $probeRoot) {
+  Remove-Item -LiteralPath $probeRoot -Recurse -Force
+}
+
+# A bytecode cache whose installed path itself passes 259 characters while its
+# move target does not, as in an install folder nested a few levels deep: the
+# uninstaller moves a file by its installed path, so only measuring that path
+# finds it, and only the extended-length form deletes it. A short TEMP for this
+# one re-install keeps the move target under the limit. Its directory stays
+# short enough to list by a plain path, as the uninstaller lists it.
+$shortTemp = "C:\kc-tmp"
+$deepTemplate = "resources\kc-move-probe\{0}\__pycache__\deep.cpython-312.pyc"
+$deepFiller = 262 - $installLocationFull.Length - 1 - ($deepTemplate.Length - 3)
+$deepCacheProbe = Join-Path $installLocationFull ($deepTemplate -f ("d" * [Math]::Max($deepFiller, 1)))
+$deepMoveTarget = $shortTemp.Length + "\nsa0000.tmp\old-install".Length + $deepCacheProbe.Length - $installLocationFull.Length
+if ($deepCacheProbe.Length -ne 262 -or $deepMoveTarget -gt 259 -or (Split-Path -Parent $deepCacheProbe).Length -gt 255) {
+  throw "Cannot size the installed-path probe under '$installLocationFull'."
+}
+[void][IO.Directory]::CreateDirectory("\\?\$(Split-Path -Parent $deepCacheProbe)")
+[IO.File]::WriteAllText("\\?\$deepCacheProbe", "probe")
+if (-not [IO.File]::Exists("\\?\$deepCacheProbe")) {
+  throw "The installed-path probe was not written: $deepCacheProbe"
+}
+Write-Host "Move probe: $($deepCacheProbe.Length)-character installed path, $deepMoveTarget-character move target, for a bytecode cache"
+New-Item -ItemType Directory -Force -Path $shortTemp | Out-Null
+$savedTemp = $env:TEMP
+$savedTmp = $env:TMP
+try {
+  $env:TEMP = $shortTemp
+  $env:TMP = $shortTemp
+  Invoke-SilentReinstall "Re-install over a bytecode cache installed past MAX_PATH" @()
+} finally {
+  $env:TEMP = $savedTemp
+  $env:TMP = $savedTmp
+}
+if ([IO.File]::Exists("\\?\$deepCacheProbe")) {
+  throw "Re-install over a bytecode cache installed past MAX_PATH left that cache in place."
+}
+if (Test-Path -LiteralPath $probeRoot) {
+  Remove-Item -LiteralPath $probeRoot -Recurse -Force
+}
+Remove-Item -LiteralPath $shortTemp -Recurse -Force -ErrorAction SilentlyContinue
+
+$sourceProbe = New-UnmovableProbe "pkg" "deep_module.py"
+$filesBefore = @(Get-ChildItem -LiteralPath $installLocationFull -Recurse -File -Force).Count
+# Run visibly, so the refusal dialog can be captured as review evidence, then
+# close it the way OK does. A silent run answers the same dialog by itself.
+$refused = Start-Process -FilePath $installer.FullName -ArgumentList @(
+  "/currentuser",
+  "/D=$requestedInstallRoot"
+) -PassThru
+$null = $refused.Handle
+# A message box carries its text in a static control with ID 0xFFFF; the
+# "Verifying installer" window and the wizard do not.
+$refusalHandle = [IntPtr]::Zero
+$refusalDeadline = [DateTime]::UtcNow.AddSeconds(90)
+do {
+  Start-Sleep -Milliseconds 250
+  $refused.Refresh()
+  $candidate = $refused.MainWindowHandle
+  if ($candidate -ne [IntPtr]::Zero -and
+      [KiroInstallerCapture]::IsWindowVisible($candidate) -and
+      [KiroInstallerCapture]::GetDlgItem($candidate, 0xFFFF) -ne [IntPtr]::Zero) {
+    $refusalHandle = $candidate
+  }
+} while (-not $refused.HasExited -and $refusalHandle -eq [IntPtr]::Zero -and [DateTime]::UtcNow -lt $refusalDeadline)
+if ($refusalHandle -eq [IntPtr]::Zero) {
+  Stop-Process -Id $refused.Id -Force -ErrorAction SilentlyContinue
+  throw "Re-install over a file too deep to move showed no refusal dialog (exited: $($refused.HasExited))."
+}
+Start-Sleep -Milliseconds 500
+Save-InstallerWindow $refusalHandle (Join-Path $evidence "update-refused-path-too-long.png")
+$WM_CLOSE = 0x0010
+[void][KiroInstallerCapture]::PostMessage($refusalHandle, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+if (-not $refused.WaitForExit(120000)) {
+  Stop-Process -Id $refused.Id -Force -ErrorAction SilentlyContinue
+  throw "Re-install over a file too deep to move did not stop within 120 seconds."
+}
+if ($refused.ExitCode -ne 2) {
+  throw "Re-install over a file too deep to move exited with code $($refused.ExitCode); expected 2."
+}
+if (-not (Test-Path -LiteralPath $sourceProbe -PathType Leaf)) {
+  throw "Re-install over a file too deep to move removed that file."
+}
+if (-not (Test-Path -LiteralPath $installedExecutable -PathType Leaf)) {
+  throw "Re-install over a file too deep to move left no application executable."
+}
+$filesAfter = @(Get-ChildItem -LiteralPath $installLocationFull -Recurse -File -Force).Count
+if ($filesAfter -ne $filesBefore) {
+  throw "Re-install over a file too deep to move changed the install: $filesBefore files before, $filesAfter after."
+}
+Write-Host "Re-install over a file too deep to move stopped with exit code 2 and left the install unchanged."
+Remove-Item -LiteralPath $probeRoot -Recurse -Force
+
 # 2. The installed app running: the re-run must close both processes.
 $heldOwn = @()
 try {
@@ -865,6 +1035,7 @@ if (-not $uninstaller) {
   throw "The installed application does not contain an uninstaller."
 }
 
+$runningAtUninstall = @(Get-InstallTreeProcesses)
 $uninstallProcess = Start-Process -FilePath $uninstaller.FullName -ArgumentList @("/S", "/currentuser") -PassThru
 if (-not $uninstallProcess.WaitForExit(60000)) {
   Stop-Process -Id $uninstallProcess.Id -Force -ErrorAction SilentlyContinue
@@ -915,12 +1086,15 @@ if ($remainingRegistrations.Count -ne 0) {
 }
 if (Test-Path -LiteralPath $installLocation) {
   # NAME the residue. "The directory is still there" is not actionable: the
-  # uninstaller deletes what its install log recorded, so anything CREATED after
-  # install -- the `__pycache__` trees the measured gateway boot writes beside the
-  # bundled sources are the obvious candidate -- survives and keeps the directory
-  # non-empty. Which of those it is decides whether the fix belongs in the
-  # uninstaller, in this script's teardown, or in what the gateway is allowed to
-  # write into its own install tree, and the answer is one listing away.
+  # uninstaller removes the whole directory (`RMDir /r $INSTDIR`), so a survivor
+  # is a file it could not delete -- one still held by a process running from
+  # the tree, or one whose path NSIS's Win32 calls refuse -- and the
+  # `__pycache__` trees the measured gateway boot writes beside the bundled
+  # sources are the first place to look for the latter. Which it is decides
+  # whether the fix belongs in the uninstaller, in this script's teardown, or in
+  # what the gateway writes into its own install tree, and the answer is one
+  # listing away. What ran from the tree when the uninstall started, and whether
+  # each file can be deleted now, tell a live holder from a file held for a moment.
   $residue = @(
     Get-ChildItem -LiteralPath $installLocation -Recurse -Force -ErrorAction SilentlyContinue
   )
@@ -939,6 +1113,24 @@ if (Test-Path -LiteralPath $installLocation) {
     Where-Object { $_.FullName -match '__pycache__' } |
     Select-Object -First 20 -ExpandProperty FullName |
     ForEach-Object { Write-Host "  left (bytecode): $_" }
+  if ($runningAtUninstall.Count -eq 0) {
+    Write-Host "  nothing ran from the install tree when the uninstall started"
+  }
+  foreach ($running in $runningAtUninstall) {
+    Write-Host "  running from the install tree when the uninstall started: pid $($running.ProcessId) $($running.ExecutablePath)"
+  }
+  $files |
+    Where-Object { $_.FullName -notmatch '__pycache__' } |
+    Select-Object -First 40 -ExpandProperty FullName |
+    ForEach-Object {
+      $leftFile = $_
+      try {
+        Remove-Item -LiteralPath $leftFile -Force -ErrorAction Stop
+        Write-Host "  deletable now: $leftFile"
+      } catch {
+        Write-Host "  still held: $leftFile ($($_.Exception.Message))"
+      }
+    }
   throw ("Silent uninstall left the install directory behind: $installLocation " +
     "($($files.Count) file(s): $summary)")
 }

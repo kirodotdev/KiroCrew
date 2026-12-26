@@ -41,6 +41,20 @@ def _call(name: str, **args: Any) -> dict[str, Any]:
     return json.loads(server._call_tool(name, args))
 
 
+def _patch_daemon_probe(monkeypatch, outcome: str, info: Any = None) -> None:
+    """Make the daemon probe answer *outcome* without opening a socket."""
+    from kiro_crew.mcp_gateway import daemon_control as dc
+
+    probe = dc.DaemonProbe(
+        outcome=outcome,
+        elapsed_secs=0.0,
+        transport="unix_socket",
+        pong_decoded=info is not None,
+        info=info,
+    )
+    monkeypatch.setattr(dc, "describe_daemon_detailed", lambda: probe)
+
+
 class TestTheToolSetIsRatcheted(mcp_tool_set_checks.TheDeclaredSetMatchesWhatIsAdvertised):
     """The whole point of the server: five reads, and no way to add a write."""
 
@@ -256,7 +270,8 @@ class TestRedaction:
         from redaction_structured_cases import aws_secret
 
         secret = aws_secret(seed=54)
-        payload = {"series": [{"env": f"AWS_SECRET_ACCESS_KEY={secret}"}]}
+        # A JSON member under its label: an assignment inside a quoted string is not read.
+        payload = {"series": [{"aws_secret_access_key": secret}]}
         with patch.object(server, "_get", return_value=payload):
             raw = server._call_tool("debug_snapshots", {})
         assert secret not in raw
@@ -666,6 +681,39 @@ class TestTheRouteAuthorizationMatrix:
         assert _parse_window("nonsense") is None
         assert isinstance(_parse_window("15m"), float)
 
+    @pytest.mark.parametrize(
+        "since",
+        [chr(0x00B2) + "h", chr(0x2460) + "m", "1" * 400 + chr(0x00B2) + "h"],
+        ids=["superscript", "circled", "long-superscript"],
+    )
+    def test_a_window_float_cannot_read_is_no_window_not_a_crash(self, since: str) -> None:
+        """``str.isdigit`` passes a superscript or a circled digit that ``float`` refuses.
+
+        The unreadable value must read as no window, like ``banana``, not raise out of the
+        route body as a 500.
+        """
+        from kiro_crew.dashboard.handlers.debug import _parse_window
+
+        assert _parse_window(since) is None
+
+    def test_the_readable_windows_keep_their_meaning(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Pins main's reading of the windows that already worked, ASCII or not."""
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard.handlers import debug as mod
+
+        monkeypatch.setattr(mod, "time", SimpleNamespace(time=lambda: 1_000_000.0))
+        expected = {
+            "30s": 999_970.0,
+            "30m": 998_200.0,
+            "1.5h": 994_600.0,
+            "2d": 827_200.0,
+            chr(0x0663) + "h": 989_200.0,
+        }
+        for since, timestamp in expected.items():
+            assert mod._parse_window(since) == timestamp
+        assert mod._parse_window("2026-11-23T00:00:00Z") == 1795392000.0
+
     def test_the_daemon_block_reports_a_revision_mismatch(self, monkeypatch) -> None:
         """The reason this tool exists: a daemon that outlived a code change keeps
         serving backends built from the old checkout, and the symptom appears far from
@@ -675,11 +723,7 @@ class TestTheRouteAuthorizationMatrix:
         info = type(
             "Info", (), {"pid": 4242, "fingerprint": "old-sha", "owner_pid": 1, "owner_alive": True}
         )()
-        monkeypatch.setitem(
-            __import__("sys").modules,
-            "kiro_crew.mcp_gateway.daemon_control",
-            type("M", (), {"describe_daemon": staticmethod(lambda: info)}),
-        )
+        _patch_daemon_probe(monkeypatch, "ok", info)
         got = mod._daemon_block()
         assert got["running"] is True
         assert got["pid"] == 4242
@@ -691,11 +735,7 @@ class TestTheRouteAuthorizationMatrix:
         info = type(
             "Info", (), {"pid": 7, "fingerprint": "", "owner_pid": 1, "owner_alive": True}
         )()
-        monkeypatch.setitem(
-            __import__("sys").modules,
-            "kiro_crew.mcp_gateway.daemon_control",
-            type("M", (), {"describe_daemon": staticmethod(lambda: info)}),
-        )
+        _patch_daemon_probe(monkeypatch, "ok", info)
         got = mod._daemon_block()
         assert "pre-fingerprint" in got["fingerprint"]
         assert got["matches_this_install"] is False
@@ -703,12 +743,15 @@ class TestTheRouteAuthorizationMatrix:
     def test_a_stopped_daemon_is_reported_as_stopped(self, monkeypatch) -> None:
         from kiro_crew.dashboard.handlers import debug as mod
 
-        monkeypatch.setitem(
-            __import__("sys").modules,
-            "kiro_crew.mcp_gateway.daemon_control",
-            type("M", (), {"describe_daemon": staticmethod(lambda: None)}),
-        )
+        _patch_daemon_probe(monkeypatch, "absent")
         assert mod._daemon_block()["running"] is False
+
+    def test_a_failed_daemon_probe_is_unmeasured_not_stopped(self, monkeypatch) -> None:
+        """A probe that timed out has not shown the daemon is gone."""
+        from kiro_crew.dashboard.handlers import debug as mod
+
+        _patch_daemon_probe(monkeypatch, "connect_timeout")
+        assert mod._daemon_block() == {"running": None, "matches_this_install": None}
 
     def test_the_recorder_absence_is_a_fact_not_an_error(self, monkeypatch) -> None:
         """A missing diag package is reported by ``debug_gateway``, not raised.
@@ -763,10 +806,27 @@ class TestTheRouteAuthorizationMatrix:
         (unit_dir / "notes.txt").write_text("ignored")
         monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
 
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
         names = mod._systemd_drop_ins()
         assert any(n.endswith("10-override.conf") for n in names)
         assert not any(n.endswith("notes.txt") for n in names)
         assert not any("SECRET" in n for n in names)
+
+    def test_the_make_live_drop_in_is_listed_where_the_cutover_writes_it(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        """The cutover writes under ``$XDG_CONFIG_HOME/systemd/user`` beside whichever
+        live unit the host has, so the debug route must look in that same place."""
+        from kiro_crew.dashboard.handlers import debug as mod
+
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+        monkeypatch.setattr(mod, "_SYSTEM_UNIT_ROOT", tmp_path / "system")
+        drop_in = tmp_path / "cfg" / "systemd" / "user" / "kirocrew-gateway.service.d"
+        drop_in.mkdir(parents=True)
+        (drop_in / "make-live.conf").write_text("[Service]\n")
+
+        assert mod._systemd_drop_ins() == ["kirocrew-gateway.service.d/make-live.conf"]
 
     def test_a_continued_subagent_is_not_dropped_from_the_parent_scope(self) -> None:
         """A subagent's real session key is its ``conversation_key`` when it has one,
@@ -1054,6 +1114,64 @@ class TestTheRouteAuthorizationMatrix:
         finally:
             mod._sel_files = original  # type: ignore[assignment]
         assert got["refusals"] == []
+
+    def test_a_batch_guard_refusal_is_listed_once_with_its_reason(self) -> None:
+        """The guard's own row names the session and keeps its reason in its metadata;
+        the consumer's row for the same refusal carries none. The refusal is listed
+        once, from the guard's row, as a retryable ``batch_guard`` refusal."""
+        import json
+        import tempfile
+
+        from kiro_crew.acp.batch_guard import (
+            AUDIT_MECHANISM,
+            AUDIT_SOURCE,
+            OUTCOME_REJECTED_BATCH_GUARD,
+        )
+        from kiro_crew.dashboard.handlers import debug as mod
+
+        reason = (
+            "Blocked by the batch guard: this write-class call cites `1f69e7c13c1b`, which "
+            "no call had returned when it was sent. Nothing ran."
+        )
+
+        def row(source: str, metadata: dict[str, str]) -> str:
+            return json.dumps(
+                {
+                    "event_type": "tool_invocation",
+                    "source": source,
+                    "operation": "Edit site.css",
+                    "outcome": OUTCOME_REJECTED_BATCH_GUARD,
+                    "caller_identity": self.OWNER,
+                    "timestamp": "2026-01-01T00:00:00Z",
+                    "metadata": metadata,
+                }
+            )
+
+        cause = {"mechanism": AUDIT_MECHANISM, "cause": "batch_read_write"}
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self._sel_log(
+                tmp, [row(AUDIT_SOURCE, {"reason": reason, **cause}), row("dashboard", cause)]
+            )
+            original = mod._sel_files
+            mod._sel_files = lambda: [log]  # type: ignore[assignment]
+            try:
+                got = mod._read_refusals(keys={self.OWNER}, since_ts=None, limit=50)
+            finally:
+                mod._sel_files = original  # type: ignore[assignment]
+
+        assert len(got["refusals"]) == 1, got["refusals"]
+        entry = got["refusals"][0]
+        assert entry["session"] == self.OWNER
+        assert entry["class"] == "batch_guard"
+        assert entry["retryable"] is True
+        assert "1f69e7c13c1b" in entry["reason"]
+        assert "NOT a policy refusal" in entry["action"]
+        # The reader's literals are the guard's own labels.
+        assert (mod.GUARD_SOURCE, mod.GUARD_OUTCOME, mod.GUARD_MECHANISM) == (
+            AUDIT_SOURCE,
+            OUTCOME_REJECTED_BATCH_GUARD,
+            AUDIT_MECHANISM,
+        )
 
     def test_the_remaining_refusal_classes_are_each_reachable(self) -> None:
         from kiro_crew.dashboard.handlers.debug import _classify_refusal

@@ -44,7 +44,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, update_restart_ready
 
 # The module, not its names: every engine call resolves at call time, so a test
 # (or a caller) that patches ``wheel_engine`` patches this path too.
@@ -323,7 +323,6 @@ def shown_failure_text(text: str, limit: int | None = FAILURE_TEXT_CHARS) -> str
     ``kirocrew update``'s own print.
     """
     full = _redacted(text)
-    logger.debug("Wheel update failure detail: %s", full)
     if limit is None or len(full) <= limit:
         return full
     head_end = full.find(": ")
@@ -338,9 +337,9 @@ def userns_reattach_needed(version: str) -> bool:
     install`` attaches the ``kirocrew-userns`` AppArmor profile to the RESOLVED
     launcher, and promotion makes that path resolve into the new tree. An
     attachment naming every versioned tree's launcher
-    (``crew-venv-*/bin/kirocrew``, what ``service install`` renders for a
-    managed install, :func:`apparmor.service_attachment`) covers the new tree
-    too. One naming a single tree's exact path does not: the running gateway
+    (``crew-venv-*/bin/kirocrew``, or ``crew-venv{,-*}/bin/kirocrew`` with the
+    installer's venv, what ``service install`` renders for a managed install,
+    :func:`apparmor.service_attachment`) covers the new tree too. One naming a single tree's exact path does not: the running gateway
     keeps its label, but the next fresh service start would run unconfined and
     the agent sandbox could not be built. True only when the profile applies to
     the launcher today (the same predicate ``kirocrew doctor`` reports) and its
@@ -350,11 +349,12 @@ def userns_reattach_needed(version: str) -> bool:
         return False
     from kiro_crew.service import apparmor
     from kiro_crew.service import linux as service_linux
+    from kiro_crew.service.common import service_attach_path
 
     if not (apparmor.apparmor_is_active() and apparmor.userns_restricted()):
         return False
     attached = apparmor.service_profile_attachment(
-        service_linux.kirocrew_bin(), service_linux.UNIT_PATH
+        service_attach_path(service_linux.kirocrew_bin()), service_linux.UNIT_PATH
     )
     if attached is None:
         return False
@@ -506,6 +506,9 @@ def classify(exc: BaseException | None) -> WheelApplyOutcome:
 class _Running:
     cancel: ApplyCancel
     future: asyncio.Future[Path]
+    version: str = ""
+    # A routine install nobody asked for (``refuse_if_unattended_off``).
+    unattended: bool = False
 
 
 _IN_FLIGHT: set[_Running] = set()
@@ -654,7 +657,7 @@ async def run_wheel_apply(
             await asyncio.shield(asyncio.to_thread(wheel_engine.release_update_lock, held_lock_fd))
         raise
     future.add_done_callback(_retrieve)
-    running = _Running(cancel, future)
+    running = _Running(cancel, future, version, refuse_if_unattended_off)
     _IN_FLIGHT.add(running)
     try:
         try:
@@ -684,6 +687,16 @@ async def run_wheel_apply(
             handle.cancel()
         _IN_FLIGHT.discard(running)
     outcome = classify(None if future.cancelled() else future.exception())
+    # An apply can point the stable link back at the running tree before it
+    # fails; a restart then starts the running version, not the staged one.
+    note = update_restart_ready.current()
+    if (
+        outcome.status != "promoted"
+        and note is not None
+        and note.reason == update_restart_ready.REASON_STAGED
+        and not await asyncio.to_thread(restart_reaches, note.version)
+    ):
+        update_restart_ready.clear(update_restart_ready.REASON_STAGED)
     if outcome.status in ("failed", "timed_out", "incompatible", "snapshot_failed"):
         logger.error("Wheel update to %s %s: %s", version, outcome.status, outcome.message)
     elif outcome.status != "promoted":

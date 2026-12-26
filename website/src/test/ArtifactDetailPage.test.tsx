@@ -1,12 +1,14 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import type { MockedFunction } from 'vitest'
-import { screen, waitFor, fireEvent, act } from '@testing-library/react'
+import { screen, waitFor, fireEvent, act, within } from '@testing-library/react'
+import { confirmAction } from './confirmAction'
 import { Routes, Route, useNavigate } from 'react-router-dom'
 import { chooseMore, commentsShown, findMoreItem, hasMoreItem } from './artifactMoreMenu'
 import ArtifactDetailPage from '../pages/ArtifactDetailPage'
-import { renderWithProviders } from './helpers'
+import { createHttpOnlyTestStore, renderWithProviders } from './helpers'
 import { api } from '../api/client'
 import type { Artifact } from '../types'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 // The sandboxed frames mint their document URL through the api client. The
 // automock resolves every method to `undefined`, which the component cannot
@@ -45,9 +47,14 @@ function renderRoute() {
       <Route path="/artifacts/:slug" element={<ArtifactDetailPage />} />
       <Route path="/artifacts" element={<div>library page</div>} />
     </Routes>,
-    { route: '/artifacts/cr-queue' },
+    { route: '/artifacts/cr-queue', store: createHttpOnlyTestStore() },
   )
 }
+
+// The editor and the code view load lazily. A first load takes seconds and would land in a later
+// test, so it is done up front; after that each is ready a few ticks after it mounts.
+const loadLazyParts = () => Promise.all([import('../pierre/PierreEditorImpl'), import('../pierre/PierreImpl')])
+beforeAll(async () => { await loadLazyParts() })
 
 /**
  * The version picker's trigger. `SimpleSelect` wraps a Radix Select, so this is
@@ -62,7 +69,9 @@ const versionTrigger = () => screen.getByRole('combobox', { name: /Version/i })
  */
 async function pickVersion(label: string) {
   fireEvent.click(versionTrigger())
-  fireEvent.click(await screen.findByRole('option', { name: label }))
+  const row = await screen.findByRole('option', { name: label })
+  // The page first awaits its unsaved-work checks, so the switch itself lands after the click.
+  await act(async () => { fireEvent.click(row) })
 }
 
 /** The version rows' labels. They exist in the DOM only while the popup is open. */
@@ -102,7 +111,9 @@ describe('ArtifactDetailPage', () => {
     vi.mocked(api).chatSlots = vi.fn().mockResolvedValue([])
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    // The page is still mounted: a part its last step asked for lands here, inside act.
+    await act(async () => { await loadLazyParts(); await new Promise(r => setTimeout(r, 0)) })
     vi.restoreAllMocks()
   })
 
@@ -413,6 +424,17 @@ describe('ArtifactDetailPage', () => {
     expect(screen.getByRole('button', { description: /Cancel/ })).toBeInTheDocument()
   })
 
+  it('names the save chord the keyboard has in the Save hover', async () => {
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({ kind: 'markdown', content: '# Doc' }))
+    vi.mocked(api).artifactVersions = vi.fn().mockResolvedValue({ slug: 'cr-queue', versions: [1, 2] })
+    renderRoute()
+    await waitFor(() => expect(screen.getByText('CR Queue')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { description: 'Edit content' }))
+    // The test DOM (happy-dom) reports a non-Mac platform, where Ctrl+S is the chord that saves.
+    expect(await screen.findByRole('button', { description: /^Save to Live/ }))
+      .toHaveAccessibleDescription('Save to Live (Ctrl+S) — updates the live state without versioning')
+  })
+
   it('cron-source warning banner shows when editing a cron-generated artifact', async () => {
     vi.mocked(api).artifact = vi.fn().mockResolvedValue(
       mkArtifact({ kind: 'markdown', source: 'cron', content: '# auto-generated' }),
@@ -605,6 +627,49 @@ describe('ArtifactDetailPage', () => {
     expect(screen.queryByText(/→ v2/)).toBeNull()
   })
 
+  it('shows a cut-off comment snippet line in the tip on keyboard focus, never in a native title', async () => {
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({ kind: 'markdown' }))
+    vi.mocked(api).artifactVersions = vi.fn().mockResolvedValue({ slug: 'cr-queue', versions: [1, 2] })
+    vi.mocked(api).artifactEvents = vi.fn().mockResolvedValue({
+      slug: 'cr-queue',
+      events: [{
+        ts: '2026-07-13T05:00:00.000Z', type: 'comment', by: 'agent', version: 2,
+        metadata: { action: 'deleted', comment_snippet: 'delete this paragraph', reason: 'applied in v2: paragraph removed' },
+      }],
+    })
+    renderRoute()
+    const line = await screen.findByText('“delete this paragraph” — applied in v2: paragraph removed')
+    expect(line.getAttribute('title')).toBe('')
+    expect(line.getAttribute('tabindex')).toBe('0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip').textContent).toBe(line.textContent)
+    fireEvent.blur(line)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('shows a stored actor and an unknown event type exactly as stored (#22834)', async () => {
+    // `by` and an unknown `type` are stored text: <Trans> must never parse
+    // them as markup or fill their placeholders.
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({ kind: 'markdown' }))
+    vi.mocked(api).artifactVersions = vi.fn().mockResolvedValue({ slug: 'cr-queue', versions: [1] })
+    vi.mocked(api).artifactEvents = vi.fn().mockResolvedValue({
+      slug: 'cr-queue',
+      events: [
+        { ts: '2026-05-25T22:00:00.000Z', type: 'created', by: '<i>x</i> {{action}}', version: 1 },
+        { ts: '2026-05-25T22:10:00.000Z', type: '<b>odd</b> {{name}}', by: 'agent', version: 1 },
+      ],
+    })
+    renderRoute()
+    await waitFor(() => {
+      const actorRow = screen.getByText('<i>x</i> {{action}}').parentElement
+      expect(actorRow).toHaveTextContent('Created by <i>x</i> {{action}}')
+      expect(actorRow!.querySelector('i')).toBeNull()
+      const oddRow = screen.getByText('<b>odd</b> {{name}}').parentElement
+      expect(oddRow).toHaveTextContent('<b>odd</b> {{name}} by agent')
+      expect(oddRow!.querySelector('b')).toBeNull()
+    })
+  })
+
   it('edit mode keeps Save and Cancel in the row and offers Snapshot from More', async () => {
     // Save = silent live update, Snapshot = bumps version. Both buttons
     // appear together in edit mode under the explicit-snapshot model. We can't
@@ -623,7 +688,7 @@ describe('ArtifactDetailPage', () => {
     fireEvent.click(screen.getByRole('button', { description: 'Edit content' }))
     await waitFor(() =>
       expect(
-        screen.getByRole('button', { description: /Save to Live \(Cmd\+S\) — updates the live state/i }),
+        screen.getByRole('button', { description: /Save to Live \(Ctrl\+S\) — updates the live state/i }),
       ).toBeInTheDocument(),
     )
     // Snapshot moved into the "More" menu; Save and Cancel stay in the row.
@@ -728,9 +793,10 @@ describe('ArtifactDetailPage', () => {
     await waitFor(() => expect(screen.getByText('CR Queue')).toBeInTheDocument())
     // Enter edit mode (no Monaco interaction needed — dirty stays false).
     fireEvent.click(screen.getByRole('button', { description: 'Edit content' }))
-    // Back without dirty: no confirm.
-    fireEvent.click(screen.getByRole('button', { name: /Back/ }))
+    // Back without dirty: no confirm, it just leaves. The handler awaits the canvas flush first.
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Back/ })) })
     expect(confirmSpy).not.toHaveBeenCalled()
+    expect(screen.getByText('library page')).toBeInTheDocument()
     confirmSpy.mockRestore()
   })
 
@@ -860,12 +926,15 @@ describe('ArtifactDetailPage', () => {
     )
     const updateSpy = vi.fn().mockResolvedValue(mkArtifact({ kind: 'markdown' }))
     vi.mocked(api).updateArtifact = updateSpy
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirmSpy = vi.spyOn(window, 'confirm')
     renderRoute()
     await waitFor(() => expect(screen.getByText('CR Queue')).toBeInTheDocument())
     await pickVersion('v2')
     await waitFor(() => expect(screen.getByRole('button', { description: /Revert to v2/ })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { description: /Revert to v2/ }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/Revert to v2\?/)).toBeInTheDocument()
+    await confirmAction('Revert')
     await waitFor(() =>
       expect(updateSpy).toHaveBeenCalledWith('cr-queue', expect.objectContaining({
         content: 'v2 content',
@@ -873,6 +942,7 @@ describe('ArtifactDetailPage', () => {
         from_version: 2,
       })),
     )
+    expect(confirmSpy).not.toHaveBeenCalled()
     confirmSpy.mockRestore()
   })
 
@@ -964,6 +1034,7 @@ describe('ArtifactDetailPage', () => {
     await pickVersion('v1')
     expect(confirmSpy).not.toHaveBeenCalled()
     confirmSpy.mockRestore()
+    await waitForMenuFocusRestore()
   })
 
   it('beforeunload listener registers when dirty', async () => {

@@ -24,18 +24,17 @@ from kiro_crew.crew_log.entry_types_fields import (
     Field,
 )
 
-#: The crew webview's entry type, named here for the reason ``RADAR_ENTRY_TYPE`` and
-#: ``WORK_ENTRY_TYPE`` are: the fold in ``projection`` matches on this type, and a
-#: type the fold does not match drops a real publish with nothing raised -- so the
-#: matched value and the declared one are one constant. The panel store imports it
-#: rather than restating it.
+#: The crew webview's entry type, named here for the reason ``WORK_ENTRY_TYPE`` is:
+#: the fold in ``projection`` matches on this type, and a type the fold does not match
+#: drops a real publish with nothing raised -- so the matched value and the declared
+#: one are one constant. The panel store imports it rather than restating it.
 PANEL_ENTRY_TYPE = "panel/published"
 
 #: Ceilings the panel fold RE-APPLIES to the bytes it reads. The writer clamps too,
 #: but these come off a file a reader does not control, so a planted or damaged line
 #: is exactly the input that ignores the writer's rule. Equal to the store's own caps
-#: by construction -- ``test_agent_panel_crew_log`` pins them against
-#: ``agent_panel`` -- because a lower ceiling here would truncate an ordinary
+#: by construction -- ``test_agent_panel_crew_log`` pins the title cap and the key
+#: width against ``agent_panel`` -- because a lower ceiling here would truncate an ordinary
 #: accepted panel on every read, which is silent corruption rather than a bound.
 PANEL_TITLE_LIMIT = 200
 PANEL_TEMPLATE_LIMIT = 64
@@ -117,12 +116,12 @@ DASHBOARD_VALUE_BYTES = 8 * 1024
 
 #: Distinct field names one slot's agentic fold retains a value for.
 #:
-#: The manifest's own cap is 24 fields (``manifest.MAX_FIELDS``) and this is wider
+#: The manifest's own cap is 64 fields (``manifest.MAX_FIELDS``) and this is wider
 #: on purpose: a crewmate that edits its copy keeps values written under the
 #: PREVIOUS field set, and evicting those the moment a field is renamed would
 #: throw away a value the next edit may restore. Eviction is least-recently
 #: written, so what survives is what the crewmate is still writing.
-DASHBOARD_VALUE_LIMIT = 64
+DASHBOARD_VALUE_LIMIT = 128
 
 DASHBOARD_FOLD_NAME = "agentic"
 
@@ -131,10 +130,9 @@ DASHBOARD_FOLD_NAME = "agentic"
 #: A BOUND on a fold that grows with agent error, which is the one input nobody
 #: controls: a wedged agent writing a generated field name per cycle would
 #: otherwise put an unbounded set of groups into retained state. Fifty is far more
-#: than a real crewmate produces -- a manifest declares at most 24 fields, so a
-#: crewmate cannot be wrong in many more ways than that plus a few typos -- and
-#: eviction is least-recently-seen, so the groups kept are the mistakes still
-#: being made.
+#: than a real crewmate produces at once -- a write is refused on the few fields it
+#: is currently getting wrong, not on every field it declares -- and eviction is
+#: least-recently-seen, so the groups kept are the mistakes still being made.
 MISTAKE_GROUP_LIMIT = 50
 
 #: Corrections one mistake group remembers.
@@ -228,6 +226,15 @@ CUSTOM_FAILURE_LIMIT = 16
 #: branching on the presence of ``corrects``: the one key that is always there is
 #: the one worth deciding on.
 MISTAKE_CORRECTED_CODE = "corrected"
+
+#: Refusal codes about the field NAME. A group under one is answered by an accepted
+#: write to a DIFFERENT field; a value refusal only by a write to the SAME field.
+#: The write check and the fold share it.
+MISTAKE_NAME_CODES = frozenset({"unknown_field", "field_not_agentic"})
+
+#: Refusal codes about the PAGE (none, or a Model that does not load). Any accepted
+#: write answers one, since it proves the page is in force; a new one reopens it.
+MISTAKE_PAGE_CODES = frozenset({"no_instance", "package_model_invalid", "package_unreadable"})
 
 #: What a change card can END as -- the card store's finished statuses. CLOSED: the
 #: store is the only writer and the emitter refuses anything else, so an entry
@@ -896,7 +903,7 @@ TYPES: tuple[EntryType, ...] = (
         ),
         note=(
             "Appended BEST-EFFORT by the gateway to the Bot's own DM session log right "
-            "after it starts the turn (preview dashboard_stale_wake). The record of a "
+            "after it starts the turn (dashboard/stale_wake.py). The record of a "
             "model turn no one typed: a reader adding up what wakes cost reads it here."
         ),
     ),

@@ -153,7 +153,7 @@ class SendRaceRegistry:
         clock: Callable[[], float] = time.time,
         on_commit: Callable[[str, AcceptedSend], None] | None = None,
         settle_wait_seconds: float = SETTLE_WAIT_SECONDS,
-        owner_id: str = "",
+        owner_id: Callable[[], str] = lambda: "",
     ) -> None:
         self._clock = clock
         self._on_commit = on_commit
@@ -258,7 +258,7 @@ class SendRaceRegistry:
         # send accepted since is unseen.
         unseen = [a for a in entry.history if base > entry.revision or a.revision > base]
         others = [
-            a for a in unseen if not same_person(a.principal, principal, owner_id=self._owner_id)
+            a for a in unseen if not same_person(a.principal, principal, owner_id=self._owner_id())
         ]
         return others[0] if others else None
 
@@ -287,6 +287,7 @@ class SendRaceRegistry:
             try:
                 self._on_commit(claim.session_key, accepted)
             except Exception:
+                # A failing listener must not undo a committed send.
                 pass
         return accepted
 
@@ -321,7 +322,9 @@ def send_race_for(state: Any) -> SendRaceRegistry:
         state.broadcast_ws(FRAME_SEND_STATE, frame)
 
     created.append(
-        SendRaceRegistry(on_commit=_announce, owner_id=str(getattr(state, "owner_id", "") or ""))
+        SendRaceRegistry(
+            on_commit=_announce, owner_id=lambda: str(getattr(state, "owner_id", "") or "")
+        )
     )
     state._shared_crew_send_race = created[0]
     return created[0]
@@ -394,5 +397,6 @@ def commit_request(request: Any, *, message_id: str = "") -> AcceptedSend | None
         try:
             note_sent(state, claim.session_key, claim.principal)
         except Exception:
+            # The send is already committed above; a failed lease update must not fail it.
             pass
     return accepted

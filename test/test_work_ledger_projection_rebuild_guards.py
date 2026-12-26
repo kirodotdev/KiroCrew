@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 from types import SimpleNamespace
 from typing import Any
@@ -88,6 +89,55 @@ async def test_a_nested_legacy_boards_baseline_carries_its_lineage(monkeypatch):
     header = wl.read_conductor(CONDUCTOR)
     assert (header.depth, header.parent_item, header.goal) == (1, "it_0000aaaa", "sub-goal")
     assert wl.read_work_item(CONDUCTOR, old.item_id).summary == "first recorded"
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_never_folds_the_slot_index_unconfirmed_map(monkeypatch):
+    """The no-wait map can lag the store. The rebuild rewrites the board from what it
+    reads, so a map that omits the worker holding the only baseline must not reach it:
+    its discovery and fold read inside ``destination_reads``, as a write destination does.
+    """
+    import shutil
+
+    from kiro_crew import crew_log as lg
+    from kiro_crew.crew_log import projection_work, store, store_units
+
+    wl.ensure_conductor(CONDUCTOR, goal="ship it")
+    created = wl.apply_conductor_action(
+        CONDUCTOR, "create", title="only in worker", acceptance=ACCEPTANCE
+    )["item"]
+    _SLOTS[WORKER] = _Slot(created_by=CONDUCTOR)
+    wl.apply_conductor_action(CONDUCTOR, "bind", item_id=created.item_id, worker_session_key=WORKER)
+    _real_units(monkeypatch)
+    status, body = await _report(WORKER, {"status": "progress", "summary": "worker-only baseline"})
+    assert status == 200, body
+
+    # Leave the worker's baseline as the only record and remove every cached route to it.
+    with eager.paused():
+        shutil.rmtree(store.crew_log_dir(lg.KIND_SESSION, "u-conductor"))
+    wl.binding_path(WORKER).unlink()
+    wl.item_path(CONDUCTOR, created.item_id).unlink()
+    (wl.conductor_dir(CONDUCTOR) / "conductor.json").unlink()
+
+    true_map = {WORKER: ("u-worker",)}
+
+    def _lagging_slot_map(*, strict: bool = False, omit_disproved: bool = False):
+        """A read that may take the unconfirmed map gets one that misses the worker."""
+        del omit_disproved
+        if strict or store_units._DESTINATION_READS.get():
+            return true_map
+        return {}
+
+    monkeypatch.setattr(store, "session_units_by_slot", _lagging_slot_map)
+    # Worker discovery binds the name at import, so the facade patch does not reach it.
+    monkeypatch.setattr(projection_work, "session_units_by_slot", _lagging_slot_map)
+
+    counts = wl.rebuild_from_projection(CONDUCTOR)
+
+    restored = wl.read_work_item(CONDUCTOR, created.item_id)
+    assert counts["items"] == 1
+    assert restored is not None
+    assert (restored.status, restored.summary) == ("progress", "worker-only baseline")
 
 
 @pytest.mark.asyncio
@@ -494,6 +544,369 @@ async def test_a_dirty_cache_whose_write_outran_the_record_can_still_rebuild(mon
     assert status == 200, body
     assert wl.cache_dirty(CONDUCTOR) is None
     assert item_id
+
+
+@pytest.mark.parametrize("when", ["after-discovery", "as-its-log-opens"])
+def test_a_unit_retention_removes_mid_rebuild_stops_the_rebuild_before_any_write(monkeypatch, when):
+    """Retention keeps its own listing, so it can remove a worker unit the rebuild's held
+    listing still names. The worker's units then cannot be listed whole, and folding that
+    worker as empty would rebuild its item without its only report. The rebuild refuses
+    instead, before any write, and the next rebuild reads the store as it now stands.
+
+    Retention can land before the unit's header is read or between that read and its log
+    opening; both read as "rebuild again"."""
+    from kiro_crew import crew_log as lg
+    from kiro_crew.crew_log import CrewLog, emit, store
+
+    wl.ensure_conductor(CONDUCTOR, goal="ship it")
+    item_id = wl.apply_conductor_action(
+        CONDUCTOR, "create", title="item one", acceptance=ACCEPTANCE
+    )["item"].item_id
+    monkeypatch.setattr(emit, "enabled", lambda: True)
+
+    board_unit, reported_unit, idle_unit = "u-board-mid", "u-worker-report", "u-worker-idle"
+    for unit, slot in ((board_unit, CONDUCTOR), (reported_unit, WORKER), (idle_unit, WORKER)):
+        handle = CrewLog.create(lg.KIND_SESSION, unit, owner="raymond", agent="kirocrew", slot=slot)
+        del handle
+    mine = {"slot": CONDUCTOR, "actor": "conductor", "by": CONDUCTOR}
+    assert emit.on_work_recorded(
+        board_unit, {**mine, "action": "goal", "goal": "ship it", "round": 1, "depth": 0}
+    )
+    assert emit.on_work_recorded(
+        board_unit,
+        {
+            **mine,
+            "action": "create",
+            "item_id": item_id,
+            "title": "item one",
+            "acceptance": ACCEPTANCE,
+        },
+    )
+    assert emit.on_work_recorded(
+        reported_unit,
+        {
+            "slot": CONDUCTOR,
+            "actor": "worker",
+            "by": WORKER,
+            "action": "report",
+            "item_id": item_id,
+            "status": "blocked",
+            "summary": "only in the worker's log",
+        },
+    )
+
+    def _recorded_here(unit: str) -> list[str]:
+        handle = projection.open_session_log(unit)
+        assert handle is not None
+        entries = handle.iter_from(1, known=projection.KNOWN_TYPES)
+        return [e.data["action"] for e in entries if e.type == "work/recorded"]
+
+    # In this test's own data home: the parametrized runs share unit ids.
+    assert _recorded_here(board_unit) == ["goal", "create"]
+    assert _recorded_here(reported_unit) == ["report"]
+    before = wl.read_work_item(CONDUCTOR, item_id)
+
+    naming_board = projection.work_slots_naming_board
+
+    def _retention_runs_after_discovery(slot: str) -> Any:
+        named = naming_board(slot)
+        assert store.remove_unit(lg.KIND_SESSION, idle_unit, guard=lambda _d: True) == (
+            store.REMOVE_REMOVED
+        )
+        return named
+
+    open_log = projection.open_session_log
+
+    def _retention_runs_as_the_log_opens(unit_id: str) -> Any:
+        if unit_id == idle_unit:
+            assert store.remove_unit(lg.KIND_SESSION, idle_unit, guard=lambda _d: True) == (
+                store.REMOVE_REMOVED
+            )
+        return open_log(unit_id)
+
+    if when == "after-discovery":
+        monkeypatch.setattr(projection, "work_slots_naming_board", _retention_runs_after_discovery)
+    else:
+        monkeypatch.setattr(projection, "open_session_log", _retention_runs_as_the_log_opens)
+    with pytest.raises(wl.WorkLedgerError) as refused:
+        wl.rebuild_from_projection(CONDUCTOR)
+    assert refused.value.code == wl.CODE_CREW_LOG_INCOMPLETE
+    assert wl.read_work_item(CONDUCTOR, item_id) == before
+
+    monkeypatch.setattr(projection, "work_slots_naming_board", naming_board)
+    monkeypatch.setattr(projection, "open_session_log", open_log)
+    wl.rebuild_from_projection(CONDUCTOR)
+    rebuilt = wl.read_work_item(CONDUCTOR, item_id)
+    assert (rebuilt.status, rebuilt.summary) == ("blocked", "only in the worker's log")
+
+
+def test_a_store_the_rebuild_cannot_read_answers_as_unreadable_crew_log_data(monkeypatch):
+    """Only a listed unit that changed under the rebuild reads as "rebuild again". A
+    permission or I/O failure inside the held listing is a store no retry clears, so it
+    reaches the caller as a ``CrewLogError`` (the handler's unreadable crew log), not as
+    an ``OSError`` the handler would answer as a failed write to try again."""
+    from kiro_crew.crew_log import store
+    from kiro_crew.crew_log.errors import CrewLogError
+
+    wl.ensure_conductor(CONDUCTOR, goal="ship it")
+
+    def _unreadable(_slot: str) -> Any:
+        raise PermissionError("crew log root is not readable")
+
+    monkeypatch.setattr(projection, "work_slots_naming_board", _unreadable)
+    with pytest.raises(CrewLogError) as raised:
+        wl.rebuild_from_projection(CONDUCTOR)
+    assert not isinstance(raised.value, store.ListedUnitUnreadable)
+    assert isinstance(raised.value.__cause__, PermissionError)
+
+
+@pytest.mark.parametrize("units_of", ["work_crew_log_units", "panel_crew_log_units"])
+def test_a_slot_unit_list_raises_under_a_held_listing_when_a_listed_unit_is_gone(units_of):
+    """Under a held listing a listed unit that is gone raises, so the holder
+    stands down instead of deciding on a slot that only looks empty. A fresh read
+    once the hold ends lists the units that are left."""
+    from kiro_crew import crew_log as lg
+    from kiro_crew import session_ledger
+    from kiro_crew.crew_log import CrewLog, store
+
+    for unit in ("u-units-kept", "u-units-gone"):
+        handle = CrewLog.create(
+            lg.KIND_SESSION, unit, owner="raymond", agent="kirocrew", slot=WORKER
+        )
+        del handle
+    units = getattr(session_ledger, units_of)
+
+    with store.held_listing():
+        assert store.remove_unit(lg.KIND_SESSION, "u-units-gone", guard=lambda _d: True) == (
+            store.REMOVE_REMOVED
+        )
+        with pytest.raises(store.ListedUnitUnreadable):
+            units(WORKER)
+    assert units(WORKER) == ("u-units-kept",)
+
+
+@pytest.mark.parametrize(
+    ("units_of", "order_file"),
+    [
+        ("work_crew_log_units", "work-unit-order"),
+        ("panel_crew_log_units", "panel-unit-order"),
+        ("crew_log_units", "unit-order"),
+    ],
+)
+def test_a_unit_order_file_that_does_not_decode_raises_as_unreadable_crew_log_data(
+    units_of, order_file
+):
+    """Under a held listing an order file that is not UTF-8 raises a ``CrewLogError``
+    naming it, which the rebuild's handler answers as an unreadable crew log, and not
+    as "the store changed" or an unhandled decode error. A plain read still places the
+    unit by succession."""
+    from kiro_crew import crew_log as lg
+    from kiro_crew import session_ledger
+    from kiro_crew.crew_log import CrewLog, store
+    from kiro_crew.crew_log.errors import CrewLogError
+    from kiro_crew.session_ledger_layout import _control_file
+
+    handle = CrewLog.create(
+        lg.KIND_SESSION, "u-order-bytes", owner="raymond", agent="kirocrew", slot=WORKER
+    )
+    del handle
+    _control_file(WORKER, order_file, create=True).write_bytes(b"u-order-bytes\n\xff\xfe\n")
+    units = getattr(session_ledger, units_of)
+
+    with store.held_listing():
+        with pytest.raises(CrewLogError) as raised:
+            units(WORKER)
+    assert not isinstance(raised.value, store.ListedUnitUnreadable)
+    assert raised.value.field == order_file
+    assert units(WORKER) == ("u-order-bytes",)
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="a mode-0 directory is readable here"
+)
+def test_a_listed_unit_still_in_the_root_keeps_its_own_read_failure():
+    """A listed unit that is still in the root but cannot be read is not "the store
+    changed": its read failure reaches the holder as itself, so a rebuild answers an
+    unreadable store, not "rebuild again"."""
+    from kiro_crew import crew_log as lg
+    from kiro_crew import session_ledger
+    from kiro_crew.crew_log import CrewLog, store
+
+    for unit in ("u-read-older", "u-read-locked"):
+        handle = CrewLog.create(
+            lg.KIND_SESSION, unit, owner="raymond", agent="kirocrew", slot=WORKER
+        )
+        del handle
+    locked = store.crew_log_dir(lg.KIND_SESSION, "u-read-locked")
+    own_mode = locked.stat().st_mode
+
+    with store.held_listing():
+        os.chmod(locked, 0)
+        try:
+            with pytest.raises(PermissionError):
+                session_ledger.work_crew_log_units(WORKER)
+        finally:
+            os.chmod(locked, own_mode)
+
+
+@pytest.mark.parametrize("when", ["before-the-read", "before-its-header", "as-the-segment-opens"])
+def test_a_listed_units_segment_gone_mid_read_raises_instead_of_reading_no_entries(
+    monkeypatch, when
+):
+    """A fold reads a unit's entries segment by segment. Under a held listing that names
+    the unit, a segment retention unlinks after the handle opened is the store changing:
+    the read raises rather than yielding no entries, so the holder never decides on a
+    unit that only looks empty. Outside a hold the same read still yields nothing."""
+    from kiro_crew import crew_log as lg
+    from kiro_crew.crew_log import CrewLog, store
+
+    handle = CrewLog.create(
+        lg.KIND_SESSION, "u-seg-gone", owner="raymond", agent="kirocrew", slot=WORKER
+    )
+    handle.append(
+        "session/opened",
+        {
+            "agent": "kirocrew",
+            "slot": WORKER,
+            "model": "opus",
+            "cwd": "/w",
+            "owner": "raymond",
+            "resumed": False,
+        },
+        src="gateway",
+    )
+    (segment,) = store.segment_paths(lg.KIND_SESSION, "u-seg-gone")
+
+    listed_then_gone = False
+    if when == "before-its-header":
+        own_segment_paths = store.segment_paths
+
+        def _listed_then_gone(kind: str, unit_id: str) -> Any:
+            paths = own_segment_paths(kind, unit_id)
+            if listed_then_gone and unit_id == "u-seg-gone":
+                for path in paths:
+                    path.unlink(missing_ok=True)
+            return paths
+
+        monkeypatch.setattr(store, "segment_paths", _listed_then_gone)
+    if when == "as-the-segment-opens":
+        own_first_seq = store._read_first_entry_seq
+
+        def _then_gone(path: Any) -> Any:
+            seq = own_first_seq(path)
+            if store.listing_held():
+                path.unlink()
+            return seq
+
+        monkeypatch.setattr(store, "_read_first_entry_seq", _then_gone)
+
+    with store.held_listing():
+        if when == "before-the-read":
+            segment.unlink()
+        listed_then_gone = True
+        with pytest.raises(store.ListedUnitUnreadable):
+            list(handle.iter_from(1))
+    listed_then_gone = False
+    assert list(handle.iter_from(1)) == []
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="a mode-0 file is readable here"
+)
+def test_a_listed_units_unreadable_segment_keeps_its_own_failure_though_its_directory_lists():
+    """A held read of a unit's opening that fails on a segment it cannot read keeps
+    that failure. The unit's directory still lists, so a probe of it would call the
+    unit "leaving"; the failure the read met decides instead, and the holder answers an
+    unreadable store, not "rebuild again"."""
+    from kiro_crew import crew_log as lg
+    from kiro_crew.crew_log import CrewLog, store, store_units
+
+    handle = CrewLog.create(
+        lg.KIND_SESSION, "u-segment-locked", owner="raymond", agent="kirocrew", slot=WORKER
+    )
+    del handle
+    (segment,) = store.segment_paths(lg.KIND_SESSION, "u-segment-locked")
+    own_mode = segment.stat().st_mode
+
+    with store.held_listing():
+        os.chmod(segment, 0)
+        try:
+            with pytest.raises(PermissionError):
+                store_units._opening_data(lg.KIND_SESSION, "u-segment-locked")
+        finally:
+            os.chmod(segment, own_mode)
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="a mode-0 file is readable here"
+)
+def test_a_listed_units_header_read_keeps_its_own_failure_though_its_directory_lists():
+    """A held read of a unit's header that fails on a segment it cannot read keeps that
+    failure, as the opening's read does: the unit's directory still lists, so a probe of
+    it alone would call the unit "leaving" and the rebuild would answer "rebuild again"
+    for a fault no retry clears."""
+    from kiro_crew import crew_log as lg
+    from kiro_crew.crew_log import CrewLog, store, store_units
+
+    handle = CrewLog.create(
+        lg.KIND_SESSION, "u-header-locked", owner="raymond", agent="kirocrew", slot=WORKER
+    )
+    del handle
+    (segment,) = store.segment_paths(lg.KIND_SESSION, "u-header-locked")
+    own_mode = segment.stat().st_mode
+
+    with store.held_listing():
+        os.chmod(segment, 0)
+        try:
+            with pytest.raises(PermissionError):
+                store_units._unit_header_object(lg.KIND_SESSION, "u-header-locked")
+        finally:
+            os.chmod(segment, own_mode)
+
+
+def test_a_listed_unit_retention_is_still_emptying_reads_as_the_store_changing():
+    """Retention unlinks a unit's segments before its directory. A held read that meets
+    the directory with its segments gone is the store changing, so the holder is told
+    to read again rather than that the store cannot be read."""
+    from kiro_crew import crew_log as lg
+    from kiro_crew import session_ledger
+    from kiro_crew.crew_log import CrewLog, store
+
+    for unit in ("u-emptying-older", "u-emptying"):
+        handle = CrewLog.create(
+            lg.KIND_SESSION, unit, owner="raymond", agent="kirocrew", slot=WORKER
+        )
+        del handle
+
+    with store.held_listing():
+        for segment in store.segment_paths(lg.KIND_SESSION, "u-emptying"):
+            segment.unlink()
+        assert store.crew_log_dir(lg.KIND_SESSION, "u-emptying").is_dir()
+        with pytest.raises(store.ListedUnitUnreadable):
+            session_ledger.work_crew_log_units(WORKER)
+
+
+def test_a_steer_falls_back_to_its_plain_read_when_its_held_read_meets_the_store_changing(
+    monkeypatch,
+):
+    """A steer on a board with no live session takes a held listing first and, when a
+    read under it fails, places the board's units with a plain read instead, as it
+    does on main, rather than refusing the steer."""
+    from kiro_crew import session_ledger
+    from kiro_crew.crew_log import store
+    from kiro_crew.crew_log.errors import CODE_BAD_HEADER
+    from kiro_crew.dashboard.handlers import work_ledger_worker
+
+    def units_of(_board: str) -> tuple[str, ...]:
+        if store.listing_held():
+            raise store.ListedUnitUnreadable("a listed unit left", code=CODE_BAD_HEADER, field="id")
+        return ("u-still-here",)
+
+    monkeypatch.setattr(session_ledger, "work_crew_log_units", units_of)
+
+    assert work_ledger_worker._steer_unit(SimpleNamespace(sessions={}), (), CONDUCTOR) == (
+        "u-still-here"
+    )
 
 
 def test_a_worker_baseline_does_not_regress_a_recorded_conductor_goal(monkeypatch):

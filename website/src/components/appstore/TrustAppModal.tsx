@@ -18,23 +18,40 @@
  * install result — the SSE stream reports a refused install as a `done` payload
  * carrying the code, not as a rejection.
  */
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import StatusNotice from '../StatusNotice'
 import { useQueryClient } from '@tanstack/react-query'
-import { Code2, GitBranch, Loader2, MessagesSquare, Monitor, Plug, RotateCcw, Server, ShieldAlert, Terminal, Webhook } from 'lucide-react'
+import { Bot, Cloud, Code2, Cpu, EyeOff, GitBranch, GitPullRequest, Globe, KeyRound, Loader2, MessagesSquare, Monitor, MousePointerClick, Plug, RotateCcw, Server, ShieldAlert, Terminal, Webhook, Workflow, Wrench } from 'lucide-react'
+import { recipeLines } from './browserRecipes'
+import { BrowserRecipeList } from './BrowserRecipeList'
 
 import { api } from '../../api/client'
+import { queryClient } from '../../api/queryClient'
 import { isNotFoundError } from '../../api/apiError'
 import Modal from '../Modal'
 import ErrorNotice from '../ErrorNotice'
 import { Badge, Btn } from '../ui'
 import SessionApprovalModes from './SessionApprovalModes'
+import { chatLaunchLine, chatLaunchScopeLine, type ChatLaunchDeclaration } from './chatLaunch'
 import TrustAppDesktopBox from './TrustAppDesktopBox'
+import TrustAppHostDataBox from './TrustAppHostDataBox'
 import type { DesktopRequest } from './desktopRequest'
 import { i18nT } from '../../i18n/t'
+import { CrewApiScopeList } from './crewApiScopes'
 import { findReport, isGatewayConnected, subscribeGatewayConnected } from '../../utils/errorReport'
 import { safeHref } from '../../utils/safeHref'
+import { appHostCost } from '../../utils/appHostCost'
 import { sourceLabel, type RegistryApp } from './types'
 import { desktopCapabilityLine, knownDesktopCapabilities } from './desktopCapabilities'
+import type { DeclaredAgentTool } from './agentTools'
+import { declaredOwnerActions, type DeclaredOwnerAction } from './ownerActions'
+import { OwnerActionList } from './OwnerActionList'
+import { browserVerbLine, knownBrowserVerbs } from './browserVerbs'
+import { knownHarnessRequirements } from './harnessRequirements'
+import { PODS_GRANT_ENTRIES } from './stagedGrants'
+import { usePreviewFlag } from '../../hooks/usePreviewFlag'
+import { PREVIEW_APP_BROWSER_SDK } from '../../utils/previewFlags'
 
 /** Machine-readable code the enable and registry-install paths return when trust is missing. */
 export const APP_EXECUTION_DENIED = 'app_execution_denied'
@@ -70,14 +87,58 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   workerAutoApprove?: boolean
   /** The app declares `permissions.chatSlots`: it runs chat sessions of its own. */
   chatSlots?: boolean
+  /** The app declares `permissions.hiddenSessions`: its own chats stay out of the session lists. */
+  hiddenSessions?: boolean
+  /** The app declares `permissions.chatLaunch`: the person's chats its page may open. */
+  chatLaunch?: ChatLaunchDeclaration
   /** The `permissions.reachableByUserSessions` verbs: what your chats may do to the sessions it runs. */
   reachableByUserSessions?: string[]
   /** The windows and shortcuts its manifest `desktop` block asks the desktop shell for. */
   desktop?: DesktopRequest
   /** The `permissions.desktopCapabilities`: what its desktop windows may ask the desktop app for. */
   desktopCapabilities?: string[]
+  /** The `permissions.browser` verbs: what it may do on its own slots' browser tabs. Install approves none. */
+  browser?: string[]
+  /** The `permissions.kiroOperations` names: the Kiro operations the gateway calls for it as you. */
+  kiroOperations?: string[]
+  /** The `permissions.harnessRequirements` names: the guarantees its runs may require. Install approves none. */
+  harnessRequirements?: string[]
+  /** The `permissions.browserRecipes`: the fixed clicks Crew makes on its agent's browser tab. Install approves none. */
+  browserRecipes?: unknown[]
+  /** The tools its manifest `agentTools` block gives agents. Installing approves them. */
+  agentTools?: DeclaredAgentTool[]
+  /** The owner actions its manifest `ownerActions` block lets its tools ask you for. Installing approves them. */
+  ownerActions?: DeclaredOwnerAction[]
   /** The app declares `permissions.webhookSource`: it takes inbound webhooks under its own name. */
   webhookSource?: boolean
+  /** The app declares `permissions.mcpInventory`: it sees your MCP server and tool names and may probe one you turned on. */
+  mcpInventory?: boolean
+  /** The app declares `permissions.sandboxedChildren`: it runs long-lived sandboxed programs of its own. */
+  sandboxedChildren?: boolean
+  /** The `permissions.githubCli` commands: the `gh` commands the gateway runs for it with your gh login. */
+  githubCli?: string[]
+  /** The `permissions.crewApi` scopes: what its installed grant may call on the Crew API. */
+  crewApi?: string[]
+  /** The `permissions.awsCli` operations: the AWS commands it runs with the person's AWS profiles. */
+  awsCli?: string[]
+  /** The `permissions.workflows` ids: the workflows it ships and runs as itself. */
+  workflows?: string[]
+  /** The app declares `permissions.members`: it creates, runs and retires Bots of its own. */
+  members?: boolean
+  /** The app declares `permissions.unattended`: its own agents run tasks with nobody watching. */
+  unattended?: boolean
+  /** The app declares `permissions.slack`: its own messages in the Slack channels you set up. */
+  slack?: boolean
+  /** The app declares `permissions.pods`: a pod's API, and its sign-in link, for a checkout it names; on a Linux host without systemd also pod start, restart and delete. */
+  pods?: boolean
+  /** The app declares `permissions.pullRequests`: reads of a pull request and its checks under the owner's code site sign-in. */
+  pullRequests?: boolean
+  /** The app declares `permissions.hosts`: it launches and removes its own remote hosts, inside the owner's limits. */
+  hosts?: boolean
+  /** The app declares `permissions.webhookConnections`: it makes webhook tokens for its own Bots and chats. */
+  webhookConnections?: boolean
+  /** The `permissions.hostData` entries: the person's own records the gateway reads or edits for it. */
+  hostData?: string[]
   /**
    * The manifest's `permissions.api` entries. The dialog lists the ones outside
    * the app's own namespace (`hostApiPaths`): the Kiro Crew endpoints it calls.
@@ -210,6 +271,12 @@ function errorCode(e: unknown): string | null {
  */
 export function isTrustDeniedError(e: unknown): boolean {
   return errorCode(e) === APP_EXECUTION_DENIED
+}
+
+/** True when an update was refused because the new version's app.json does not
+ *  pass validation (`app_update_invalid`): only the app's maker can fix that. */
+export function isInvalidUpdateError(e: unknown): boolean {
+  return errorCode(e) === 'app_update_invalid'
 }
 
 /**
@@ -496,6 +563,22 @@ export function hostApiPaths(name: string, api: unknown): string[] {
 }
 
 /**
+ * The `pods`, `api`, `hosts` and `ownerActions` entries this dialog lists for
+ * *permissions* and the disclosed *ownerActions* rows, as an install it precedes sends
+ * them back (`grantsConsent`). The gateway counts a built-in's owner-held entry approved
+ * only where the row's dialog lists it and this names it, and on a fresh install
+ * approves `permissions.hosts` and each owner action only where this names it.
+ */
+export function listedGrantsConsent(name: string, permissions: { pods?: unknown; api?: unknown; hosts?: unknown } | undefined, ownerActions?: unknown): Record<string, string[]> {
+  return {
+    pods: permissions?.pods === true ? [...PODS_GRANT_ENTRIES] : [],
+    api: hostApiPaths(name, permissions?.api),
+    hosts: permissions?.hosts === true ? ['ownLaunches'] : [],
+    ownerActions: declaredOwnerActions(ownerActions).map(action => action.entry),
+  }
+}
+
+/**
  * Whether a listed host path names the chat endpoints (`/api/chat` or a path below
  * it, plain or `=` exact), so the box can say in plain words what that reach is.
  */
@@ -504,6 +587,49 @@ export function callsChat(paths: string[]): boolean {
     const path = entry.startsWith('=') ? entry.slice(1) : entry
     return path === '/api/chat' || path.startsWith('/api/chat/')
   })
+}
+
+/**
+ * Whether a listed host path names the attached-host endpoints (`/api/hosts/attached`
+ * or a path below it, plain or `=` exact), so the box can say in plain words that
+ * the app may attach a machine the owner already has and run pods there.
+ */
+export function callsHostsAttach(paths: string[]): boolean {
+  // A POST to `/api/hosts/attached` attaches a machine; the paths below it act on one
+  // already attached.
+  return paths.some(entry => admitsApiPath(entry, '/api/hosts/attached'))
+}
+
+/** Whether host-API *entry* admits *path*, read as the gateway reads it
+ *  (`token_auth_app_scope._api_pattern_matches`): `=` exact; a `*` part before the last
+ *  one is one segment; a trailing `/*` or `*` is a prefix; else the path or one below it. */
+function admitsApiPath(entry: string, path: string): boolean {
+  let pattern = entry.trim()
+  if (!pattern) return false
+  if (pattern.startsWith('=')) return pattern.length > 1 && path === pattern.slice(1)
+  const parts = pattern.split('/')
+  const segments = path.split('/')
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (parts[i] !== '*') continue
+    if (i >= segments.length || !segments[i]) return false
+    parts[i] = segments[i]
+  }
+  pattern = parts.join('/')
+  if (pattern.endsWith('/*')) {
+    const base = pattern.slice(0, -2)
+    return path === base || path.startsWith(`${base}/`)
+  }
+  if (pattern.endsWith('*')) return path.startsWith(pattern.slice(0, -1))
+  return path === pattern || path.startsWith(`${pattern}/`)
+}
+
+/**
+ * Whether a listed host path has a `*` part before its last one, which the gateway
+ * reads as exactly one segment of the path there (never inside an `=` exact entry),
+ * so the box can say in plain words what that `*` stands for.
+ */
+export function hasOneSegmentWildcard(paths: string[]): boolean {
+  return paths.some(entry => !entry.startsWith('=') && entry.split('/').slice(0, -1).includes('*'))
 }
 
 /**
@@ -563,8 +689,9 @@ function terminalState({ failed, granted, detail, detailCode }: {
  * strings rather than carrying key names.
  *
  * The exit sentence describes the footer control this state offers and the state
- * it leaves behind, which is not the same everywhere: on `consent` and
- * `failed_generic` Cancel truly changes nothing (nothing was saved); on `granted`
+ * it leaves behind, so only the states where that is not obvious have one: on
+ * `consent` and `failed_generic` Cancel changes nothing (the failure headline
+ * already says trust was not saved), so there is no sentence; on `granted`
  * Cancel keeps the grant, so the sentence names both facts the reader leaves with
  * -- trusted, and switched off -- and promises nothing about the retry; on
  * `permanent` the footer is Close alone and no trust decision is left to make, so
@@ -574,7 +701,7 @@ function terminalState({ failed, granted, detail, detailCode }: {
 function terminalCopy(state: TerminalState, app: string, path: TrustPath): {
   headline: string | null
   help: string | null
-  exit: string
+  exit: string | null
 } {
   // Each path has its own headline and exit sentences. The enable path's say
   // trusting "turns it on" and that the app "stays in place, switched off":
@@ -614,30 +741,23 @@ function terminalCopy(state: TerminalState, app: string, path: TrustPath): {
           return {
             headline: i18nT('components.appstore.trustAppModal.install_failed_generic', { app }),
             help: null,
-            exit: i18nT('components.appstore.trustAppModal.install_on_cancel', { app }),
+            exit: null,
           }
         case 'update':
           return {
             headline: i18nT('components.appstore.trustAppModal.update_failed_generic', { app }),
             help: null,
-            exit: i18nT('components.appstore.trustAppModal.update_on_cancel', { app }),
+            exit: null,
           }
         case 'enable':
           return {
             headline: i18nT('components.appstore.trustAppModal.failed_generic', { app }),
             help: null,
-            exit: i18nT('components.appstore.trustAppModal.on_cancel', { app }),
+            exit: null,
           }
       }
     case 'consent':
-      switch (path) {
-        case 'install':
-          return { headline: null, help: null, exit: i18nT('components.appstore.trustAppModal.install_on_cancel', { app }) }
-        case 'update':
-          return { headline: null, help: null, exit: i18nT('components.appstore.trustAppModal.update_on_cancel', { app }) }
-        case 'enable':
-          return { headline: null, help: null, exit: i18nT('components.appstore.trustAppModal.on_cancel', { app }) }
-      }
+      return { headline: null, help: null, exit: null }
   }
 }
 
@@ -672,13 +792,19 @@ export default function TrustAppModal({
   const reachVerbs = (Array.isArray(app?.reachableByUserSessions) ? app.reachableByUserSessions : [])
     .filter(verb => verb === 'read' || verb === 'send')
   const desktopCaps = knownDesktopCapabilities(app?.desktopCapabilities)
+  const browserVerbs = knownBrowserVerbs(app?.browser)
+  const kiroOperations = Array.isArray(app?.kiroOperations) ? app.kiroOperations.filter(op => typeof op === 'string') : []
+  const harnessRequirements = knownHarnessRequirements(app?.harnessRequirements)
+  const githubCli = Array.isArray(app?.githubCli) ? app.githubCli.filter(cmd => typeof cmd === 'string') : []
+  const crewApi = Array.isArray(app?.crewApi) ? app.crewApi.filter(scope => typeof scope === 'string') : []
+  const awsCli = Array.isArray(app?.awsCli) ? app.awsCli.filter(op => typeof op === 'string') : []
+  const workflows = Array.isArray(app?.workflows) ? app.workflows.filter(id => typeof id === 'string') : []
+  const browserRecipes = recipeLines(app?.browserRecipes)
+  const browserPreview = usePreviewFlag(PREVIEW_APP_BROWSER_SDK)
   // The badge's own rule (`sourceLabel`): a listing tag outranks the origin.
   const localInstall = !app?._registry && app?.origin === 'local'
   const state = terminalState({ failed, granted, detail, detailCode })
   const path = trustPath(app)
-  // A first install only: an Update re-runs the install over an app that is
-  // already there, where "nothing is installed" would be false.
-  const freshInstall = path === 'install'
   const copy = terminalCopy(state, name, path)
   const permanentRefusal = state === 'permanent'
   // The not-saved state's next step, shared by every path. It names the retry
@@ -697,6 +823,7 @@ export default function TrustAppModal({
   // so the button is off for exactly that long: a retry while unreachable can
   // only fail the same way. Cancel stays on. Only the not-saved state: it is the
   // one whose copy names the wait.
+  const trustHeld = useOwnerOnlyAction('security_policy.write', queryClient)
   const retryWaitsForGateway = state === 'failed_generic' && !gatewayConnected
   // When the refusal turns permanent the footer swaps Cancel + confirm for Close.
   // The user's focus was on the confirm button they just pressed; unmounting it
@@ -731,7 +858,7 @@ export default function TrustAppModal({
             <Btn onClick={onCancel} disabled={pending}>
               {i18nT('components.appstore.trustAppModal.cancel')}
             </Btn>
-            <Btn primary onClick={onConfirm} disabled={pending || retryWaitsForGateway}>
+            <Btn primary onClick={onConfirm} disabled={pending || retryWaitsForGateway || trustHeld}>
               {/* Each path names what confirming runs. A first install only
                   installs (the app lands switched off), so its labels name the
                   trust alone, never "and enable"; an Update names the update.
@@ -762,12 +889,7 @@ export default function TrustAppModal({
     >
       {app && (
         <div className="flex flex-col gap-3.5 text-[13px]">
-          <p className="text-muted leading-relaxed">
-            {i18nT('components.appstore.trustAppModal.scope', { app: name })}
-          </p>
-          <p className="text-text leading-relaxed">
-            {i18nT('components.appstore.trustAppModal.intro', { app: name })}
-          </p>
+          {trustHeld && <StatusNotice tone="info" message={i18nT('sharedCrew.owner_only')} />}
           {/* The switch changes where the app comes from: the local-folder copy
               is replaced by the repository's, and its trust follows the
               repository. Above the list so a phone shows it without scrolling. */}
@@ -776,6 +898,9 @@ export default function TrustAppModal({
               {i18nT('components.appstore.trustAppModal.local_source_switch', { app: name })}
             </p>
           )}
+          <p className="text-text leading-relaxed">
+            {i18nT('components.appstore.trustAppModal.can_heading')}
+          </p>
           {/* Explicit color-mix rather than a `bg-card/88` opacity modifier:
               theme colors are raw `var(--x)`, so the translucency depends on
               the config's opacity shim rather than on Tailwind's own alpha
@@ -789,11 +914,8 @@ export default function TrustAppModal({
               </li>
             ))}
           </ul>
-          {/* The three rows are a CEILING, not a manifest reading: trust grants all
-              three regardless of what this app happens to use, and Kiro Crew
-              cannot narrow it. Listing them without saying so reads as "here is what it
-              does", which would be a promise we do not keep. */}
-          <p className="text-muted leading-relaxed">
+          {/* The ceiling: the grant is all three or nothing, which the list alone does not say. */}
+          <p className="text-muted leading-relaxed" data-testid="trust-app-ceiling">
             {i18nT('components.appstore.trustAppModal.capability_note')}
           </p>
           {/* The sessionApproval grant is NOT part of that ceiling: it is a separate,
@@ -843,6 +965,66 @@ export default function TrustAppModal({
               </p>
             </div>
           )}
+          {/* A manifest-declared request: the app keeps programs of its own running in
+              the sandbox, which outlive one request but never the app itself. */}
+          {app.sandboxedChildren && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-sandboxed-children">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Cpu size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.sandboxed_children_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.sandboxed_children_desc')}
+              </p>
+            </div>
+          )}
+          {/* A manifest-declared request: the AWS CLI with the person's own profiles,
+              for a fixed set of operations, and a paid call only after they confirm
+              that service for the account. */}
+          {awsCli.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-aws-cli">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Cloud size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.aws_cli_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.aws_cli_desc')}
+              </p>
+              <div className="flex flex-wrap gap-1">
+                {awsCli.map(op => (
+                  <code key={op} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">aws {op}</code>
+                ))}
+              </div>
+            </div>
+          )}
+          <TrustAppHostDataBox declared={app.hostData} />
+          {app.hiddenSessions && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-hidden-sessions">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <EyeOff size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.hidden_sessions_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.hidden_sessions_desc')}
+              </p>
+            </div>
+          )}
+          {/* The person's own chats its page may open: which agents, which folder,
+              under which key prefix and with which memory modes. */}
+          {app.chatLaunch && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-chat-launch">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <MessagesSquare size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.chat_launch_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {chatLaunchLine(app.chatLaunch, 'trust')}
+              </p>
+              <p className="text-muted leading-relaxed">
+                {chatLaunchScopeLine(app.chatLaunch)}
+              </p>
+            </div>
+          )}
           {/* The other direction from session approval: the owner's chats reaching the
               app's sessions, not the app reaching the owner's chats. */}
           {reachVerbs.length > 0 && (
@@ -875,6 +1057,129 @@ export default function TrustAppModal({
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.desktop_capabilities_note')}</p>
             </div>
           )}
+          {/* `permissions.browser` (rfc-app-sdk-browser.md): listed so the owner knows what the app
+              will ask for. Installing approves none of it; the app's page does. */}
+          {browserVerbs.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-browser-verbs">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Globe size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.browser_heading')}</span>
+              </div>
+              {browserVerbs.map(verb => (
+                <p key={verb} className="text-text leading-relaxed">{browserVerbLine(verb)}</p>
+              ))}
+              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.browser_note')}</p>
+              {!browserPreview && (
+                <p className="text-muted leading-relaxed" data-testid="trust-browser-preview-off">{i18nT('components.appstore.trustAppModal.browser_preview_off')}</p>
+              )}
+            </div>
+          )}
+          {/* `permissions.kiroOperations`: listed so the owner knows what the app will ask for. Installing approves none of it; the app's page does. */}
+          {kiroOperations.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-kiro-operations">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <KeyRound size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.kiro_operations_heading')}</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {kiroOperations.map(op => (
+                  <code key={op} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{op}</code>
+                ))}
+              </div>
+              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.kiro_operations_note')}</p>
+            </div>
+          )}
+          {/* `permissions.harnessRequirements`: the install screen line (RFC app-run tool enforcement, section 3). Installing approves none of it; the app's page does. */}
+          {harnessRequirements.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-harness-requirements">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Wrench size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.harness_requirements_heading')}</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {harnessRequirements.map(req => (
+                  <code key={req} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{req}</code>
+                ))}
+              </div>
+              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.harness_requirements_note')}</p>
+            </div>
+          )}
+          {/* `permissions.githubCli`: every gh command the gateway will run for the app, as written. The app gets only the redacted output. */}
+          {githubCli.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-github-cli">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Terminal size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.github_cli_heading')}</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {githubCli.map(cmd => (
+                  <code key={cmd} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{cmd}</code>
+                ))}
+              </div>
+              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.github_cli_note')}</p>
+            </div>
+          )}
+          {/* `permissions.crewApi`: every Crew API scope its installed grant gets, in plain words. */}
+          {crewApi.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-crew-api">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Terminal size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.crew_api_heading')}</span>
+              </div>
+              <CrewApiScopeList scopes={crewApi} testId="trust-crew-api-scopes" />
+              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.crew_api_note')}</p>
+            </div>
+          )}
+          {/* `permissions.workflows`: every workflow the app ships and runs as itself, by id. */}
+          {workflows.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-workflows">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Workflow size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.workflows_heading')}</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {workflows.map(id => (
+                  <code key={id} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{id}</code>
+                ))}
+              </div>
+              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.workflows_note')}</p>
+            </div>
+          )}
+          {/* `permissions.browserRecipes`: every click in words, as it will run. Installing approves none of it; the app's page does. */}
+          {browserRecipes.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-browser-recipes">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <MousePointerClick size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.browser_recipes_heading')}</span>
+              </div>
+              <BrowserRecipeList items={browserRecipes.map(line => ({ key: line.name, line }))} />
+              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.browser_recipes_note')}</p>
+              {!browserPreview && (
+                <p className="text-muted leading-relaxed" data-testid="trust-browser-recipes-preview-off">{i18nT('components.appstore.trustAppModal.browser_preview_off')}</p>
+              )}
+            </div>
+          )}
+          {/* The manifest `agentTools`: installing approves these, and agents then call them
+              unasked. An update that adds or changes one waits on the app's page. */}
+          {(app.agentTools?.length ?? 0) > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-agent-tools">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Wrench size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.agent_tools_heading')}</span>
+              </div>
+              <ul className="flex flex-col gap-1">
+                {app.agentTools?.map(tool => (
+                  <li key={tool.name} className="text-text leading-relaxed">
+                    <code className="bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text break-all">{tool.name}</code>
+                    {tool.description && <span className="text-muted"> {tool.description}</span>}
+                  </li>
+                ))}
+              </ul>
+              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.agent_tools_note')}</p>
+            </div>
+          )}
+          {/* The manifest `ownerActions`: what its tools may ask you to do, and who may answer. */}
+          <OwnerActionList actions={app.ownerActions ?? []} testId="trust-owner-actions" />
           {/* The Kiro Crew endpoints the manifest declares beyond the app's own
               namespace, listed as declared: the reach a page or backend of this
               app has into the host's API. */}
@@ -890,6 +1195,9 @@ export default function TrustAppModal({
               {callsChat(hostApi) && (
                 <p className="text-text leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_chat')}</p>
               )}
+              {callsHostsAttach(hostApi) && (
+                <p className="text-text leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_hosts_attach')}</p>
+              )}
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_paths')}</p>
               <ul className="flex flex-wrap gap-1">
                 {hostApi.map(path => (
@@ -898,6 +1206,9 @@ export default function TrustAppModal({
                   </li>
                 ))}
               </ul>
+              {hasOneSegmentWildcard(hostApi) && (
+                <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_one_segment')}</p>
+              )}
             </div>
           )}
           {app.webhookSource && (
@@ -911,7 +1222,114 @@ export default function TrustAppModal({
               </p>
             </div>
           )}
-          <div className="flex flex-wrap items-center gap-2 text-muted">
+          {/* Declared too: the names of the person's MCP servers and tools, and a probe of
+              one they turned on. Never a server's command or settings. */}
+          {app.mcpInventory && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-mcp-inventory">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Plug size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.mcp_inventory_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.mcp_inventory_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: Bots the app adds to the crew, runs and removes, only its own. */}
+          {app.members && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-members">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Bot size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.members_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.members_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: its own agents' tasks approved within their limits, never asked. */}
+          {app.unattended && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-unattended">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <ShieldAlert size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.unattended_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.unattended_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: its own messages in the Slack channels the owner set up. */}
+          {app.slack && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-slack">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <MessagesSquare size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.slack_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.slack_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: a running pod's API, and its sign-in link for the owner; where pods are detached, their start, restart and delete. */}
+          {app.pods && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-pods">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Server size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.pods_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.pods_desc')}
+              </p>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.pods_lifecycle_desc')}
+              </p>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.pods_lifecycle_files')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: reads of a pull request and its checks under the owner's sign-in. */}
+          {app.pullRequests && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-pull-requests">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <GitPullRequest size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.pull_requests_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.pull_requests_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: remote hosts it launches in the owner's AWS account, within the owner's limits. */}
+          {app.hosts && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-hosts">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Cloud size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.hosts_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.hosts_desc', appHostCost())}
+              </p>
+            </div>
+          )}
+          {/* Declared too: webhook tokens it makes for its own Bots and chats. */}
+          {app.webhookConnections && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-webhook-connections">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Webhook size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.webhook_connections_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.webhook_connections_desc')}
+              </p>
+            </div>
+          )}
+          {/* One row: the link truncates (full URL in `title`) and never splits
+              mid-word; the chip wraps to its own line only when the row is too
+              narrow for the label, a useful part of the link and the chip. */}
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted">
+            <div className="flex min-w-0 grow shrink basis-64 items-center gap-2">
             <GitBranch size={14} className="shrink-0" />
             <span className="shrink-0">
               {localInstall ? i18nT('appStoreSources.source') : i18nT('components.appstore.trustAppModal.source')}
@@ -933,23 +1351,22 @@ export default function TrustAppModal({
                     href={safeHref(app.trustRepository) ?? undefined}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="font-mono text-[12px] text-accent underline break-all hover:text-accent-hover"
+                    title={app.trustRepository}
+                    className="min-w-0 truncate font-mono text-[12px] text-accent underline hover:text-accent-hover"
                   >
                     {app.trustRepository}
                   </a>
                 )
                 : (
-                  <span className="font-mono text-[12px] text-text break-all">{app.trustRepository}</span>
+                  <span title={app.trustRepository} className="min-w-0 truncate font-mono text-[12px] text-text">{app.trustRepository}</span>
                 )
             )}
-            <Badge variant="muted">{sourceLabel(app)}</Badge>
+            </div>
+            <Badge variant="muted" className="shrink-0">{sourceLabel(app)}</Badge>
           </div>
-          {/* The registry badge above reads as an endorsement. It is not one. A
-              local install has no listing, so its line claims none. */}
+          {/* The registry badge above reads as an endorsement. It is not one. */}
           <p className="text-muted leading-relaxed">
-            {localInstall
-              ? i18nT('components.appstore.trustAppModal.not_reviewed_local')
-              : i18nT('components.appstore.trustAppModal.not_reviewed')}
+            {i18nT('components.appstore.trustAppModal.not_reviewed')}
           </p>
           {/* A community registry's listing was not vetted by the team. Below the
               not-an-endorsement line, so that line stays next to the badge it
@@ -985,18 +1402,9 @@ export default function TrustAppModal({
               this state's footer actually offers (Cancel, or Close on the
               permanent refusal) and the state that control LEAVES, which differs
               per state -- see the table. */}
-          {/* The install path's confirm button says "Trust this app" and nothing
-              more, so this line says where confirming leaves the app: installed
-              and switched off. Only before an attempt: once a failure headline
-              shows, it states what happened and this promise no longer applies. */}
-          {freshInstall && !failed && (
-            <p className="text-text leading-relaxed">
-              {i18nT('components.appstore.trustAppModal.install_outcome', { app: name })}
-            </p>
-          )}
           {/* The Update path's own outcome line, so the dialog says this is an
-              update and not a first install: the title and the scope line read
-              the same on every path. It stays after a retryable failure, because
+              update and not a first install: the title reads the same on every
+              path. It stays after a retryable failure, because
               the footer's retry label is shared by every path and this line is
               what says the retry still runs the update. A permanent refusal
               offers Close alone and nothing was changed, so the line goes. */}
@@ -1005,10 +1413,23 @@ export default function TrustAppModal({
               {i18nT('components.appstore.trustAppModal.update_outcome', { app: name })}
             </p>
           )}
-          <p className="text-muted leading-relaxed">{copy.exit}</p>
-          <p className="text-muted leading-relaxed">
-            {i18nT('components.appstore.trustAppModal.revocable')}
-          </p>
+          {/* A first install lands switched off, and the confirm label does not say
+              so. Only before an attempt: a failure headline then says what happened. */}
+          {path === 'install' && !failed && (
+            <p className="text-text leading-relaxed" data-testid="trust-app-install-outcome">
+              {i18nT('components.appstore.trustAppModal.install_outcome')}
+            </p>
+          )}
+          {copy.exit && <p className="text-muted leading-relaxed">{copy.exit}</p>}
+          {/* The last line, the same on every path: Trust adds a per-app grant
+              (`POST /api/security/trusted-apps/{name}`), removed in Settings →
+              Security → Third-party apps. A failure that saved no trust has
+              nothing to remove, and its notice says so, so the line goes. */}
+          {!(failed && !granted) && (
+            <p className="text-muted leading-relaxed">
+              {i18nT('components.appstore.trustAppModal.revocable')}
+            </p>
+          )}
           {/* Two failure strings, because the two cases need different advice: if
               the grant landed and only the enable failed, the user has state to
               clean up; if nothing was written, telling them to go check Settings

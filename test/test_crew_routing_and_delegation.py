@@ -18,7 +18,7 @@ import json
 
 import pytest
 
-from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.trigger_match import MIN_TRIGGER_OVERLAP, rank_triggered, trigger_score, words_of
 
 # ── the shared primitive ──
@@ -202,8 +202,9 @@ class TestRouteCrew:
         from kiro_crew import mcp_core
         from kiro_crew.memory_stores import UnknownMemoryStore
 
-        # A 40-char AWS secret; an AWS key ID is kept visible, so it cannot stand in.
-        secret = SAMPLE_AWS_SECRET
+        # A GitHub token with a valid checksum; an AWS key ID and a bare 40-character
+        # run are kept visible, so neither can stand in.
+        secret = github_classic(seed=163)
         reason = f"private memory unavailable: /home/alice/private/memory.db {secret} " + "x" * 1200
         monkeypatch.setattr(
             mcp_core, "resolve_agent_bindings", Mock(side_effect=UnknownMemoryStore(reason))
@@ -254,6 +255,29 @@ class TestRouteCrew:
         out = json.loads(mcp_core._do_route_crew("draft a reply to this inbox thread"))
         assert [m["crew"] for m in out["matches"]] == ["email crew"]
         assert out["matches"][0]["memory_store"] == crew_config.agents["email crew"].memory_store
+
+    def test_a_korean_particle_does_not_hide_a_crews_latin_trigger(self, crew_config, monkeypatch):
+        from kiro_crew import mcp_core
+
+        crew_config.agents["coding crew"].triggers = "redis, kubernetes"
+        monkeypatch.setattr(mcp_core.KiroCrewConfig, "load", lambda: crew_config)
+
+        # "restart Redis": the object particle is written onto the name.
+        out = json.loads(mcp_core._do_route_crew("Redis를 재시작해줘"))
+        assert [m["crew"] for m in out["matches"]] == ["coding crew"]
+
+    def test_a_hindi_trigger_word_is_not_matched_by_its_consonants(self, crew_config, monkeypatch):
+        from kiro_crew import mcp_core
+
+        crew_config.agents["coding crew"].triggers = "टेस्ट, test"
+        monkeypatch.setattr(mcp_core.KiroCrewConfig, "load", lambda: crew_config)
+
+        # "book a taxi to the station" shares the consonants of टेस्ट ("test")...
+        taxi = json.loads(mcp_core._do_route_crew("स्टेशन के लिए टैक्सी बुक करो"))
+        assert taxi["matches"] == []
+        # ...and "please run all the tests" holds the word itself.
+        tests = json.loads(mcp_core._do_route_crew("कृपया सारे टेस्ट चलाओ"))
+        assert [m["crew"] for m in tests["matches"]] == ["coding crew"]
 
     def test_no_match_reports_the_default_and_no_crew(self, crew_config):
         from kiro_crew import mcp_core

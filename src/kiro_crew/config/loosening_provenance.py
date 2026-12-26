@@ -23,7 +23,14 @@ change is neither endorsed nor silently overwritten. A file with no endorsed cop
 (one written before this check existed) is endorsed as it is once, at gateway start
 before any session of the run (:func:`adopt_unendorsed`); one it cannot take as written
 (missing, malformed, or not stored as Kiro Crew writes it) is served as written until the
-gateway's first save of it or a later start that can adopt it.
+gateway's first save of it or a later start that can adopt it. A ``config.json`` that
+differs from its copy, whose writer stamp names an older Kiro Crew release and which
+changes only the usage-data switches and dashboard look (:data:`_OLDER_WRITER_KEYS`,
+an allow list), is adopted as the new copy instead of being
+held pending (:func:`adopt_known_writer`): a release from before this check saves the
+file without updating the copy. A save stopped between its endorsement and its rename
+leaves the version endorsed before; the next start takes it back from a note the save
+left in the provenance directory (:func:`adopt_interrupted_save`).
 
 **Where it applies.** The per-file bind, and the rename-detach that lapses it, exist
 ONLY in the Linux namespace sandbox, so the check runs on a Linux host that can build
@@ -84,10 +91,10 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-from kiro_crew import sandbox_launch_mark
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew import pinned_fs, sandbox_launch_mark
+from kiro_crew.atomic_write import atomic_write, atomic_write_at, on_event_loop
 from kiro_crew.config.paths import config_dir, peek_data_home
-from kiro_crew.user_json import strict_json_equal
+from kiro_crew.user_json import strict_json_equal, strip_utf8_bom
 
 logger = logging.getLogger("kiro_crew.config.loader")
 
@@ -311,6 +318,10 @@ def record(leaf: str, content: bytes, *, strict: bool = False) -> None:
     half-written): removing it would hand the next load the on-disk bytes, i.e. drop
     the content check exactly when a disk is full. *strict* re-raises the failure, for a
     writer that must not publish what it could not endorse (:func:`endorsing`).
+    The copy's contents are synced to disk before its rename, except on a thread that
+    runs an asyncio event loop (:func:`kiro_crew.atomic_write.on_event_loop`): a config
+    load can reach here from an async handler, and a disk sync there would stall every
+    other request.
     """
     if leaf not in PROTECTED_LEAVES:
         return
@@ -319,7 +330,11 @@ def record(leaf: str, content: bytes, *, strict: bool = False) -> None:
         # the umask default, which test_owner_only_boot refuses.
         (config_dir() / RECORD_DIR_LEAF).mkdir(mode=_DIR_MODE, exist_ok=True)
         _endorsed_dir().mkdir(mode=_DIR_MODE, exist_ok=True)
-        atomic_write(_endorsed_path(leaf), content, mode=_FILE_MODE)
+        # Contents synced: after a crash an empty copy would be served over the intact leaf.
+        # The folder is not, so this rename is never forced to the disk ahead of the leaf's own.
+        # shortcut: left unsynced on the loop thread until every load reaching here is off it.
+        durable = not on_event_loop()
+        atomic_write(_endorsed_path(leaf), content, fsync=durable, mode=_FILE_MODE)
         _unrestored.pop(str(_endorsed_path(leaf)), None)
     except Exception:
         if strict:
@@ -346,21 +361,26 @@ PENDING_SAVE_REFUSED = (
 def leaf_pending(leaf: str) -> bool:
     """Whether *leaf* is pending: :func:`pending_changes` would list it.
 
+    A differing ``config.json`` written by an older Kiro Crew is adopted here instead
+    (:func:`adopt_known_writer`), so its save goes ahead.
+
     Raises ``OSError`` when the endorsed copy exists but cannot be read, as
     :func:`endorsed_bytes` does.
     """
     if not enforcement_active():
         return False
     endorsed = endorsed_bytes(leaf)
-    return endorsed is not None and endorsed != _disk_bytes(leaf)
+    if endorsed is None or endorsed == _disk_bytes(leaf):
+        return False
+    return adopt_known_writer(leaf) is None
 
 
 def refuse_save_if_pending(leaf: str | None) -> None:
     """Raise ``PendingEditBlocksSave`` when *leaf*, in this data home, is pending.
 
     An ordinary save reads the endorsed copy, so publishing it would replace the
-    pending on-disk edit with nothing keeping it. Only the owner's Apply or Discard
-    (``resolving_pending=True`` on the leaf's writer) may write a pending leaf. Every
+    pending on-disk edit with nothing keeping it. Only the owner's Apply, Discard or
+    ``config restore`` (``resolving_pending=True`` on the leaf's writer) may write a pending leaf. Every
     other leaf saves normally. A no-op where nothing is ever pending.
     shortcut: an edit landing between this check and the rename is still replaced, as
     before; closing that needs a lock every outside editor honours.
@@ -380,12 +400,14 @@ def endorsing(
     content: bytes,
     *,
     resolving_pending: bool = False,
+    set_aside: bool = False,
+    history_required: bool = False,
 ) -> Iterator[None]:
     """Endorse *content* for *leaf* BEFORE the ``with`` body publishes it.
 
     A save to a leaf that is pending is refused before anything is endorsed or
-    published (:func:`refuse_save_if_pending`), unless the caller is the owner's Apply
-    or Discard (*resolving_pending*).
+    published (:func:`refuse_save_if_pending`), unless the caller is the owner's Apply,
+    Discard or ``config restore`` (*resolving_pending*).
 
     *content* is the writer's own bytes, never a re-read of the destination, so nothing
     an in-sandbox process lands on the name around the rename can be endorsed. Where the
@@ -394,6 +416,11 @@ def endorsing(
     published, so the gateway never publishes a protected file it has not endorsed; a
     publish that then fails puts the previous copy back. Elsewhere it is best-effort and
     never blocks a save. ``leaf=None`` (not a protected file) is a no-op.
+
+    For ``config.json`` the version being replaced is kept first and the new one after
+    (:mod:`kiro_crew.config.config_history`). With *set_aside* (every
+    owner's write) a version that cannot be kept is set aside instead; only *history_required*
+    refuses the write when that fails too (:mod:`kiro_crew.config.config_history_writes`).
     """
     if leaf is None or leaf not in PROTECTED_LEAVES:
         yield
@@ -403,9 +430,24 @@ def endorsing(
     enforcing = enforcement_active()
     # raises under enforcement when the copy is unreadable
     prior = endorsed_bytes(leaf)
-    record(leaf, content, strict=enforcing)
+    aside: list[Any] = []
+    if leaf == LEAF_CONFIG:
+        # Imported here: a helper process that only reads settings never keeps a version.
+        from kiro_crew.config import config_history, config_history_writes
+
+        aside = config_history_writes.keep_replaced(
+            content, aside_too=set_aside or history_required, required=history_required
+        )
+    try:
+        _mark_inflight(leaf, prior)
+        record(leaf, content, strict=enforcing)
+    except BaseException:
+        if aside:
+            config_history_writes.undo_set_aside(aside)
+        raise
     try:
         yield
+        _clear_inflight(leaf)
     except BaseException:
         if enforcing:
             _restore_endorsed(leaf, prior, "after a failed write")
@@ -415,11 +457,104 @@ def endorsing(
             from kiro_crew.config.loader_document import _invalidate_config_cache
 
             _invalidate_config_cache()
+        if aside:
+            config_history_writes.undo_set_aside(aside)
         raise
+    # Past the rollback above: the save has landed, whatever interrupts this.
+    if leaf == LEAF_CONFIG:
+        for item in aside:
+            item.report()
+        if aside:
+            config_history.drop_old_set_aside(aside)
+        config_history_writes.keep_version(content, landed=True)
 
 
-def endorsed_bytes(leaf: str) -> bytes | None:
+def _open_dir_at(parent_fd: int, name: str, *, create: bool) -> int:
+    if create:
+        return pinned_fs.create_and_open_dir_at(
+            parent_fd, name, what="endorsed copy directory", refusal=OSError
+        )
+    return os.open(name, pinned_fs.dir_flags(), dir_fd=parent_fd)
+
+
+def _endorsed_dir_at(home_fd: int, *, create: bool) -> int:
+    record_fd = _open_dir_at(home_fd, RECORD_DIR_LEAF, create=create)
+    try:
+        return _open_dir_at(record_fd, ENDORSED_SUBDIR, create=create)
+    finally:
+        os.close(record_fd)
+
+
+def _copy_at(dir_fd: int, leaf: str) -> bytes | None:
+    """The copy *leaf* under *dir_fd*, ``None`` when absent; a non-regular file raises."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(leaf, flags, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", leaf)
+        return handle.read()
+
+
+def endorsed_copy_at(home_fd: int, leaf: str) -> bytes | None:
+    """The endorsed copy of *leaf* in ANOTHER data home held by *home_fd* (POSIX).
+
+    For a writer whose own data home is not the one it writes (a pod's seed and restart
+    step runs in the operator's process). Every level is opened no-follow relative to
+    the held descriptor, so no name under that home can redirect the read. ``None`` when
+    the directory or the copy does not exist.
+    """
+    try:
+        dir_fd = _endorsed_dir_at(home_fd, create=False)
+    except FileNotFoundError:
+        return None
+    try:
+        return _copy_at(dir_fd, leaf)
+    finally:
+        os.close(dir_fd)
+
+
+@contextlib.contextmanager
+def endorsing_at(home_fd: int, leaf: str, content: str) -> Iterator[None]:
+    """:func:`endorsing` for ANOTHER data home held by *home_fd* (POSIX).
+
+    Writes *content* as that home's endorsed copy of *leaf* before the ``with`` body
+    publishes the file, and puts the previous copy back (or removes the new one) when the
+    body raises. It does not refuse a pending leaf: :func:`refuse_save_if_pending` reads
+    this process's own data home, so the caller decides what the copy and the file hold.
+    """
+    dir_fd = _endorsed_dir_at(home_fd, create=True)
+    try:
+        prior = _copy_at(dir_fd, leaf)
+        atomic_write_at(dir_fd, leaf, content, fsync=True, mode=_FILE_MODE)
+        try:
+            yield
+        except BaseException:
+            try:
+                if prior is None:
+                    os.unlink(leaf, dir_fd=dir_fd)
+                else:
+                    atomic_write_at(dir_fd, leaf, prior, fsync=True, mode=_FILE_MODE)
+            except OSError:
+                logger.warning(
+                    "loosening provenance: could not restore the endorsed copy for %s "
+                    "after a failed write",
+                    leaf,
+                    exc_info=True,
+                )
+            raise
+    finally:
+        os.close(dir_fd)
+
+
+def endorsed_bytes(leaf: str, *, strict: bool = False) -> bytes | None:
     """The gateway-endorsed copy of *leaf*, or ``None`` when there is none.
+
+    *strict* reads it as a regular file only (:func:`read_regular_with_retry`) and
+    raises on any read error but absence, wherever the sandbox seals or not: for a
+    reader that fails closed on a copy it cannot read.
 
     Where the sandbox seals these files, a copy that EXISTS but cannot be read raises
     (``OSError``) rather than reading as "none": "none" serves the on-disk bytes, so a
@@ -428,11 +563,11 @@ def endorsed_bytes(leaf: str) -> bytes | None:
     """
     path = _endorsed_path(leaf)
     try:
-        held: bytes | None = path.read_bytes()
+        held: bytes | None = read_regular_with_retry(path) if strict else path.read_bytes()
     except FileNotFoundError:
         held = None
     except OSError:
-        if enforcement_active():
+        if strict or enforcement_active():
             raise
         logger.debug("loosening provenance: endorsed copy for %s unreadable", leaf, exc_info=True)
         return None
@@ -447,7 +582,7 @@ def endorsed_bytes(leaf: str) -> bytes | None:
     return held
 
 
-def _restore_endorsed(leaf: str, prior: bytes | None, when: str) -> None:
+def _restore_endorsed(leaf: str, prior: bytes | None, when: str, *, own_note: bool = True) -> None:
     """Put *prior* back as the endorsed copy of *leaf* (``None``: no copy).
 
     When that write fails too, the copy file is left holding bytes that were never
@@ -462,6 +597,8 @@ def _restore_endorsed(leaf: str, prior: bytes | None, when: str) -> None:
             _unrestored.pop(str(path), None)
         else:
             record(leaf, prior, strict=True)
+        if own_note:  # only now: until the copy is back, the next start needs it
+            _clear_inflight(leaf)
         return
     except Exception:
         logger.warning(
@@ -488,7 +625,9 @@ def reconcile(leaf: str, disk_bytes: bytes) -> bytes:
     Where the sandbox seals these files (:func:`enforcement_active`): when the on-disk
     bytes differ from the gateway-endorsed copy, the endorsed copy is returned and the
     substitution is logged once -- so a direct in-sandbox rewrite of ANY key is ignored.
-    Elsewhere, or when there is no endorsed copy (the gateway's start endorses each file
+    The config loaders pass their normalized read (:func:`_as_config_text`), so a copy
+    that equals the file once normalized the same way is the same file. Elsewhere, or
+    when there is no endorsed copy (the gateway's start endorses each file
     that has none and can be taken as written, :func:`adopt_unendorsed`), the on-disk
     bytes are returned unchanged. Every gateway publish of these files endorses first
     (:func:`endorsing`), so the gateway's own rename never unseals a file with no copy. An existing but unreadable copy raises
@@ -500,10 +639,423 @@ def reconcile(leaf: str, disk_bytes: bytes) -> bytes:
     if not enforcement_active():
         return disk_bytes
     endorsed = endorsed_bytes(leaf)
-    if endorsed is None or endorsed == disk_bytes:
+    if endorsed is None or endorsed == disk_bytes or _as_config_text(endorsed) == disk_bytes:
         return disk_bytes
-    _report_once(leaf, "is not the gateway's own write")
+    if adopt_known_writer(leaf) == disk_bytes:
+        return disk_bytes
+    _report_once(leaf, "is not the gateway's own write", held=True)
     return endorsed
+
+
+#: The security-event-log operation a known-writer adoption is recorded under, beside
+#: the owner's Apply and Discard (``dashboard/handlers/config_pending.py``).
+OP_ADOPT_KNOWN_WRITER = "security.config_pending.adopt_known_writer"
+
+
+def _release(version: str) -> tuple[int, int, int] | None:
+    """The ``major.minor.patch`` of a Kiro Crew version stamp, or ``None`` for garbage.
+
+    Read with the config migration's own stamp pattern, so a build suffix
+    (``0.13.0.2``, ``0.14.0-insider.3``) is allowed and compared by its release only.
+    """
+    from kiro_crew.config.migration import _VERSION_STAMP
+
+    match = _VERSION_STAMP.fullmatch(version)
+    if match is None:
+        return None
+    return int(match[1]), int(match[2]), int(match[3])
+
+
+#: Beside the endorsed copies, not among them: that folder holds one copy per leaf.
+_INFLIGHT_SUBDIR = "inflight"
+
+
+def _inflight_path(leaf: str) -> Path:
+    return config_dir() / RECORD_DIR_LEAF / _INFLIGHT_SUBDIR / f"{leaf}.sha256"
+
+
+def _mark_inflight(leaf: str, prior: bytes | None) -> None:
+    """Note, before a save endorses new bytes, the digest of the copy it replaces.
+
+    A save endorses before it renames, so a gateway stopped in between (a crash, a
+    kill, a restart or an update mid-save) leaves the file holding *prior*, the
+    version the gateway endorsed before, beside a copy it never published. The note
+    sits in the directory no sandbox can write. With no copy to replace (*prior* is
+    ``None``: a file's first save) it names the on-disk file instead, which was served
+    as written, or its absence. Best effort: a failure here only loses that recovery.
+    """
+    try:
+        path = _inflight_path(leaf)
+        path.parent.parent.mkdir(mode=_DIR_MODE, exist_ok=True)
+        path.parent.mkdir(mode=_DIR_MODE, exist_ok=True)
+        if prior is None:
+            note = _UNENDORSED_NOTE + _signature_of(_disk_bytes_or_raise(leaf))
+        else:
+            note = disk_signature(prior)
+        atomic_write(path, f"{note}\n".encode("ascii"), mode=_FILE_MODE)
+    except Exception:
+        logger.debug("loosening provenance: could not note %s's save", leaf, exc_info=True)
+
+
+def _clear_inflight(leaf: str) -> None:
+    with contextlib.suppress(OSError):
+        _inflight_path(leaf).unlink(missing_ok=True)
+
+
+#: Starts the note of a save that found no endorsed copy.
+_UNENDORSED_NOTE = "unendorsed:"
+
+
+def _inflight_note(leaf: str) -> tuple[bool, str] | None:
+    """``(whether a copy existed, the file's signature)`` before a stopped save of *leaf*."""
+    try:
+        text = _read_regular(_inflight_path(leaf)).decode("ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    signature = text.removeprefix(_UNENDORSED_NOTE)
+    had_copy = signature == text
+    if len(signature) == 64 or (not had_copy and signature == REMOVED_SIGNATURE):
+        return had_copy, signature
+    return None
+
+
+def adopt_interrupted_save() -> None:
+    """At gateway start, take back each protected file a stopped save left behind.
+
+    Run before the start first needs the config, and again by :func:`adopt_unendorsed`. When the
+    last run stopped between a save's endorsement and its rename, the file still
+    holds the version from before that save (:func:`_mark_inflight`): it is
+    endorsed again instead of being held pending, or, when it had no copy before the
+    save and is missing or not :func:`_adoptable`, the copy the save made is removed.
+    Anything else stays pending. It all runs under the file's writers' lock, not waiting: a
+    writer that holds it (a CLI save beside this start) owns the note and removes it
+    itself, so nothing is read or removed then. Otherwise the note is removed once
+    this start has decided, and kept when the file could not be read or the
+    recovery itself could not be written.
+    """
+    for leaf in PROTECTED_LEAVES:
+        if _inflight_note(leaf) is not None:
+            _take_back_interrupted(leaf)
+
+
+def _try_writer_lock(leaf: str) -> contextlib.AbstractContextManager[bool]:
+    """The lock *leaf*'s own writer takes, without waiting."""
+    # Function-local: loader_document imports this module.
+    from kiro_crew.config.loader_document import try_config_write_lock
+
+    # enable_state.save_state locks beside the name it replaces, a link included.
+    return try_config_write_lock(config_dir() / leaf, follow_link=leaf != LEAF_COMPUTER_USE)
+
+
+def _take_back_interrupted(leaf: str) -> None:
+    with _try_writer_lock(leaf) as locked:
+        if not locked:
+            return
+        note = _inflight_note(leaf)
+        if note is None:
+            return
+        had_copy, signature = note
+        try:
+            disk = _disk_bytes_or_raise(leaf)
+        except OSError:
+            return  # undecided: the note stays for the next start
+        if _signature_of(disk) != signature:
+            _clear_inflight(leaf)
+            return
+        try:
+            # Read directly: endorsed_bytes asks enforcement_active, which off-loop with
+            # nothing cached runs the userns probe.
+            endorsed = _endorsed_path(leaf).read_bytes()
+        except FileNotFoundError:
+            if not had_copy:  # stopped before the copy was made
+                _clear_inflight(leaf)
+            return
+        except OSError:
+            return
+        if endorsed == disk:
+            _clear_inflight(leaf)
+        elif not had_copy and (disk is None or not _adoptable(disk)):
+            _drop_unpublished_copy(leaf)
+        else:
+            reason = "interrupted-save" if had_copy else "interrupted-first-save"
+            if _adopt(leaf, disk, reason) is not None:
+                _clear_inflight(leaf)
+
+
+def _drop_unpublished_copy(leaf: str) -> None:
+    """Remove the copy a stopped first save of *leaf* made, then its note."""
+    _restore_endorsed(leaf, None, "after an interrupted save")
+    if os.path.lexists(_endorsed_path(leaf)):
+        return
+    _reported.discard(leaf)
+    logger.warning(
+        "%s: a first save was interrupted before the file was replaced; "
+        "its unpublished endorsed copy was removed",
+        leaf,
+    )
+    _audit_adoption(leaf, "interrupted-first-save")
+    from kiro_crew.config.loader_document import _invalidate_config_cache
+
+    _invalidate_config_cache()
+
+
+#: The only keys an older writer's ``config.json`` may change and still be adopted:
+#: the writer stamp, the two usage-data switches (turned off only), and dashboard
+#: look-and-feel. An
+#: allow list, not a list of dangerous keys: any key not named here (a new one
+#: included) keeps the file pending, because the stamp is text in the file itself.
+_OLDER_WRITER_KEYS = (
+    "meta",
+    "telemetry.enabled",
+    "telemetry.beacon_enabled",
+    "dashboard.privacy_acked",
+    "dashboard.privacy_ack_version",
+    "dashboard.kiro_telemetry_ack_version",
+    "dashboard.theme_mode",
+    "dashboard.theme_schedule_light",
+    "dashboard.theme_schedule_dark",
+    "dashboard.theme_color",
+    "dashboard.language",
+    "dashboard.preferred_language",
+    "dashboard.verbosity",
+    "dashboard.widget_density",
+    "dashboard.show_unread_dot",
+)
+
+
+def _changed_paths(before: Any, after: Any, path: list[str], out: list[str]) -> None:
+    if isinstance(before, dict) and isinstance(after, dict):
+        for key in set(before) | set(after):
+            # A section added or removed whole counts as each key under it.
+            old = before.get(key, {} if isinstance(after.get(key), dict) else _ABSENT)
+            new = after.get(key, {} if isinstance(before.get(key), dict) else _ABSENT)
+            if old is _ABSENT or new is _ABSENT:
+                out.append(".".join(path + [str(key)]))
+            elif not strict_json_equal(old, new):
+                _changed_paths(old, new, path + [str(key)], out)
+        return
+    out.append(".".join(path))
+
+
+def touches_slack(leaf: str, rows: list[dict]) -> bool:
+    """Whether diff *rows* of a config leaf change a ``slack.*`` key."""
+    return leaf in (LEAF_CONFIG, LEAF_CONFIG_LOCAL) and any(
+        (row.get("path") or [None])[0] == "slack" for row in rows
+    )
+
+
+def _held_rows(leaf: str, disk: bytes) -> tuple[list[dict], bool] | None:
+    """``(rows, truncated)``: the redacted diff of a held *leaf* edit, as
+    :func:`pending_changes` lists it. ``None`` when either side is not a JSON object."""
+    try:
+        endorsed = endorsed_bytes(leaf)
+    except OSError:
+        return None
+    before = _parse_object(endorsed) if endorsed is not None else None
+    after = _parse_object(disk)
+    if before is None or after is None:
+        return None
+    changes = _Changes(leaf)
+    _diff_keys(before, after, [], changes)
+    rows = changes.rows()
+    return rows, changes.total > len(rows)
+
+
+#: Most characters of changed-key lines a held-edit notice lists: well under the bell's
+#: body cap (``notifications.bus``), so a large diff still rings a note.
+MAX_LISTED_CHARS = 4000
+
+
+def change_lines(rows: list[dict], truncated: bool) -> list[str]:
+    """The :func:`change_line` of each row that fits in :data:`MAX_LISTED_CHARS` in
+    all, then one line saying more changes are not shown when any was left out."""
+    lines: list[str] = []
+    used = 0
+    for row in rows:
+        line = change_line(row)
+        if used + len(line) > MAX_LISTED_CHARS:
+            # Skipped, not stopped: a short row after one long row still fits.
+            truncated = True
+            continue
+        lines.append(line)
+        used += len(line)
+    if truncated:
+        lines.append("(more changes not shown; `kirocrew config pending` lists them)")
+    return lines
+
+
+def change_line(row: dict) -> str:
+    """One changed key, JSON-quoted so a key or value the edit wrote cannot drive the terminal."""
+    line = f"{row['change']} {json.dumps('.'.join(row['path']))}"
+    if row.get("redacted"):
+        return f"{line} (value withheld)"
+    values = [json.dumps(row[side]) for side in ("before", "after") if side in row]
+    # The diff leaves out a side it cannot show; the other alone would misread the change.
+    if row["change"] == "changed" and len(values) < 2:
+        return line
+    return f"{line}: {' -> '.join(values)}" if values else line
+
+
+def _only_older_writer_keys_changed(leaf: str, disk: bytes) -> bool:
+    """Whether *disk* differs from the endorsed *leaf* only in :data:`_OLDER_WRITER_KEYS`."""
+    try:
+        endorsed = endorsed_bytes(leaf)
+    except OSError:
+        return False
+    before = _parse_object(endorsed) if endorsed is not None else None
+    after = _parse_object(disk)
+    if before is None or after is None:
+        return False
+    changed: list[str] = []
+    _changed_paths(before, after, [], changed)
+    for dotted in changed:
+        if not any(dotted == key or dotted.startswith(key + ".") for key in _OLDER_WRITER_KEYS):
+            return False
+        # A usage-data switch is taken only when it turns OFF: turning one on is the
+        # owner's to approve, never a stamped file's.
+        if (
+            dotted.startswith("telemetry.")
+            and after.get("telemetry", {}).get(dotted.split(".", 1)[1], _ABSENT) is not False
+        ):
+            return False
+    return True
+
+
+def _known_writer(leaf: str, content: bytes) -> str | None:
+    """``writer:<stamp>`` when an older release wrote *content*, else ``None``.
+
+    Only when every change is one of :data:`_OLDER_WRITER_KEYS`: the stamp is text
+    in the file itself, so it can never be what lets any other change through.
+    """
+    stamp = _older_writer_stamp(content)
+    if stamp is None or not _only_older_writer_keys_changed(leaf, content):
+        return None
+    return f"writer:{stamp}"
+
+
+def _older_writer_stamp(content: bytes) -> str | None:
+    """The ``meta.lastTouchedVersion`` of *content* when it names an OLDER release.
+
+    ``None`` when the stamp is missing, not a string, unparseable, or names this
+    release or a newer one, and for a file not stored as Kiro Crew writes one (a JSON
+    object with no byte-order mark or carriage return), which no Kiro Crew wrote.
+    """
+    if content.startswith(codecs.BOM_UTF8) or b"\r" in content:
+        return None
+    doc = _parse_object(content)
+    meta = doc.get("meta") if doc is not None else None
+    stamp = meta.get("lastTouchedVersion") if isinstance(meta, dict) else None
+    if not isinstance(stamp, str):
+        return None
+    from kiro_crew import __version__
+
+    written, running = _release(stamp), _release(__version__)
+    if written is None or running is None or written >= running:
+        return None
+    return stamp
+
+
+def adopt_known_writer(leaf: str) -> bytes | None:
+    """Endorse an on-disk ``config.json`` an older Kiro Crew release wrote; return it.
+
+    A release that predates the endorsed copy saves the file without updating it (an
+    upgrade, a downgrade, or the older build running beside this one), which would
+    otherwise refuse every later save as an outside edit. Its writer stamp
+    (``meta.lastTouchedVersion``) names an older release, so the file becomes the
+    endorsed copy instead of being held pending, logged once and recorded in the
+    security event log, as long as every change is one of :data:`_OLDER_WRITER_KEYS`
+    (:func:`_known_writer`); any other change stays pending for the owner.
+
+    The owner accepted the cost: a process that can write the file can also write an
+    old stamp into it, and the gateway then loads its changes to those keys: a theme,
+    a language, usage data turned off. ``None`` (the
+    leaf stays pending) for any other leaf, a missing or unreadable file, any other
+    content, inside a sandbox (the copies are read-only there; the gateway's next
+    read adopts the file), while another writer holds the config lock, or when the
+    copy cannot be written.
+    """
+    if leaf != LEAF_CONFIG or sandbox_launch_mark.launched_in_sandbox():
+        return None
+    seen = _disk_bytes(leaf)
+    if seen is None or _known_writer(leaf, seen) is None:
+        return None
+    return _adopt(leaf, None, "")
+
+
+def _adopt(leaf: str, expected: bytes | None, reason: str) -> bytes | None:
+    """Endorse the on-disk *leaf* under the writers' lock; return its bytes or ``None``.
+
+    *expected* (with its *reason*) is the exact file to take; ``None`` re-reads the
+    file and takes it only when :func:`_known_writer` still names its writer.
+    """
+    # Under the config writers' lock, never waiting: a save between its own
+    # endorsement and its rename would otherwise have this re-endorse the file it
+    # is replacing, leaving the save it just made pending. Inside that save (this
+    # thread holds the lock) it adopts directly.
+    with _try_writer_lock(leaf) as locked:
+        if not locked:
+            return None
+        disk = _disk_bytes(leaf)
+        if disk is None:
+            return None
+        if expected is None:
+            reason = _known_writer(leaf, disk) or ""
+        elif disk != expected:
+            return None
+        if not reason:
+            return None
+        try:
+            record(leaf, disk, strict=True)
+        except Exception:
+            logger.warning(
+                "loosening provenance: could not adopt %s (%s)", leaf, reason, exc_info=True
+            )
+            return None
+    from kiro_crew import __version__
+
+    _reported.discard(leaf)
+    logger.warning(
+        "%s on disk differs from its endorsed copy but Kiro Crew wrote it (%s); "
+        "this build (%s) adopted it as the gateway-endorsed copy",
+        leaf,
+        reason,
+        __version__,
+    )
+    _audit_adoption(leaf, reason)
+    # A load before this served the previous copy under the unchanged file's
+    # fingerprint. Function-local: loader_document imports this module.
+    from kiro_crew.config.loader_document import _invalidate_config_cache
+
+    _invalidate_config_cache()
+    return disk
+
+
+def _audit_adoption(leaf: str, reason: str) -> None:
+    """Record an older-writer adoption in the security event log; never fails the read."""
+    try:
+        from kiro_crew.sel import sel
+
+        sel().log_api_access(
+            caller="config",
+            operation=OP_ADOPT_KNOWN_WRITER,
+            outcome="ok",
+            resources=f"{leaf}={reason}",
+        )
+    except Exception:
+        logger.debug("loosening provenance: could not audit the adoption", exc_info=True)
+
+
+def _as_config_text(content: bytes) -> bytes | None:
+    """*content* as ``read_config_text`` reads it: one leading BOM dropped, universal newlines.
+
+    A restore endorses the archive's own bytes (:func:`endorse_installed`), which can carry
+    a byte-order mark or CRLF; neither means anything to JSON. ``None`` when not UTF-8.
+    """
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return strip_utf8_bom(text.replace("\r\n", "\n").replace("\r", "\n")).encode("utf-8")
 
 
 def reconciled_bytes(
@@ -537,9 +1089,40 @@ def reconciled_bytes(
     return reconcile(leaf, content)
 
 
-def _report_once(leaf: str, what: str) -> None:
-    if leaf not in _reported:
-        _reported.add(leaf)
+def _report_once(leaf: str, what: str, *, held: bool = False) -> None:
+    """Log the substitution once per leaf. A *held* edit says a restart does not apply
+    it; one that changes ``slack.*`` also lists the changed keys, redacted as
+    ``kirocrew config pending`` prints them, since a member id listed by hand looks like
+    it needs a restart. Review and Apply stay in that command: Apply takes the whole file.
+
+    shortcut: once per leaf per process, so a second edit of the same file in one run
+    is not logged; the bell note follows each version. Key on the signature if the log
+    must follow every edit.
+    """
+    if leaf in _reported:
+        return
+    _reported.add(leaf)
+    disk = _disk_bytes(leaf) if held else None
+    diff = _held_rows(leaf, disk) if disk is not None else None
+    if diff is not None and touches_slack(leaf, diff[0]):
+        logger.warning(
+            "%s on disk %s and changes Slack settings (slack.*), so the edit is held for "
+            "review and NOT in effect; a restart does not apply it. Changed: %s. Review "
+            "it and apply or discard it with `kirocrew config pending`, or in Settings > "
+            "Security",
+            leaf,
+            what,
+            "; ".join(change_lines(*diff)),
+        )
+    elif disk is not None:
+        logger.warning(
+            "%s on disk %s, so the edit is held for review and NOT in effect; a restart "
+            "does not apply it. Review it with `kirocrew config pending`, or in "
+            "Settings > Security",
+            leaf,
+            what,
+        )
+    else:
         logger.warning(
             "%s on disk %s; using the gateway-endorsed copy until the change is applied "
             "or discarded in Settings > Security or with `kirocrew config pending`",
@@ -563,6 +1146,13 @@ def endorse_installed(path: Path, content: bytes) -> None:
         record(leaf, content, strict=enforcement_active())
 
 
+def _adoptable(content: bytes) -> bool:
+    """Whether *content* is a JSON object stored as Kiro Crew writes one."""
+    if content.startswith(codecs.BOM_UTF8) or b"\r" in content:
+        return False
+    return _parse_object(content) is not None
+
+
 def adopt_unendorsed() -> None:
     """Endorse each protected leaf that has no endorsed copy yet, as it is on disk.
 
@@ -574,9 +1164,11 @@ def adopt_unendorsed() -> None:
     differs from its copy stays pending. Read with the pending scan's own reader (:func:`_read_regular`), so a link
     to a FIFO or ``/dev/zero`` cannot hang the start. Only a JSON object stored as Kiro
     Crew writes one is adopted: a malformed file would become a baseline that blocks
-    Apply and Discard, and one with a byte-order mark or a carriage return never equals
-    the normalized text the config loaders compare with the copy. Never asks
+    Apply and Discard, and one with a byte-order mark or a carriage return is left as
+    written until the gateway's first save of it. Never asks
     :func:`enforcement_active`, which off-loop with nothing cached runs the userns probe.
+    Last, it takes back a file a save stopped mid-way left (:func:`adopt_interrupted_save`),
+    so a file whose unpublished copy that removes is not read and adopted again here.
     """
     for leaf in PROTECTED_LEAVES:
         if os.path.lexists(_endorsed_path(leaf)):
@@ -585,9 +1177,7 @@ def adopt_unendorsed() -> None:
             content = _read_regular(config_dir() / leaf)
         except OSError:
             continue
-        if content.startswith(codecs.BOM_UTF8) or b"\r" in content:
-            continue
-        if _parse_object(content) is None:
+        if not _adoptable(content):
             continue
         # Written whole under a private name, then hard-linked into place: a partial copy
         # is never visible, and a link refuses a name another writer took meanwhile.
@@ -615,6 +1205,7 @@ def adopt_unendorsed() -> None:
             if created:
                 with contextlib.suppress(OSError):
                     os.unlink(staging)
+    adopt_interrupted_save()
 
 
 @contextlib.contextmanager
@@ -630,7 +1221,7 @@ def endorsements_restored_on_error() -> Iterator[None]:
         yield
     except BaseException:
         for leaf, content in prior.items():
-            _restore_endorsed(leaf, content, "after a failed restore")
+            _restore_endorsed(leaf, content, "after a failed restore", own_note=False)
         raise
 
 
@@ -655,6 +1246,9 @@ _CONFIG_SECURITY_KEYS = (
     "hooks.auto_approve_tools",
     # The per-tool "Always allow" grants, which widen what runs the same way.
     "hooks.auto_approve_tool_identities",
+    # The launches each of those grants is bound to: dropping or widening one lets
+    # its grant approve a server it was not given for.
+    "hooks.auto_approve_tool_identity_launches",
     # The standing approve-every-tool grant, in each spelling the loader reads.
     "agent.dangerously_skip_permissions",
     "agent.dangerouslySkipPermissions",
@@ -664,8 +1258,21 @@ _CONFIG_SECURITY_KEYS = (
 _SECURITY_KEYS: dict[str, tuple[str, ...]] = {
     LEAF_CONFIG: _CONFIG_SECURITY_KEYS,
     LEAF_CONFIG_LOCAL: _CONFIG_SECURITY_KEYS,
-    LEAF_DENIED_COMMANDS: ("disable_all", "disabled_ids", "user_added"),
-    LEAF_COMPUTER_USE: ("enabled",),
+    LEAF_DENIED_COMMANDS: (
+        "disable_all",
+        "disabled_ids",
+        "enabled_ids",
+        "user_added",
+        # A rule's scope stop: a lower stop lets more chat modes answer its card.
+        "scope",
+        "ssh_self_forwarded_ports",
+        "soft_confirm_off_ids",
+        "soft_confirm_off_all",
+        "soft_confirm_on_ids",
+        "soft_confirm_allows",
+    ),
+    # ``virtual_desktop`` runs apps outside the sandbox on a gateway with no screen.
+    LEAF_COMPUTER_USE: ("enabled", "virtual_desktop"),
 }
 _MAX_SHOWN_STR = 200
 _MAX_SHOWN_LIST = 50
@@ -864,8 +1471,16 @@ REMOVED_SIGNATURE = "removed"
 def _disk_bytes(leaf: str) -> bytes | None:
     """The on-disk bytes of *leaf*, or ``None`` when it is missing or cannot be read."""
     try:
-        return _read_regular(config_dir() / leaf)
+        return _disk_bytes_or_raise(leaf)
     except OSError:
+        return None
+
+
+def _disk_bytes_or_raise(leaf: str) -> bytes | None:
+    """The on-disk bytes of *leaf*, ``None`` only when it is missing."""
+    try:
+        return _read_regular(config_dir() / leaf)
+    except FileNotFoundError:
         return None
 
 
@@ -875,8 +1490,9 @@ def pending_changes() -> list[dict]:
     ``[]`` wherever the content check does not apply (:func:`enforcement_active`).
     A leaf with no endorsed copy is not pending: the gateway's start endorses each one
     it can take as written (:func:`adopt_unendorsed`), and any other is served as
-    written until the gateway's first save of it or a later start adopts it. A leaf
-    whose copy cannot be read is skipped (its loaders already fail closed). A file that
+    written until the gateway's first save of it or a later start adopts it. Nor is a
+    ``config.json`` an older Kiro Crew wrote: it is adopted (:func:`adopt_known_writer`).
+    A leaf whose copy cannot be read is skipped (its loaders already fail closed). A file that
     is missing or unreadable while its copy exists is pending as ``removed`` (signature
     :data:`REMOVED_SIGNATURE`): every reader serves the copy (:func:`reconciled_bytes`),
     and Discard puts the file back. Each entry is
@@ -895,6 +1511,8 @@ def pending_changes() -> list[dict]:
             continue
         disk = _disk_bytes(leaf)
         if endorsed is None or endorsed == disk:
+            continue
+        if disk is not None and adopt_known_writer(leaf) == disk:
             continue
         if disk is None:
             pending.append(

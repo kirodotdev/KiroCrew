@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import threading
 
 import pytest
 
@@ -74,11 +75,14 @@ def test_atomic_write_secret_locks_down_before_any_content_byte(tmp_path, monkey
     from kiro_crew import platform_compat
 
     events = []
+    test_thread = threading.get_ident()
     real_restrict = platform_compat.restrict_to_owner
     real_os_write = os.write
 
     def _spy(path):
-        events.append("restrict")
+        # This thread only: the SEL writer thread re-locks its non-empty log per append.
+        if threading.get_ident() == test_thread:
+            events.append("restrict")
         return real_restrict(path)
 
     def _tracking_write(fd, data):
@@ -566,13 +570,13 @@ def test_config_save_answers_only_after_the_watcher_applied_it(tmp_path, monkeyp
 
     async def _go():
         async with TestClient(TestServer(app)) as client:
-            resp = await client.put("/api/weixin/config", json={"allowed_user_ids": ["u-1"]})
+            resp = await client.put("/api/weixin/config", json={"allowed_user_ids": ["wxid_u-1"]})
             return resp.status, await resp.json()
 
     status, body = asyncio.run(_go())
     assert status == 200 and body["ok"] is True
     applied.assert_awaited_once()
-    assert json.loads(cp.read_text(encoding="utf-8"))["weixin"]["allowed_user_ids"] == ["u-1"]
+    assert json.loads(cp.read_text(encoding="utf-8"))["weixin"]["allowed_user_ids"] == ["wxid_u-1"]
 
 
 # ── the confirmed sign-in persists under a live-config hold ────────────────

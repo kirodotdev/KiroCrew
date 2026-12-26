@@ -12,9 +12,8 @@ import MarkdownRenderer from '../components/MarkdownRenderer'
  * used — artifacts, specs, knowledge docs — a ```markdown fence stays verbatim
  * source, because there the fence IS the source being shown.
  *
- * Both views stay MOUNTED and the inactive one is hidden with `hidden`, so the
- * Raw scratch editor's unsaved edits survive a switch to Formatted. So these
- * assertions test VISIBILITY (the `hidden` class on each view's wrapper), not
+ * Both views stay MOUNTED and the inactive one is hidden with `hidden`, so
+ * these assertions test VISIBILITY (the `hidden` class on each view's wrapper), not
  * DOM presence: the rendered <h1> is always in the tree.
  */
 
@@ -57,7 +56,7 @@ describe('#9196 markdown content card Formatted/Raw toggle', () => {
     expect(formattedHidden(container)).toBe(false)
   })
 
-  it('keeps the Raw view MOUNTED across a switch to Formatted so its editor state is not torn down (#9196 GPT fix)', () => {
+  it('keeps the Raw view MOUNTED across a switch to Formatted', () => {
     const { container, getByText } = render(<MarkdownRenderer content={MD_FENCE} mdCardToggle />)
     const card = container.querySelector('div.my-2')!
     // The Raw view wrapper is the card child that is NOT the one holding the <h1>.
@@ -65,9 +64,9 @@ describe('#9196 markdown content card Formatted/Raw toggle', () => {
     const rawWrapper = wrappers.find(w => !w.querySelector('h1'))!
     expect(rawWrapper).toBeTruthy()
     const rawNodeBefore = rawWrapper.firstElementChild
-    expect(rawNodeBefore).not.toBeNull() // EditableCodeBlock is mounted even while hidden
+    expect(rawNodeBefore).not.toBeNull() // the Raw code block is mounted even while hidden
     // Toggle Raw -> Formatted -> Raw: the SAME node instance must persist (React
-    // did not unmount it), which is what preserves any open scratch editor.
+    // did not unmount it).
     fireEvent.click(getByText('Raw'))
     fireEvent.click(getByText('Formatted'))
     const rawWrapperAfter = Array.from(card.children).filter(c => c.tagName === 'DIV').find(w => !(w as HTMLElement).querySelector('h1')) as HTMLElement

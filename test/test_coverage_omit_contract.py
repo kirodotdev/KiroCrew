@@ -296,7 +296,8 @@ def test_omit_patterns_do_not_swallow_product_code() -> None:
 
 def _capability_guarded_test_files() -> set[str]:
     """Repo-relative paths of every test file that DEFERS to the capability guard."""
-    roots = [REPO_ROOT / "test", REPO_ROOT / "src" / "kiro_crew" / "apps" / "builtins"]
+    src = REPO_ROOT / "src" / "kiro_crew"
+    roots = [REPO_ROOT / "test", src / "apps" / "builtins", src / "crew_image"]
     found: set[str] = set()
     for root in roots:
         for path in root.rglob("test_*.py"):

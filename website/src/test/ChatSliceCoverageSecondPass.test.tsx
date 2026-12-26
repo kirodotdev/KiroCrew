@@ -73,6 +73,7 @@ import type { ChatMessage, ChatSlot } from '../types'
 import type { RootState } from '../store'
 import { reduceResume } from './resumeLanded'
 import { __resetErrorJournalForTests, recordError } from '../utils/errorReport'
+import { addStashEntry, loadPromptStash, makeStashEntry } from '../utils/promptStash'
 
 const apiMock = vi.hoisted(() => ({
   chatSlotDetail: vi.fn(),
@@ -1601,7 +1602,7 @@ describe('chatSlice thunks', () => {
 
   it('removes a deleted session from the history list', async () => {
     apiMock.sessions.mockResolvedValue({ sessions: [{ key: 'h1' }, { key: 'h2' }], has_more: false })
-    apiMock.deleteSession.mockResolvedValue({})
+    apiMock.deleteSession.mockResolvedValue({ ok: true })
     const store = makeStore()
     await store.dispatch(fetchHistory(false))
     expect(chat(store).history).toHaveLength(2)
@@ -1622,11 +1623,13 @@ describe('chatSlice thunks', () => {
       status: 409,
       body: JSON.stringify({ ok: false, error: 'owned by nobody', code: 'cron_ownership_unknown' }),
     }))
+    expect(addStashEntry('h1', makeStashEntry('keep refused draft', []))).toBe(true)
     const store = makeStore()
     await store.dispatch(fetchHistory(false))
     await store.dispatch(deleteHistorySession('h1'))
     expect(chat(store).history.map(h => h.key)).toEqual(['h1', 'h2'])
     expect(chat(store).undeletableHistory).toEqual({ key: 'h1', title: 'Nightly digest', code: 'cron_ownership_unknown' })
+    expect(loadPromptStash('h1').map(entry => entry.text)).toEqual(['keep refused draft'])
     store.dispatch(clearUndeletableHistory())
     expect(chat(store).undeletableHistory).toBeNull()
   })
@@ -1670,7 +1673,7 @@ describe('chatSlice thunks', () => {
     await store.dispatch(fetchHistory(false))
     await store.dispatch(deleteHistorySession('h1'))
     expect(chat(store).undeletableHistory).toEqual({ key: 'h1', title: '', code: '' })
-    apiMock.deleteSession.mockResolvedValueOnce({})
+    apiMock.deleteSession.mockResolvedValueOnce({ ok: true })
     await store.dispatch(deleteHistorySession('h1'))
     expect(chat(store).undeletableHistory).toBeNull()
     expect(chat(store).history).toEqual([])
@@ -1893,6 +1896,30 @@ describe('chatSlice thunks', () => {
     expect(created?.color_index).toBe(4)
     expect(created?.project).toBe('/tmp/worktree')
     expect(chat(store).activeSlot).toBe('fresh')
+  })
+
+  it('keeps the new session uncoloured when the caller may not set a colour', async () => {
+    const refusal = Object.assign(new Error('owner authorization required'), {
+      status: 403,
+      body: JSON.stringify({ error: 'owner authorization required', code: 'owner_only' }),
+    })
+    apiMock.createChatSlot.mockResolvedValue({ key: 'fresh' })
+    apiMock.setSlotColor.mockRejectedValueOnce(refusal)
+    const store = makeStore()
+    const result = await store.dispatch(createSlot({ color_index: 4 }))
+    expect(result.meta.requestStatus).toBe('fulfilled')
+    expect(apiMock.deleteChatSlot).not.toHaveBeenCalled()
+    const created = store.getState().dashboard.slots.find(sl => sl.key === 'fresh')
+    expect(created?.color_index).toBeNull()
+  })
+
+  it('still removes the new session when the carried colour fails for another reason', async () => {
+    apiMock.createChatSlot.mockResolvedValue({ key: 'fresh' })
+    apiMock.setSlotColor.mockRejectedValueOnce(Object.assign(new Error('boom'), { status: 500, body: '{}' }))
+    const store = makeStore()
+    const result = await store.dispatch(createSlot({ color_index: 4 }))
+    expect(result.meta.requestStatus).toBe('rejected')
+    expect(apiMock.deleteChatSlot).toHaveBeenCalledWith('fresh', undefined)
   })
 
   it('clears the active view when a delete resolves for the slot still on screen', () => {

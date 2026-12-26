@@ -73,10 +73,38 @@ def _state_path() -> Path:
 
 
 def read() -> NextStartState:
-    """The record, or an empty one when it is absent or unreadable."""
+    """The record, or an empty one when it is absent or unreadable.
+
+    For display. A change to the record starts from :func:`_read_for_update`.
+    """
     try:
-        raw = json.loads(_state_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = _state_path().read_bytes()
+    except OSError:
+        return NextStartState()
+    return _parse(data)
+
+
+def _read_for_update() -> NextStartState:
+    """The record a change starts from: empty only when the file is absent.
+
+    Any other read error propagates, after the Windows sharing-violation retry,
+    so a change is abandoned instead of writing an empty record over the arm.
+    Damaged content still parses as empty, as in :func:`read`: no retry can fix
+    it, and refusing would leave the person unable to arm again.
+    """
+    from kiro_crew.atomic_write import read_bytes_with_retry
+
+    try:
+        data = read_bytes_with_retry(_state_path())
+    except FileNotFoundError:
+        return NextStartState()
+    return _parse(data)
+
+
+def _parse(data: bytes) -> NextStartState:
+    try:
+        raw = json.loads(data.decode("utf-8"))
+    except ValueError:
         return NextStartState()
     if not isinstance(raw, dict):
         return NextStartState()
@@ -116,7 +144,7 @@ def _write(state: NextStartState) -> None:
     atomic_write(_state_path(), json.dumps(payload, sort_keys=True), restrict_to_owner=True)
 
 
-def arm(version: str, *, behind: int = 0) -> NextStartState:
+def arm(version: str, *, behind: int = 0, by: str = "-") -> NextStartState:
     """Arm the update to *version*, which must name a release.
 
     A blank *version* raises ``ValueError``: an arm without one is consumed by the
@@ -126,19 +154,78 @@ def arm(version: str, *, behind: int = 0) -> NextStartState:
     every other route). Every call is a new request and stamps a fresh ``armed_at``,
     including a re-arm of the version already armed; the attempts already spent on
     it carry over. Arming clears the last apply's error: the person asked again.
+
+    A record still unreadable after the sharing-violation retry does not stop the
+    arm: the person asked for it, so it is armed afresh with its attempts at 0.
+
+    *by* names who asked, for the log line, which also names the running version:
+    ``dashboard``, ``desktop`` (the desktop app's own arm, its overnight restart
+    included), ``cli`` or ``overnight``.
     """
     version = version.strip()
     if not version:
         raise ValueError("an armed update needs a version")
     behind = max(0, behind)
     with _lock:
-        old = read()
-        if old.armed and old.armed_version == version:
-            state = NextStartState(version, time.time(), old.attempts, "", behind)
-        else:
-            state = NextStartState(version, time.time(), 0, "", behind)
-        _write(state)
-    logger.info("Update armed for the next start: version=%s", version or "-")
+        try:
+            old = _read_for_update()
+        except OSError:
+            logger.warning(
+                "Update record unreadable; arming %s with its attempt count reset",
+                version,
+                exc_info=True,
+            )
+            old = NextStartState()
+        state = _arm_over(old, version, behind)
+    _log_arm(version, by)
+    return state
+
+
+def _log_arm(version: str, by: str) -> None:
+    from kiro_crew import __version__
+    from kiro_crew.config.migration import GATEWAY_LOG_ONLY
+    from kiro_crew.log_gate import info_past_default_gate
+
+    # Kept off the terminal of ``kirocrew update``, which says it in its own words.
+    info_past_default_gate(
+        logger,
+        "Update armed for the next start: version=%s from=%s by=%s",
+        version,
+        __version__,
+        by,
+        extra={GATEWAY_LOG_ONLY: True},
+    )
+
+
+def _arm_over(old: NextStartState, version: str, behind: int) -> NextStartState:
+    """Write the arm of *version* over *old*; the caller holds ``_lock``."""
+    if old.armed and old.armed_version == version:
+        state = NextStartState(version, time.time(), old.attempts, "", behind)
+    else:
+        state = NextStartState(version, time.time(), 0, "", behind)
+    _write(state)
+    return state
+
+
+def arm_if_unarmed(version: str, *, by: str = "-") -> NextStartState | None:
+    """Arm *version* only when nothing is armed; ``None`` when an arm already stands.
+
+    For an unattended caller (the overnight restart) that takes its arm back when
+    its restart does not run: a stamp of its own on an arm a person made would let
+    that take-back drop the person's request. The check and the write share one
+    hold of the lock, so a person's arm cannot land between them. An unreadable
+    record raises: an unattended caller must not arm over a request it cannot read.
+    *by* is :func:`arm`'s.
+    """
+    version = version.strip()
+    if not version:
+        raise ValueError("an armed update needs a version")
+    with _lock:
+        old = _read_for_update()
+        if old.armed:
+            return None
+        state = _arm_over(old, version, 0)
+    _log_arm(version, by)
     return state
 
 
@@ -149,7 +236,7 @@ def disarm(armed_at: float | None = None) -> bool | None:
     since returns ``None`` and stays. Without it the cancel is unconditional.
     """
     with _lock:
-        old = read()
+        old = _read_for_update()
         if not old.armed:
             return False
         if armed_at is not None and old.armed_at != armed_at:
@@ -164,9 +251,12 @@ def disarm(armed_at: float | None = None) -> bool | None:
 
 
 def note_boot_attempt() -> NextStartState:
-    """Count one boot-time apply against the arm, and return the record."""
+    """Count one boot-time apply against the arm, and return the record.
+
+    Raises ``OSError`` when the record cannot be read, leaving it as it was.
+    """
     with _lock:
-        old = read()
+        old = _read_for_update()
         state = NextStartState(
             old.armed_version, old.armed_at, old.attempts + 1, "", old.armed_behind
         )
@@ -187,6 +277,24 @@ def finish(*, error: str = "") -> None:
         )
 
 
+def keep_error_unless_armed(error: str) -> None:
+    """Keep *error* as the last apply's error, unless an update is armed.
+
+    For the overnight update's check that refuses an update before it arms it:
+    an arm a person made stands. The check and the write share one hold of the
+    lock, as in :func:`arm_if_unarmed`.
+    """
+    from kiro_crew import __version__
+
+    with _lock:
+        if not _read_for_update().armed:
+            _write(
+                NextStartState(
+                    pending_apply_error=error[:_ERROR_MAX_CHARS], error_version=__version__
+                )
+            )
+
+
 def clear_error() -> None:
     """Forget the last apply's error (the person has seen it)."""
     with _lock:
@@ -201,27 +309,29 @@ def installed_version() -> str | None:
     """The version a start from this install would run, or ``None`` when unknown.
 
     A managed venv answers with the tree its stable link resolves to
-    (``crew-venv-<version>``); any other install with its installed metadata,
-    read fresh from disk. A policy-command install that cannot be read answers
-    ``None``, and the caller treats that as "not known to differ".
+    (``crew-venv-<version>``); any other install with the metadata version of
+    the distribution it installs as (``kirocrew``, or ``kirocrew-lts`` for an
+    LTS build), read fresh from disk by
+    :func:`kiro_crew.release_channel.distribution_version`. A policy-command
+    install that cannot be read answers ``None``, and the caller treats that as
+    "not known to differ".
     """
     try:
         from kiro_crew.platform import wheel_engine
 
         layout = wheel_engine.managed_venv_layout()
         if layout.is_managed_tree(layout.stable_link):
-            tree = Path(os.path.realpath(wheel_engine.respawn_executable())).parent.parent
+            # Only the directory is resolved: a venv's ``bin/python3`` links to
+            # the base interpreter, outside the tree.
+            tree = Path(os.path.realpath(Path(wheel_engine.respawn_executable()).parent.parent))
             prefix = f"{layout.legacy.name}-"
             if tree.name.startswith(prefix):
                 return tree.name[len(prefix) :]
     except Exception:
         logger.debug("managed venv version unreadable", exc_info=True)
-    try:
-        from importlib import metadata
+    from kiro_crew.release_channel import distribution_version
 
-        return metadata.version("kirocrew")
-    except Exception:
-        return None
+    return distribution_version()
 
 
 def status_fields() -> dict[str, object]:
@@ -255,6 +365,53 @@ def mark_applying() -> None:
         logger.debug("could not record the running apply", exc_info=True)
 
 
+def mark_handed_off(helper_pid: int) -> None:
+    """Record that this process handed its apply to *helper_pid* and is about to exit.
+
+    A Windows desktop install is replaced by its installer, which cannot run while
+    this process holds the install's files, so the starting gateway exits and a
+    detached helper installs and starts the gateway again. A restart waiter reads
+    this to keep waiting for the port instead of reporting that the replacement
+    died. The next start clears it (:func:`clear_applying`).
+    """
+    from kiro_crew.atomic_write import atomic_write
+
+    payload = {"pid": os.getpid(), "started": time.time(), "helper_pid": int(helper_pid)}
+    try:
+        atomic_write(_applying_path(), json.dumps(payload), restrict_to_owner=True)
+    except OSError:
+        logger.debug("could not record the hand-off", exc_info=True)
+
+
+def wall_clock() -> float:
+    """The clock the records here are stamped with, for a caller comparing against them."""
+    return time.time()
+
+
+def handed_off(pid: int | None, *, since: float | None = None, now: float | None = None) -> bool:
+    """Whether a start handed its apply to a helper and exited, within the bound.
+
+    The record names the process that wrote it. A waiter that started the
+    gateway through a launcher shim (``kirocrew.cmd``) holds the shim's pid, not
+    the gateway's, so *since* also accepts a record written after that moment.
+    """
+    try:
+        raw = json.loads(_applying_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(raw, dict) or "helper_pid" not in raw:
+        return False
+    started = raw.get("started")
+    if not isinstance(started, (int, float)) or isinstance(started, bool):
+        return False
+    current = time.time() if now is None else now
+    if not 0 <= current - started <= APPLY_BOUND_SECS + 60.0:
+        return False
+    if pid is not None and raw.get("pid") == pid:
+        return True
+    return since is not None and started >= since
+
+
 def clear_applying() -> None:
     """Drop the running-apply record."""
     try:
@@ -263,20 +420,27 @@ def clear_applying() -> None:
         pass
 
 
-def applying_started(pid: int, *, now: float | None = None) -> float | None:
+def applying_started(
+    pid: int | None, *, since: float | None = None, now: float | None = None
+) -> float | None:
     """When *pid* began applying an update, or ``None`` if it is not applying.
 
     A record older than the apply bound is stale: the apply child is killed at
-    that bound, so a process still marked after it is not applying.
+    that bound, so a process still marked after it is not applying. With
+    *since*, a record another pid wrote at or after that moment counts too: a
+    restart waiter that started the gateway through a launcher shim holds the
+    shim's pid, not the gateway's.
     """
     try:
         raw = json.loads(_applying_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(raw, dict) or raw.get("pid") != pid:
+    if not isinstance(raw, dict):
         return None
     started = raw.get("started")
     if not isinstance(started, (int, float)) or isinstance(started, bool):
+        return None
+    if raw.get("pid") != pid and (since is None or started < since):
         return None
     current = time.time() if now is None else now
     if current - started > APPLY_BOUND_SECS + 60.0:

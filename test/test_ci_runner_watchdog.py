@@ -1203,6 +1203,8 @@ def test_a_queued_listing_past_the_ceiling_is_narrowed_by_created_window() -> No
     oldest = min(queued, key=lambda run: run["created_at"])
     assert runs[0]["id"] == oldest["id"]
     assert any("created=%3C%3D" in query for query in queries)
+    # The second window read what the first could not, so nothing is warned unread.
+    assert not any(line.startswith("::warning::") for line in logged)
 
 
 def test_a_queued_listing_under_the_ceiling_reads_one_window() -> None:
@@ -1216,10 +1218,14 @@ def test_a_window_that_cannot_narrow_still_fails_the_tick() -> None:
     # 1,200 runs in one second: the second window starts at that same second and
     # reads the same 1,000 again, so narrowing cannot reach the rest.
     api, _queries = _ceilinged_listing(_queued_runs(1200, same_second=True))
-    _runs, _aborted, truncated = wd.gather_all_candidate_runs(api, REPO, log=lambda _l: None)
+    logged: list[str] = []
+    _runs, _aborted, truncated = wd.gather_all_candidate_runs(api, REPO, log=logged.append)
     assert len(truncated) == 1
     assert truncated[0].startswith("queued run listing")
     assert truncated[0].endswith("after 2 created window(s)")
+    # Only the last window's shortfall is warned as unread, not the first one's.
+    unread = [line for line in logged if "the oldest were not read" in line]
+    assert len(unread) == 1 and unread[0].startswith("::warning::")
 
 
 def test_the_window_cap_bounds_the_quota_and_reports_what_it_could_not_read() -> None:

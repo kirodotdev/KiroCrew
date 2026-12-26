@@ -337,9 +337,10 @@ def test_every_handshake_driving_spawner_closes_the_bracket():
         if "require_fresh_derived_spec" not in body:
             continue
         # Drives its own handshake: sends the `initialize` method, however the method
-        # name is spelled at that site (a constant in the client, a literal in the
-        # runtime).
-        if not _re.search(r'METHOD_INITIALIZE|"initialize"', body):
+        # name is spelled at that site (a constant in the client, a literal argument in
+        # the runtime, a JSON-RPC ``"method"`` value). A literal that is none of those,
+        # such as claude's ``settingsDelivery`` value, sends nothing.
+        if not _re.search(r'METHOD_INITIALIZE|\(\s*"initialize"|"method"\s*:\s*"initialize"', body):
             continue
         spawners.append(path.name)
         if "require_unchanged_derived_spec" in body:
@@ -369,6 +370,8 @@ def _client_at_the_handshake(snapshot):
 
     c = client_mod.AcpClient.__new__(client_mod.AcpClient)
     c._derived_spec_snapshot = snapshot
+    # A spawn with no scope: the handshake's admission stage returns at once.
+    c._scope_unit = ""
     sent: list[str] = []
 
     async def _send_request(method, params):
@@ -846,6 +849,7 @@ def _runtime_for_create_session(monkeypatch, tmp_path, sent, terminated):
     rt._session_inits_in_flight = 0
     rt._expect_mcp_reports = False
     rt._kas_telemetry_sent = None  # no KAS handshake: no telemetry notice
+    rt._workflow_sink = None  # no KAS workflow engine on this backend
     rt._pid = 4242  # only the post-activation log line reads it
 
     resp = {

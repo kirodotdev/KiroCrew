@@ -28,6 +28,7 @@ from dashboard_approval_helpers import (
     _set_stream,
 )
 from real_session_manager import open_session, real_sessions
+from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.chat import _run_chat
@@ -106,7 +107,8 @@ class TestApprovalModes:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "purpose", ["Inspect the isolated workspace", "", "Inspect token ghp_" + "a" * 36]
+        "purpose",
+        ["Inspect the isolated workspace", "", "Inspect token " + github_classic(seed=67)],
     )
     async def test_pending_permission_persists_its_own_redacted_purpose(self, tmp_path, purpose):
         state, client = _make_state(tmp_path, context_builder=_context_builder())
@@ -609,7 +611,7 @@ class TestApprovalModes:
         # Deny-by-default: auto-approve must NOT silently approve on bad hook output.
         client.approve_tool.assert_not_called()
         client.reject_tool.assert_called_once_with("req-1")
-        assert [m["content"] for m in _tool_messages(slot)] == ["🚫 fs_write (hook error)"]
+        assert [m["content"] for m in _tool_messages(slot)] == ["Refused: fs_write (hook error)"]
 
     @pytest.mark.asyncio
     @pytest.mark.xdist_group(name="serial")
@@ -634,7 +636,7 @@ class TestApprovalModes:
         assert [json.loads(m["cls"])["resolved"] for m in msgs if m["role"] == "permission"] == [
             "rejected"
         ]
-        assert "🚫 fs_write (rejected)" in [m["content"] for m in msgs]
+        assert "Refused: fs_write (rejected)" in [m["content"] for m in msgs]
 
     @pytest.mark.asyncio
     async def test_interactive_approve_with_empty_hooks(self, tmp_path):

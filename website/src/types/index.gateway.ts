@@ -6,6 +6,9 @@
 export interface StatusData {
   uptime: string
   start_time?: number
+  /** The gateway's epoch second as the WebSocket frame was built. A volatile
+   *  key: it never counts as a status change. Absent from `/api/status`. */
+  server_now?: number
   sessions: number
   messages: number
   /**
@@ -126,6 +129,13 @@ export interface StatusData {
    */
   update_bundled_by_app?: boolean
   /**
+   * The command the sign-in sentences name in place of the catalog's
+   * `kirocrew token`: on a container gateway, `docker exec kirocrew kirocrew
+   * token`, run on the host. Empty, or absent on older gateways, keeps the
+   * catalog's command. Read through `api/signInCommand.ts`.
+   */
+  sign_in_command?: string
+  /**
    * Commit distance from a git checkout's upstream, both directions. Diverged
    * (both > 0) reports `update_available: false` exactly like a current
    * checkout — the destructive apply paths must never be offered local
@@ -145,6 +155,19 @@ export interface StatusData {
   update_required?: boolean
   /** The floor that made the update mandatory (bare release, '' when none). */
   update_min_version?: string
+  /**
+   * The administrator's floor (`updates.min_version`) binds this install,
+   * whatever the feed floor says. Only an explicit `false` lets a required
+   * prompt be closed: absent (an older gateway) reads as binding.
+   */
+  update_required_by_policy?: boolean
+  /**
+   * A container only: the newer image the gateway confirmed can be pulled, and
+   * the command that pulls it ('' elsewhere). A container reports no update of
+   * its own, so these are what the mandatory prompt offers there.
+   */
+  update_image_version?: string
+  update_image_command?: string
   /**
    * "Update ready, restart to use it": a new version is installed beside the
    * running one (`staged`, `installed`), or the served bundle is gone
@@ -205,6 +228,13 @@ export interface StatusData {
   yolo_duration?: '30m' | '1h' | '6h' | '12h' | '24h' | 'until_shutdown'
   /** Whether enterprise governance currently allows the until_shutdown option. */
   yolo_until_shutdown_permitted?: boolean
+  /** Where YOLO applies (Settings > Security): off, the whole gateway (`yolo` is
+   *  then true), or per chat (each local chat's picker offers it). */
+  yolo_scope?: 'off' | 'gateway' | 'chat'
+  /** True until the owner dismisses the one-time banner: an old YOLO became Trust on all chats. */
+  yolo_migration_notice?: boolean
+  /** That notice's other text: the policy denies Trust, so the chats stayed on Normal. */
+  yolo_migration_kept_normal?: boolean
   /** HTTP reply only: whether this account owns the data home's key entries,
    *  and the gateway's repair line when it does not. Absent on an older gateway. */
   data_home_access?: { ok: boolean; home: string; foreign: string[]; owner: string; help_url: string }
@@ -305,8 +335,13 @@ export interface UpdateCheckResult {
   image_release_notes_url?: string
   remediation?: { kind?: string; message?: string; command?: string } | null
   current_version?: string
-  auto_update?: boolean
-  /** Whether config.local.json sets `auto_update`, so the switch cannot change it. */
+  overnight_update?: boolean
+  /** When the next overnight update runs (ISO 8601 with offset), and in which zone. */
+  overnight_update_next_at?: string
+  overnight_update_tz?: string
+  /** Whether the overnight update can bring an update in on this install. */
+  overnight_update_applies?: boolean
+  /** Whether config.local.json sets `overnight_update`, so the switch cannot change it. */
   overlay_override?: boolean
   /** Whose entry that is: the person's own (`user`) or a policy an edition enforces (`policy`). */
   overlay_source?: 'user' | 'policy' | null
@@ -342,6 +377,9 @@ export interface SystemData {
   mcp_processes?: { sandbox: number; kiro_cli: number; builder_mcp: number }
   mcp_total?: number
   ollama_running?: boolean; ollama_pid?: number; ollama_mem_mb?: number; ollama_remote?: boolean
+  /** The host's system battery, 0-100, and whether it runs on it rather than wall
+   *  power: both sent together, both absent with no battery or no readable power source. */
+  battery_pct?: number; on_battery?: boolean
 }
 
 /** One age band of the storage report. The labels come from the server so the
@@ -353,6 +391,14 @@ export interface SessionStorageBucket {
 export interface SessionStorageBatch {
   batch_id: string; created_at: number; reason: string
   sessions: number; bytes: number
+}
+
+/** At least what Claude Code's own store keeps for the Claude chats this instance
+ *  can still resume. Another program's files, which Storage never moves, so no
+ *  session row and no other total includes it. */
+export interface ClaudeCodeStorage {
+  bytes: number
+  sessions: number
 }
 
 /**
@@ -368,6 +414,7 @@ export interface SessionStorageReport {
   reclaimable_sessions: number; reclaimable_bytes: number
   /** Non-empty when this instance must not reclaim — show it instead of the action. */
   reclaim_blocked_reason: string
+  claude_code?: ClaudeCodeStorage
   buckets: SessionStorageBucket[]
   trash: {
     bytes: number
@@ -433,6 +480,7 @@ export interface SessionInventoryList {
   total_sessions: number
   reclaimable_bytes: number
   reclaim_blocked_reason: string
+  claude_code?: ClaudeCodeStorage
   /** Every conversation, plus only the LARGEST replay-only sessions — see `background`. */
   sessions: SessionInventoryItem[]
   /** The replay-only group as a whole. `listed` is how many of `sessions` it
@@ -544,6 +592,21 @@ export interface InstanceVersions {
   instances: InstanceVersionRow[]
 }
 
+/** One connected crew's bots, as `GET /api/instances/bots` lists them for the
+ *  Bots page. The crew's roster up to the row cap, each string redacted and clamped. */
+export interface InstanceBotsRow {
+  id: string
+  bots: { name: string; display_name: string }[]
+  /** Why the roster could not be read (the carrier's code), or "" when it was. */
+  error: string
+  /** How many of the crew's bots lie past the row cap and are not in `bots`. */
+  omitted: number
+}
+
+export interface InstanceBots {
+  crews: InstanceBotsRow[]
+}
+
 /** The latest "Update remote" job for one crew (`GET /api/instances/{id}/update`). */
 export interface RemoteUpdateJob {
   /** `succeeded`: the crew came back on a different version. `unchanged`: both
@@ -565,8 +628,11 @@ export interface RemoteUpdateJob {
    *  that it is idle). All are retried with `force`. Else "". Absent
    *  from a gateway that predates it. */
   code?: '' | 'still_busy' | 'peer_cannot_wait' | 'idle_check_failed'
-  /** The crew's last in-flight counts while `waiting_for_idle`. */
-  waiting?: { turns: number; background: number }
+  /** The crew's last in-flight counts while `waiting_for_idle`, and the work
+   *  it named behind them (`{kind, name, since_secs, count}` entries, and how
+   *  many it left out). The names are absent from an older hub and empty when
+   *  the crew named none. */
+  waiting?: { turns: number; background: number; holders?: unknown[]; holders_more?: number }
   /** Whether the job restarts without waiting for in-flight work. */
   force?: boolean
   /** The crew's version before the update and after its restart; "" when it

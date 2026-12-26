@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from kiro_crew import constants
 from kiro_crew.recovery.ladder import L3_ACP_RUNTIME as _L3_ACP_RUNTIME
 from kiro_crew.recovery.ladder import LADDER as _LADDER
 from kiro_crew.turn_limit import current_turn_limit_secs
@@ -42,7 +43,19 @@ _MAX_CONSECUTIVE_EMPTY = 5
 
 
 # Timeouts for session initialization steps
-_INIT_TIMEOUT = 240.0  # 4 min — MCP servers can be slow to initialize
+_INIT_TIMEOUT = 4 * 60.0  # MCP servers can be slow to initialize
+# Scope admission's share of the ``initialize`` window, by the runtime's rule
+# (``runtime_spawn_launch._SCOPE_ADMISSION_RESERVE``): a scoped spawn has no agent
+# until the user systemd manager has moved its pid into the scope, and that wait
+# comes out of the same window. Admission may take the window less the reserve,
+# and ``initialize`` keeps at least the reserve after a slow admission.
+_SCOPE_ADMISSION_RESERVE = 30.0
+_SCOPE_ADMISSION_TIMEOUT = _INIT_TIMEOUT - _SCOPE_ADMISSION_RESERVE
+# How long an ``AcpProcessDied`` during ``initialize`` whose child is not reaped yet
+# (a write that met the closed pipe) waits for the reap before reading it as a death
+# during the start (the runtime's failed-start reap wait,
+# ``AcpRuntime._FAILED_START_REAP_WAIT``).
+_INIT_EXIT_REAP_SECS = 1.0
 # set_mode/set_model: fire-and-forget.  kiro-cli accepts these commands
 # but usually never sends a JSON-RPC response — MCP servers load
 # asynchronously.  Any late responses land in _buffer and are harmlessly
@@ -56,7 +69,7 @@ _DRAIN_DURATION = 1.0  # hard cap on draining MCP server init notifications
 # active server. Must stay strictly below _DRAIN_DURATION, otherwise the hard cap
 # fires first and the idle path becomes dead code.
 _DRAIN_IDLE_EXIT = 0.5
-_DEFAULT_PROMPT_TIMEOUT = 14400.0  # 4 hours — mirrors constants.CHAT_TURN_TIMEOUT
+_DEFAULT_PROMPT_TIMEOUT = constants.CHAT_TURN_TIMEOUT
 # Slack the transport leaves ABOVE the configured turn ceiling. The dashboard's
 # own deadline (turn_dispatch._bounded_turn) must always fire first so the user
 # sees the "turn hit the N-hour limit" card; a transport cut at the same instant
@@ -187,7 +200,7 @@ _CONCURRENT_STEER_GRACE_SECS = 2.0
 # How long a steer that ran a loop of its own is waited for after its cancel, so
 # none of that loop's frames reach the next turn.
 _CONCURRENT_STEER_CANCEL_SECS = 5.0
-# At most this many such steers per turn, each at most this long. A steer past
+# At most this many such steers held by a turn, each at most this long. A steer past
 # either bound takes the caller's queue path instead.
 _MAX_CONCURRENT_STEERS = 16
 _MAX_CONCURRENT_STEER_CHARS = 64_000
@@ -215,7 +228,16 @@ _STALE_TURN_TIMEOUT = 90.0
 # either stream tool_call_update progress frames or ping the session-keepalive
 # endpoint (both reset the clock).  This window — not the ~90s stale-turn
 # cutoff — is what governs an open tool call's silence.
-_TOOL_STALL_TIMEOUT = 600.0
+#
+# It must sit strictly ABOVE the longest wait a harness's own built-in tool may
+# legally spend silent, or a call the model was allowed to make is reaped as a
+# stall: Copilot CLI's `bash` (`initial_wait`) and `read_bash` (`delay`) accept up
+# to 600s and emit no frame meanwhile, as does Claude Code's Bash `timeout`. A
+# window equal to that maximum killed the agent on a legal 600s `read_bash`.
+_LONGEST_NATIVE_TOOL_WAIT = 600.0
+# Room past that wait for the tool to return and its result frame to arrive.
+_TOOL_STALL_MARGIN = 120.0
+_TOOL_STALL_TIMEOUT = _LONGEST_NATIVE_TOOL_WAIT + _TOOL_STALL_MARGIN
 
 
 # After a compaction `failed` status, kiro-cli can leave the turn it was
@@ -245,7 +267,7 @@ _EOF_EXIT_GRACE_SECS = 2.0
 # per-call deadline resets on every received frame (so a long session/load
 # replay that streams the whole transcript as notifications is not killed),
 # but never extends past this hard ceiling.
-_WAIT_RESPONSE_MAX_TIMEOUT = 600.0  # 10 min absolute ceiling
+_WAIT_RESPONSE_MAX_TIMEOUT = 10 * 60.0
 # Upper bound on the offloaded ACP-layer SEL audit emit. Auditing is best-effort
 # and must never gate tool dispatch, so a wedged SEL backend is abandoned (the
 # worker thread may leak, which is survivable) after this timeout.

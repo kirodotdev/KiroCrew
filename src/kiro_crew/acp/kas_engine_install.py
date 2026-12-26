@@ -45,23 +45,28 @@ KAS_ENGINE_RETRY_COMMAND = "kirocrew kas install"
 _INSTALL_LOCK = threading.Lock()
 
 #: The dashboard's view of the install. Written under ``_STATE_LOCK`` only.
+#: ``host_unsupported`` is the last install's refusal when the host cannot run
+#: the engine at all (no build in the manifest included), '' otherwise.
 _STATE_LOCK = threading.Lock()
 _STATE: dict[str, Any] = {
     "running": False,
     "done": 0,
     "total": 0,
     "error": "",
+    "host_unsupported": "",
 }
 
 
 def install_snapshot() -> dict[str, Any]:
-    """A copy of the install state: ``running``, ``done``, ``total``, ``error``."""
+    """A copy of the install state: ``running``, ``done``, ``total``, ``error``,
+    ``host_unsupported``."""
     with _STATE_LOCK:
         return {
             "running": bool(_STATE["running"]),
             "done": int(_STATE["done"]),
             "total": int(_STATE["total"]),
             "error": str(_STATE["error"]),
+            "host_unsupported": str(_STATE.get("host_unsupported") or ""),
         }
 
 
@@ -80,14 +85,36 @@ def offline_install_message(detail: str) -> str:
     )
 
 
+#: Where a person picks another harness, as the dashboard names it.
+AGENT_HARNESS_SETTING = "Settings > Agent Harness"
+
+
+def unpinned_selection_message(selected: str, pin: str) -> str:
+    """The error for a version override (*selected*) that is not installed.
+
+    Only the release's *pin* installs unattended, so the way on is installing the
+    selected version by hand or unsetting the override.
+    """
+    return (
+        f"KAS {selected} is selected but not installed, and only this release's "
+        f"pin ({pin}) is installed automatically. Run "
+        f"`{KAS_ENGINE_RETRY_COMMAND} --version {selected} --unpinned`, or unset "
+        "the version override."
+    )
+
+
 def host_unsupported_message(detail: str) -> str:
-    """The error for a host that cannot run the engine: the cause alone.
+    """The error for a host that cannot run the engine: the cause and the way on.
 
     No offline or retry advice: the OS, architecture or glibc that refused the
-    install is the same on the next attempt, so a retry can never succeed.
+    install is the same on the next attempt, so a retry can never succeed. KAS is
+    the only Kiro harness, so the way on is another harness.
     """
     detail = detail.strip().rstrip(".")
-    return f"Kiro Crew cannot install its KAS engine: {detail}."
+    return (
+        f"Kiro Crew cannot install its KAS engine: {detail}. This computer has no "
+        f"Kiro harness; pick another agent harness in {AGENT_HARNESS_SETTING}."
+    )
 
 
 def _inside_agent_sandbox() -> bool:
@@ -117,14 +144,11 @@ def install_pinned_engine(
     if present is not None:
         return present
     selected = kas_bundle_mod.pinned_version()
-    if selected != kas_bundle_mod.KAS_PIN_VERSION:
+    if selected != kas_bundle_mod.host_pin_version():
         # Only the release's pin is installed unattended: a version chosen with
         # the override is laid down by hand, never swapped for the pin.
         raise kas_bundle_mod.KasBundleError(
-            f"KAS {selected} is selected but not installed, and only this release's "
-            f"pin ({kas_bundle_mod.KAS_PIN_VERSION}) is installed automatically. Run "
-            f"`{KAS_ENGINE_RETRY_COMMAND} --version {selected} --unpinned`, or unset "
-            "the version override."
+            unpinned_selection_message(selected, kas_bundle_mod.host_pin_version())
         )
     if _inside_agent_sandbox():
         raise kas_bundle_mod.KasBundleError(
@@ -147,7 +171,7 @@ def install_pinned_engine(
             if on_progress is not None:
                 on_progress(label, done, total)
 
-        _update(running=True, done=0, total=0, error="")
+        _update(running=True, done=0, total=0, error="", host_unsupported="")
         logger.warning(
             "KAS engine %s is not installed; downloading it now (asked by %s)",
             kas_bundle_mod.pinned_version(),
@@ -158,8 +182,10 @@ def install_pinned_engine(
         except kas_bundle_mod.KasHostUnsupported as exc:
             # Kept as its own type, so the harness and the dashboard can tell a
             # host that never runs the engine from a transfer that may work later.
+            # The local host checks cannot see a platform the fetched manifest
+            # leaves out, so the refusal itself marks the host unsupported too.
             message = host_unsupported_message(str(exc))
-            _update(running=False, error=message)
+            _update(running=False, error=message, host_unsupported=message)
             logger.warning("KAS engine cannot run on this host: %s", exc)
             record_engine_install(outcome="host_unsupported", caller=caller)
             raise kas_bundle_mod.KasHostUnsupported(message) from exc
@@ -175,7 +201,7 @@ def install_pinned_engine(
             logger.exception("KAS engine install failed")
             record_engine_install(outcome="failed", caller=caller)
             raise kas_bundle_mod.KasBundleError(message) from exc
-        _update(running=False, error="")
+        _update(running=False, error="", host_unsupported="")
         logger.info("KAS engine %s installed at %s", installed.version, installed.root)
         record_engine_install(outcome="installed", caller=caller)
         return installed

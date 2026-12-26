@@ -25,12 +25,19 @@ import json
 import logging
 import math
 import os
+import secrets
 import stat
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 from kiro_crew import platform_compat, windows_acl
-from kiro_crew.atomic_write import on_event_loop, replace_with_retry
+from kiro_crew.atomic_write import (
+    atomic_write,
+    discard_replacement,
+    on_event_loop,
+    replace_with_retry,
+)
 from kiro_crew.config.paths import config_dir
 from kiro_crew.execution_context import execution_from_record
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
@@ -81,6 +88,39 @@ def default_workflows_dir() -> Path:
 def default_workflow_library_dir() -> Path:
     """Return the agent-protected global definition-library directory."""
     return config_dir() / WORKFLOW_LIBRARY_DIR_NAME
+
+
+def _start_order(item: tuple[float, dict]) -> tuple[float, float]:
+    """Load order: when the run was admitted, then when its file was last written.
+
+    The registry lists runs newest first by insertion order, so loading by file
+    mtime alone would put a long run that finished last above newer runs. The
+    admission time is saved on the record, so it survives the rewrite that demotes
+    an interrupted run. A record from before it was saved falls back to its first
+    event's timestamp (read as an epoch, so every timestamp form compares on one
+    scale), and a record with neither ranks by its write time.
+    """
+    mtime, obj = item
+    admitted = obj.get("admitted_at")
+    if isinstance(admitted, (int, float)) and not isinstance(admitted, bool):
+        try:
+            if math.isfinite(admitted) and admitted > 0:
+                return (float(admitted), mtime)
+        except OverflowError:  # an integer too large for a float is no time at all
+            pass
+    events = obj.get("events")
+    first = events[0] if isinstance(events, list) and events else None
+    ts = first.get("ts") if isinstance(first, dict) else None
+    start = mtime
+    if isinstance(ts, str):
+        try:
+            parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            start = parsed.timestamp()
+        except (ValueError, OverflowError, OSError):
+            start = mtime
+    return (start, mtime)
 
 
 def _redact(obj):
@@ -194,21 +234,45 @@ class WorkflowRunStore:
         except Exception as exc:  # noqa: BLE001
             logger.debug("workflow store: serialization failed (%s)", type(exc).__name__)
             raise OSError("Workflow snapshot serialization failed") from None
-        tmp = path.with_suffix(".json.tmp")
+        tmp: str | None = None
         try:
-            # Lock the temp file down while it is still empty, so the run record
-            # never sits in a file other local users can read. The rename keeps
-            # the temp file's permissions, so the published file is owner-only.
-            tmp.touch(mode=OWNER_ONLY_FILE_MODE)
-            self._restrict_run_file(tmp)
-            tmp.write_text(payload, encoding="utf-8")
-            replace_with_retry(tmp, path)
+            # The temp gets a random name created O_EXCL beside the run file (plus
+            # O_NOFOLLOW on POSIX), so a link planted there cannot redirect the write.
+            if platform_compat.IS_POSIX:
+                # Created 0600 and written through the descriptor that created it:
+                # no name is opened or chmod-ed again, so nothing swapped in at the
+                # temp's name (a link, a FIFO) is followed or blocks the save. No
+                # fsync, as before: this runs on the event loop, and a flush of the
+                # whole record there would stall every chat turn behind the disk.
+                atomic_write(path, payload, mode=OWNER_ONLY_FILE_MODE)
+            else:
+                # Windows needs the owner-only DACL on the temp while it is still
+                # empty (the mode is a no-op there), so the record never sits in a
+                # file other local users can read; the rename keeps it. The record
+                # is written through the handle that created the temp, held open
+                # across the DACL step, so a file swapped in at the temp's name
+                # after the lockdown never receives it.
+                name = str(path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp"))
+                flags = (
+                    os.O_RDWR
+                    | os.O_CREAT
+                    | os.O_EXCL
+                    | getattr(os, "O_BINARY", 0)
+                    | getattr(os, "O_NOINHERIT", 0)
+                )
+                fd = os.open(name, flags, OWNER_ONLY_FILE_MODE)
+                tmp = name
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    self._restrict_run_file(Path(tmp))
+                    handle.write(payload)
+                replace_with_retry(tmp, path)
         except Exception as exc:  # noqa: BLE001 - registry reports the durability failure
             logger.debug("workflow store: write failed (%s)", type(exc).__name__)
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
+            if tmp is not None:
+                try:
+                    discard_replacement(tmp)
+                except OSError:
+                    pass
             raise OSError("Workflow checkpoint write failed") from None
 
     def delete(self, run_id: str) -> None:
@@ -219,7 +283,7 @@ class WorkflowRunStore:
             logger.debug("workflow store: delete failed for %s", run_id, exc_info=True)
 
     def load_all(self) -> list[dict]:
-        """Return every persisted run's JSON, oldest file first (by mtime).
+        """Return every persisted run's JSON, oldest first (see ``_start_order``).
 
         Bad/corrupt files are skipped individually. Inventory access failures
         propagate so startup cannot mistake an unreadable store for an empty
@@ -300,5 +364,5 @@ class WorkflowRunStore:
                         ],
                         type(exc).__name__,
                     )
-        out.sort(key=lambda t: t[0])
+        out.sort(key=_start_order)
         return [obj for _, obj in out]

@@ -52,11 +52,12 @@ def woken(monkeypatch):
     from kiro_crew.dashboard import mate_welcome
 
     monkeypatch.setattr(mate_welcome, "app_is_stopping", lambda state: False)
-    monkeypatch.setattr(
-        mate_welcome,
-        "dispatch_hidden_turn",
-        lambda state, slot, prompt, human_seen: turns.append((slot.key, prompt)),
-    )
+
+    def _dispatch(state, slot, prompt, *, human_seen, sound_automation=None):
+        assert sound_automation is True
+        turns.append((slot.key, prompt))
+
+    monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", _dispatch)
     # The Dashboard line reads the page off the loop; these tests pin the wake alone.
     monkeypatch.setattr(wakes, "page_line", lambda slug: "", raising=False)
     monkeypatch.setattr(
@@ -89,7 +90,7 @@ async def _settle():
         await asyncio.wait(others, timeout=5)
 
 
-async def _deliver(state, job, result, rh):
+async def _deliver(state, job, result, rh, client=None):
     """The cron's own delivery, cut short after the dedupe by ``silent``."""
     from kiro_crew.slack import gateway
 
@@ -98,7 +99,7 @@ async def _deliver(state, job, result, rh):
     state.has_slot = lambda key: False
     state.notify = MagicMock()
     return await gateway.GatewayOrchestrator._deliver_cron_agent_result(
-        gw, job, f"cron:{job.id}", MagicMock(), result, rh, None, None
+        gw, job, f"cron:{job.id}", client or MagicMock(), result, rh, None, None
     )
 
 
@@ -116,6 +117,8 @@ async def test_a_changed_crewmate_cron_result_wakes_the_conductor_once(monkeypat
     assert key == "member-alpha"
     assert prompt.startswith(wakes.WORKER_REPORT_PREFIX)
     assert "cron:hourly" in prompt and "3 new threads in #oncall" in prompt
+    # A scheduled run is no session of the Bot's, so its report links none.
+    assert "/members?" not in prompt
 
 
 @pytest.mark.asyncio
@@ -145,6 +148,25 @@ async def test_an_identical_crewmate_cron_result_wakes_nobody(monkeypatch, woken
 
 
 @pytest.mark.asyncio
+async def test_a_silent_crewmate_crons_unchanged_result_wakes_the_thread_once(monkeypatch, woken):
+    """A silent run posts nothing, yet the next run is still compared with its result."""
+    monkeypatch.setattr(mate_worker, "cron_worker_execution", lambda execution, config=None: True)
+    state = _State()
+    # A post from before the job went silent: its time must not hold back an unposted repeat.
+    job = _job(silent=True, last_posted_at=time.time())
+
+    for _ in range(2):
+        # The repeat is stored as it came, with no "same result" reminder, and rings no bell.
+        assert await _deliver(state, job, "nothing new", "same") == "nothing new"
+        await _settle()
+        state.notify.assert_not_called()
+
+    assert len(woken) == 1
+    assert job.last_posted_hash == "same"
+    assert (job.consecutive_dupes, job.last_posted_at) == (0, 0.0)
+
+
+@pytest.mark.asyncio
 async def test_a_cron_that_is_no_crewmates_never_wakes_a_thread(monkeypatch, woken):
     state = _State()
     template = ExecutionContext(None, MemoryStoreRef("default"), "template", "kirocrew")
@@ -167,3 +189,44 @@ async def test_a_key_the_job_did_not_mint_is_not_its_report(monkeypatch, woken):
     assert not await wakes.note_cron_result(state, _job(member_id="beta"), "cron:hourly", "x")
     await _settle()
     assert woken == []
+
+
+class _ReportingClient:
+    """A provider whose scheduled session kept *report*, read through the provider contract."""
+
+    def __init__(self, report):
+        self._report = report
+
+    def mcp_session_report(self):
+        return self._report
+
+
+@pytest.mark.asyncio
+async def test_a_scheduled_turn_report_names_the_servers_its_session_could_not_use(
+    monkeypatch, woken
+):
+    """The cron session's own MCP report stands in for the worker slot's stored one."""
+    from kiro_crew import mate_capability_catalog as catalog_mod
+    from kiro_crew.acp.mcp_session_report import (
+        EVENT_MCP_SERVER_INIT_FAILURE,
+        EVENT_MCP_SERVER_INITIALIZED,
+        McpSessionReport,
+    )
+
+    monkeypatch.setattr(mate_worker, "cron_worker_execution", lambda execution, config=None: True)
+    spec = {"mcpServers": {"slack": {}, "notes": {}}, "tools": ["@slack", "@notes"]}
+    monkeypatch.setattr(catalog_mod, "worker_spec", lambda member: spec)
+    report = McpSessionReport()
+    report.record_event(EVENT_MCP_SERVER_INITIALIZED, "notes")
+    report.record_event(EVENT_MCP_SERVER_INIT_FAILURE, "slack", "Authentication expired")
+    job = _job(silent=True, last_posted_hash="old")
+
+    await _deliver(_State(), job, "digest", "new", client=_ReportingClient(report))
+    await _settle()
+
+    [(_key, prompt)] = woken
+    unusable = [line for line in prompt.splitlines() if "sign-in missing or expired" in line]
+    assert len(unusable) == 1, prompt
+    [line] = unusable
+    assert "slack (sign-in missing or expired)" in line and "notes" not in line
+    assert "Authentication expired" not in prompt

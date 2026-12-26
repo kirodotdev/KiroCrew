@@ -20,6 +20,7 @@ import importlib.util
 from pathlib import Path
 
 import pytest
+import source_corpus
 
 # One xdist worker for the whole module: every test here derives from ONE module-cached
 # scan of src/ (rglob + ast.parse, ~30s). Under `--dist loadgroup` an unmarked module is
@@ -85,11 +86,11 @@ def test_the_exempt_set_is_exactly_the_boundary(gate):
 
 def test_only_a_built_in_apps_test_suite_is_out_of_scope(gate):
     """An app's tests/ suite is test code; everything beside it is still gated."""
-    assert gate._is_app_test("src/kiro_crew/apps/builtins/auto_improvement/tests/test_x.py")
+    assert gate._is_app_test("src/kiro_crew/apps/builtins/workflows/tests/test_x.py")
     for rel in (
-        "src/kiro_crew/apps/builtins/auto_improvement/backend/runner.py",
-        "src/kiro_crew/apps/builtins/auto_improvement/spine/tests_helpers.py",
-        "src/kiro_crew/apps/builtins/auto_improvement/backend/tests/x.py",
+        "src/kiro_crew/apps/builtins/workflows/backend/runner.py",
+        "src/kiro_crew/apps/builtins/workflows/spine/tests_helpers.py",
+        "src/kiro_crew/apps/builtins/workflows/backend/tests/x.py",
         "src/kiro_crew/apps/tests/test_x.py",
         "src/kiro_crew/dashboard/tests/test_x.py",
     ):
@@ -144,7 +145,8 @@ def test_the_baseline_header_comes_from_the_generator(gate):
 def test_every_recorded_violation_still_exists(gate):
     """A paid-off entry must be pruned; a stale baseline stops shrinking."""
     baseline = gate._read_baseline(BASELINE)
-    current = {rel: len(hits) for rel, hits in gate._scan(gate.DEFAULT_TARGETS).items()}
+    with source_corpus.untraced():
+        current = {rel: len(hits) for rel, hits in gate._scan(gate.DEFAULT_TARGETS).items()}
     stale = {
         rel: (recorded, current.get(rel, 0))
         for rel, recorded in baseline.items()

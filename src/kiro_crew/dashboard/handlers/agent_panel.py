@@ -149,7 +149,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _page_check,
         _record_refusal,
         _resolve_dashboard_caller,
+        _resolve_view,
+        _sync_refresh,
         _template_matches,
+        _template_on_screen,
         _templates_for_agent,
         _writer_key,
         field_sources,
@@ -160,11 +163,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resolve_publishing_crew,
     )
     from kiro_crew.dashboard.handlers.agent_panel_read import (  # noqa: F401
+        _BOARD_BUILDS,
         _PANEL_SERVED_KEYS,
         _PANEL_WITHHELD_KEYS,
         _SHARED_KEY_LOGGED,
         _SHARED_KEY_WARN_CAP,
         BOARD_STALE_AFTER_SECONDS,
+        _board_order,
         _card_page,
         _card_slot,
         _is_work_board,
@@ -224,6 +229,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _page_in_force,
         _shot_root,
         _trim,
+        _with_text,
         spool_png,
     )
 
@@ -252,10 +258,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.crew_log.projection_dashboard import (  # noqa: F401
         custom_max_age_ok,
+        custom_record_bytes,
         custom_record_depth,
         custom_record_fits,
         custom_type_name_ok,
     )
+    from kiro_crew.dashboard.handlers import dashboard_view_file, governance_reads  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         _is_restricted_session,
         member_request_scope,

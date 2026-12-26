@@ -17,9 +17,10 @@ import type {
   MessageActionGrantRow,
   RegistryApp,
   SelectionActionGrantRow,
+  StagedGrantRows,
 } from '../components/appstore/types'
 
-type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & {
+type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & StagedGrantRows & {
   catalogListed?: boolean
   name: string
   displayName: string
@@ -70,18 +71,12 @@ type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & {
   installedVersion?: string
   enabled?: boolean
   sessionApprovalConsentPending?: boolean
-  approvedGrants?: { api?: string[]; events?: string[] }
+  approvedGrants?: { api?: string[]; events?: string[]; bots?: string[] }
   linkPreviewGrant?: LinkPreviewGrantRow
   messageActionGrant?: MessageActionGrantRow
   linkOpenGrant?: LinkOpenGrantRow
   composerActionGrant?: ComposerActionGrantRow
   selectionActionGrant?: SelectionActionGrantRow
-  /** Whether the owner approved `permissions.workerAutoApprove`; absent when undeclared. */
-  workerAutoApproveGrant?: { approved: boolean; staged: boolean }
-  /** `permissions.reachableByUserSessions` verbs the owner approved, and the ones an update holds back; absent when undeclared. */
-  userSessionReachGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.desktopCapabilities` the owner approved, and the ones an update holds back; absent when undeclared. */
-  desktopCapabilitiesGrant?: { approved: string[]; staged: string[] }
   managed?: string
   source?: string
   installedAt?: string
@@ -122,9 +117,31 @@ interface AppPermissions {
   memberThreads?: boolean
   workerAutoApprove?: boolean
   chatSlots?: boolean
+  hiddenSessions?: boolean
+  chatLaunch?: unknown
   reachableByUserSessions?: string[]
   desktopCapabilities?: string[]
+  /** `permissions.browser` verbs, `"view"`, `"read"` and `"act"`. */
+  browser?: string[]
   webhookSource?: boolean
+  /** `permissions.mcpInventory`: the person's MCP server and tool names, and a probe. */
+  mcpInventory?: boolean
+  /** `permissions.slack`: its own messages in the Slack channels the owner set up. */
+  slack?: boolean
+  /** `permissions.pods`: a pinned pod's API, and its sign-in link for the owner. */
+  pods?: boolean
+  /** `permissions.pullRequests`: reads of a pull request and its checks under the owner's code site sign-in. */
+  pullRequests?: boolean
+  /** `permissions.hosts`: its own remote hosts, launched and removed inside the owner's limits. */
+  hosts?: boolean
+  /** `permissions.webhookConnections`: webhook tokens for its own Bots and chats. */
+  webhookConnections?: boolean
+  /** `permissions.awsCli`: the AWS CLI operations it runs with the person's profiles. */
+  awsCli?: string[]
+  /** `permissions.hostData`: the gateway's own records it reads or edits (profiles, artifacts). */
+  hostData?: string[]
+  /** Bot scopes, `"read"` and `"wake"`. */
+  bots?: string[]
   [key: string]: unknown
 }
 
@@ -178,8 +195,14 @@ interface AppManifest {
   crons?: { name: string }[]
   mcpServers?: Record<string, McpServerConfig>
   permissions?: AppPermissions
+  /** The manifest `agentTools` block, as written: the install card lists its tools. */
+  agentTools?: unknown
+  /** The manifest `ownerActions` block, as written: the install card lists its kinds. */
+  ownerActions?: unknown
+  /** The manifest `ownerCeilings` block: the settings only the owner changes, on this page. */
+  ownerCeilings?: unknown
   minKiroCrewVersion?: string
 }
 
 // `AppDetailPage.tsx` builds and renders these.
-export type { AppInfo, NormalizedRegistryEntry, RegistryEntry }
+export type { AppInfo, McpServerConfig, NormalizedRegistryEntry, RegistryEntry }

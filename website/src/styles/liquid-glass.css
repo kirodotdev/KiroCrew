@@ -79,9 +79,12 @@
 
 /* Settings icon tiles (SidePanelLayout `tile`): the coloured rounded square
  * behind each Settings section icon, as macOS / iOS System Settings draw them.
- * Fixed hues by design -- a tile is an identity mark for its section, and the
- * same section must look the same in every theme -- with a light polarity that
- * is a shade deeper so a white glyph keeps contrast on a white list. */
+ * Fixed system hues -- a tile is an identity mark for its section -- with one
+ * white glyph ink, and a light polarity that is a shade deeper so that glyph
+ * keeps contrast on a white list. Every theme paints them, custom ones included,
+ * unless a pack opts in with `"settingsTiles": "palette"` in its theme.json:
+ * then `buildCustomThemeCss` maps each hue onto that pack's palette, on the tile
+ * element only (`settingsTileCss` in hooks/themeCss.ts). */
 :root {
   --tile-fg: #fff;
   --tile-gray: #8e8e93; --tile-blue: #0a84ff; --tile-green: #30d158; --tile-indigo: #5e5ce6;
@@ -92,6 +95,15 @@
   --tile-gray: #8e8e93; --tile-blue: #007aff; --tile-green: #34c759; --tile-indigo: #5856d6;
   --tile-orange: #ff9500; --tile-pink: #ff2d55; --tile-purple: #af52de; --tile-red: #ff3b30;
   --tile-teal: #32ade6;
+}
+/* Each hue's glyph ink, set on the tile span itself so `var(--tile-fg)` reads
+ * the value the span inherits: a pack without the key that sets `--tile-fg` on
+ * `body` keeps that glyph colour. An opted-in pack's tile rule (higher
+ * specificity) replaces these with its roles' `-fg` inks. */
+[data-icon-tile] {
+  --tile-gray-fg: var(--tile-fg); --tile-blue-fg: var(--tile-fg); --tile-green-fg: var(--tile-fg);
+  --tile-indigo-fg: var(--tile-fg); --tile-orange-fg: var(--tile-fg); --tile-pink-fg: var(--tile-fg);
+  --tile-purple-fg: var(--tile-fg); --tile-red-fg: var(--tile-fg); --tile-teal-fg: var(--tile-fg);
 }
 
 /* Crewmate goal marks (CrewGoals `goalColor`): the numbered dot that ties a
@@ -143,7 +155,8 @@
  * `--glass-band-plain` is the band's own plain value for the same reason: the
  * hue modifiers mix into it and set `--glass-band`, so the lit edges of a
  * tinted pane are lit in the pane's hue. A white band on a purple pane read as
- * a white frame around it, not as light (issue #18314). */
+ * a white frame around it, not as light (issue #18314). A theme pack may set
+ * `--glass-band-plain` in its variables.json; the modifiers mix into its value. */
 :root {
   --glass-tint-ultrathin: rgba(34, 33, 37, 0.30);
   --glass-tint-thin: rgba(30, 30, 34, 0.40);
@@ -276,6 +289,8 @@
    the overflowing stack (`data-overflowing`, useChatPageTranscriptController.tsx) and it catches input
    as a whole for exactly that stretch. */
 .dock-inert{pointer-events:none}.dock-inert>*{pointer-events:auto}
+/* A scroll box inside a wrapper (ChatPane's Bot dock) is inert in its own right. */
+.dock-inert>.dock-inert{pointer-events:none}
 .dock-inert[data-overflowing="true"]{pointer-events:auto}
 
 /* File-diff chips (FileChangeChips.tsx): flatter edge — no top highlight or
@@ -324,7 +339,7 @@
      Settings capsule keep an opaque, delimited box. */
   .liquid-glass{ background:var(--bg-elevated) !important }
   .liquid-glass{ outline:1px solid var(--border) !important; outline-offset:-1px }
-  .liquid-glass:focus-visible{ outline:2px solid var(--accent) !important; outline-offset:2px !important }
+  .liquid-glass:focus-visible{ outline:2px solid var(--accent) !important; outline-offset:var(--lg-focus-offset, 2px) !important }
   /* The solid fill above is the host's own background (the tint layer is
      hidden with the rest), so the picked chip and the incognito chip re-assert
      their hue on the solid surface. */
@@ -389,7 +404,7 @@
   .topbar-glass,.glass-surface{ background:var(--bg) !important }
   .liquid-glass{ background:var(--bg-elevated) !important }
   .liquid-glass{ outline:1px solid var(--border) !important; outline-offset:-1px }
-  .liquid-glass:focus-visible{ outline:2px solid var(--accent) !important; outline-offset:2px !important }
+  .liquid-glass:focus-visible{ outline:2px solid var(--accent) !important; outline-offset:var(--lg-focus-offset, 2px) !important }
   .liquid-glass.glass-accent{ background:color-mix(in srgb, var(--accent) 14%, var(--bg-elevated)) !important }
   .liquid-glass.glass-warn{ background:color-mix(in srgb, var(--warn) 12%, var(--bg-elevated)) !important }
   .liquid-glass.glass-danger{ background:color-mix(in srgb, var(--danger) 12%, var(--bg-elevated)) !important }
@@ -410,7 +425,7 @@
   html[data-reduce-transparency="on"] .topbar-glass,html[data-reduce-transparency="on"] .glass-surface{ background:var(--bg) !important }
   html[data-reduce-transparency="on"] .liquid-glass{ background:var(--bg-elevated) !important }
   html[data-reduce-transparency="on"] .liquid-glass{ outline:1px solid var(--border) !important; outline-offset:-1px }
-  html[data-reduce-transparency="on"] .liquid-glass:focus-visible{ outline:2px solid var(--accent) !important; outline-offset:2px !important }
+  html[data-reduce-transparency="on"] .liquid-glass:focus-visible{ outline:2px solid var(--accent) !important; outline-offset:var(--lg-focus-offset, 2px) !important }
   html[data-reduce-transparency="on"] .liquid-glass.glass-accent{ background:color-mix(in srgb, var(--accent) 14%, var(--bg-elevated)) !important }
   html[data-reduce-transparency="on"] .liquid-glass.glass-warn{ background:color-mix(in srgb, var(--warn) 12%, var(--bg-elevated)) !important }
   html[data-reduce-transparency="on"] .liquid-glass.glass-danger{ background:color-mix(in srgb, var(--danger) 12%, var(--bg-elevated)) !important }
@@ -429,7 +444,7 @@
   /* The pane outline above is !important, so it would beat the base-layer
      :focus-visible ring on the chips / memory chip / jump button, which are
      glass buttons; keyboard focus re-asserts the ring inside the same block. */
-  .liquid-glass:focus-visible{ outline:2px solid var(--accent) !important; outline-offset:2px !important }
+  .liquid-glass:focus-visible{ outline:2px solid var(--accent) !important; outline-offset:var(--lg-focus-offset, 2px) !important }
   :root{ --glass-edge:var(--text) }
   .liquid-glass>[data-liquid-glass-layer]{ display:none !important }
 }

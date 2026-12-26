@@ -283,6 +283,23 @@ def test_a_resync_with_no_base_falls_back_to_a_push(
     assert pushes == [True] and ws.sent == []
 
 
+def test_a_resync_from_a_socket_with_no_list_leaves_out_a_chat_closed_with_no_tab_open(
+    state: DashboardState,
+) -> None:
+    old = _steady(state)
+    state._ws_clients.remove(old)  # type: ignore[arg-type]
+    state._owner_ws_clients.discard(old)  # type: ignore[arg-type]
+    # No tab is open, so the close reaches nobody and the held base still names the chat.
+    del state._slots["chat-b"]
+    state.push_slot_removed("chat-b")
+    assert "chat-b" in state._slot_diff_bases[slots_diff.OWNER_VIEW].rows  # type: ignore[index]
+    ws = _connect(state, _WS(diff=True), owner=True)
+    state.answer_slots_resync(ws)  # type: ignore[arg-type]
+    frame = _only_slot_frame(ws)
+    assert frame["type"] == "slots" and "slotsPartial" not in frame
+    assert [row["key"] for row in frame["data"]] == ["chat-a", "chat-c"]
+
+
 def test_a_dropped_frame_ends_in_a_resync_and_the_right_list(state: DashboardState) -> None:
     _seed(state)
     ws = _connect(state, _WS(diff=True), owner=True)
@@ -469,10 +486,18 @@ def test_a_hold_flip_sends_a_full_frame_counted_as_envelope_keys(
     assert slots_diff.FULL_FRAME_REASONS["envelope_keys"] == before + 1
 
 
-def test_overlapping_passes_mint_distinct_seqs(state: DashboardState) -> None:
+def test_overlapping_passes_mint_distinct_seqs(
+    state: DashboardState, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import asyncio
     import threading
 
+    from kiro_crew.apps import hidden_sessions
+
+    # Binding the loop asks for a hidden-chat refresh, whose resend is a fifth pass
+    # whenever the coalescing window has passed by the time it lands (a slow runner).
+    # This test counts only the four passes it starts.
+    monkeypatch.setattr(hidden_sessions, "request_hiding_refresh", lambda: None)
     _seed(state)
     _connect(state, _WS(diff=True), owner=True)
     loop = asyncio.new_event_loop()

@@ -653,6 +653,7 @@ class TestConsolidatorStoreResolution:
             await consolidator._consolidate(KEY)
         assert detect.await_count == (0 if private else 1)
         assert loader.run_skill_lifecycle.call_count == (0 if private else 1)
+        assert loader.prune_pending.call_count == (0 if private else 1)
         assert log.unconsolidated_count(KEY) == 0
 
     @pytest.mark.asyncio
@@ -1441,6 +1442,7 @@ async def _prompt_through_the_channel_pipeline(
         user_text="what do you know about merging?",
         renderer=_PipelineRenderer(),
         approval_mode="auto",
+        owner="",
     )
     with (
         patch.object(dispatch_mod, "inbound_permitted", _permitted),

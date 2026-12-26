@@ -36,11 +36,23 @@ export interface WorkBoardEvent {
   id: string
   ts: string
   item_id: string
-  kind: 'create' | 'bind' | 'report' | 'decision' | 'steer' | 'verdict' | 'close'
+  kind: 'create' | 'bind' | 'report' | 'decision' | 'steer' | 'verdict' | 'close' | 'ask'
   /** Present on a `report` line: the status the worker reported. */
   status: WorkReportStatus
   /** Blanked by the server on a `bind` line, whose text is a session key. */
   text: string
+}
+
+/** The conductor's ask record (`work_vocab.coerce_ask`): what it needs from the
+ *  person, why only they can decide, the answers with what each leads to, and its
+ *  pick (one of the labels, or empty). */
+export interface WorkItemAsk {
+  what: string
+  why: string
+  options: { label: string; outcome: string }[]
+  pick: string
+  pick_why: string
+  written_at: string
 }
 
 /** One masked row: the conductor's item minus `worker_session_key`, plus joins. */
@@ -88,9 +100,77 @@ export interface WorkBoardItem {
   /** The item waits on the PERSON: a blocked / question report naming one, not
    *  answered since by the conductor or a steer. Absent on an older gateway. */
   awaits_person?: boolean
+  /** The conductor's vetted question for the person (`work_ask_record`), sent only
+   *  while no newer report has superseded it. Absent otherwise. */
+  ask?: WorkItemAsk
   terminal: boolean
   alive: AliveState
   events: WorkBoardEvent[]
+  /** Where a discussion this item's worker hosts stands, from its last report
+   *  (`work_vocab.coerce_discussion`). Absent when the worker hosts none. */
+  discussion?: WorkDiscussion | null
+  /** The worker guidance file the item was dispatched with
+   *  (`worker_guidance.py`). Absent when it ran with none. */
+  guidance?: WorkItemGuidance | null
+}
+
+/** Which worker guidance file an item ran with, and its content hash. */
+export interface WorkItemGuidance {
+  name: string
+  path: string
+  hash: string
+}
+
+/** One worker guidance file, as `GET /api/crew-board/guidance` lists it. */
+export interface WorkerGuidanceFile {
+  name: string
+  description: string
+  path: string
+  layer: 'global' | 'project'
+  /** Frontmatter keys the file sets that guidance ignores (`model`, `tools`...). */
+  ignored_keys: string[]
+  /** Why the file cannot be used; empty when it can. */
+  error: string
+  /** For a workspace file, the path of the global file of the same name it
+   *  hides; empty otherwise. Absent on an older gateway. */
+  hides?: string
+}
+
+/** One conductor.md place: `found` when read, `unusable` when there but not read,
+ *  `missing` when absent, `no_workspace` (empty path) for a chat with no workspace. */
+export interface WorkerGuidanceRulesLayer {
+  layer: 'global' | 'project'
+  path: string
+  state: 'found' | 'unusable' | 'missing' | 'no_workspace'
+}
+
+/** A conductor chat's worker guidance: every file it is offered, and its rules files. */
+export interface WorkerGuidanceState {
+  files: WorkerGuidanceFile[]
+  /** Files past the per-layer listing cap: not listed, still usable by name. */
+  omitted: number
+  /** The conductor.md files the conductor reads (`worker_guidance.rules_paths`). */
+  rules: string[]
+  /** Both conductor.md places, global then project, read or not (`worker_guidance.rules_layers`). */
+  rule_layers: WorkerGuidanceRulesLayer[]
+  workspace: string
+}
+
+/** A worker-hosted discussion, as its last `work_report` carried it. */
+export interface WorkDiscussion {
+  phase: 'talking' | 'checking' | 'asking' | 'done'
+  round?: number
+  minutes?: number
+  direction?: string
+  /** An http(s) link or an in-app path (`/chat/...`), checked server-side. */
+  thread?: string
+  agreed?: string[]
+  checking?: string[]
+  disputed?: { point: string; sides?: string }[]
+  recent?: { who: string; text: string }[]
+  /** The talk so far, one entry a round, one short line a participant.
+   *  Absent from a report written before it existed. */
+  rounds?: { round: number; lines: { who: string; text: string }[] }[]
 }
 
 /** The conductor's own record. No `worker_session_key` anywhere in it. */
@@ -107,6 +187,8 @@ export interface WorkBoardConductor {
 export interface WorkBoardResponse {
   conductor: WorkBoardConductor
   conductor_alive: AliveState
+  /** Session-owned root activity outside the work ledger. */
+  conductor_working?: boolean
   items: WorkBoardItem[]
   /**
    * Whether this gateway can take an orphaned item over. False on main: no
@@ -164,6 +246,13 @@ export interface CrewBoardActionResult {
  *  cost nothing, fast enough that a decision request is noticed while the human is
  *  still at the desk. No websocket in this PR. */
 export const CREW_BOARD_POLL_MS = 10_000
+
+/** How long a board nobody shows stays cached, so going back to a session paints
+ *  its last board at once instead of an empty one while the read runs. React
+ *  Query's 5-minute default is shorter than an ordinary stay in another session.
+ *  The same 30 minutes as `APP_CACHE_RETENTION_MS`, and bounded for its reason: a
+ *  long-lived tab keeps only the boards shown in the last 30 minutes. */
+export const CREW_BOARD_GC_MS = 30 * 60_000
 
 /** React Query key. A board belongs to ONE conductor, so the key carries it —
  *  two conductors open in two tabs must not share a cache entry. */

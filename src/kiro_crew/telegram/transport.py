@@ -36,8 +36,12 @@ from kiro_crew.telegram.client import (
     TelegramClient,
     TelegramInbound,
 )
-from kiro_crew.telegram.renderer import _split_markdown_bounded, md_to_telegram_html_safe
-from kiro_crew.telegram.renderer_display import _utf16_chunks, _utf16_len
+from kiro_crew.telegram.renderer import (
+    _split_markdown_bounded,
+    _utf16_chunks,
+    _utf16_len,
+    md_to_telegram_html_safe,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -452,7 +456,7 @@ class TelegramTransport(MessagingTransport):
         self, conversation_id: str, thread_id: str | None = None
     ) -> "ExtractLimits | None":
         """The renderer's own budgets: it uploads into any conversation it answers."""
-        from kiro_crew.telegram.renderer_uploads import _UPLOAD_LIMITS
+        from kiro_crew.telegram.renderer import _UPLOAD_LIMITS
 
         return _UPLOAD_LIMITS
 

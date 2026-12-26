@@ -17,6 +17,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { refreshDashboardReads } from '../api/dashboardRefresh'
 import { isDeadlineError, isUnansweredRead } from '../api/queryClient'
 import { CREW_POLL_MAX_MS, crewWorkersGapMs, noteReadMs, resetCrewWorkersPoll } from './crewWorkersPoll'
+import { registerModuleStateReset } from './moduleStateReset'
 
 const failures = new Map<string, number>()
 interface Pushes {
@@ -37,7 +38,7 @@ const subscribeVisibility = (cb: () => void) => {
 }
 
 /** Whether the document is visible, re-rendering on change. */
-const useDocumentVisible = (): boolean => useSyncExternalStore(subscribeVisibility, documentVisible, () => true)
+export const useDocumentVisible = (): boolean => useSyncExternalStore(subscribeVisibility, documentVisible, () => true)
 
 /** Run one read of `id`, timing the answer and counting a consecutive failed one. */
 export async function timedPoll<T>(id: string, read: () => Promise<T>): Promise<T> {
@@ -120,3 +121,4 @@ export function resetPollRule(): void {
   failures.clear()
   resetCrewWorkersPoll()
 }
+registerModuleStateReset(resetPollRule)

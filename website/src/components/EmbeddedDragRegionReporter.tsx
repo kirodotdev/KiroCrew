@@ -17,6 +17,7 @@ import { useEffect, useRef } from 'react'
 import { useAppSelector } from '../store'
 import { isEmbeddedPane } from '../lib/embedded'
 import { computeHeaderDragGaps, observeHeaderLayout } from '../lib/dragGaps'
+import { postToParent } from '../lib/panePort'
 
 export default function EmbeddedDragRegionReporter() {
   // The host model tells the pane whether its host is an Electron window; only
@@ -59,7 +60,7 @@ export default function EmbeddedDragRegionReporter() {
         // The host validates our loopback ORIGIN (resolveTunnelOrigin), so the
         // wildcard target is safe and matches the sibling mc-embedded-ready ping.
         // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
-        parent.postMessage({ type: 'mc-drag-gaps', v: 1, gaps }, '*')
+        postToParent({ type: 'mc-drag-gaps', v: 1, gaps }, '*')
       } catch {
         /* parent gone / mid-navigation — the next change reposts */
       }

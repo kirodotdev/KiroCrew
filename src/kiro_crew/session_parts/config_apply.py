@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX
 from kiro_crew.cold_start_sizing import cached_cold_start_concurrency, configure_runtime_spawn_width
 from kiro_crew.config import live
 from kiro_crew.config.loader import published_autocompact_pct
@@ -42,6 +43,9 @@ _CONFIG_SECTIONS: tuple[str, ...] = (
     # apps.<name>.model is a tier of the new-session model ladder, read off
     # ``_cfg`` at each cold start (session._session_model).
     "apps",
+    # templates.<name>.model is the tier above a template's spec pin, read off
+    # ``_cfg`` at each cold start and at a warm claim.
+    "templates",
 )
 # Paths honoured only by a rebuilt provider factory or a re-derived warm pool.
 # Anything else under ``session``/``agent`` is read off ``_cfg`` at its point of
@@ -55,6 +59,7 @@ _FACTORY_CONFIG_PATHS: tuple[str, ...] = (
     "agent.tool_search_min_pct",
     "agent.tool_search_min_tokens",
     "agent.sandbox",
+    "agent.harness_sandbox",
     "agent.sandbox_allow_no_isolation",
     "agent.sandbox_allow_unsandboxed_exec",
     # A warm process carries the read-only layer it was spawned under.
@@ -63,12 +68,17 @@ _FACTORY_CONFIG_PATHS: tuple[str, ...] = (
     "agent.member_acp_backend",
     # A warm process carries the environment it was spawned with.
     "agent.env",
+    # Codex is told at spawn whether it may run commands in Crew's sandbox alone.
+    "agent.codex_external_sandbox",
     # The warm pool's agent is `session.pool_agent or agent.default_agent`, and
     # WarmPoolState.agent is captured once, so the default is a factory input.
     "agent.default_agent",
     # A pin picks which file a pooled provider of a contested name runs, so a
     # warm provider started under the previous pin is retired, not claimed.
     "agent.spec_pins",
+    # The factory's fallback launches a template on templates.<name>.model, so a
+    # warm process started under the previous pick is retired, not claimed.
+    "templates",
     "session.pool_size",
     "session.pool_agent",
     "session.pool_ttl_secs",
@@ -98,16 +108,24 @@ async def _on_config_change(self: SessionManager, change: ConfigChange) -> None:
     # A crewmate's harness pin (``agents.<name>.acp_backend``) is read by the
     # provider factory from the config it was built with, so editing it outside
     # the crew editor (``kirocrew config set``, ``$EDITOR``) rebuilds the factory
-    # the same way, or the edit would wait for the next gateway start.
+    # the same way, or the edit would wait for the next gateway start. Its effort
+    # pin is read the same way, and the Bot's chat reset the dashboard's applier
+    # arms after this one must restart through a factory that holds it.
     if change.touched(*self._FACTORY_CONFIG_PATHS) or any(
-        path.rsplit(".", 1)[-1] == "acp_backend" for path in change.under("agents")
+        path.rsplit(".", 1)[-1] in ("acp_backend", "reasoning_effort")
+        for path in change.under("agents")
     ):
         await self.refresh_defaults(cfg=change.new)
         if change.touched("agent.env"):
             # The shared background runtime is a long-lived process with the
             # environment it was spawned with; the factory rebuild above does
             # not reach it, so free its slot for one that reads the new map.
-            await self._background_runtime.retire_for_agent_env_change()
+            await self._background_runtime.retire_for_spawn_change("agent.env changed")
+        elif change.touched("agent.codex_external_sandbox"):
+            # Codex is told of it at spawn too; other backends never read it.
+            await self._background_runtime.retire_for_spawn_change(
+                "agent.codex_external_sandbox changed", backend=ACP_BACKEND_CODEX
+            )
     else:
         async with self._lock:
             self._cfg = change.new
@@ -117,9 +135,11 @@ async def _on_config_change(self: SessionManager, change: ConfigChange) -> None:
         compaction = self.__dict__.get("_compaction")
         if compaction is not None:
             compaction.idle.cancel_all()
-    if change.touched("watchdog", "agent.chat_turn_timeout_secs") or any(
-        path.rsplit(".", 1)[-1].startswith("watchdog_") for path in change.under("agents")
-    ):
+    # Every config input ``_load_watchdog_settings`` reads: the windows, the
+    # ceiling that clamps them, the interactive policy and the crew overrides.
+    if change.touched(
+        "watchdog", "agent.chat_turn_timeout_secs", "agent.interactive_command_policy"
+    ) or any(path.rsplit(".", 1)[-1].startswith("watchdog_") for path in change.under("agents")):
         await self._rebind_live_watchdogs(change.new)
 
 

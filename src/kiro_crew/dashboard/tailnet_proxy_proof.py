@@ -3,18 +3,23 @@
 ``tailscale serve`` reaches the gateway over loopback and names the remote
 person in ``X-Forwarded-For``. Loopback alone proves only that the caller runs on
 this host: any local process holding a dashboard token can send the same header.
-So a forwarded identity is read only when the kernel says the client end of the
-socket belongs to the daemon.
+So under the Shared Crew preview a forwarded identity is read only when the kernel
+says the client end of the socket belongs to the daemon. Outside the preview this
+proof does not run and the daemon's ``whois`` of the forwarded address alone names
+the peer.
 
-The proof, Linux only (``/proc`` is the source):
+The proof, on Linux and macOS:
 
-1. Find the client socket in ``/proc/net/tcp{,6}``: its local end is the
-   request's peer address and its remote end is the gateway's own listening
-   address, in state ESTABLISHED. The row carries the socket owner's uid.
+1. Find the client socket: its local end is the request's peer address and its
+   remote end is the gateway's own listening address, in state ESTABLISHED. The
+   source names the socket owner's uid: ``/proc/net/tcp{,6}`` on Linux; on macOS
+   ``netstat -anv`` names the holding pid, whose executable must be a Tailscale
+   daemon, and its uid is the owner (:mod:`kiro_crew.dashboard.tailnet_proxy_proof_darwin`).
 2. The owner uid differs from the gateway's effective uid. A process running as
    the gateway's own user can read the gateway's tokens, so it can never be the
    trusted proxy. A daemon running as that same user is therefore not provable.
-3. The owner uid is the uid of a running process named ``tailscaled``.
+3. The owner uid is the uid of a running Tailscale daemon process: one named
+   ``tailscaled`` on Linux, ``tailscaled`` or the app's network extension on macOS.
 
 Every other platform, and every read failure, answers ``False``: no forwarded
 identity, so the allowlist alone decides admission and nobody is named.
@@ -32,6 +37,7 @@ import time
 from pathlib import Path
 
 from kiro_crew import platform_compat
+from kiro_crew.dashboard import tailnet_proxy_proof_darwin
 
 __all__ = [
     "PROOF_DAEMON_NOT_FOUND",
@@ -39,6 +45,7 @@ __all__ = [
     "PROOF_PLATFORM_UNPROVABLE",
     "loopback_client_is_daemon",
     "proof_support",
+    "proves_holder",
 ]
 
 #: Why :func:`loopback_client_is_daemon` cannot succeed on this host.
@@ -48,6 +55,10 @@ PROOF_DAEMON_NOT_FOUND = "daemon_not_found"
 
 _PROC = Path("/proc")
 _TCP_ESTABLISHED = "01"
+#: The kernel serves ``/proc/net/tcp{,6}`` a page per read and resumes each page by
+#: position inside a hash bucket, so a socket closing between two reads can make one
+#: pass skip a live row. A pass that misses the client row is repeated.
+_SOCKET_SCAN_PASSES = 3
 _DAEMON_COMM = "tailscaled"
 #: The daemon's uid is stable for its process lifetime; a short TTL bounds the
 #: cost of the ``/proc`` scan under a request storm.
@@ -55,6 +66,11 @@ _DAEMON_UID_TTL_SECS = 30.0
 
 _daemon_uid_lock = threading.Lock()
 _daemon_uid_cache: tuple[float, frozenset[int]] | None = None
+
+
+def _proof_platform() -> bool:
+    """Whether this platform has a source that names a loopback socket's owner."""
+    return sys.platform.startswith("linux") or sys.platform == "darwin"
 
 
 def _effective_uid() -> int | None:
@@ -89,26 +105,27 @@ def _socket_owner_uid(peer: tuple[str, int], local: tuple[str, int]) -> int | No
     want_peer_ip, want_local_ip = _norm(peer[0]), _norm(local[0])
     if want_peer_ip is None or want_local_ip is None:
         return None
-    for name in ("tcp", "tcp6"):
-        try:
-            rows = (_PROC / "net" / name).read_text().splitlines()[1:]
-        except OSError:
-            continue
-        for row in rows:
-            cols = row.split()
-            # sl local remote st tx:rx tr:when retrnsmt uid timeout inode
-            if len(cols) < 8 or cols[3] != _TCP_ESTABLISHED:
-                continue
+    for _pass in range(_SOCKET_SCAN_PASSES):
+        for name in ("tcp", "tcp6"):
             try:
-                lip, lport = _decode(*cols[1].split(":"))
-                rip, rport = _decode(*cols[2].split(":"))
-                uid = int(cols[7])
-            except (ValueError, TypeError, struct.error):
+                rows = (_PROC / "net" / name).read_text().splitlines()[1:]
+            except OSError:
                 continue
-            if lport != peer[1] or rport != local[1]:
-                continue
-            if _norm(str(lip)) == want_peer_ip and _norm(str(rip)) == want_local_ip:
-                return uid
+            for row in rows:
+                cols = row.split()
+                # sl local remote st tx:rx tr:when retrnsmt uid timeout inode
+                if len(cols) < 8 or cols[3] != _TCP_ESTABLISHED:
+                    continue
+                try:
+                    lip, lport = _decode(*cols[1].split(":"))
+                    rip, rport = _decode(*cols[2].split(":"))
+                    uid = int(cols[7])
+                except (ValueError, TypeError, struct.error):
+                    continue
+                if lport != peer[1] or rport != local[1]:
+                    continue
+                if _norm(str(lip)) == want_peer_ip and _norm(str(rip)) == want_local_ip:
+                    return uid
     return None
 
 
@@ -120,6 +137,8 @@ def _scan_daemon_uids() -> frozenset[int]:
     """
     uids: set[int] = set()
     trusted = {0, _effective_uid()}
+    if sys.platform == "darwin":
+        return tailnet_proxy_proof_darwin.daemon_uids(trusted)
     try:
         entries = list(_PROC.iterdir())
     except OSError:
@@ -162,7 +181,7 @@ def loopback_client_is_daemon(peer: object, local: object) -> bool:
     *peer* and *local* are the transport's ``peername`` and ``sockname``. Blocking:
     run it off the event loop.
     """
-    if not sys.platform.startswith("linux"):
+    if not _proof_platform():
         return False
     if not (isinstance(peer, tuple) and isinstance(local, tuple)):
         return False
@@ -174,7 +193,10 @@ def loopback_client_is_daemon(peer: object, local: object) -> bool:
     except (TypeError, ValueError):
         return False
     try:
-        owner = _socket_owner_uid(peer_addr, local_addr)
+        if sys.platform == "darwin":
+            owner = tailnet_proxy_proof_darwin.daemon_socket_uid(peer_addr, local_addr)
+        else:
+            owner = _socket_owner_uid(peer_addr, local_addr)
         if owner is None or owner == _effective_uid():
             return False
         return owner in _daemon_uids()
@@ -182,16 +204,41 @@ def loopback_client_is_daemon(peer: object, local: object) -> bool:
         return False
 
 
+def proves_holder() -> bool:
+    """Whether a successful proof names the process holding the socket.
+
+    macOS reads the holding pid and checks its executable. Linux reads only the
+    socket owner's uid, which any other process of that uid shares, such as a TCP
+    proxy that relays a client-written header. A decision that grants access, not
+    only attribution, needs the pid.
+    """
+    return sys.platform == "darwin"
+
+
+def _darwin_unsupported_daemon_running() -> bool:
+    if sys.platform != "darwin":
+        return False
+    try:
+        return tailnet_proxy_proof_darwin.unsupported_daemon_running()
+    except Exception:  # noqa: BLE001 - the module contract: nothing here raises
+        return False
+
+
 def proof_support() -> str:
     """``""`` when the proof can succeed on this host, else why it cannot.
 
-    ``platform_unprovable`` off Linux: no source names a loopback socket's owner
-    to an unprivileged process there. ``daemon_same_user`` when every running
+    ``platform_unprovable`` off Linux and macOS: no source names a loopback
+    socket's owner to an unprivileged process there, and on a macOS whose
+    ``netstat`` table has no ``process:pid`` column. ``daemon_same_user`` when every running
     ``tailscaled`` has the gateway's effective uid. ``daemon_not_found`` when
-    none is running, which may change once the daemon starts. Blocking: it
-    scans ``/proc``.
+    none is running, which may change once the daemon starts. On macOS the App Store
+    build's network extension, a daemon the proof cannot name, is
+    ``platform_unprovable``. Blocking: it scans the
+    process table.
     """
-    if not sys.platform.startswith("linux"):
+    if not _proof_platform():
+        return PROOF_PLATFORM_UNPROVABLE
+    if sys.platform == "darwin" and not tailnet_proxy_proof_darwin.layout_supported():
         return PROOF_PLATFORM_UNPROVABLE
     try:
         uids = _scan_daemon_uids()
@@ -201,5 +248,9 @@ def proof_support() -> str:
     if euid is None:
         return PROOF_PLATFORM_UNPROVABLE
     if not uids:
-        return PROOF_DAEMON_NOT_FOUND
+        return (
+            PROOF_PLATFORM_UNPROVABLE
+            if _darwin_unsupported_daemon_running()
+            else PROOF_DAEMON_NOT_FOUND
+        )
     return "" if uids - {euid} else PROOF_DAEMON_SAME_USER

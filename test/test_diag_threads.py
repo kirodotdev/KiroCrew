@@ -96,8 +96,21 @@ def test_stop_probe_without_start_is_harmless() -> None:
 # ── layer 1: the probe distribution ──────────────────────────────────────────
 
 
+def _await_probe_ticks(count: int, since: float | None = None) -> None:
+    """Wait until the probe thread has taken *count* readings since *since*.
+
+    *since* defaults to now; pass the probe's window start to count readings the
+    next ``window_stats()`` will see.
+    """
+    mark = time.time() if since is None else since
+    wait_until(
+        lambda: len(dt._probe._since(mark)) >= count,
+        describe=lambda: f"readings={len(dt._probe._since(mark))}",
+    )
+
+
 def test_the_probe_produces_a_distribution_with_the_documented_keys(probe) -> None:
-    time.sleep(0.4)  # ~20 readings at a 20 ms sleep
+    _await_probe_ticks(5, since=dt._probe._window_from)
     stats = dt.window_stats()["gil_wait"]
     for key in ("samples", "p50_ms", "p95_ms", "max_ms", "frac_over_5ms"):
         assert key in stats, key
@@ -112,12 +125,34 @@ def test_consecutive_windows_are_disjoint(probe) -> None:
     Overlapping windows would double-count a single stall across two recorder
     rows, so a reader diffing the series would see contention persist after it
     had ended.
+
+    The probe is stopped before either read, so the ring cannot change under
+    them. A live probe could append a reading after a read had closed its
+    window, and on a coarse clock (Windows ticks about every 15.6 ms) stamp it
+    exactly on that boundary: no window counts it, yet a later snapshot of the
+    ring would. With the ring frozen, each window is checked against the
+    readings' own stamps and the boundaries each read left behind, never
+    against the other window's size.
     """
-    time.sleep(0.3)
+    _await_probe_ticks(5, since=dt._probe._window_from)
+    ticking = dt._probe._thread
+    dt.stop_probe()
+    assert ticking is not None and not ticking.is_alive()
+    opened = dt._probe._window_from
     first = dt.window_stats()["gil_wait"]
+    between = dt._probe._window_from
     second = dt.window_stats()["gil_wait"]
+    closed = dt._probe._window_from
+    with dt._probe._lock:
+        stamps = [ts for ts, _ in dt._probe._readings]
+
+    def taken_in(after: float, until: float) -> int:
+        return sum(1 for ts in stamps if after < ts <= until)
+
     assert first["samples"] > 0
-    assert second["samples"] < first["samples"]
+    assert first["samples"] == taken_in(opened, between)
+    assert second["samples"] == taken_in(between, closed)
+    assert first["samples"] + second["samples"] == taken_in(opened, closed)
 
 
 def test_a_reading_at_the_window_boundary_is_counted_once() -> None:
@@ -333,7 +368,6 @@ def test_the_second_ledger_call_reports_kernel_deltas(probe) -> None:
     main_first = next(t for t in first["threads"] if t["name"] == "MainThread")
     assert main_first["cpu_delta_ms"] is None
 
-    time.sleep(0.1)
     second = dt.ledger_now()
     main_second = next(t for t in second["threads"] if t["name"] == "MainThread")
     assert main_second["cpu_delta_ms"] is not None
@@ -349,8 +383,9 @@ def test_the_ledger_reports_procfs_as_available_on_linux(probe) -> None:
 def test_a_platform_without_procfs_gets_nulls_not_guesses(
     probe, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """macOS and Windows keep the Python columns and null the kernel ones."""
+    """macOS keeps the Python columns and nulls the kernel ones."""
     monkeypatch.setattr(dt.platform_compat, "IS_LINUX", False)
+    monkeypatch.setattr(dt.platform_compat, "IS_WINDOWS", False)
     ledger = dt.ledger_now()
     assert ledger["procfs_available"] is False
     assert ledger["runqueue_wait_pct"] is None
@@ -432,10 +467,12 @@ def test_the_main_thread_stack_is_redacted_and_depth_bounded() -> None:
 # ── layer 3: the stall capture ───────────────────────────────────────────────
 
 
-def _beat_steadily(seconds: float, gap: float = 0.02) -> None:
-    """Beat like a healthy loop for *seconds*, never leaving a gap worth a stall."""
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
+def _beat_steadily(ticks: int, gap: float = 0.02) -> None:
+    """Beat like a healthy loop until the probe has checked it *ticks* times."""
+    mark = time.time()
+    deadline = time.monotonic() + 10.0
+    while len(dt._probe._since(mark)) < ticks:
+        assert time.monotonic() < deadline, "the probe stopped ticking"
         dt.beat()
         time.sleep(gap)
 
@@ -452,9 +489,13 @@ def test_a_heartbeat_drift_past_the_threshold_emits_one_loop_stall_event() -> No
         emit_event=lambda kind, payload: events.append((kind, payload)), stall_after=0.15
     )
     try:
-        # Backdate the heartbeat so the probe sees a stall on its next tick.
-        dt._probe._beat_at = time.monotonic() - 5.0
-        time.sleep(0.3)
+        # Backdate the heartbeat so the probe sees a stall on its next tick, then
+        # let it tick on inside the same stall: each later tick must stay silent.
+        dt._probe._beat_at = dt.platform_compat.awake_now() - 5.0
+        wait_until(
+            lambda: any(kind == "loop_stall" for kind, _p in events), describe=lambda: events
+        )
+        _await_probe_ticks(10)
     finally:
         dt.stop_probe()
 
@@ -480,10 +521,10 @@ def test_a_recovered_heartbeat_allows_a_later_episode_to_be_captured() -> None:
     dt.start_probe(emit_event=lambda kind, _p: events.append(kind), stall_after=0.5)
     try:
         for episode in (1, 2):
-            dt._probe._beat_at = time.monotonic() - 5.0
+            dt._probe._beat_at = dt.platform_compat.awake_now() - 5.0
             # The probe thread captures the stall on its next tick.
             wait_until(lambda n=episode: events.count("loop_stall") >= n, describe=lambda: events)
-            _beat_steadily(0.3)  # a healthy loop again: closes the episode
+            _beat_steadily(10)  # a healthy loop again: closes the episode
     finally:
         dt.stop_probe()
     assert events.count("loop_stall") == 2
@@ -501,8 +542,9 @@ def test_a_probe_restarted_mid_stall_still_reports_its_first_stall() -> None:
     first: list[str] = []
     dt.start_probe(emit_event=lambda kind, _p: first.append(kind), stall_after=0.15)
     try:
-        dt._probe._beat_at = time.monotonic() - 5.0
-        time.sleep(0.3)  # stall fires; the probe is stopped without recovering
+        dt._probe._beat_at = dt.platform_compat.awake_now() - 5.0
+        # The stall fires; the probe is stopped without recovering.
+        wait_until(lambda: "loop_stall" in first, describe=lambda: first)
     finally:
         dt.stop_probe()
     assert first.count("loop_stall") == 1
@@ -510,8 +552,9 @@ def test_a_probe_restarted_mid_stall_still_reports_its_first_stall() -> None:
     second: list[str] = []
     dt.start_probe(emit_event=lambda kind, _p: second.append(kind), stall_after=0.15)
     try:
-        dt._probe._beat_at = time.monotonic() - 5.0
-        time.sleep(0.3)
+        dt._probe._beat_at = dt.platform_compat.awake_now() - 5.0
+        wait_until(lambda: "loop_stall" in second, describe=lambda: second)
+        _await_probe_ticks(10)
     finally:
         dt.stop_probe()
     assert second.count("loop_stall") == 1
@@ -524,9 +567,23 @@ def test_a_restarted_probe_resets_its_gc_counters(probe) -> None:
     gc.collect()
     gc.collect()
     assert dt.window_stats()["gc"]["collections"] >= 0
-    dt.stop_probe()
-    dt.start_probe()
-    assert dt.window_stats()["gc"]["collections"] == 0
+    # The probe counts automatic collections too, and window_stats() keeps one
+    # ledger entry per live thread alive, so on a worker holding many threads the
+    # gen-0 threshold can trip inside the read below. Holding automatic
+    # collection off across the restart and the read leaves no automatic
+    # collection for the fresh probe to count.
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        # A count the restart must clear, set directly so the check does not
+        # rest on gc.collect() reaching the callback.
+        probe._gc_collections = 1
+        dt.stop_probe()
+        dt.start_probe()
+        assert dt.window_stats()["gc"]["collections"] == 0
+    finally:
+        if was_enabled:
+            gc.enable()
 
 
 @pytest.mark.parametrize("seconds", [float("nan"), float("inf")])
@@ -621,7 +678,7 @@ def test_a_healthy_heartbeat_emits_nothing() -> None:
     events: list[str] = []
     dt.start_probe(emit_event=lambda kind, _p: events.append(kind), stall_after=0.5)
     try:
-        _beat_steadily(0.3)
+        _beat_steadily(10)
     finally:
         dt.stop_probe()
     assert events == []
@@ -948,7 +1005,7 @@ def test_window_stats_summarises_rather_than_listing_every_thread(probe) -> None
     sample would cost roughly 20 MB a day against the recorder's ~1.7 MB/day
     budget. The whole list stays one ``ledger_now()`` call away.
     """
-    time.sleep(0.3)
+    _await_probe_ticks(5, since=dt._probe._window_from)
     stats = dt.window_stats()
     assert "threads" not in stats  # no per-thread list on the periodic path
     assert isinstance(stats["thread_count"], int)
@@ -968,7 +1025,7 @@ def test_a_quiet_window_carries_no_per_thread_rows_but_keeps_the_keys(
     consumer reads the same shape on every row.
     """
     monkeypatch.setattr(dt, "_interpret", lambda *_a: "no contention signal")
-    time.sleep(0.2)
+    _await_probe_ticks(5, since=dt._probe._window_from)
     stats = dt.window_stats()
     assert stats["interpretation"] == "no contention signal"
     assert stats["top_cpu"] == []
@@ -1032,7 +1089,7 @@ def test_a_contended_window_names_the_threads_involved(
         "_interpret",
         lambda *_a: "GIL contention: threads wait for the interpreter, not for a CPU",
     )
-    dt.ledger_now()  # establish a baseline so the deltas are non-null
+    dt.window_stats()  # the previous sample: a baseline so the deltas are non-null
     # Real CPU, because the ranking drops threads with a zero delta and an idle
     # process accumulates none: the kernel counts CPU in clock ticks (10 ms here),
     # so a window that merely sleeps has nothing to rank and the assertion below
@@ -1057,5 +1114,177 @@ def test_window_stats_is_json_serialisable(probe) -> None:
     """It becomes one field of a JSON row, so a stray object breaks the series."""
     import json
 
-    time.sleep(0.2)
+    _await_probe_ticks(5, since=dt._probe._window_from)
     json.dumps(dt.window_stats())
+
+
+# ── the recorder's window and the on-demand read keep their own baselines ─────
+
+
+class _FakeTask:
+    """``/proc/self/task/<tid>`` for the main thread, with counters a test sets.
+
+    CPU is counted in clock ticks and run-queue wait in nanoseconds, so every
+    delta below is exact and the tests run the same on every platform. Every
+    other thread reads as having no procfs entry, and the probe's GIL wait is
+    the fixed ``gil_p95_ms``.
+    """
+
+    def __init__(self) -> None:
+        self.utime = 0
+        self.run_ns = 0
+        self.wait_ns = 0
+        self.gil_p95_ms = 0.5
+
+    def add(self, *, ticks: int = 0, run_ms: int = 0, wait_ms: int = 0) -> None:
+        self.utime += ticks
+        self.run_ns += run_ms * 1_000_000
+        self.wait_ns += wait_ms * 1_000_000
+
+    def read(self, path: str) -> str | None:
+        base = dt._task_dir(threading.main_thread().native_id)
+        if path == f"{base}/stat":
+            # The state, fields 4 to 13, then utime (field 14) and stime (15).
+            fields = ["S"] + ["0"] * 10 + [str(self.utime), "0"]
+            return "1 (MainThread) " + " ".join(fields) + "\n"
+        if path == f"{base}/schedstat":
+            return f"{self.run_ns} {self.wait_ns} 1\n"
+        if path == f"{base}/status":
+            return "voluntary_ctxt_switches:\t1\nnonvoluntary_ctxt_switches:\t1\n"
+        return None
+
+    def gil_wait(self, *_args: object) -> dict:
+        p95 = self.gil_p95_ms
+        return {"samples": 100, "p50_ms": p95, "p95_ms": p95, "max_ms": p95, "window_secs": 30.0}
+
+
+@pytest.fixture()
+def task(monkeypatch: pytest.MonkeyPatch) -> _FakeTask:
+    fake = _FakeTask()
+    monkeypatch.setattr(dt.platform_compat, "IS_LINUX", True)
+    monkeypatch.setattr(dt, "_read_text", fake.read)
+    monkeypatch.setattr(dt, "_CLOCK_TICKS", 100.0)
+    monkeypatch.setattr(dt._probe, "window", fake.gil_wait)
+    monkeypatch.setattr(dt._probe, "recent", fake.gil_wait)
+    return fake
+
+
+def _main(entries: list[dict]) -> dict:
+    name = threading.main_thread().name
+    return next(entry for entry in entries if entry["name"] == name)
+
+
+@pytest.mark.parametrize(
+    ("gil_p95_ms", "named"),
+    [
+        (0.5, "CPU contention (host oversubscribed); GIL wait is low"),
+        (17.0, "CPU contention (host oversubscribed); GIL wait is consistent with it"),
+    ],
+)
+def test_an_on_demand_read_leaves_the_recorder_window_whole(
+    task: _FakeTask, gil_p95_ms: float, named: str
+) -> None:
+    """A ``debug_threads mode=now`` read mid-window must not cut the next row.
+
+    The window is contended early (1 s run, 1 s run-queue wait), the read lands,
+    and the tail is quiet (0.5 s run, no wait). A row measured from the read
+    covers only the tail: 0 % run-queue wait, which reads as "no contention
+    signal" with a quiet interpreter and as GIL contention, the opposite remedy,
+    with a busy one, and names no thread either way.
+    """
+    task.gil_p95_ms = gil_p95_ms
+    dt.window_stats()  # the recorder's previous sample: the window starts here
+    task.add(ticks=100, run_ms=1000, wait_ms=1000)
+    during = dt.ledger_now()  # a Bot asks debug_threads mode=now mid-window
+    assert during["runqueue_wait_pct"] == 50.0
+    assert during["interpretation"] == named
+    task.add(ticks=50, run_ms=500)
+
+    window = dt.window_stats()
+
+    assert window["runqueue_wait_pct"] == 40.0
+    assert window["interpretation"] == named
+    assert _main(window["top_runqueue_wait"])["runqueue_wait_delta_ms"] == 1000.0
+    assert _main(window["top_cpu"])["cpu_delta_ms"] == 1500.0
+
+
+def test_a_window_with_no_on_demand_read_measures_from_the_previous_sample(
+    task: _FakeTask,
+) -> None:
+    first = dt.window_stats()
+    assert first["runqueue_wait_pct"] is None  # the first sample has no baseline
+    task.add(ticks=30, run_ms=300, wait_ms=100)
+
+    window = dt.window_stats()
+
+    assert window["runqueue_wait_pct"] == 25.0
+    assert _main(window["top_cpu"])["cpu_delta_ms"] == 300.0
+
+
+def test_two_on_demand_reads_in_a_row_measure_the_second_from_the_first(
+    task: _FakeTask,
+) -> None:
+    first = dt.ledger_now()
+    assert _main(first["threads"])["cpu_delta_ms"] is None  # nothing read before it
+    task.add(ticks=20, run_ms=200, wait_ms=50)
+
+    second = dt.ledger_now()
+
+    main = _main(second["threads"])
+    assert (main["cpu_delta_ms"], main["run_delta_ms"], main["runqueue_wait_delta_ms"]) == (
+        200.0,
+        200.0,
+        50.0,
+    )
+    assert second["runqueue_wait_pct"] == 20.0
+
+
+def test_an_on_demand_read_measures_from_a_newer_recorder_sample(task: _FakeTask) -> None:
+    """The newest reading of either kind, as when the two shared one baseline."""
+    dt.ledger_now()
+    task.add(ticks=100)
+    dt.window_stats()  # a recorder sample after that read
+    task.add(ticks=10, run_ms=100, wait_ms=100)
+
+    ledger = dt.ledger_now()
+
+    assert _main(ledger["threads"])["cpu_delta_ms"] == 100.0
+    assert ledger["runqueue_wait_pct"] == 50.0
+
+
+def test_an_on_demand_read_before_a_restarts_first_sample_gives_it_no_baseline(
+    task: _FakeTask,
+) -> None:
+    """A restarted gateway starts with both baselines empty, as this test does.
+
+    The read answers with no deltas, as it would without the split, and the
+    recorder's first row stays unmeasured rather than covering only the seconds
+    since that read.
+    """
+    read = dt.ledger_now()
+    assert _main(read["threads"])["cpu_delta_ms"] is None
+    task.add(ticks=10, run_ms=100, wait_ms=100)
+
+    first_row = dt.window_stats()
+
+    assert first_row["runqueue_wait_pct"] is None
+    assert first_row["interpretation"] == "not measured"
+
+
+def test_only_a_recorder_sample_moves_the_recorders_baseline(task: _FakeTask) -> None:
+    """Each baseline still drops exited threads, as the shared one did."""
+    gone = -1  # no thread has this id
+    dt.window_stats()
+    with dt._prev_lock:
+        dt._prev_reading[gone] = (0.0, 1, 1, 1)
+        recorder_before = dict(dt._prev_reading)
+    task.add(ticks=10)
+
+    dt.ledger_now()
+
+    with dt._prev_lock:
+        assert dt._prev_reading == recorder_before
+    dt.window_stats()
+    with dt._prev_lock:
+        assert gone not in dt._prev_reading
+        assert set(dt._ondemand_prev) == set(dt._prev_reading)

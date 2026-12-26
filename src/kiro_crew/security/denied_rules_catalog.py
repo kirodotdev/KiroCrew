@@ -1,9 +1,10 @@
 """The built-in denied-command catalog: the row type and every built-in row.
 
 Each row is a regex with a stable id (the opt-out key and the SEL audit key), a
-category for UI grouping and a human description. Rows are default-on,
-user-disableable and force-pinnable by a governance policy, so nothing that must
-always hold may live here alone. The AWS environment rows build their variable
+category for UI grouping and a human description. Default rows are user-disableable
+and force-pinnable by a governance policy; separate pin-only compatibility rows
+are inactive unless pinned. Nothing that must always hold may live here alone.
+The AWS environment rows build their variable
 selectors from one word list declared beside them, so the grep, awk/sed and
 printenv rows agree on which variable names are secret-bearing.
 
@@ -43,8 +44,9 @@ class DeniedCommandRule:
     instead. ``description`` is written for the Settings reader, so it is not
     reused here. When a rule has a note, :func:`kiro_crew.deny_guidance.remediation_for`
     returns it in place of the category's remediation prose. It changes only
-    the refusal text, never what the rule matches. Every built-in row leaves it
-    empty. It is the field an edition rule uses to name the edition's own
+    the refusal text, never what the rule matches. A built-in row sets it only
+    when its category's prose would leave out an allowed route. It is also the
+    field an edition rule uses to name the edition's own
     sanctioned route, which the core must not name.
     """
 
@@ -249,6 +251,21 @@ _NETCAT_EXEC_PATTERN = r"(?<![\w.-])(?<!\w=)nc\s+-e"
 # on the subprocess. ``_AWS_SECRET_VAR_NAMES`` above still denies retrieval of the
 # variables that hold a SECRET rather than a path; that set is closed and
 # enumerable, which is why a name-based rule is defensible there and not here.
+
+
+# Compatibility rows are enforced only by an explicit governance pin. Keeping
+# them separate leaves the default catalog and its golden manifest unchanged.
+PIN_ONLY_DENIED_RULES: tuple[DeniedCommandRule, ...] = (
+    DeniedCommandRule(
+        id="credential-exfil-ada-credentials-print",
+        pattern=r"ada\s+credentials\s+print",
+        category="credential-exfil",
+        description=(
+            "Blocks `ada credentials print` when pinned by governance. Other `ada` "
+            "commands are allowed."
+        ),
+    ),
+)
 
 
 BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
@@ -500,6 +517,41 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "resolve and expose the active AWS credentials."
         ),
     ),
+    # ── Commands whose output is a credential ──
+    # Speed bumps, matched on argv (``argv_rules._PREDICATES``): each pattern is only
+    # the row's identity and the text Settings shows.
+    DeniedCommandRule(
+        id="credential-exfil-aws-configure-export-credentials",
+        pattern=r"aws\s+configure\s+export-credentials",
+        category="credential-exfil",
+        description=(
+            "Blocks `aws configure export-credentials`, which prints the active AWS access "
+            "key, secret key and session token. A search or a doc read that only mentions "
+            "the command is allowed."
+        ),
+    ),
+    DeniedCommandRule(
+        id="credential-exfil-aws-configure-get-secret",
+        pattern=r"aws\s+configure\s+get\s+\S*(?:secret|session_token|security_token)",
+        category="credential-exfil",
+        description=(
+            "Blocks `aws configure get` of a secret key or a session token "
+            "(`aws_secret_access_key`, `aws_session_token`), which prints it. Reading a "
+            "setting that holds no secret, such as `region`, is allowed."
+        ),
+    ),
+    # A speed bump like the two above. The file is named by its leaf and its
+    # name (``aws_vend.helper``), which a relocated data home keeps.
+    DeniedCommandRule(
+        id="credential-exfil-aws-handout-helper",
+        pattern=r"python\S*\s.*aws-handout/credential_helper\.py",
+        category="credential-exfil",
+        description=(
+            "Blocks running Kiro Crew's AWS hand-out helper by hand, which prints the "
+            "credential an `aws` command is handed. An `aws` command that uses the "
+            "hand-out, and a command that only names the file, are allowed."
+        ),
+    ),
     DeniedCommandRule(
         id="credential-exfil-curl-imds",
         pattern=".*curl.*169\\.254\\.169\\.254.*",
@@ -550,8 +602,9 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
         pattern=".*curl.*(-F|--form)\\s*\\S*=@.*",
         category="credential-exfil",
         description=(
-            "Blocks a `curl` multipart upload that attaches a local file (`-F field=@file`), "
-            "for any field name."
+            "Blocks a `-F field=@file` or `--form field=@file` argument (any field name), which "
+            "reads a local file into the request, whichever program sends it: a `curl` "
+            "multipart upload or a `gh api` field, for example."
         ),
     ),
     DeniedCommandRule(
@@ -1126,9 +1179,11 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "system libraries and break the OS."
         ),
     ),
+    # ``\b`` ends the shell's name, so ``| sh`` and ``| bash`` match with any argument,
+    # separator or end of input after them, and ``| sha256sum`` or ``| shellcheck`` does not.
     DeniedCommandRule(
         id="pipe-to-shell-curl-bash",
-        pattern="curl .* \\| bash",
+        pattern="curl .* \\| bash\\b",
         category="pipe-to-shell",
         description=(
             "Blocks piping a curl download directly into bash, which executes arbitrary remote "
@@ -1137,7 +1192,7 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
     ),
     DeniedCommandRule(
         id="pipe-to-shell-curl-sh",
-        pattern="curl .* \\| sh",
+        pattern="curl .* \\| sh\\b",
         category="pipe-to-shell",
         description=(
             "Blocks piping a curl download directly into sh, which executes arbitrary remote "
@@ -1306,6 +1361,83 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "existing data on the target device."
         ),
     ),
+    # The Windows tools with the effect of mkfs, dd and a system-folder chmod. Each is
+    # matched on its argv (``argv_rules_windows``), so the pattern is the row's statement.
+    DeniedCommandRule(
+        id="local-destructive-win-format",
+        pattern="format <drive letter>:",
+        category="local-destructive",
+        description="Blocks format on a drive letter (format D:), which erases the volume.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-diskpart",
+        pattern="diskpart <fed clean, format, delete or convert>",
+        category="local-destructive",
+        description=(
+            "Blocks diskpart when the text piped into it names clean, format, delete or "
+            "convert, which erase disks and partitions. A /s script file is not read."
+        ),
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-clear-disk",
+        pattern="Clear-Disk <any arguments>",
+        category="local-destructive",
+        description="Blocks Clear-Disk, which removes every partition and volume from a disk.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-format-volume",
+        pattern="Format-Volume <any arguments>",
+        category="local-destructive",
+        description="Blocks Format-Volume, which formats a volume and erases its data.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-cipher-wipe",
+        pattern="cipher /w:<folder>",
+        category="local-destructive",
+        description="Blocks cipher /w, which overwrites free space so deleted files are gone.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-vssadmin-delete",
+        pattern="vssadmin delete shadows",
+        category="local-destructive",
+        description=(
+            "Blocks vssadmin delete, which removes Volume Shadow Copies, the restore "
+            "points of earlier file versions."
+        ),
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-wmic-shadowcopy-delete",
+        pattern="wmic shadowcopy delete",
+        category="local-destructive",
+        description="Blocks wmic shadowcopy delete, which removes Volume Shadow Copies.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-bcdedit-change",
+        pattern="bcdedit /set <boot setting>",
+        category="local-destructive",
+        description=(
+            "Blocks bcdedit /delete and /import, a /set that turns recovery or boot-failure "
+            "handling off, or a /set of the boot device, which can stop Windows starting."
+        ),
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-icacls-system",
+        pattern="icacls <Windows system folder> /grant",
+        category="local-destructive",
+        description=(
+            "Blocks icacls permission changes on C:\\, a Program Files folder itself, or the "
+            "Windows folder and what is under it except Windows\\Temp. Reading them still runs."
+        ),
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-takeown-system",
+        pattern="takeown /f <Windows system folder>",
+        category="local-destructive",
+        description=(
+            "Blocks takeown on C:\\, a Program Files folder itself, or the Windows folder "
+            "and what is under it except Windows\\Temp."
+        ),
+    ),
     DeniedCommandRule(
         id="reverse-shell-nc",
         pattern=_NETCAT_EXEC_PATTERN,
@@ -1374,9 +1506,10 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "with the file-editing tool and passed by path."
         ),
     ),
+    # ``\b`` after the shell's name: see the ``pipe-to-shell-curl-*`` rows.
     DeniedCommandRule(
         id="pipe-to-shell-wget-bash",
-        pattern="wget .* \\| bash",
+        pattern="wget .* \\| bash\\b",
         category="pipe-to-shell",
         description=(
             "Blocks piping a wget download directly into bash, which executes arbitrary remote "
@@ -1407,6 +1540,52 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "allow-list of interlopers would need extending on each new spelling. A single '&' "
             "is allowed through because '2>&1' is a redirection, while '&&' still ends the "
             "match: the three words have to belong to ONE simple command."
+        ),
+    ),
+    DeniedCommandRule(
+        id="self-protection-grants-approve-argv",
+        # Companion to the ``self-protection-grants-approve`` argv floor (no catalog
+        # row) for an INTERPRETER payload that spawns the CLI through a library call,
+        # which that floor never reads as a shell command; modelled on
+        # ``credential-exfil-kirocrew-token-argv``:
+        # (a) the words as adjacent QUOTED argv elements, (b) the words in one quoted
+        # string handed to a call that executes it.  The separator class and the sink
+        # list are that rule's, for the same reasons (a regex literal and prose stay
+        # unmatched).  Both are matched in code (``denied_rules_tables._grants_argv_hit``),
+        # not by a regex: as regexes, (a)'s two gaps and (b)'s three backtracked
+        # polynomially on a long run of their own words (a 6 KB payload took seconds,
+        # 20 KB minutes), and a length cap on a gap let a padded payload through.  The
+        # code reads each quoted span once.  So the pattern below never matches: it is
+        # the row's identity (refusals, SEL, the golden fixture, pins), and the row's
+        # ``_DenyMatcher`` and the interpreter copy in ``deny_gate`` call the code.  It
+        # spells ``crew`` because every hit of the code does, which is what lets
+        # ``deny_gate`` skip the interpreter copy for a text without it.
+        # This row is in the interpreter set (``_INTERPRETER_RULE_IDS``), so it is also
+        # matched against the copy of the text with adjacent string literals joined, a
+        # ``%`` format applied and simple name bindings inlined.  On Windows the
+        # host-process check accepts every caller
+        # (``member_memory_auth._verified_host_process``), so the floor and this row
+        # are the stop there.
+        pattern=(
+            "[^\\s\\S]self-protection-grants-approve-argv is matched in code; "
+            "every hit spells crew"
+        ),
+        category="self-protection",
+        description=(
+            "Blocks an interpreter payload that runs 'kirocrew grants approve', 'kirocrew "
+            "grants resume', 'kirocrew grants create-remote' or 'kirocrew grants "
+            "renew-remote' through a library call rather than as a shell command -- the "
+            "CLI name, 'grants' and the verb as adjacent QUOTED arguments, as in "
+            "`python -c \"subprocess.run(['kirocrew','grants','approve','greq_1'])\"`, or "
+            "all three in one quoted string handed to a call that executes it (an "
+            '`os.system` call given "kirocrew grants approve greq_1"). A quoted string with '
+            "no executing call (a regex literal, prose) is not matched. A search, commit "
+            "message or pull-request text that holds the quoted words is refused too."
+        ),
+        note=(
+            "These are the machine owner's commands: tell the user the exact command to "
+            "run in their own terminal. To look for these words, use the file reading and "
+            "search tools, not a shell command."
         ),
     ),
     DeniedCommandRule(
@@ -1478,6 +1657,55 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "flag itself would convert an auto-approved shell into a self-granted serving "
             "grant on an arbitrary host directory. The confirmation must come from the "
             "operator's own terminal, which these rules do not govern."
+        ),
+    ),
+    DeniedCommandRule(
+        id="sandbox-escape-git-tar-self",
+        # git and tar start an ssh transport (or run an arbitrary command) on
+        # their OWN, without naming any ssh-family verb the ssh-self floor
+        # reads, so an agent can re-enter this host outside the sandbox through
+        # them: ``git clone localhost:x`` scp-dials the local sshd,
+        # ``git fetch ssh://127.0.0.1/x`` the same over a URL, ``git clone
+        # ext::ssh localhost id`` runs a command that dials it, ``git -c
+        # core.sshCommand='ssh localhost' clone far:x`` redirects every ssh to
+        # this host, and ``tar -cf localhost:out.tar dir`` rsh-dials it.
+        #
+        # Same two-tier build as ``sandbox-escape-ssh-self``: this raw-text
+        # pattern is the human-auditable SUBSET (a literal self host directly
+        # after a git transport subcommand, the single most common shape), and
+        # the argv-structural floor (``_is_git_tar_to_self``) carries
+        # enforcement — it resolves env/wrapper unwrapping, options, quoting,
+        # ``user@`` prefixes, URI schemes, globs and this host's own
+        # names/addresses for git AND tar, and fails closed on a transport
+        # argument it cannot parse.  No option-skipping group on purpose: the
+        # star-of-options shape fails ``is_safe_user_regex`` (which would
+        # disable the rule outright), exactly as for the ssh-self and
+        # credential-mint rules.  Interim friction like its sibling: the gate
+        # only sees tool-routed command lines, and the fix of record is an
+        # OS-level network fence in the sandbox (tracked follow-up; see the
+        # security.md floor section).
+        pattern=(
+            "(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*(?:[\\w.:/\\\\-]*[/\\\\])?"
+            "git(?:\\.exe)?\\s+(?:clone|fetch|pull|ls-remote|push)\\s+(?:[^\\s/@]*@)?"
+            "(?:localhost|127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|\\[?::1\\]?):"
+        ),
+        category="self-protection",
+        description=(
+            "Blocks a git or tar command that opens an ssh transport to THIS machine "
+            "(localhost, 127.x.x.x, ::1, or this host's own name/addresses) or that runs an "
+            "arbitrary command that dials this host (git ext::, a core.sshCommand or "
+            "GIT_SSH/GIT_SSH_COMMAND override, tar --rsh-command, or an --upload-pack/"
+            "--receive-pack program whose value dials this host), which re-enters the host "
+            "OUTSIDE the agent sandbox the same way `ssh localhost` does. Local use stays "
+            "allowed: git add/commit/status/log/diff, git clone of a local path or an "
+            "http(s) URL, git fetch of a remote that is not this host, and tar of a local "
+            "archive. Only this host's literal names and addresses are refused, as a remote "
+            "or as a host in one of those command values (localhost, 127.0.0.0/8, ::1, and "
+            "this host's own cached names/FQDN; an unquoted glob host such as local* counts "
+            "when it can match one, while a quoted glob, github* or a refspec such as *:* is "
+            "not a host), with no DNS lookup and no pending "
+            "refusal, so a dotted remote such as github.com or a ProxyJump bastion is never "
+            "refused by this floor and a retry does not change the answer."
         ),
     ),
     DeniedCommandRule(

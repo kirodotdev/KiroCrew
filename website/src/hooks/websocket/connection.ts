@@ -6,8 +6,10 @@ import type { AppDispatch } from '../../store'
 import type { OfflineCause } from '../../store/dashboardSlice'
 import { markGatewayDisconnected } from './gatewayConnectivity'
 import { chunkScopeCapability } from '../../lib/chunkScopeCapability'
+import { TAB_ID } from '../../api/tabId'
+import { paneLog } from '../../lib/paneLog'
 import { jittered, provedHealthy } from '../../utils/reconnectBackoff'
-import { QUIET_RECONNECT_GRACE_MS, classifyClose, isQuietClose, type SocketCloseKind } from './relayClose'
+import { CLOSE_CREW_NOT_CONNECTED, QUIET_RECONNECT_GRACE_MS, classifyClose, isQuietClose, nextOfflineCause, type SocketCloseKind } from './relayClose'
 
 /** The fold-watch capability this bundle declares on `/api/ws` (see
  *  `foldWatch.ts`). A wire token, not copy. */
@@ -32,6 +34,14 @@ function endQuiet(quietRef: MutableRefObject<QuietReconnect | null>): void {
 const RECONNECT_INITIAL_MS = 1000
 /** Ceiling for the doubled reconnect delay. */
 const RECONNECT_MAX_MS = 10000
+/** How long `forceReconnect` leaves a socket in its handshake alone. The health
+ *  probe forces on every tick that answers, and a handshake slower than that
+ *  tick (an SSH tunnel) must not be restarted forever; one stuck longer than
+ *  this is replaced. */
+const HANDSHAKE_PATIENCE_MS = RECONNECT_MAX_MS
+/** Quiet relay closes in a row, each of a socket that dropped before it proved
+ *  healthy, that still reconnect at once; the next one takes the backoff. */
+const QUIET_YOUNG_LIMIT = 5
 /** The live socket is going away: start the backoff over when it proved healthy.
  *  True when it opened and is going away before that. */
 function settleBackoff(openedAtRef: MutableRefObject<number>, reconnectRef: MutableRefObject<number>): boolean {
@@ -42,6 +52,11 @@ function settleBackoff(openedAtRef: MutableRefObject<number>, reconnectRef: Muta
   reconnectRef.current = RECONNECT_INITIAL_MS
   return false
 }
+
+/** How long a socket opened after a host-silent close may stay without a frame
+ *  before it counts as the same outage: the gateway's connect snapshot is the
+ *  first frame and arrives at once from a host that answers. */
+export const HOST_FIRST_FRAME_MS = 15_000
 
 export interface SocketConnection {
   wsRef: MutableRefObject<WebSocket | null>
@@ -70,12 +85,33 @@ export interface SocketConnection {
    *  A relay token-expiry or drain close (`relayClose.ts`) of a socket that
    *  had opened reconnects at once and stays connected for up to
    *  `QUIET_RECONNECT_GRACE_MS`; only a reconnect that fails to open in that
-   *  time marks it disconnected, as `session_ended` after a token expiry. */
-  handleClose(ws: WebSocket, dispatch: AppDispatch, releaseVoice: () => void, reconnect: () => void, code?: number): void
-  /** Replace the live socket now. With none, bring the backed-off reconnect
+   *  time marks it disconnected, as `session_ended` after a token expiry.
+   *  The live socket's close writes one `[pane] ws-close` console line (code,
+   *  reason, `wasClean`, the classified kind, how long it was open), which the
+   *  desktop app copies into gateway-launch.log. */
+  handleClose(ws: WebSocket, dispatch: AppDispatch, releaseVoice: () => void, reconnect: () => void, code?: number, reason?: string, wasClean?: boolean): void
+  /** Replace the live socket now, unless its handshake began less than
+   *  `HANDSHAKE_PATIENCE_MS` ago or it is open and still waiting for its first
+   *  frame (`awaitsFirstFrame`), whose own `HOST_FIRST_FRAME_MS` deadline drops
+   *  it. With none, bring the backed-off reconnect
    *  forward, unless the last socket opened and dropped before it proved
    *  healthy. */
   forceReconnect(releaseVoice: () => void, reconnect: () => void): void
+  /** The live socket through the relay went silent (the Crew's host stopped
+   *  answering while the relay keeps the socket open): drop it as a host-gone
+   *  close (`CLOSE_CREW_NOT_CONNECTED`), so
+   *  the dashboard goes offline with its calm reconnecting view and the usual
+   *  backoff brings it back. A no-op unless a socket is OPEN. */
+  noteHostSilent(dispatch: AppDispatch, releaseVoice: () => void, reconnect: () => void): void
+  /** True while the open socket follows a host-silent or Remote Control off
+   *  close and has not yet carried a frame: the relay accepts the upgrade
+   *  without the host, so only
+   *  a frame proves the host answers again. The catch-up holds "connected"
+   *  until then. */
+  awaitsFirstFrame(): boolean
+  /** A frame arrived on the live socket: true when it ended that wait, so the
+   *  caller marks the dashboard connected. */
+  noteFrame(): boolean
   /** Send `payload` on the live socket; dropped while it is not OPEN. */
   sendIfOpen(payload: object): void
   isClosing(): boolean
@@ -102,10 +138,17 @@ export function useSocketConnection(): SocketConnection {
   // sockets that fail to open carry no code of their own.
   const causeRef = useRef<OfflineCause | undefined>(undefined)
   const openedAtRef = useRef(0)  // when the live socket opened; 0 while it has not
+  const startedAtRef = useRef(0)  // when the live socket's handshake began
   const droppedYoungRef = useRef(false)  // the last socket opened, then closed before it proved healthy
+  const quietYoungRef = useRef(0)  // quiet closes in a row of sockets that dropped young
   const wasConnectedRef = useRef(false)
   const reconnectingRef = useRef(false)  // suppress markSlotUnread during reconnect catch-up
   const logCbRef = useRef<LogCallback>(null)
+  // After a host-silent close: the next socket is not proof until it carries a
+  // frame; `hostSilentCtxRef` keeps what a repeated drop needs.
+  const awaitingFrameRef = useRef(false)
+  const firstFrameTimerRef = useRef<ReturnType<typeof setTimeout>>()
+  const hostSilentCtxRef = useRef<{ dispatch: AppDispatch; releaseVoice: () => void; reconnect: () => void } | null>(null)
 
   return useMemo<SocketConnection>(() => ({
     wsRef,
@@ -134,20 +177,37 @@ export function useSocketConnection(): SocketConnection {
       // instead of the whole list on each coalesced push. `chunk_scope.1`:
       // stream frames only for the slots this tab names in `chunk_watch` (see
       // `chunkWatch.ts`); an older gateway sends them all.
-      const ws = new WebSocket(`${proto}//${location.host}/api/ws?caps=slot_patch,slot_diff.1,${foldDeltaCapability},${foldApplyCapability},${chunkScopeCapability}`)
+      // `tab`: this page's id, so a guide link opens only in the tab that
+      // pressed it (`guide_tab.py` on the gateway).
+      const ws = new WebSocket(`${proto}//${location.host}/api/ws?caps=slot_patch,slot_diff.1,${foldDeltaCapability},${foldApplyCapability},${chunkScopeCapability}&tab=${encodeURIComponent(TAB_ID)}`)
       wsRef.current = ws
       openedAtRef.current = 0
+      startedAtRef.current = Date.now()
       return ws
     },
     noteOpen() {
       openedAtRef.current = Date.now()
       endQuiet(quietRef)
-      causeRef.current = undefined
+      // While a frame is awaited the open proves nothing, so the outage's
+      // reason stays until `noteFrame`.
+      if (!awaitingFrameRef.current) {
+        causeRef.current = undefined
+        return
+      }
+      clearTimeout(firstFrameTimerRef.current)
+      const ws = wsRef.current
+      firstFrameTimerRef.current = setTimeout(() => {
+        const ctx = hostSilentCtxRef.current
+        if (!ctx || wsRef.current !== ws || !awaitingFrameRef.current) return
+        this.noteHostSilent(ctx.dispatch, ctx.releaseVoice, ctx.reconnect)
+      }, HOST_FIRST_FRAME_MS)
     },
-    handleClose(ws, dispatch, releaseVoice, reconnect, code) {
+    handleClose(ws, dispatch, releaseVoice, reconnect, code, reason, wasClean) {
       // Stale WS (e.g. from StrictMode cleanup) — ignore entirely.
       if (wsRef.current !== ws) return
       wsRef.current = null
+      const openedAt = openedAtRef.current
+      const opened = openedAt !== 0
       // Settled on every path below, the quiet reconnect and the token-renewal
       // stop included: `forceReconnect` reads what this socket's close left.
       droppedYoungRef.current = settleBackoff(openedAtRef, reconnectRef)
@@ -156,10 +216,19 @@ export function useSocketConnection(): SocketConnection {
       const failedQuiet = quietRef.current
       endQuiet(quietRef)
       const kind = classifyClose(code)
-      if (!failedQuiet && !closingRef.current && isQuietClose(kind)) {
-        // shortcut: a relay that closed a fresh socket with 4401 again would
-        // reconnect quietly each time; a refused token is a plain 401 at the
-        // upgrade, so the next socket never opens and this ends below.
+      paneLog('ws-close', {
+        code,
+        reason: reason || undefined,
+        wasClean,
+        kind,
+        age: opened ? `${((Date.now() - openedAt) / 1000).toFixed(1)}s` : 'not-opened',
+      })
+      // A relay that closes every fresh socket quietly would otherwise get a
+      // reconnect at 0 ms forever: past the limit the close takes the backoff
+      // below, which never stops retrying. A healthy socket starts the count over.
+      if (opened && !droppedYoungRef.current) quietYoungRef.current = 0
+      else if (droppedYoungRef.current && isQuietClose(kind)) quietYoungRef.current++
+      if (!failedQuiet && !closingRef.current && isQuietClose(kind) && quietYoungRef.current <= QUIET_YOUNG_LIMIT) {
         releaseVoice()
         // The grace ran out with the reconnect still opening: say so. The entry
         // stays, so that socket's own close still reads as a failed reconnect.
@@ -174,10 +243,14 @@ export function useSocketConnection(): SocketConnection {
         return
       }
 
-      causeRef.current = failedQuiet?.kind === 'token_renewal' ? 'session_ended'
-        : kind === 'refused' ? 'refused'
-          : causeRef.current
+      causeRef.current = nextOfflineCause(causeRef.current, kind, code, failedQuiet?.kind === 'token_renewal')
       markGatewayDisconnected(dispatch, causeRef.current)
+      // Remote Control off: the relay accepts the next upgrade and closes it
+      // 4404, so only a frame from the host ends this outage and its reason.
+      if (causeRef.current === 'remote_off') {
+        awaitingFrameRef.current = true
+        hostSilentCtxRef.current = { dispatch, releaseVoice, reconnect }
+      }
 
       if (closingRef.current) return
       releaseVoice()
@@ -208,10 +281,23 @@ export function useSocketConnection(): SocketConnection {
      * socket opened and dropped before it proved healthy, the gateway was already
      * reachable: the poll adds nothing and the backoff stands, or a gateway that
      * accepts and drops sockets would be retried every probe tick.
+     *
+     * A socket still in its handshake is left alone for `HANDSHAKE_PATIENCE_MS`:
+     * the probe forces on every tick that answers, and a handshake slower than
+     * that tick (an SSH tunnel) would otherwise be torn down and restarted
+     * forever.
+     *
+     * An open socket still waiting for its first frame (after a host-silent or
+     * Remote Control off close) is left alone too: a first snapshot slower than
+     * the probe's tick would otherwise be torn down on every tick. The deadline
+     * `noteOpen` armed (`HOST_FIRST_FRAME_MS`) still drops it through
+     * `noteHostSilent`.
      */
     forceReconnect(releaseVoice, reconnect) {
       if (closingRef.current) return
       const ws = wsRef.current
+      if (ws?.readyState === WebSocket.CONNECTING && Date.now() - startedAtRef.current < HANDSHAKE_PATIENCE_MS) return
+      if (ws?.readyState === WebSocket.OPEN && awaitingFrameRef.current) return
       if (!ws) {
         if (droppedYoungRef.current) return
         clearTimeout(reconnectTimerRef.current)
@@ -221,7 +307,8 @@ export function useSocketConnection(): SocketConnection {
       }
       clearTimeout(reconnectTimerRef.current)
       endQuiet(quietRef)
-      settleBackoff(openedAtRef, reconnectRef)
+      const opened = openedAtRef.current !== 0
+      if (!settleBackoff(openedAtRef, reconnectRef) && opened) quietYoungRef.current = 0
       droppedYoungRef.current = false
       if (ws.readyState !== WebSocket.CLOSED) {
         releaseVoice()
@@ -239,6 +326,26 @@ export function useSocketConnection(): SocketConnection {
       }
       wsRef.current = null
       reconnectTimerRef.current = setTimeout(reconnect, 0)
+    },
+    noteHostSilent(dispatch, releaseVoice, reconnect) {
+      const ws = wsRef.current
+      if (!ws || ws.readyState !== WebSocket.OPEN || closingRef.current) return
+      awaitingFrameRef.current = true
+      hostSilentCtxRef.current = { dispatch, releaseVoice, reconnect }
+      ws.onclose = null
+      ws.onerror = null
+      this.handleClose(ws, dispatch, releaseVoice, reconnect, CLOSE_CREW_NOT_CONNECTED)
+      try { ws.close() } catch { /* ignore */ }
+    },
+    awaitsFirstFrame() {
+      return awaitingFrameRef.current
+    },
+    noteFrame() {
+      if (!awaitingFrameRef.current) return false
+      awaitingFrameRef.current = false
+      causeRef.current = undefined
+      clearTimeout(firstFrameTimerRef.current)
+      return true
     },
     sendIfOpen(payload) {
       const ws = wsRef.current

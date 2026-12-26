@@ -101,7 +101,7 @@ class TestTokenRefusal:
         _floor_monkeypatch.setattr(
             cli_server,
             "_owner_verified_secret_urlopen",
-            lambda req, port, timeout, *, operation="": cli_server.loopback_urlopen(
+            lambda req, port, timeout, *, operation="", tcp_after_stale_socket=False: cli_server.loopback_urlopen(
                 req, timeout=timeout
             ),
         )
@@ -117,7 +117,7 @@ class TestTokenRefusal:
         )
         body = json.dumps({"error": reason, "code": "member_owner_token_refused"}).encode()
 
-        def refused(req, port, timeout, *, operation=""):
+        def refused(req, port, timeout, *, operation="", tcp_after_stale_socket=False):
             raise urllib.error.HTTPError(
                 "http://127.0.0.1/api/token/local", 403, "Forbidden", {}, io.BytesIO(body)
             )
@@ -154,7 +154,7 @@ class TestTokenRefusal:
 
         body = json.dumps({"error": "refused", "code": code}).encode()
 
-        def refused(req, port, timeout, *, operation=""):
+        def refused(req, port, timeout, *, operation="", tcp_after_stale_socket=False):
             raise urllib.error.HTTPError(
                 "http://127.0.0.1/api/token/local", 403, "Forbidden", {}, io.BytesIO(body)
             )
@@ -199,7 +199,7 @@ class TestTokenRefusal:
         CLI does not guess which gate refused."""
         import io
 
-        def refused(req, port, timeout, *, operation=""):
+        def refused(req, port, timeout, *, operation="", tcp_after_stale_socket=False):
             raise urllib.error.HTTPError(
                 "http://127.0.0.1/api/token/local", 403, "Forbidden", {}, io.BytesIO(body)
             )
@@ -216,7 +216,7 @@ class TestTokenRefusal:
         assert "code " not in err
 
     def test_connection_refused_still_reports_unreachable(self, monkeypatch, capsys) -> None:
-        def boom(req, port, timeout, *, operation=""):
+        def boom(req, port, timeout, *, operation="", tcp_after_stale_socket=False):
             raise urllib.error.URLError("refused")
 
         monkeypatch.setattr(cli_server, "run_preflight_checks", lambda: None)
@@ -289,7 +289,7 @@ class TestPortOwnershipGuard:
         _floor_monkeypatch.setattr(
             cli_server,
             "_owner_verified_secret_urlopen",
-            lambda req, port, timeout, *, operation="": cli_server.loopback_urlopen(
+            lambda req, port, timeout, *, operation="", tcp_after_stale_socket=False: cli_server.loopback_urlopen(
                 req, timeout=timeout
             ),
         )
@@ -328,6 +328,23 @@ class TestPortOwnershipGuard:
         cli_server._token(argparse.Namespace(ttl="1h", port=None))
         read.assert_called_once()
         assert "token=tok" in capsys.readouterr().out
+
+    def test_token_bearer_asks_for_a_session_and_prints_it_alone(self, monkeypatch, capsys) -> None:
+        asked: list[str] = []
+
+        def _open(*args, **_kwargs):
+            asked.extend(a.full_url for a in args if hasattr(a, "full_url"))
+            return _Resp(b'{"token": "tok"}')
+
+        monkeypatch.setattr(platform_compat, "IS_POSIX", True)
+        monkeypatch.setattr(cli_server, "run_preflight_checks", lambda: None)
+        monkeypatch.setattr(cli_server, "resolve_client_port", lambda _port: 5476)
+        monkeypatch.setattr(cli_server, "read_local_secret", MagicMock(return_value="s3cr3t"))
+        monkeypatch.setattr(cli_server, "loopback_urlopen", _open)
+        cli_server._token(argparse.Namespace(**{"ttl": "1h", "port": None, "bearer": True}))
+        # No dashboard link: the credential never appears inside a URL.
+        assert capsys.readouterr().out == "tok\n"
+        assert [url.rpartition("?")[2] for url in asked] == ["ttl=1h&kind=session"]
 
     def test_logout_proceeds_when_the_gateway_is_verified(self, monkeypatch, capsys) -> None:
         monkeypatch.setattr(platform_compat, "IS_POSIX", True)

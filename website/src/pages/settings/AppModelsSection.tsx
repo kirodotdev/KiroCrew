@@ -15,7 +15,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
-import { SettingsCard, SettingsSelect } from '../../components/settings'
+import { SettingsCard, SettingsGroupHeader, SettingsSelect } from '../../components/settings'
 import ErrorNotice from '../../components/ErrorNotice'
 import { appDisplayName } from '../../components/appstore/appManifest'
 import type { InstalledApp } from '../../components/appstore/types'
@@ -23,6 +23,7 @@ import { useAvailableModelsQuery } from '../../hooks/useAvailableModels'
 import { i18nT } from '../../i18n/t'
 import { compareText } from '../../i18n/format'
 import { setConfigPathValue, useOptimisticConfigPaths } from './useOptimisticConfigPaths'
+import { saveFailureText } from '../../api/apiError'
 
 type AppsTable = Record<string, { model?: unknown } | undefined>
 type ConfigWithApps = { apps?: AppsTable; agent?: { model?: unknown } }
@@ -92,7 +93,7 @@ function AppModelRow({
       path: () => path,
       displayValue: value => value,
       applyToCache: (cached, value) => setConfigPathValue(cached as ConfigWithApps, path, value),
-      onFailure: () => onFailure(path, i18nT('pages.settings.appModels.failed_to_save', { app: name })),
+      onFailure: (err: unknown) => onFailure(path, saveFailureText(err, i18nT('pages.settings.appModels.failed_to_save', { app: name }))),
       onSupersede,
     }),
   )
@@ -139,8 +140,7 @@ export function AppModelsSection({ index }: { index?: number }) {
 
   return (
     <div className="mt-8" data-testid="app-models-section">
-      <h4 className="text-base font-semibold text-text-strong">{i18nT('pages.settings.appModels.title')}</h4>
-      <div className="text-[12px] text-muted mb-1">{i18nT('pages.settings.appModels.description')}</div>
+      <SettingsGroupHeader title={i18nT('pages.settings.appModels.title')} />
       {/* No hand-off: this group mounts inside ChatPanel, whose `localRoleOther` /
           `localBudget` / `localKeepChars` drafts stay mounted while the Model page
           is open, so the agent-chat navigation would discard them. A refused save

@@ -227,6 +227,7 @@ class TestScope:
             "src/kiro_crew/docs/ui-index.generated.json",
             "config-baseline.json",
             "test/link_screen_sites.py",
+            "packages/kirocrew-client-py/kirocrew_client/_generated/operations.py",
             "website/package-lock.json",
             "uv.lock",
             "website/src/i18n/locales/de.json",
@@ -251,6 +252,7 @@ class TestScope:
             "src/kiro_crew/_vendor_shim.py",
             "website/src/pages/Panel.gen.tsx",
             "test/test_link_screen_sites.py",
+            "packages/kirocrew-client-py/kirocrew_client/client.py",
             "scripts/docs_lint.py",
             "website/src/i18n/format.ts",
             "website/src/utils/minify.js",
@@ -269,6 +271,7 @@ class TestScope:
             "*.generated.*",
             "config-baseline.json",
             "test/link_screen_sites.py",
+            "packages/kirocrew-client-py/kirocrew_client/_generated/*",
             "package-lock.json",
             "*.lock",
             "website/src/i18n/locales/*.json",
@@ -681,7 +684,7 @@ class TestChangeScope:
         _write_lines(branch_repo, "theirs.py", CAP + 71)
         scope = cap.change_scope(branch_repo)
         assert scope.changed == {"small.py", "theirs.py"}
-        assert scope.label == "main...HEAD plus uncommitted edits"
+        assert scope.label == "refs/heads/main...HEAD plus uncommitted edits"
 
     def test_a_rename_keeps_the_old_path_in_scope(self, branch_repo: Path) -> None:
         _git(branch_repo, "mv", "mine.py", "renamed.py")
@@ -1107,7 +1110,7 @@ class TestWorkingTarget:
         "website/AGENTS.md",
         "AUTOSDE.yaml",
         "website/AUTOSDE.yaml",
-        "src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/SKILL.md",
+        "src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/references/phase-2-gates.md",
     )
     # Every phrasing the homes use for the target. A figure is \d,\d{3}: the
     # homes write thousands with a comma, as they write the cap.
@@ -1136,7 +1139,7 @@ class TestWorkingTarget:
         # website/AGENTS.md's table row and the skill's checklist line are one line.
         anchor = {
             "website/AGENTS.md": "| a file nearing 2,000 lines",
-            "src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/SKILL.md": (
+            "src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/references/phase-2-gates.md": (
                 "**Split a code file the diff takes past"
             ),
         }[home]

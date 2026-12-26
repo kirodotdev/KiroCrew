@@ -49,14 +49,19 @@ def make_placement(era: str = "acct-A", provider=None, **overrides):
         spec_generation="gen-1",
         sandbox_tier="auto",
         forward_ssh=False,
+        # Every placement here is a session of one tree unless a test says not.
+        tree_root="dashboard:chat-1-1790000000",
     )
     args.update(overrides)
     return ChatSharePlacement(provider or _PlacementProvider(era=era), **args)
 
 
 def confirming(*answers):
-    """A ``_read_confirmation`` stand-in answering *answers* in turn, then the last forever."""
-    pending = list(answers)
+    """A ``_read_confirmation`` stand-in answering *answers* in turn, then the last forever.
+
+    An answer of five leaves out codex's sandbox setting, which is then off.
+    """
+    pending = [(*answer, False) if len(answer) == 5 else answer for answer in answers]
 
     async def read():
         return pending.pop(0) if len(pending) > 1 else pending[0]

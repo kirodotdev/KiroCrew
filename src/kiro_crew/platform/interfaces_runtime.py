@@ -15,6 +15,7 @@ from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
+    AsyncIterator,
     Awaitable,
     Callable,
     Dict,
@@ -24,6 +25,7 @@ from typing import (
     Protocol,
     Sequence,
     Tuple,
+    Union,
 )
 
 if TYPE_CHECKING:
@@ -89,7 +91,11 @@ class TunnelProvider(Protocol):
 
         Edition-neutral primitives only (no import of ``kiro_crew.tunnel``): keys
         ``state`` (a ``TunnelState`` value string), ``url``, ``error``,
-        ``started_at``, ``connected_at``, ``reconnect_attempt``.  The Default
+        ``started_at``, ``connected_at``, ``reconnect_attempt``, and optionally
+        ``cannot_host_yet`` (the error is a wait on the Crew's own eligibility,
+        not a fault on the way to the tunnel) and ``access_check`` (the Kiro
+        relay's provider, while the issuer key set its relayed tokens are checked
+        against cannot be fetched).  The Default
         returns ``None`` so the stub ``TunnelManager`` keeps reporting its own
         local status (byte-identical standalone); a companion returns its live
         snapshot so ``/api/tunnel/status`` reflects the real tunnel.
@@ -218,6 +224,34 @@ class RemoteProvisioner:
     #: list. The built-in EC2 lane leaves it empty: nothing in a configuration file chooses
     #: what its credential reaches.
     confirm_before_launch: str = ""
+    #: What this lane's hosts offer ``ctx.hosts.pod``: ``()`` nothing, ``("run",)`` commands
+    #: only, ``("run", "forward")`` commands and loopback port forwards. Read from the
+    #: descriptor, so an app learns it without anything being called; the engine's optional
+    #: ``pod_transport`` method hands out the object (``platform/interfaces_pods.py``).
+    pod_transport: Tuple[str, ...] = ()
+    #: Whether a machine this lane creates is billed to the owner (their own cloud account).
+    #: A plain fact for an app's dialog; nothing in core acts on it. ``False`` for a lane that
+    #: does not say.
+    billed_to_owner: bool = False
+    #: A few words that name the lane where ``label`` does not fit (a rail, a chip), or ``""``
+    #: to use ``label``. Edition-owned copy, like ``label``.
+    short_label: str = ""
+    #: Whether this lane's hosts are attached by the owner rather than launched: such a
+    #: lane cannot be launched, and removing one of its hosts detaches it.
+    attaches: bool = False
+    #: What a machine of this lane is billed for, as plain words an app shows as it likes:
+    #: ``"instance"`` (by the hour), ``"run_command"`` and ``"session"`` (per call, as on a
+    #: hybrid-activated node). ``()`` when the lane does not say.
+    billing: Tuple[str, ...] = ()
+    #: The machine each size key launches, as ``(size_key, machine, vcpu, memory_gb)``.
+    #: When given, an app is offered only these keys, and of keys that launch the same
+    #: machine only the first the owner allows, with the shape beside each. ``()`` when the
+    #: lane does not say: the owner's sizes are offered as they are.
+    size_shapes: Tuple[Tuple[str, str, int, int], ...] = ()
+    #: Seconds a running pod's ``status`` answer may be reused on this lane's hosts (its
+    #: transport's ``status_cache_secs`` once the host's job ended), so an app can say how
+    #: long a pod's status may read stale. ``0`` for a lane that reads the host every time.
+    status_cache_secs: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -345,16 +379,19 @@ class OtlpDestination:
     code that needs fixed headers sets them on ``Session.headers``; one declared
     as data uses ``headers_env`` below.
 
-    ``allow``, ``point_attributes`` and ``resource_allow`` are the three NARROWING
-    fields.  They keep this seam add-only in the direction that matters: each one
-    can only reduce or label what THIS destination receives, and none of them can
-    widen it, reach the local JSONL sink, or touch another destination.  All three
-    default to today's behaviour, so an existing destination is byte-identical.
+    ``allow``, ``point_attributes``, ``resource_allow`` and
+    ``named_entity_namespaces`` are the NARROWING fields.  They keep this seam
+    add-only in the direction that matters: each one can only reduce or label what
+    THIS destination receives, and none of them can widen it, reach the local JSONL
+    sink, or touch another destination.  All of them default to today's behaviour,
+    so an existing destination is byte-identical.
 
     - ``allow`` -- when set, a metric whose NAME is not in the set is dropped
       before encoding for this destination.  ``None`` means send every metric the
-      core collected, which is what an operator's own collector gets.  The set
-      holds full instrument names, ``kirocrew.`` prefix included.
+      core collected, which is what an operator's own collector gets, except a
+      name in ``product_metrics.HELD_FROM_EXPORT``, which no destination receives
+      whatever its ``allow`` says.  The set holds full instrument names,
+      ``kirocrew.`` prefix included.
     - ``point_attributes`` -- fixed key/value pairs added to every exported data
       point of this destination.  Values are constants fixed at construction; keys
       are checked at construction against a short reviewed allowlist
@@ -369,8 +406,20 @@ class OtlpDestination:
       destination that may receive only a few of them says so here.  A key absent
       from the shared Resource is simply absent -- nothing is invented.  ``None``
       sends the Resource as built.
+    - ``named_entity_namespaces`` -- the namespaces whose apps this destination may
+      see by name.  An edition that names the apps of a registry it ships gives
+      them ``Entity`` values of ``<namespace>.<app>`` on ``kirocrew.app.*``
+      metrics (the namespace is all before the last ``.``); a destination is sent
+      such a value only when its namespace is listed here, and ``private`` (with
+      ``entity_version`` ``private`` too) otherwise.  Points left with the same
+      attributes are merged into one, so the destination sees one ``private``
+      series.  Empty, the default, names nothing: a destination that says nothing
+      gets ``private``.  The local sink and the operator's own
+      ``telemetry.otlp_endpoint*`` entries are not governed by this field and keep
+      the names.  Nothing is hidden while no registry row declares
+      ``appNamespace``.
 
-    All three are enforced by an exporter WRAPPER the core builds
+    All of them are enforced by an exporter WRAPPER the core builds
     (``metrics/destination_filter.py``), outside this descriptor: a destination
     declares the narrowing, the core performs it, and the wrapper rebuilds the
     batch rather than mutating SDK objects another exporter also reads.
@@ -412,6 +461,7 @@ class OtlpDestination:
     headers_env: "Mapping[str, str]" = MappingProxyType({})
     temporality: str = ""
     process_env_credentials: bool = True
+    named_entity_namespaces: "frozenset[str]" = frozenset()
 
 
 class FeedbackTrackerProvider(Protocol):
@@ -444,8 +494,8 @@ class FeedbackTrackerProvider(Protocol):
         Default) leaves today's behaviour byte-for-byte.
 
         *bundle* carries the facts a report wants: ``filename``,
-        ``total_redactions``, ``path_collapses`` (host-name replacements
-        included) and ``provenance`` (release, channel). Never put
+        ``total_redactions``, ``path_collapses`` (host-name and login
+        replacements included) and ``provenance`` (release, channel). Never put
         ``bundle.zip_path`` in the URL: it sits under the data home and leaks
         the OS login. *note* is the user's free text, untrusted; percent-encode
         it or leave it out.
@@ -485,15 +535,24 @@ class BrowserCredentialTarget:
 
     ``kind`` is always ``"kiro_chromium"`` when the provider is called (the core
     never asks for the person's own Chrome or Edge); ``headless`` says whether it
-    has a window; ``reason`` is ``"start"`` (a launch or relaunch) or
+    has a window; ``reason`` is ``"start"`` (a launch or relaunch),
     ``"source_changed"`` (an agent navigation found
     :meth:`BrowserCredentialProvider.fingerprint` or ``browser.credentials``
-    changed since the last apply).
+    changed since the last apply), ``"context"`` (a chat's new browser context),
+    ``"navigate"`` (the optional ``sign_in_for_origin`` is asked because the agent's
+    own navigate was sent to a sign-in host) or ``"renew"`` (the page sent itself
+    there, for example when the site's own sign-in ran out) or ``"page_request"``
+    (a page's own request named another origin, through the optional
+    ``page_request_origin``). ``start_url``, only with ``"page_request"``, is
+    the page on that origin the sign-in was sent from (``https://host/path``, no
+    query), or ``""``: start the sign-in there rather than at the origin's root, which
+    an API host behind a gateway answers with a 403 that redirects nowhere.
     """
 
     kind: str
     headless: bool
     reason: str
+    start_url: str = ""
 
 
 class BrowserCredentialProvider(Protocol):
@@ -504,15 +563,17 @@ class BrowserCredentialProvider(Protocol):
     session for its own sites supplies it here. WIRED:
     ``browser_harness.supervisor.HarnessSupervisor`` (the gateway, outside every
     sandbox) calls it at each start of Kiro's Chromium and before an agent
-    navigation when :meth:`fingerprint` or the settings changed, then writes the
+    navigation when :meth:`fingerprint` or the settings changed, or a cookie it
+    supplied has reached its ``expires``, then writes the
     cookies with CDP ``Storage.setCookies`` on the gateway's own connection to the
     browser -- never through the agent's ``browser`` tool -- before the daemon (and
     so any agent op) is up. Never called for the person's own Chrome or Edge.
 
     OPT-IN: nothing but :meth:`name`, :meth:`default_settings` and
     :meth:`fingerprint` is called while ``browser.credentials.enabled`` is off, and
-    a cookie is set only when its domain is in BOTH :meth:`domains` and
-    ``browser.credentials.domains``. A provider that reads a file should use
+    a cookie from :meth:`cookies` is set only when its domain is in BOTH
+    :meth:`domains` and ``browser.credentials.domains`` (the two lists scope this
+    bulk pull, not ``sign_in_for_origin`` below). A provider that reads a file should use
     ``browser_harness.credential_files`` (``read_source_file``,
     ``source_fingerprint``) and raise its ``CredentialSourceError``: a missing or
     refused file then reads as a status, not a failure.
@@ -527,6 +588,81 @@ class BrowserCredentialProvider(Protocol):
     A raise or a timeout is reduced to a fixed reason code and the browser starts
     without the cookies: never put a secret in an exception message, and never
     log a value yourself.
+
+    OPTIONAL ``sign_in_hosts() -> Sequence[str]`` and ``sign_in_for_origin(target,
+    origin, sign_in_url, *, site_cookies) -> Mapping[str, Any]``: not members of
+    this Protocol, so a provider without them (the public Default has neither)
+    still satisfies it; the gateway reads them with ``getattr``, and both must be
+    callable. v1 addition (no ``CONTRACT_VERSION`` bump). WIRED:
+    ``browser_harness.sign_in_guard``, on Kiro's Chromium with the same opt-in as
+    the cookies. ``sign_in_hosts()`` names the EXACT hosts of the sign-in service;
+    answer it from memory. Requests to those hosts go on (the bulk :meth:`cookies`
+    may seed the browser's own session there, both domain lists permitting). When a
+    tab's main frame is sent there for a site, the gateway holds that one bounce
+    (unless it leaves a sign-in host's own page, is the agent's own navigate there,
+    is a form post, or that site was asked about within 30 s, when it goes on
+    unasked) and calls ``sign_in_for_origin`` in a worker thread bounded at 15 s
+    (``budgets.SIGN_IN_PROVIDER_S``): *origin* is ``https://host[:port]`` of that
+    site. It is NOT checked against :meth:`domains` or ``browser.credentials.domains``
+    and need not be a host the agent asked for: a page may have moved the tab there,
+    a redirect may have led there, or a page's request may have named it. So
+    ``sign_in_for_origin`` MUST refuse (``refused``) an origin its own sign-in
+    service does not serve; the gateway keeps only the sign-in-host fence, ``https``,
+    the caller's URL gate, the governance ceiling and the switch. *sign_in_url* is
+    the intercepted URL, or EMPTY for a page's own request (below), with
+    ``target.reason == "page_request"``: start the sign-in at *origin* itself. When
+    the answer signs, the bounce is dropped and the page opened again; any other
+    answer lets the bounce go on to the sign-in host, so the browser signs in with
+    its own session. *site_cookies* the site's own
+    ``{"name", "value"}`` pairs for that host. Answer ``{"ok": True, "cookies":
+    [...]}`` with the cookies the SITE sets for that one origin (``domain`` absent
+    or exactly its host; any other is dropped), or ``{"ok": False, "reason": code,
+    "message": text}`` with ``code`` one of ``not_signed_in``,
+    ``device_check_failed``, ``signer_missing``, ``signer_timeout``, ``refused`` or
+    ``other``. Refuse a sign-in whose last hop is not *origin*'s host, except that an
+    ``ok`` answer may add ``"landing": url``: the ``https`` URL a sign-in whose
+    result is a one-time value in the URL (not a cookie) ends on, for the browser to
+    open, with ``cookies`` then possibly empty. The gateway opens it only on
+    *origin*'s host, a host the tab's op asked for or the page the tab showed before
+    it moved, and only when the caller's URL
+    gate passes, and never writes it to the audit log. A raise or a timeout is a fixed
+    code; never put a secret in an exception or the message.
+
+    OPTIONAL ``page_request_origin(sign_in_url) -> Optional[str]``, read with
+    ``getattr`` like the two above; absent, nothing changes. A page's own ``fetch``
+    or XHR to a sign-in host goes on and signs nothing. With this method, the gateway hands
+    it that request's URL and expects the bare ``https://host`` origin the URL would
+    sign in (the API host a console calls), or ``None``. Parse it from memory; never
+    fetch it. The gateway then signs that origin only when it passes every check
+    above plus the caller's URL gate, whichever page named it. It then calls
+    ``sign_in_for_origin`` with ``target.reason == "page_request"`` and an EMPTY
+    *sign_in_url*: start the sign-in at *origin* itself, or at ``target.start_url``
+    when it is not empty (the URL on *origin* that request was redirected from, path
+    and no query). With this method present,
+    the gateway also signs a host the tab's main frame moved to by itself, and
+    calls ``sign_in_for_origin`` with ``target.reason == "page_request"`` and the
+    URL whenever a script sent the tab to the sign-in host itself, or a host in
+    neither :meth:`domains` nor ``browser.credentials.domains`` answered with its
+    own 3xx (that host wrote the URL). Only a listed host's own 3xx URL comes plain;
+    without this method, a host off the lists is never signed.
+
+    OPTIONAL ``sign_in_hop(hop_url) -> Optional[str]``, read with ``getattr`` and
+    used only beside ``sign_in_hosts`` and ``sign_in_for_origin``; absent, nothing
+    changes. The gateway asks it, in a worker thread bounded at 15 s, for one step
+    at the sign-in service: a main-frame ``GET`` to a sign-in host the background
+    signer did not sign, named by a sign-in host's own server redirect or reached by
+    the site's own move. Answer the callback URL that step would redirect to, or
+    ``None``; sign only a step your service would finish for the browser, and never
+    log the callback. The tab is redirected there only when it is ``https`` on one of
+    the step's hosts (for a site's own move, only that site) and passes the caller's
+    URL gate (``browser_harness.sign_in_hop``).
+
+    OPTIONAL ``sign_in_fetch(url, origin) -> Optional[str]``, read the same way and
+    used only beside ``sign_in_hop``: the body your sign-in host would answer the page
+    at *origin*'s own ``fetch`` or XHR ``GET`` of *url* with, or ``None``. The gateway
+    asks only when *url* carries one ``https`` ``redirect_uri`` on *origin*'s own host;
+    answer only a result issued to that host, and never log it. It is served ``200``,
+    readable by *origin* only.
 
     The agent must not be able to read whatever this provider reads from. The
     provider runs in the gateway, so its own files need no sandbox access; the
@@ -560,7 +696,9 @@ class BrowserCredentialProvider(Protocol):
         seconds) has passed, or with a control character or a non-boolean flag, is
         dropped, not the batch. Each is set as a SESSION cookie (``expires``
         removed, so nothing reaches the profile on disk and it is gone when the
-        browser closes). Raise
+        browser closes). The gateway remembers ``expires`` in memory and deletes
+        the cookie from the browser once it passes, and deletes one that a later
+        call that succeeded leaves out. Raise
         ``browser_harness.credential_files.CredentialSourceError`` for a missing or
         refused source: it becomes the status code, ``needs_refresh`` for a
         missing one.
@@ -655,7 +793,11 @@ class SttStreamSession(Protocol):
     ``{"type": "partial"|"final", "text": str}`` or ``{"type": "error",
     "message": str, "code": str}``, where ``code`` is optional and core relays it
     only when it is one of ``stt_stream.RELAYED_SESSION_ERROR_CODES`` (any other
-    code, or none, reaches the client as ``stt_session_failed``); ``finish()``
+    code, or none, reaches the client as ``stt_session_failed``). A provider that
+    cannot go on for want of a sign-in names ``stt_provider_unavailable``: its
+    ``message`` is then the reason shown, with what to sign in to as an optional
+    ``account``. When ``start()`` answers a reason or ``feed()`` takes no more audio,
+    core asks ``check()`` for the two; ``finish()``
     ends the input so the trailing finals arrive;
     ``close()`` releases everything and is idempotent.
     """
@@ -754,6 +896,100 @@ class TtsProvider(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class Transcript:
+    """What the person said, in their words. A ``final`` one is settled."""
+
+    text: str
+    final: bool
+
+
+@dataclass(frozen=True)
+class UtteranceEnd:
+    """The person's turn ended. Only from a provider with ``ends_utterances``."""
+
+
+@dataclass(frozen=True)
+class Speech:
+    """Mono 16-bit audio for one ``say``. ``text``, on the first piece alone, is all the
+    words about to be heard: core plays the audio only when they are the sentence it sent."""
+
+    say_id: str
+    text: str
+    pcm16: bytes
+    sample_rate: int
+
+
+@dataclass(frozen=True)
+class SpeechEnd:
+    """One ``say`` is over: ``done``, or ``interrupted`` when the backend stopped it by itself."""
+
+    say_id: str
+    reason: str = "done"
+
+
+@dataclass(frozen=True)
+class Ended:
+    """The session is over. ``code`` is a short fixed word, ``message`` no transcript. Every
+    code but ``done`` is a failure: after ``end_audio()`` words may then be missing."""
+
+    code: str
+    message: str = ""
+
+
+DuplexEvent = Union[Transcript, UtteranceEnd, Speech, SpeechEnd, Ended]
+
+
+class DuplexSession(Protocol):
+    """One open voice session. Core sends the next ``say`` only once the last one ended.
+    ``close()`` keeps no audio and no text, and is safe to call twice."""
+
+    async def start(self) -> Optional[str]:
+        """``None``, or why the session cannot start."""
+
+    async def send_audio(self, pcm16_16k: bytes) -> bool:
+        """The microphone, 16 kHz mono. False once the session takes no more."""
+
+    async def say(self, say_id: str, text: str) -> None:
+        """Read one sentence, already redacted, as written."""
+
+    async def interrupt(self) -> None:
+        """Stop all speech asked for so far."""
+
+    async def end_audio(self) -> None:
+        """The microphone ended: settle what was heard as final transcripts, then end
+        ``events()``. Core waits a few seconds for that, and closes."""
+
+    def events(self) -> AsyncIterator[DuplexEvent]: ...
+
+    async def close(self) -> None: ...
+
+
+class DuplexProvider(Protocol):
+    """One edition-supplied backend that hears the person and speaks in one session.
+
+    WIRED: the desktop agent's voice socket (``dashboard.duplex_voice``), only after the
+    owner picked ``name`` in Settings. The agent stays the one that thinks: speech that is
+    no ``say``, or whose words are not the sentence core sent, is never played. Login,
+    transport and session limits stay behind this interface.
+
+    It may also have an optional ``learn_more_url``: an https address of at most 300
+    characters, a page on what it does with what it hears. Settings links to it before the
+    owner picks; boot refuses the registry for one that is anything else.
+    """
+
+    name: str
+    #: One plain sentence, at most 200 characters: where the sound goes and what is kept.
+    #: Settings shows it before the owner picks; without one, boot refuses the registry.
+    description: str
+    #: True: the backend ends a turn (``UtteranceEnd``). False: core's silence does.
+    ends_utterances: bool
+
+    async def check(self, stt_config: Any) -> ProviderStatus: ...
+
+    def open_session(self, stt_config: Any) -> DuplexSession: ...
+
+
 class SpeechProviderRegistry(Protocol):
     """The edition's extra speech providers and its default choice.
 
@@ -774,7 +1010,9 @@ class SpeechProviderRegistry(Protocol):
 
     The Default registers nothing and answers ``None`` for both defaults, so a
     standalone install has the same valid sets, defaults and messages as before
-    the seam existed. v1 addition (no ``CONTRACT_VERSION`` bump).
+    the seam existed. An edition may also have an optional ``duplex_providers()``, a
+    tuple of :class:`DuplexProvider`. Core reads it once, at boot, and keeps that tuple for the
+    life of the process (``speech_providers.duplex_providers``). v1 addition (no ``CONTRACT_VERSION`` bump).
     """
 
     def stt_providers(self) -> Tuple[SttProvider, ...]: ...
@@ -788,6 +1026,160 @@ class SpeechProviderRegistry(Protocol):
     def default_tts(self) -> Optional[str]:
         """The ``voice_reply.provider`` an absent key resolves to; ``None`` = core default."""
         ...
+
+
+#: What a decision-model entry's ``check()`` answers (:class:`DecisionModelOffer`).
+#: Offered: the entry is listed and can be picked.
+DECISION_MODEL_OFFERED = "offered"
+#: Not available, shown: the entry is listed with its reason and cannot be picked.
+DECISION_MODEL_UNAVAILABLE = "unavailable"
+#: Not available, hidden: the entry is not listed at all.
+DECISION_MODEL_HIDDEN = "hidden"
+
+#: Where an entry sits in the Decision model list: above the built-in models, or
+#: after them and before "No model". Entries keep registration order within each.
+DECISION_MODEL_FIRST = "first"
+DECISION_MODEL_LAST = "last"
+
+
+@dataclass(frozen=True)
+class DecisionModelOffer:
+    """One answer of a :class:`DecisionModelEntry` ``check()``.
+
+    ``state`` is one of the three ``DECISION_MODEL_*`` states; anything else reads
+    as hidden. ``reason`` is the short line the list shows under an entry that is
+    not available. ``action`` is one step the owner can take about it; only a
+    sign-in step (:data:`PROVIDER_ACTION_LOGIN`) is defined, and taking it never
+    picks the entry.
+    """
+
+    state: str
+    reason: str = ""
+    action: Optional[ProviderAction] = None
+
+
+@dataclass(frozen=True)
+class DecisionCall:
+    """What core tells an entry's provider about the one decision it is asked.
+
+    Passed as the ``call=`` keyword of ``ask``, to a registered entry's provider
+    only. ``point`` is the decision point's name (``"skills.select"``), so a
+    provider can refuse or pause one kind of decision. ``time_left_s`` is what is
+    left of this decision's budget when ``ask`` is called: the configured
+    ``timeout_ms`` or a caller's shorter wait, less the time core already spent.
+    Core ends the decision at that limit whatever the provider does.
+    """
+
+    point: str
+    time_left_s: float
+
+
+class DecisionRefused(Exception):
+    """Raised by an entry's provider to refuse one decision: nothing was sent.
+
+    ``reason`` is one short word a reader can count: a lowercase slug of letters,
+    digits and ``-``, at most 32 characters (``"signed-out"``). Core writes it on
+    the decision row as ``error: "refused:<reason>"``, and anything that is not
+    such a slug as ``refused:unspecified``. A real failure stays ``error:
+    "provider"``, so the two can be counted apart. The decision then uses the
+    caller's built-in rule, as after any failure.
+    """
+
+    def __init__(self, reason: str = "") -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class DecisionModelEntry:
+    """One decision model an edition adds to the Decision model list in Settings.
+
+    ``id`` is what the owner-only provider route takes as ``preset`` and the id a
+    fleet policy names in the ``providers`` allow list of ``capabilities.decisions``.
+    It is a lowercase slug and never a built-in id; boot refuses a context that
+    tries (``decision_models.validate_registry``). The route stores the address
+    ``edition://<id>``, which it builds itself, so the owner's consent is recorded
+    for this entry alone and no other model's consent is carried to it.
+
+    ``label`` and ``description`` are the entry's name and the line under it.
+    ``consent_text`` says what is sent and where; the list shows it before the pick
+    and while the entry is in use. ``policy_endpoint`` is the ``https://`` address of
+    the host a decision reaches: the ceiling's ``endpoints`` list is asked about that
+    host and its ``models`` list about ``model``. That host is the entry's alone: an
+    address written by hand that names it is never sent to, so a policy that allows
+    the host for the entry allows nothing else there. ``model`` is the id every
+    decision uses, whatever a config file says. It is a letter or digit, then
+    letters, digits, dots, dashes and underscores, 64 characters at most
+    (``decision_model_id.MODEL_ID_RE``, the rule the gate holds every model id to):
+    boot refuses any other, so no ``:`` and no ``/``. ``timeout_ms`` is at most
+    ``decision_models.MAX_TIMEOUT_MS``, the longest a built-in model takes.
+
+    ``latency_ms`` and ``max_in_flight`` declare the entry's speed, the way a
+    built-in provider declares its own: the typical answer time in milliseconds (1
+    to the entry's ``timeout_ms``) and how many requests it takes at once without
+    queueing them (1 to ``decision_models.MAX_IN_FLIGHT``). A caller that adapts to
+    the provider reads them through ``gate.capabilities()`` and never the entry's
+    name: the browser and the desktop agent ask a provider whose ``latency_ms`` is
+    above their own 500 ms wait nothing that waits on it. An
+    entry that leaves them out is read as 1000 ms and one request, as every entry was
+    before these fields existed; only a value it does declare is checked at boot.
+
+    ``provider(provider_config, model)`` builds the provider for one decision.
+    *model* is always this entry's ``model``. Core then awaits ``ask(state,
+    questions, call=DecisionCall(point, time_left_s))``, which returns every answer
+    or raises. **The provider is the gate on each decision.** It must refuse, by
+    raising :class:`DecisionRefused` with a reason word, whenever it does not know
+    that the entry is still allowed: the first decisions after a restart included,
+    because core does not run ``check`` at start. Core turns the refusal into the
+    built-in rule for that decision, writes the reason word on the decision row and
+    logs only the exception's class, so none of them carries decision text.
+
+    ``check`` says whether the entry is offered now. Core awaits it only on an
+    owner's action in the Decisions settings: when the owner opens them, picks this
+    entry or turns consent on for it. Never for a decision, never at start and
+    never for an entry the fleet policy refuses. It is bounded and fail-closed: a
+    check that raises, cancels itself or takes longer than
+    ``decision_models.CHECK_TIMEOUT_SECS`` reads as hidden. When two checks of one
+    entry overlap, the one that started last gives the answer. A not-available
+    answer stops the entry in this process until a later check answers offered, and
+    for at most ``decision_models.STOP_LAPSE_SECS`` (ten minutes): after that the
+    provider is the gate again, so one slow or failed check cannot keep a working
+    entry off. The loop rule on :class:`SttProvider` applies to ``check`` too.
+
+    WIRED through ``kiro_crew.decision_models``: ``GET`` and ``PUT
+    /api/decisions/provider``, ``PUT /api/decisions/consent``, ``provider.select``,
+    ``capability.provider_id`` and ``gate._consented_for``. v1 addition (no
+    ``CONTRACT_VERSION`` bump).
+    """
+
+    id: str
+    label: str
+    description: str
+    consent_text: str
+    policy_endpoint: str
+    model: str
+    provider: Callable[[Any, str], Any]
+    check: Callable[[], Awaitable[DecisionModelOffer]]
+    position: str = DECISION_MODEL_LAST
+    #: The ``provider.timeout_ms`` written when the entry is picked.
+    timeout_ms: int = 1000
+    #: Declared typical answer time in milliseconds, 1 to ``timeout_ms``.
+    latency_ms: "int | None" = None
+    #: Declared requests taken at once without queueing, 1 to 8.
+    max_in_flight: "int | None" = None
+
+
+class DecisionModelRegistry(Protocol):
+    """The decision models an edition adds to the built-in ones.
+
+    ADD-only: an entry joins the built-in models and can never shadow one. Entries
+    come only from the composed context, never from config strings, so config can
+    SELECT a registered entry but cannot load code. The Default registers nothing,
+    so a standalone install has the same list, the same routes and the same
+    decisions as before the seam existed.
+    """
+
+    def entries(self) -> Tuple[DecisionModelEntry, ...]: ...
 
 
 class TelemetryProvider(Protocol):
@@ -888,6 +1280,31 @@ class DashboardContributor(Protocol):
 
     def sso_login_handler(self) -> Optional[Callable]:
         """Return the SSO-login WS handler, or ``None`` to keep the core stub."""
+        ...
+
+    def company_sign_in_defaults(self) -> Dict[str, str]:
+        """The start URL and region the Company SSO sign-in form starts with.
+
+        ``{"start_url": ..., "region": ...}``; either may be omitted. WIRED:
+        ``auth/company_sign_in.py`` reads it for ``GET /api/kas-login`` only when
+        the person has not saved ``agent.kas_sso_start_url``, and drops a URL or
+        region that sign-in would refuse. The form stays editable. ``{}`` (the
+        Default) leaves the field empty. v1 method addition (no
+        ``CONTRACT_VERSION`` bump); a contributor without it supplies nothing.
+        """
+        ...
+
+    def idc_sign_in_profiles(self) -> Dict[str, Dict[str, Any]]:
+        """IAM Identity Center start URLs that sign in with the edition's own form.
+
+        ``{start_url: {"scopes": [...], "grant_types": [...], "issuer_url": str,
+        "profile_arn": str}}``. WIRED: ``auth/login/endpoints.py`` asks it only while
+        the ``crew_client`` feature preview is on. Such a start URL registers its own
+        SSO-OIDC client with that form and takes the pinned profile ARN instead of
+        asking the control plane. While it is the stored sign-in, the usage poll
+        makes no call and no local KAS agent starts. ``{}`` (the Default) changes
+        nothing. v1 method addition (no ``CONTRACT_VERSION`` bump).
+        """
         ...
 
     def mixed_internal_api_paths(self) -> "frozenset[str]":

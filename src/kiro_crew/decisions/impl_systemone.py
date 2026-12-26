@@ -38,6 +38,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from kiro_crew.config.sections import DECISION_PROVIDER_MODEL_DEFAULT
+from kiro_crew.dashboard.urls import is_loopback
 from kiro_crew.decisions.local_models import active_id, is_loopback_endpoint
 from kiro_crew.decisions.types import (
     IMAGE_FORMATS,
@@ -54,6 +55,7 @@ from kiro_crew.decisions.types import (
     Score,
     is_model_id,
 )
+from kiro_crew.http_proxy import ProxyUnavailable, resolve_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -144,15 +146,19 @@ VAULT_SECRET_NAME = HOSTED_TYPESAFE.vault_secret
 # would pay a TCP+TLS handshake each time (over a second to Cloudflare's API),
 # longer than the default ``timeout_ms``. HTTP/2 (via ALPN) lets decisions in
 # flight share one connection. Keyed by loop because connections are bound to the
-# loop that opened them.
+# loop that opened them, and by forward proxy because httpx takes the proxy per
+# client, not per request.
 #
 # Nothing per-endpoint lives on the client: the ``Authorization`` header, URL and
 # timeout go on each request, so a credential is never attached to a connection,
 # and a changed ``provider.endpoint`` just opens a new one.
 _KEEPALIVE_SECS = 15.0
 _POOL_LIMIT = 16
-_sessions: dict[asyncio.AbstractEventLoop, Any] = {}
+_sessions: dict[tuple[asyncio.AbstractEventLoop, str | None], Any] = {}
 _sessions_lock = threading.Lock()
+#: Set once the missing ``h2`` package has been logged, so it is said once per
+#: process rather than once per new client.
+_http2_missing_warned = False
 
 
 def _refuse_all_cookies() -> Any:
@@ -162,8 +168,8 @@ def _refuse_all_cookies() -> Any:
     return CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
 
 
-def _session_for_running_loop() -> Any:
-    """The shared persistent client for the running loop, created on first use.
+def _session_for_running_loop(proxy: str | None = None) -> Any:
+    """The shared persistent client for the running loop and *proxy*, created on first use.
 
     Recreated when it was closed, and never shared across loops. Entries whose loop
     has closed are dropped here: no running loop can close their client, and the
@@ -171,35 +177,74 @@ def _session_for_running_loop() -> Any:
 
     The cookie jar refuses every cookie on purpose: a client that outlives a
     request would otherwise replay any ``Set-Cookie`` the provider (or something in
-    front of it) sent on every later decision. ``trust_env`` is off so no proxy
-    variable and no ``.netrc`` credential is read from the environment, and TLS
-    verification uses the process's default context (the system trust store the
-    gateway installs), not a bundled CA file.
+    front of it) sent on every later decision. ``trust_env`` is off so no ``.netrc``
+    credential is read from the environment; the forward proxy is the *proxy*
+    :func:`_proxy_for` looked up, ``None`` to connect directly. TLS verification
+    uses the process's default context (the system trust store the gateway
+    installs), not a bundled CA file.
     """
     import ssl
 
     import httpx
 
+    global _http2_missing_warned
     loop = asyncio.get_running_loop()
     with _sessions_lock:
-        for dead in [lp for lp in _sessions if lp.is_closed()]:
+        for dead in [key for key in _sessions if key[0].is_closed()]:
             _sessions.pop(dead)
-        session = _sessions.get(loop)
+        session = _sessions.get((loop, proxy))
         if session is None or session.is_closed:
-            session = httpx.AsyncClient(
-                http2=True,
-                verify=ssl.create_default_context(),
-                trust_env=False,
-                follow_redirects=False,
-                cookies=_refuse_all_cookies(),
-                limits=httpx.Limits(
+            options = {
+                "verify": ssl.create_default_context(),
+                "trust_env": False,
+                "proxy": proxy,
+                "follow_redirects": False,
+                "cookies": _refuse_all_cookies(),
+                "limits": httpx.Limits(
                     max_connections=_POOL_LIMIT,
                     max_keepalive_connections=_POOL_LIMIT,
                     keepalive_expiry=_KEEPALIVE_SECS,
                 ),
-            )
-            _sessions[loop] = session
+            }
+            try:
+                session = httpx.AsyncClient(http2=True, **options)
+            except ImportError:
+                # httpx needs the ``h2`` package for HTTP/2 and raises here without
+                # it. A runtime assembled without the ``http2`` extra would then fail
+                # every decision before it is sent; HTTP/1.1 over the same pool
+                # keeps them working.
+                if not _http2_missing_warned:
+                    _http2_missing_warned = True
+                    logger.warning(
+                        "decisions: the h2 package is not installed, so the provider "
+                        "client uses HTTP/1.1; install httpx[http2] for HTTP/2"
+                    )
+                session = httpx.AsyncClient(http2=False, **options)
+            _sessions[(loop, proxy)] = session
         return session
+
+
+async def _proxy_for(endpoint: str) -> str | None:
+    """The forward proxy for *endpoint*, or ``None`` to connect directly.
+
+    The proxy variables and OS settings, ``NO_PROXY`` included, read off the loop;
+    an HTTP(S) proxy only. A loopback endpoint, a literal address or a name such as
+    ``localhost``, with or without the DNS root dot, is a server on this machine: a
+    remote proxy cannot reach it, and the key and state the request carries must not
+    leave the machine.
+    """
+    host = (urlsplit(endpoint).hostname or "").removesuffix(".")
+    if is_loopback_endpoint(endpoint) or is_loopback(host):
+        return None
+    try:
+        proxy = await asyncio.to_thread(resolve_proxy, endpoint, for_aiohttp=False)
+    except ProxyUnavailable as exc:
+        raise ProviderProtocolError(str(exc)) from None
+    # A bare ``host:port`` is an HTTP proxy, as httpx reads one from the environment.
+    proxy = proxy if not proxy or "://" in proxy else f"http://{proxy}"
+    # The shared resolver already refuses configured unsupported schemes; keep
+    # this last check defensive for a value whose shape changed after resolution.
+    return proxy if proxy and urlsplit(proxy).scheme in ("http", "https") else None
 
 
 async def close_sessions() -> None:
@@ -214,7 +259,7 @@ async def close_sessions() -> None:
     with _sessions_lock:
         held = list(_sessions.items())
         _sessions.clear()
-    for loop, session in held:
+    for (loop, _proxy), session in held:
         if loop is running:
             with contextlib.suppress(Exception):
                 await session.aclose()
@@ -227,8 +272,62 @@ class ProviderProtocolError(RuntimeError):
     """The provider answered, but not in a shape this module can read."""
 
 
+class ProviderKeyMissingError(ProviderProtocolError):
+    """There is no key to send, so nothing was."""
+
+    failure = "no_key"  # ``pause.NO_KEY``
+
+
 class ProviderHttpError(RuntimeError):
-    """The provider answered with a non-2xx status."""
+    """The provider answered with a non-2xx status, kept on :attr:`status`."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"HTTP {status}")
+        self.status = status
+
+
+class ProviderUnreachableError(RuntimeError):
+    """The connection failed before a whole response arrived."""
+
+
+#: Statuses a busy server answers with: the local launchers' ``503`` when a
+#: decision cannot start in time, and ``429``.
+_BUSY_STATUSES = frozenset({429, 503})
+
+
+def error_word(exc: BaseException) -> str | None:
+    """The word after ``provider:`` on a failed decision's row, else ``None``.
+
+    ``busy`` for a ``503`` or ``429``, ``http-4xx`` and ``http-5xx`` for other
+    error statuses, ``unreachable`` when the connection failed, and ``protocol``
+    when the client could not build, send or read the call (any other status
+    included, since the client follows no redirect). A closed set of fixed words,
+    so the row stays one countable token and carries no provider text.
+    """
+    if isinstance(exc, ProviderHttpError):
+        status = getattr(exc, "status", None)
+        if isinstance(status, int) and not isinstance(status, bool):
+            if status in _BUSY_STATUSES:
+                return "busy"
+            if 400 <= status <= 499:
+                return "http-4xx"
+            if 500 <= status <= 599:
+                return "http-5xx"
+        return "protocol"
+    if isinstance(exc, ProviderUnreachableError):
+        return "unreachable"
+    if isinstance(exc, ProviderProtocolError):
+        return "protocol"
+    return None
+
+
+def names_vault_key(raw: str) -> bool:
+    """Whether ``provider.api_key`` = *raw* is the one reference this module reads."""
+    value = (raw or "").strip()
+    return (
+        value.startswith(_SECRET_PREFIX)
+        and value[len(_SECRET_PREFIX) :].strip() == VAULT_SECRET_NAME
+    )
 
 
 def resolve_api_key(raw: str) -> str:
@@ -237,8 +336,9 @@ def resolve_api_key(raw: str) -> str:
     ``provider.api_key`` lives in the agent-writable ``config.json``, so a literal
     there would let a prompt-injected shell send any secret it can read as the
     bearer token. Only ``secret://TYPESAFE_API_KEY`` resolves, from the dashboard
-    vault the agent cannot read. Anything else, or a vault failure, returns empty
-    and the caller refuses the request.
+    vault the agent cannot read. Anything else, or an absent entry, returns empty
+    and the caller refuses the request. A vault that cannot be read raises: the key
+    may be there.
 
     WHERE the key goes is decided by the gate: it sends only while consent
     (``decisions.consent.permits``) holds for the configured endpoint.
@@ -272,7 +372,7 @@ def resolve_api_key(raw: str) -> str:
     except Exception as exc:
         # Exception class only: neither vault paths nor entry names belong here.
         logger.warning("decisions: vault lookup for the provider failed: %s", type(exc).__name__)
-        return ""
+        raise ProviderProtocolError("the vault could not be read") from None
 
 
 def _to_wire(
@@ -497,10 +597,12 @@ def _as_bounded_str_or_none(raw: Any) -> str | None:
 
 
 def _response_meta(parsed: Any, request_id: Any) -> dict[str, Any] | None:
-    """The three provider-stamped fields worth a row, each bounded, or ``None``.
+    """The provider-stamped fields worth a row, each bounded, or ``None``.
 
     ``model`` (``jev-latest`` is an alias that can move under a caller), the token
-    ``usage`` the provider reports, and the ``x-typesafe-request-id`` header. Only
+    ``usage`` the provider reports, and the ``x-typesafe-request-id`` header.
+    ``usage.truncated`` and ``usage.state_tokens_dropped`` say a server cut the
+    state to fit its window (Laya reports both), which no answer shows. Only
     the fields actually present are returned, and ``None`` when none are, so a row
     carries metadata only where the provider supplied some. Reads only these keys:
     it never includes ``answers`` or ``state``, so no conversation text can reach it.
@@ -518,6 +620,12 @@ def _response_meta(parsed: Any, request_id: Any) -> dict[str, Any] | None:
         output_tokens = _as_int_or_none(usage.get("output_tokens"))
         if output_tokens is not None:
             meta["output_tokens"] = output_tokens
+        truncated = usage.get("truncated")
+        if isinstance(truncated, bool):
+            meta["provider_truncated"] = truncated
+        dropped = _as_int_or_none(usage.get("state_tokens_dropped"))
+        if dropped is not None:
+            meta["provider_state_tokens_dropped"] = dropped
     rid = _as_bounded_str_or_none(request_id)
     if rid is not None:
         meta["request_id"] = rid
@@ -563,7 +671,11 @@ class SystemOneProvider:
         if not is_loopback_endpoint(self._endpoint):
             api_key = await asyncio.to_thread(resolve_api_key, self._api_key_setting)
             if not api_key:
-                raise ProviderProtocolError("no api key configured")
+                setting = str(self._api_key_setting or "").strip()
+                if setting and not names_vault_key(setting):
+                    # Another value than the reference: a saved key would not be read.
+                    raise ProviderProtocolError("no api key: the reference is not supported")
+                raise ProviderKeyMissingError("no api key configured")
             headers["Authorization"] = f"Bearer {api_key}"
         else:
             _warn_keyless_custom_loopback(self._endpoint, self._model)
@@ -575,7 +687,7 @@ class SystemOneProvider:
         # Per request, not per client: the client is shared, and the bound covers
         # waiting for a pooled connection as well as the exchange itself.
         seconds = max(0.001, (timeout_ms or 0.0) / 1000.0)
-        session = _session_for_running_loop()
+        session = _session_for_running_loop(await _proxy_for(self._endpoint))
         # No redirects, ever: consent is bound to THIS endpoint, and following a
         # 3xx would replay the body -- conversation text and skill descriptions
         # -- to whatever Location the server named. A 3xx is refused below as a
@@ -590,7 +702,7 @@ class SystemOneProvider:
                     timeout=httpx.Timeout(seconds),
                 ) as resp:
                     if resp.status_code < 200 or resp.status_code >= 300:
-                        raise ProviderHttpError(f"HTTP {resp.status_code}")
+                        raise ProviderHttpError(resp.status_code)
                     # Read inside the response context, before the body: the header
                     # is the one piece of metadata that does not live in the body.
                     request_id = resp.headers.get(_REQUEST_ID_HEADER)
@@ -610,6 +722,10 @@ class SystemOneProvider:
         except httpx.TimeoutException:
             # The gate reads a timeout by its class; keep it one.
             raise asyncio.TimeoutError from None
+        except (httpx.UnsupportedProtocol, httpx.LocalProtocolError, httpx.ProxyError):
+            raise ProviderProtocolError("transport refused the call") from None
+        except httpx.TransportError:
+            raise ProviderUnreachableError("connection failed") from None
         text = b"".join(chunks).decode("utf-8", errors="replace")
         import json
 
@@ -631,7 +747,7 @@ class SystemOneProvider:
         state and no question: only the handshake is wanted, so its status is
         ignored. The gate calls this only where it would also send a decision.
         """
-        session = _session_for_running_loop()
+        session = _session_for_running_loop(await _proxy_for(self._endpoint))
         seconds = max(0.001, (_as_float_or_none(self._timeout_ms) or 0.0) / 1000.0)
         import httpx
 

@@ -11,6 +11,7 @@ import json
 
 import pytest
 from chat_test_helpers import _make_state
+from redaction_structured_cases import github_classic
 from shared_crew_host_isolation import host_isolation  # noqa: F401
 
 from kiro_crew.dashboard import state as state_module
@@ -20,6 +21,7 @@ from kiro_crew.dashboard.slot_persistence import metadata_codec as codec
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.shared_crew import attribution as attr
 from kiro_crew.shared_crew import participants as parts
+from kiro_crew.shared_crew import people
 from kiro_crew.shared_crew.contracts import ActorContext, Principal, Provenance, Transport
 from kiro_crew.shared_crew.identity import tailnet_principal
 
@@ -186,7 +188,7 @@ async def test_a_resume_replaying_history_adds_no_participant(state):
 
 def test_a_stored_label_is_redacted_on_read_back():
     slot = _PartSlot("parts-redact")
-    secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    secret = github_classic(seed=86)
     display = {"name": f"Bob {secret}", "login": "bob@example.com", "captured_at": None}
     leaky = {**BOB.to_public_dict(), "display": display}
     parts.restore_from_metadata(
@@ -194,6 +196,10 @@ def test_a_stored_label_is_redacted_on_read_back():
     )
     assert _ids(slot) == [BOB.id]
     assert secret not in json.dumps(parts.ordered(slot))
+    stored = {"participants": {"entries": [{"principal": leaky, "last_at": 1.0}]}}
+    listed = parts.other_participants_from_meta(stored, ALICE.id)
+    assert [p["id"] for p in listed] == [BOB.id]
+    assert secret not in json.dumps(listed)
 
 
 def test_participants_survive_a_full_save_and_restart(state):
@@ -213,6 +219,30 @@ def test_participants_survive_a_full_save_and_restart(state):
     fresh = _PartSlot("parts-save-restored")
     codec.apply(state, fresh, line, codec.Restore(name="parts-save-restored"))
     assert _ids(fresh) == _ids(slot) == [ALICE.id, BOB.id]
+
+
+def test_people_lists_a_persisted_writer_after_a_restart(state, monkeypatch):
+    """The observed list is in memory, so after a restart a teammate who only wrote
+    in a session someone else created is listed from that session's catalog row."""
+    slot = state.get_or_create_slot("parts-people")
+    attr.stamp_creator(slot, _actor(ALICE), now=1.0)
+    _write(slot, ALICE)
+    _write(slot, BOB)
+    assert _save_slot_to_history(state, slot, force=True)
+
+    monkeypatch.setattr(people, "_REGISTRY", people.ObservedPeople())
+    people.observe(ALICE)
+    rows = state.conversation_log.list_sessions_indexed()
+    # The creator is the row's attribution, so the row carries only the others.
+    assert [
+        [p["id"] for p in r["other_participants"]] for r in rows if r.get("other_participants")
+    ] == [[BOB.id]]
+    view = people.people_view(ALICE, rows)
+    found = {row["principal"]["id"]: row for row in view["people"]}
+    assert found[ALICE.id]["sources"] == [people.SOURCE_OBSERVED, people.SOURCE_SESSION_CREATOR]
+    bob = found[BOB.id]
+    assert bob["sources"] == [people.SOURCE_SESSION_PARTICIPANT]
+    assert (bob["first_seen_at"], bob["last_seen_at"], bob["sessions_created"]) == (None, None, 0)
 
 
 def test_an_unreadable_or_non_person_stored_entry_reads_as_nobody():

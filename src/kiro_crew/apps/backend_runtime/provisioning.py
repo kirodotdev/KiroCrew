@@ -33,8 +33,13 @@ from kiro_crew.apps.interpreter import app_deps_dir
 from kiro_crew.apps.manager import _DEPS_STAGING_SWEEP_RE
 from kiro_crew.apps.manifest import REQUIREMENTS_TXT_MAX_BYTES, requirements_in_tree
 from kiro_crew.apps.registry import minimal_env
+from kiro_crew.apps.setup_mask import app_setup_mask_targets
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.sandbox import cgroup_scope_argv, run_limited, wrap_argv
+from kiro_crew.sandbox import (
+    cgroup_scope_argv,
+    run_limited,
+    wrap_argv,
+)
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 
@@ -322,6 +327,9 @@ class _PinnedDir:
 
     The path is pinned exactly as handed in, so the CALLER owns
     :func:`_pinned_ancestors`: splitting it here would guess this one's depth.
+    *what* and *during* name the directory and the transaction in a refusal; an
+    app update pins its app directory and swap trees with the same class
+    (``kiro_crew.apps.manager_tree``).
 
     A path-based check-then-use is a TOCTOU window: a RUNNING app can swap
     ``data/`` for a symlink after the validation and have every later rename
@@ -335,22 +343,26 @@ class _PinnedDir:
     stands, backed by symlink creation being privileged there.
     """
 
-    def __init__(self, path: Path) -> None:
+    def __init__(
+        self, path: Path, *, what: str = "app data directory", during: str = "provisioning"
+    ) -> None:
         self.path = path
+        self.what = what
+        self.during = during
         self.fd: int | None = None
         self._win_id: tuple[int, int] | None = None
         if pinned_fs.supports_pinned_walk():
             # pin_parent walks every component openat+O_NOFOLLOW (see
             # kiro_crew.pinned_fs for the invariants); a link anywhere on
             # the way - or at the target - is refused, not followed.
-            self.fd = pinned_fs.pin_parent(str(path), what="app data directory", refusal=OSError)
+            self.fd = pinned_fs.pin_parent(str(path), what=what, refusal=OSError)
         else:
             # Windows: capture the directory identity (volume serial + file
             # index via st_dev/st_ino) so verify() can detect a junction
             # swapped in mid-transaction - junction creation needs no
             # privilege, so the pre-check alone is a TOCTOU window there.
             if platform_compat.is_link_or_junction(path):
-                raise OSError("app data directory is a symlink/junction; refusing")
+                raise OSError(f"{what} is a symlink/junction; refusing")
             st = os.stat(str(path))
             self._win_id = (st.st_dev, st.st_ino)
 
@@ -374,27 +386,26 @@ class _PinnedDir:
             st_fd = os.fstat(self.fd)
             st_path = os.lstat(str(self.path))
             if (st_fd.st_dev, st_fd.st_ino) != (st_path.st_dev, st_path.st_ino):
-                raise OSError("app data directory was replaced mid-provisioning; refusing")
+                raise OSError(f"{self.what} was replaced mid-{self.during}; refusing")
             return
         if platform_compat.is_link_or_junction(self.path):
-            raise OSError("app data directory was replaced mid-provisioning; refusing")
+            raise OSError(f"{self.what} was replaced mid-{self.during}; refusing")
         st_now = os.stat(str(self.path))
         if self._win_id is not None and (st_now.st_dev, st_now.st_ino) != self._win_id:
-            raise OSError("app data directory was replaced mid-provisioning; refusing")
+            raise OSError(f"{self.what} was replaced mid-{self.during}; refusing")
 
-    def rename(self, src_name: str, dst_name: str) -> None:
+    def rename(self, src_name: str, dst_name: str, also: _PinnedDir | None = None) -> None:
         """Rename WITHIN the pinned dir, immune to a swapped path.
 
         POSIX renames are dir_fd-relative (cannot be redirected at all);
         on Windows the identity is revalidated immediately before the
         path-based rename, shrinking the swap window to the single rename
-        syscall.
+        syscall. See :meth:`_rename_by_path` for the Windows retry.
         """
         if self.fd is not None:
             os.rename(src_name, dst_name, src_dir_fd=self.fd, dst_dir_fd=self.fd)
         else:
-            self.verify()
-            os.rename(str(self.path / src_name), str(self.path / dst_name))
+            self._rename_by_path(self.path / src_name, self.path / dst_name, also)
 
     def rename_out(self, src_name: str, dst: Path) -> None:
         """Move an entry OUT of the pinned dir to a path destination.
@@ -408,8 +419,21 @@ class _PinnedDir:
         if self.fd is not None:
             os.rename(src_name, str(dst), src_dir_fd=self.fd)
         else:
+            self._rename_by_path(self.path / src_name, dst)
+
+    def _rename_by_path(self, src: Path, dst: Path, also: _PinnedDir | None = None) -> None:
+        """Windows rename with ``rename_with_retry``'s budget; :meth:`verify` (and *also*'s,
+        the moved tree's pin) runs before EVERY attempt, so a swap is never renamed."""
+
+        from kiro_crew.atomic_write import _retry_sharing_window
+
+        def _checked_rename(source: str, target: str) -> None:
             self.verify()
-            os.rename(str(self.path / src_name), str(dst))
+            if also is not None:
+                also.verify()
+            os.rename(source, target)
+
+        _retry_sharing_window(_checked_rename, src, dst)
 
 
 def _pinned_remove_entry(pin: "_PinnedDir", parent: Path, name: str) -> None:
@@ -658,7 +682,8 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
     ahead of the trusted module - so this is only ever called for apps whose
     code runs from the writable app dir itself.
     """
-    # Local import: a module-level name would be served by this module's facade.
+    # Local imports: a module-level name would be served by this module's facade.
+    from kiro_crew.apps.manifest import requirements_verdict
     from kiro_crew.bounded_read import bounded_read
 
     # Install Python dependencies into a per-app deps dir (isolated from the
@@ -704,10 +729,17 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
         # or digested). On Windows, where os.O_NOFOLLOW is absent and the
         # parent chain is not pinned, the open refuses a link at the final
         # name itself (_open_contained_nofollow).
+        # The clause the refusal reports. Each raise below sets it first; an
+        # OSError from the open or read itself keeps the default plus its
+        # strerror, never str(exc), which can carry a path.
+        cause = "it could not be opened or read"
         try:
             resolved = requirements_in_tree(root, req_file)
             if resolved is None:
-                raise OSError("requirements.txt resolves outside the app root or is not a file")
+                # A file that changed between the rule and this re-check
+                # leaves the cause empty; the default still names a read failure.
+                cause = requirements_verdict(root, req_file)[1] or cause
+                raise OSError(cause)
             root_resolved, open_target = resolved
             # Descriptor-relative, every-component-no-follow open: the
             # containment check above (`requirements_in_tree`, the rule the
@@ -718,22 +750,21 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
             fd = _open_contained_nofollow(root_resolved, open_target)
             with os.fdopen(fd, "rb") as fh:
                 if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-                    raise OSError("requirements.txt is not a regular file")
+                    cause = "it is not a regular file"
+                    raise OSError(cause)
                 # Bounded read: this buffer lives in the GATEWAY's memory
                 # and the file is app-controlled - cap it instead of letting
                 # a giant file take the gateway down.
                 req_bytes = bounded_read(fh, _DEPS_REQ_MAX_BYTES + 1)
                 if len(req_bytes) > _DEPS_REQ_MAX_BYTES:
-                    raise OSError("requirements.txt exceeds the size cap")
-        except OSError:
+                    cause = f"it is larger than the {_DEPS_REQ_MAX_BYTES}-byte size cap"
+                    raise OSError(cause)
+        except OSError as exc:
             req_bytes = None
+            if exc.errno is not None and exc.strerror:
+                cause = f"{cause} ({exc.strerror})"
         if req_bytes is None:
-            provision_error = (
-                f"Refusing requirements.txt for app {app_name}: it is a "
-                f"symlink escaping the app directory, not a regular file, or "
-                f"unreadable (out-of-root symlinked requirements are not "
-                f"installed)"
-            )
+            provision_error = f"Refusing requirements.txt for app {app_name}: {cause}"
     if req_bytes is not None:
         deps_dir = app_deps_dir(root)
         prior = deps_dir.parent / _DEPS_PRIOR_NAME
@@ -898,6 +929,8 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                         str(req_src),
                     ),
                     mode="standard",
+                    # A source build runs third-party setup code.
+                    extra_hidden_dirs=app_setup_mask_targets(),
                 )
                 pip_cmd = cgroup_scope_argv(pip_cmd)  # cgroup DoS ceiling
                 # check=True: a non-zero pip exit IS a provisioning failure. It
@@ -980,7 +1013,7 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                 _pinned_remove_entry(pin, deps_dir.parent, prior.name)
                 if deps_dir.exists():
                     pin.rename(deps_dir.name, prior.name)
-                pin.rename(staging.name, deps_dir.name)
+                pin.rename(staging.name, deps_dir.name, also=staging_pin)
                 staging_pin.close()
                 _pinned_remove_entry(pin, deps_dir.parent, prior.name)
             except Exception as exc:

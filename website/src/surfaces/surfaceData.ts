@@ -9,9 +9,10 @@
  *
  * Only route, label key, group and the advertising flags live here. A field the
  * registry documents (`appOnly`, `hiddenFromNav`, `previewFlag`, `pinnable`,
- * `configSwitch`, `formerApp`) means exactly what `registry.ts` says it means.
+ * `configSwitch`, `configSwitchDefault`, `formerApp`) means exactly what
+ * `registry.ts` says it means.
  */
-import { PREVIEW_WEBHOOKS } from '../utils/previewFlags'
+import { PREVIEW_AUTOMATIONS } from '../utils/previewFlags'
 
 /** Sidebar group bucket; `registry.ts` re-exports it as `SurfaceGroup`. */
 export type SurfaceGroup = 'Main' | 'Apps' | 'Platform' | 'Bottom'
@@ -41,6 +42,7 @@ export interface SurfaceNavData {
   previewFlag?: string
   pinnable?: boolean
   configSwitch?: string
+  configSwitchDefault?: boolean
   formerApp?: string
 }
 
@@ -52,7 +54,7 @@ export const BUILTIN_SURFACE_NAV = {
   },
   members: {
     navId: 'members', route: '/members', label: surfaceMachineValue('Bots'), labelKey: 'nav.crew_members',
-    group: surfaceMachineValue('Main'), slotMode: 'member',
+    group: surfaceMachineValue('Main'), slotMode: 'member', configSwitch: 'dashboard.bots_enabled',
   },
   notifications: {
     navId: 'notifications', route: '/notifications', label: surfaceMachineValue('Notifications'),
@@ -60,15 +62,21 @@ export const BUILTIN_SURFACE_NAV = {
   },
   projects: {
     navId: 'projects', route: '/projects', label: surfaceMachineValue('Task Runner'), labelKey: 'nav.task_runner',
-    group: surfaceMachineValue('Apps'), configSwitch: 'taskrunner.enabled', formerApp: 'projects',
+    group: surfaceMachineValue('Apps'), configSwitch: 'taskrunner.enabled', configSwitchDefault: false,
+    formerApp: 'projects',
+  },
+  channels: {
+    navId: 'channels', route: '/channels', label: surfaceMachineValue('Channels'), labelKey: 'nav.channels',
+    group: surfaceMachineValue('Apps'), configSwitch: 'dashboard.channels_enabled', configSwitchDefault: false,
+    formerApp: 'channels',
   },
   schedule: {
     navId: 'schedule', route: '/schedule', label: surfaceMachineValue('Schedule'), labelKey: 'nav.schedule',
-    group: surfaceMachineValue('Main'),
+    group: surfaceMachineValue('Main'), configSwitch: 'dashboard.schedule_enabled',
   },
   webhooks: {
     navId: 'webhooks', route: '/webhooks', label: surfaceMachineValue('Webhooks'), labelKey: 'nav.webhooks',
-    group: surfaceMachineValue('Main'), previewFlag: PREVIEW_WEBHOOKS, hiddenFromNav: true,
+    group: surfaceMachineValue('Main'), hiddenFromNav: true,
   },
   apps: {
     navId: 'apps', route: '/apps', label: surfaceMachineValue('Explore'), labelKey: 'nav.discover',
@@ -93,9 +101,11 @@ export const BUILTIN_SURFACE_NAV = {
  *
  * `labelKey` reuses the tab strip's own catalog keys
  * (`pages.capabilitiesPage.*_label`), so the promoted row and the tab it
- * promotes cannot drift apart per locale.
+ * promotes cannot drift apart per locale. `previewFlag` is set on a tab the
+ * page shows only while that Feature Preview is on, so the pinnable row and the
+ * palette entry follow the same gate.
  */
-export const CAPABILITY_SUB_ITEM_NAV: readonly { tab: string; labelKey: string; label: string }[] = [
+export const CAPABILITY_SUB_ITEM_NAV: readonly { tab: string; labelKey: string; label: string; previewFlag?: string }[] = [
   { tab: 'crews', labelKey: 'pages.capabilitiesPage.crews_label', label: surfaceMachineValue('Crews') },
   { tab: 'skills', labelKey: 'pages.capabilitiesPage.skills_label', label: surfaceMachineValue('Skills') },
   { tab: 'mcp-servers', labelKey: 'nav.mcp_servers', label: surfaceMachineValue('MCP Servers') },
@@ -104,10 +114,11 @@ export const CAPABILITY_SUB_ITEM_NAV: readonly { tab: string; labelKey: string; 
   { tab: 'steering', labelKey: 'pages.capabilitiesPage.steering_label', label: surfaceMachineValue('Steering files') },
   { tab: 'hooks', labelKey: 'pages.capabilitiesPage.hooks_label', label: surfaceMachineValue('Hooks') },
   { tab: 'workflows', labelKey: 'pages.capabilitiesPage.workflows_label', label: surfaceMachineValue('Workflows') },
+  { tab: 'automations', labelKey: 'pages.capabilitiesPage.automations_label', label: surfaceMachineValue('Automations'), previewFlag: PREVIEW_AUTOMATIONS },
 ]
 
 /** The pinnable surface for one Customize tab, as `builtins.tsx` registers it. */
-export function capabilitySubItemNav(s: { tab: string; labelKey: string; label: string }): SurfaceNavData {
+export function capabilitySubItemNav(s: { tab: string; labelKey: string; label: string; previewFlag?: string }): SurfaceNavData {
   return {
     navId: `capabilities-${s.tab}`,
     route: `/capabilities?tab=${s.tab}`,
@@ -115,6 +126,7 @@ export function capabilitySubItemNav(s: { tab: string; labelKey: string; label: 
     labelKey: s.labelKey,
     group: surfaceMachineValue('Main'),
     pinnable: true,
+    ...(s.previewFlag ? { previewFlag: s.previewFlag } : {}),
   }
 }
 
@@ -131,14 +143,16 @@ export const SURFACE_FORMER_APPS: ReadonlyMap<string, string> = new Map(
 
 /**
  * Whether a surface's `configSwitch` lets it be offered, given the
- * `['kirocrewConfig']` read. Only a literal `false` turns it off, so a surface
- * with no switch, or a config not read yet, is offered as before.
+ * `['kirocrewConfig']` read. A surface with no switch is offered. A switch that
+ * holds no boolean (a config not read yet) reads as its `configSwitchDefault`:
+ * on unless that is `false`, so a default-on surface is offered as before and a
+ * default-off one stays off until the gateway says it is on.
  */
-export function surfaceSwitchedOn(s: { configSwitch?: string }, config: unknown): boolean {
+export function surfaceSwitchedOn(s: { configSwitch?: string; configSwitchDefault?: boolean }, config: unknown): boolean {
   if (!s.configSwitch) return true
   let value: unknown = config
   for (const part of s.configSwitch.split('.')) {
     value = value !== null && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined
   }
-  return value !== false
+  return typeof value === 'boolean' ? value : s.configSwitchDefault !== false
 }

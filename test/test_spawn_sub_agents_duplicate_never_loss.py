@@ -749,11 +749,13 @@ async def _run_as_far_as_it_goes(route: asyncio.Task[Any]) -> None:
         await asyncio.sleep(0)
 
 
-async def _drive_cron_turn(*, ending: str, children: int = 1) -> dict[str, Any]:
+async def _drive_cron_turn(
+    *, ending: str, children: int = 1, mark: Any = _mark_under_the_live_turn
+) -> dict[str, Any]:
     """The real cron callback over a real lease. The turn's ``spawn_sub_agents``
-    reply is written and marked through the real endpoint; each child's completion
-    then reaches the real cron route on its own task while the turn is still
-    answering. The turn then ends as *ending* says:
+    reply is written and marked through the real endpoint (*mark*); each child's
+    completion then reaches the real cron route on its own task while the turn is
+    still answering. The turn then ends as *ending* says:
 
     * ``lands`` -- the stream returns a synthesized answer;
     * ``deadline`` -- cancelled, as the job's deadline ``wait_for`` cancels ``_execute``;
@@ -785,7 +787,7 @@ async def _drive_cron_turn(*, ending: str, children: int = 1) -> dict[str, Any]:
 
     async def stream(_client: Any, _message: Any, **kw: Any) -> str:
         seen["turn_session"] = sessions._sessions[key]
-        _mark_under_the_live_turn(sessions, orch.subagent_mgr, key, *(i.id for i in infos))
+        mark(sessions, orch.subagent_mgr, key, *(i.id for i in infos))
         seen["routes"] = [
             asyncio.create_task(
                 orch._finish_subagent_cron_or_notify(
@@ -1382,12 +1384,14 @@ async def test_a_completion_parked_through_a_restart_is_re_announced(tmp_path, m
     sessions.note_turn_landed(key)
     sessions.release(key)
     await asyncio.wait_for(asyncio.gather(*getattr(orch, "_inline_tasks", ())), 30)
-    await async_wait_until(
-        lambda: (tmp_path / info.id / "tombstone.json").exists(),
+    text = await async_wait_until(
+        lambda: (tmp_path / info.id / "tombstone.json").read_text(encoding="utf-8"),
         timeout=10,
+        off_loop=True,
+        ignoring=(FileNotFoundError, PermissionError),
         describe=lambda: "the settle never wrote the tombstone",
     )
-    tomb = json.loads((tmp_path / info.id / "tombstone.json").read_text(encoding="utf-8"))
+    tomb = json.loads(text)
     assert tomb["cause"] == "delivered"
     assert info.id not in [o.get("id") for o in list_orphans()]
 

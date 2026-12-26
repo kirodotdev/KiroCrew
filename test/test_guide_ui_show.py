@@ -20,6 +20,8 @@ from kiro_crew.dashboard.guide_runs import GuideError, GuideStore
 
 _REPO = Path(__file__).resolve().parents[1]
 _PLANS_TS = _REPO / "website" / "src" / "uiLocations" / "guidePlans.gen.ts"
+#: The index facts the first load reads, generated beside the plans.
+_INDEX_TS = _REPO / "website" / "src" / "uiLocations" / "guideIndex.gen.ts"
 
 #: The generator's caution list (``GUIDE_CAUTION_IDS``): destructive or
 #: data-replacing controls a guide may point at, with a caution on its last
@@ -54,13 +56,16 @@ def _by_id() -> dict[str, dict[str, Any]]:
     return {loc["id"]: loc for loc in _index()["locations"]}
 
 
+@pytest.fixture(scope="module")
+def _no_auto_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """One missing auto tier for the whole module: the caches key on each source's path
+    and stat, so they hit from case to case and miss for a case with its own index."""
+    return tmp_path_factory.mktemp("guide-ui-show") / "no-auto-tier.json"
+
+
 @pytest.fixture(autouse=True)
-def _fresh_caches(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    guide_catalog.ui_show_plans.cache_clear()
-    ui_index._cache.update(key=None, index=None)
-    _floor_monkeypatch.setattr(ui_index, "AUTO_INDEX_PATH", tmp_path / "no-auto-tier.json")
-    yield
-    guide_catalog.ui_show_plans.cache_clear()
+def _no_auto_tier(_floor_monkeypatch: pytest.MonkeyPatch, _no_auto_path: Path) -> None:
+    _floor_monkeypatch.setattr(ui_index, "AUTO_INDEX_PATH", _no_auto_path)
 
 
 # ── catalog ──
@@ -374,7 +379,7 @@ def _ts_const(text: str, name: str) -> Any:
 
 
 def test_the_browser_module_and_the_index_carry_one_build_digest() -> None:
-    text = _PLANS_TS.read_text(encoding="utf-8")
+    text = _INDEX_TS.read_text(encoding="utf-8")
     raw = _index()
     manifest = guide_catalog.ui_build_manifest()
     assert _ts_const(text, "GUIDE_BUILD_DIGEST") == raw["build_digest"] == manifest.build_digest
@@ -391,7 +396,8 @@ def test_the_browser_module_and_the_index_carry_one_build_digest() -> None:
         | frozenset(raw["guide_gates"])
     )
     assert manifest.selections == frozenset(raw["guide_selections"])
-    assert manifest.gates["preview_flag:mc-preview-webhooks"] == "developer.webhooks"
+    assert manifest.gates["preview_flag:mc-preview-artifact-deploy"] == "developer.artifact-deploy"
+    assert "preview_flag:mc-preview-webhooks" not in manifest.gates
     assert "preview_flag:mc-preview-crew" not in manifest.gates
     assert manifest.gates["terminal_enabled"] is None
     assert manifest.plan_predicates["chat.older-sessions"] == (

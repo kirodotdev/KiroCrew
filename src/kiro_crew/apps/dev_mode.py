@@ -8,6 +8,15 @@ When an installed app has ``dev: true`` in its ``installed.json``:
   the recommended dev setup symlinks ``ui/`` to the developer's source tree)
   and broadcasts an ``app_reload`` WebSocket event whenever any file changes.
   The dashboard's AppHost reloads so edits appear without a manual refresh.
+  On Windows, link ``ui/`` with a directory junction instead: from cmd, keep
+  the installed ``ui\\`` as a backup
+  (``ren "%USERPROFILE%\\.kiro\\crew\\apps\\<name>\\ui" ui.bak``), run
+  ``mklink /J "%USERPROFILE%\\.kiro\\crew\\apps\\<name>\\ui" "<source>\\ui"``, then re-run
+  ``kirocrew app dev <name> --confirm-out-of-install-root`` so the dev grant
+  binds to the link target. A junction needs no privilege, while a directory
+  symlink needs Developer Mode or an elevated shell. A junction must point at
+  a local absolute path. The route and the watcher follow it the same way
+  they follow a symlink.
 
 Link the whole ``ui/`` DIRECTORY, never individual files inside it: the UI route
 opens the final name with ``O_NOFOLLOW`` (the swap-resistant open that closes
@@ -54,7 +63,7 @@ from kiro_crew.apps.manager import (
     hold_app_record_lock,
     holds_app_record_locks,
 )
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.edition_locks import LOCKED_BY_POLICY
 from kiro_crew.extension_governance import developer_mode_permitted
 from kiro_crew.security import is_sensitive_path, path_contains_sensitive
@@ -220,10 +229,15 @@ def _read_dev_grants_for_update() -> dict[str, str] | None:
 
 
 def _write_dev_grants(grants: dict[str, str]) -> None:
-    """Atomically write the operator grant map to the grants file."""
+    """Atomically write the operator grant map to the grants file.
+
+    The file and its directory are synced before this returns, so a revoked grant
+    stays revoked after a power loss.
+    """
     path = _grants_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(path, json.dumps(grants, indent=2, sort_keys=True) + "\n")
+    atomic_write(path, json.dumps(grants, indent=2, sort_keys=True) + "\n", fsync=True)
+    fsync_dir(path.parent)
 
 
 def _grant_record_unwritable() -> str | None:
@@ -298,6 +312,7 @@ def _scan_installed_dev_apps() -> set[str]:
         try:
             meta = _read_installed(entry.name)
         except Exception:
+            # An install record that fails to load is left out, like a missing one.
             continue
         if meta is not None and meta.dev:
             keep.add(entry.name)

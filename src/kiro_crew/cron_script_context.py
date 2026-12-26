@@ -16,17 +16,20 @@ import logging
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.cron_script_mcp import KeptMcpServers
+from kiro_crew.cron_script_mcp import KeptMcpServers, McpToolError
+from kiro_crew.cron_session_rows import muted_apps_from_config, session_state_rows
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.sandbox import refuse_unaudited_on_dead_fs
-from kiro_crew.security import REDACTED_CREDENTIAL_TAG, redact, redact_exfiltration_urls
+from kiro_crew.security import REDACTED_CREDENTIAL_TAG, redact, refuses, scan_exfiltration_urls
+from kiro_crew.security.blocked_links import blocked_links
 from kiro_crew.security.redaction import (
     _ARN_ACCOUNT_ID_12_DIGITS_RE,
     _BOT_ID_LENGTHS,
@@ -40,6 +43,14 @@ if TYPE_CHECKING:
     from kiro_crew.cron import CronJob
 
 logger = logging.getLogger("kiro_crew.cron_script")
+
+#: Said after a session call's ``member_scope_denied`` refusal, whose own text names no
+#: call a script has: what a cron bound to a Bot uses instead of the session calls.
+_BOT_CRON_SESSION_HINT = (
+    "a cron bound to a Bot cannot drive dashboard sessions; "
+    'ctx.notify(text, session="origin") instead starts or queues a turn in the chat that '
+    "owns the job if that chat is reachable, else the text is sent like a plain notify()"
+)
 
 
 def _delivered_text(message: object) -> str:
@@ -109,10 +120,17 @@ class ScriptContext:
     _port: int = 5476
     _secret: str = ""
     _session_token: str = ""
+    #: The ``time.monotonic()`` reading by which a local MCP server must answer a
+    #: call, set by the launcher inside the script's timeout; ``None`` waits.
+    _mcp_answer_by: float | None = None
     _kept_servers: KeptMcpServers = field(init=False, repr=False, compare=False)
+    #: What each server returned in this run, by server name (:func:`_keep_returned`).
+    _returned: dict[str, str] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        self._kept_servers = KeptMcpServers(session_key=f"cron:{self.job.id}")
+        self._kept_servers = KeptMcpServers(
+            session_key=f"cron:{self.job.id}", answer_by=self._mcp_answer_by
+        )
         # The parent injects the port it minted the credential for. Preferring it
         # keeps credential and dial target from one resolution; KIROCREW_PORT is the
         # fallback for a directly-constructed context and is 5476 on a --port auto
@@ -146,7 +164,7 @@ class ScriptContext:
 
         Raises RuntimeError if delivery fails.
         """
-        safe_text = redact(text)
+        safe_text = redact(text, escaped_quotes=True)
         # Redact kwargs values
         kwargs_str = json.dumps(kwargs) if kwargs else "{}"
         kwargs_str = redact(kwargs_str)
@@ -164,7 +182,8 @@ class ScriptContext:
     #
     # A dispatcher cron lists the folder it files sessions in, opens a session
     # there, seeds it with its first message and sets the session's approval
-    # mode so unattended work does not wait on a prompt. Each call goes to a
+    # mode so unattended work does not wait on a prompt, and closes the session
+    # once its work is done so its agent process does not idle. Each call goes to a
     # ``/api/chat`` route the internal secret already serves, with the same
     # credential ``notify()`` presents; see the class docstring for why no
     # dashboard token is involved. A cron bound to a crew member is admitted to
@@ -188,6 +207,30 @@ class ScriptContext:
             raise RuntimeError(f"list_session_folders() failed: {self._reason(result)}")
         return result
 
+    def list_sessions(self) -> list[dict]:
+        """Return each dashboard chat's state, read from ``GET /api/chat/slots``.
+
+        One dict per chat: ``slot``, ``title``, ``folder_id``, ``status`` (one of
+        ``SESSION_STATUSES``), ``unread`` (``True``, ``False`` or ``None`` when
+        the read state is unknown), ``last_activity`` and ``last_reply`` (ISO
+        times, empty when unknown). Incognito, temporary and channel-born chats
+        are left out. A cron bound to a crew member sees only the chats that
+        member owns or created, as the gateway filters the list for it, and gets
+        no read times, so its ``unread`` is ``None`` on every row.
+        Sends nothing and changes nothing. Raises RuntimeError if the gateway
+        refuses or cannot be reached.
+        """
+        result = self._exchange(
+            urllib.request.Request(
+                f"http://127.0.0.1:{self._port}/api/chat/slots",
+                headers=self._headers(),
+                method="GET",
+            )
+        )
+        if not isinstance(result, list):
+            raise RuntimeError(f"list_sessions() failed: {self._reason(result)}")
+        return session_state_rows(result, muted_apps_from_config())
+
     def create_session_folder(self, name: str, *, parent_id: str = "") -> dict:
         """Create a session folder and return it (``POST /api/chat/folders``).
 
@@ -195,8 +238,8 @@ class ScriptContext:
         script can build a nested layout; an empty one creates it at the top
         level. ``list_session_folders()`` returns each folder's ``id`` and
         ``parent_id``, which is how a script finds an existing child to reuse.
-        The name is redacted the way ``notify()`` redacts its text, because it
-        is rendered in the dashboard sidebar. Raises RuntimeError if the gateway
+        The name is redacted with ``redact()``, because it is rendered in the
+        dashboard sidebar. Raises RuntimeError if the gateway
         refuses or cannot be reached.
         """
         body = {"name": redact(name)}
@@ -208,18 +251,34 @@ class ScriptContext:
         return result
 
     def open_session(
-        self, name: str = "", *, folder_id: str = "", agent: str = "", model: str = ""
+        self,
+        name: str = "",
+        *,
+        folder_id: str = "",
+        agent: str = "",
+        model: str = "",
+        muted: bool = False,
     ) -> str:
         """Open a dashboard session and return its slot key (``POST /api/chat/slots``).
 
         An omitted argument is left out of the request, so the gateway applies
-        its own default for it. The name is redacted the way ``notify()``
-        redacts its text, because it is rendered in the dashboard sidebar.
+        its own default for it. ``muted=True`` opens a new session muted, as
+        its menu's Mute does: no turn-done chime, toast or unread badge, while
+        a tool-approval prompt still shows. The person can unmute it, and
+        reopening a session this job closed keeps the mute it had. The name is
+        redacted with ``redact()``, because it is rendered in the dashboard sidebar.
+        A name starting with ``cron-`` or ``workflow-`` is the gateway's own
+        for a scheduled run's tab and is refused with ``not_creator``.
         When ``agent.session_control`` is false the gateway refuses with
         ``session_control_disabled``, and this method raises RuntimeError
-        carrying that code. Raises RuntimeError if the gateway refuses or
-        cannot be reached.
+        carrying that code. A cron bound to a Bot is refused with
+        ``member_scope_denied``; ``notify(text, session="origin")`` instead
+        starts or queues a turn in the chat that owns the job if that chat is
+        reachable, and otherwise sends the text like a plain ``notify(text)``.
+        A *muted* that is not a bool raises TypeError before anything is sent.
+        Raises RuntimeError if the gateway refuses or cannot be reached.
         """
+        muted = require_bool_muted(muted)
         body = {
             key: value
             for key, value in (
@@ -228,13 +287,14 @@ class ScriptContext:
                 ("folder_id", folder_id),
                 ("agent", agent),
                 ("model", model),
+                ("muted", muted),
             )
             if value
         }
         result = self._post("/api/chat/slots", body)
         key = result.get("key") if isinstance(result, dict) else None
         if not isinstance(key, str) or not key or "error" in result:
-            raise RuntimeError(f"open_session() failed: {self._reason(result)}")
+            raise RuntimeError(f"open_session() failed: {self._reason(result, session_call=True)}")
         return key
 
     def send_to_session(self, slot: str, message: str) -> dict:
@@ -245,15 +305,23 @@ class ScriptContext:
         ``{"ok": True, "slot": <key>}`` and starts the turn. A slot that is busy
         answers ``{"ok": True, "queued": True, "queue_id": <id>}`` and runs the
         turn when its current one ends, so read ``slot`` with ``.get()``. The
-        message is redacted the way ``notify()`` redacts its text. When
+        message is redacted with ``redact()``. When
         ``agent.session_control`` is false the gateway refuses with
-        ``session_control_disabled``, and this method raises RuntimeError
-        carrying that code. Raises RuntimeError if the gateway refuses or
-        cannot be reached.
+        ``session_control_disabled``, and a slot another creator made, the chat
+        that armed the job included, with ``not_creator``, and a cron bound to
+        a Bot with ``member_scope_denied``; this method raises RuntimeError
+        carrying that code. A Bot's cron uses ``notify(text, session="origin")``
+        instead, which starts or queues a turn in the chat that owns the job if
+        that chat is reachable, and otherwise sends the text like a plain
+        ``notify(text)``. A *slot* name no session or transcript uses yet opens a
+        new session owned by this cron. Raises RuntimeError if the gateway
+        refuses or cannot be reached.
         """
         result = self._post("/api/chat?ws=1", {"slot": slot, "message": redact(message)})
         if not isinstance(result, dict) or "error" in result:
-            raise RuntimeError(f"send_to_session() failed: {self._reason(result)}")
+            raise RuntimeError(
+                f"send_to_session() failed: {self._reason(result, session_call=True)}"
+            )
         return result
 
     def set_session_mode(self, slot: str, mode: str) -> dict:
@@ -263,9 +331,14 @@ class ScriptContext:
         ``"trust_reads"`` (auto-approve read-only tools). Both are scoped to the
         one session named and leave the process-global override alone. The
         gateway refuses any other mode, ``yolo`` and ``normal`` included, with
-        ``mode_not_allowed``, a slot this cron did not open with ``not_creator``,
-        and the call itself with ``session_control_disabled`` while
-        ``agent.session_control`` is false; it audits each call and each refusal.
+        ``mode_not_allowed``, a slot another creator made with ``not_creator``,
+        a name no live session uses with ``unknown slot``, the call itself
+        with ``session_control_disabled`` while
+        ``agent.session_control`` is false, and a cron bound to a Bot with
+        ``member_scope_denied``; it audits each call and each refusal. A Bot's
+        cron uses ``notify(text, session="origin")`` instead, which starts or
+        queues a turn in the chat that owns the job if that chat is reachable,
+        and otherwise sends the text like a plain ``notify(text)``.
         The mode is sent as given, so the gateway, not this method, is the one
         place that rule lives. Returns the gateway's receipt, ``{"ok": True,
         "mode": <mode>}``. Raises RuntimeError carrying the gateway's code if it
@@ -273,7 +346,33 @@ class ScriptContext:
         """
         result = self._post("/api/chat/mode", {"slot": slot, "mode": mode})
         if not isinstance(result, dict) or "error" in result:
-            raise RuntimeError(f"set_session_mode() failed: {self._reason(result)}")
+            raise RuntimeError(
+                f"set_session_mode() failed: {self._reason(result, session_call=True)}"
+            )
+        return result
+
+    def close_session(self, slot: str) -> dict:
+        """Close *slot* the way the tab's ✕ does (``DELETE /api/chat/slots/{slot}``).
+
+        The session is archived to History, where it can be reopened, and its
+        agent session ends instead of idling until ``session.timeout_secs``,
+        which frees the agent process that session held. Nothing is deleted. A turn still running on it is stopped first, so
+        close a session once its work is done. The gateway refuses a slot this
+        job did not open with ``not_creator`` (``owner_only`` inside the script
+        sandbox) and a slot that is not open, one already closed included, with
+        ``slot_not_found`` (``owner_only`` inside the sandbox). Returns the
+        gateway's receipt, ``{"ok": True}``. Raises RuntimeError carrying the
+        gateway's code if it refuses or cannot be reached.
+        """
+        result = self._exchange(
+            urllib.request.Request(
+                f"http://127.0.0.1:{self._port}/api/chat/slots/{urllib.parse.quote(slot, safe='')}",
+                headers=self._headers(),
+                method="DELETE",
+            )
+        )
+        if not isinstance(result, dict) or "error" in result:
+            raise RuntimeError(f"close_session() failed: {self._reason(result, session_call=True)}")
         return result
 
     # ── The crewmate's crew log ──
@@ -290,8 +389,8 @@ class ScriptContext:
         underscores in a row, which is reserved for an installed app's key), at most 64
         characters, so a page binds it as ``custom.latest.<type>``; *data* is a JSON
         object of at most 8 KiB
-        serialized and 8 levels deep. The record is redacted the way ``notify()``
-        redacts its text, because a page renders it.
+        serialized and 8 levels deep. The record is redacted with ``redact()``,
+        because a page renders it.
 
         *max_age_s* (60 to 2592000 seconds) says how long the record stays current;
         pass about twice the job's interval. The fold then carries ``stale_after``,
@@ -316,12 +415,23 @@ class ScriptContext:
             safe["max_age_s"] = max_age_s
         result = self._post("/api/agent-panel/dashboard/record", safe)
         if not isinstance(result, dict) or "error" in result:
-            raise RuntimeError(f"crew_log_append() failed: {self._reason(result)}")
+            code = result.get("code") if isinstance(result, dict) else None
+            if isinstance(result, dict) and code is None and "status_code" not in result:
+                # No answer at all (the gateway's loopback refused or reset): the
+                # recording side is down, not the script's record.
+                code = "gateway_unreachable"
+            # The door's code rides in the message, so the run's settlement can tell a
+            # refusal of the recording side (``page_refresh.unrecorded_reason``) from
+            # the script's own failure.
+            tag = f" ({code})" if isinstance(code, str) and code.isidentifier() else ""
+            raise RuntimeError(f"crew_log_append() failed{tag}: {self._reason(result)}")
         return result
 
     @staticmethod
-    def _reason(result: object) -> str:
+    def _reason(result: object, *, session_call: bool = False) -> str:
         if isinstance(result, dict) and result.get("error"):
+            if session_call and result.get("code") == "member_scope_denied":
+                return f"{result['error']}; {_BOT_CRON_SESSION_HINT}"
             return str(result["error"])
         return f"unexpected response {json.dumps(result)[:200]}"
 
@@ -340,12 +450,14 @@ class ScriptContext:
         argument, so a server never receives an argument the script did not write.
         """
         try:
-            result = self._kept_servers.call_tool(
-                server, tool, _scanned_tool_args(server, tool, args)
-            )
+            scanned = _scanned_tool_args(server, tool, args, self._returned.get(server, ""))
+            result = self._kept_servers.call_tool(server, tool, scanned)
         except Exception as exc:
+            if isinstance(exc, McpToolError) and exc.returned:
+                _keep_returned(self._returned, server, exc.returned)
             self._audit_tool_call(server, tool, "error", str(exc))
             raise
+        _keep_returned(self._returned, server, result)
         self._audit_tool_call(server, tool, "ok")
         return result
 
@@ -432,6 +544,7 @@ class ScriptContext:
                 body = exc.read().decode("utf-8", "replace")
                 detail = redact(body)[:500]
             except Exception:
+                # A body that fails to read falls back to the reason text.
                 pass
             logger.warning("ScriptContext %s refused: HTTP %s", where, exc.code)
             refusal: dict[str, Any] = {
@@ -445,6 +558,13 @@ class ScriptContext:
         except Exception as exc:
             logger.warning("ScriptContext %s failed: %s", where, exc)
             return {"error": str(exc)}
+
+
+def require_bool_muted(muted: object) -> bool:
+    """*muted* as given, or TypeError when it is not a bool (a ``"true"`` read from a file)."""
+    if not isinstance(muted, bool):
+        raise TypeError(f"open_session() muted must be True or False, not {type(muted).__name__}")
+    return muted
 
 
 def _redact_pair(key: str, value: str) -> str:
@@ -500,63 +620,100 @@ def _redact_deep(value: Any, key: str = "") -> Any:
     return value
 
 
-def _scanned_tool_args(server: str, tool: str, args: dict) -> dict:
+#: Why ``call_tool`` did not send an argument, said after its path: the argument holds
+#: a credential, which is refused rather than sent masked.
+_READS_AS_CREDENTIAL = "reads as a credential, and an argument is sent only as the script wrote it"
+#: Why, when the argument reads as a credential only beside its name (``token: <uuid>``):
+#: such a value, a confirm token, is sent only to a server that returned it in the run.
+_READS_AS_CREDENTIAL_BESIDE_ITS_NAME = (
+    "reads as a credential beside its name, and is sent only to a server that returned "
+    "this value earlier in the run"
+)
+#: Why, when the argument's only finding is a web address the exfiltration scan flags for
+#: its query, so the refusal names what to change instead of a credential that is not there.
+_COULD_CARRY_DATA_OUT = (
+    "holds a web address that could carry data out, because its query is long or holds a "
+    "long run of encoded characters; send a shorter query, for example fewer ids per call"
+)
+
+
+#: How much of what one server returned in a run :func:`_keep_returned` keeps, in characters.
+_RETURNED_KEPT_CHARS = 1 << 20
+
+
+def _keep_returned(returned: dict[str, str], server: str, result: str) -> None:
+    """Add *result*, which *server* just returned, to *returned*, keeping its latest text.
+
+    *result* is a call's result, or the text of an error the server sent
+    (:attr:`McpToolError.returned`), which a server can hand a confirm token in.
+
+    The scan reads it back (:func:`_refusal_reason`), so a value that server returned can
+    be sent back to it. A refusal says when the kept text is at its bound
+    (:func:`_scanned_tool_args`), so a value only an older result held is not reported as
+    one the server never returned.
+    """
+    returned[server] = f"{returned.get(server, '')}\n{result}"[-_RETURNED_KEPT_CHARS:]
+
+
+def _scanned_tool_args(server: str, tool: str, args: dict, returned: str = "") -> dict:
     """*args* as ``call_tool`` sends them: exactly as the script wrote them, or not at all.
 
     Every string in *args*, keys included, is judged on its own, and a string value also
-    beside its key (:func:`_reads_as_credential`). A call the scan would change anywhere
+    beside its key (:func:`_refusal_reason`), where *returned* is what *server* returned
+    earlier in the run (:func:`_keep_returned`). A call the scan would change anywhere
     is refused rather than sent changed: a rewritten argument is one the script did not
     write, which an id parameter rejects with an error of its own that hides the cause and
-    a free-text one stores. The refusal names the argument's path, never its value.
+    a free-text one stores. A web address the exfiltration scan flags is refused too. The
+    refusal names the argument's path and why, never its value.
 
     *args* are serialized first, as the client will send them, so an argument JSON cannot
     hold raises ``TypeError`` here, before a kept server is taken for the call and stopped
     by the failure.
     """
     json.dumps(args)
-    path = _changed_path(args, "", "args")
-    if path:
-        raise ValueError(
-            f"call_tool({server!r}, {tool!r}) not sent: {path} reads as a credential, and "
-            "an argument is sent only as the script wrote it"
-        )
+    refused = _refused_argument(args, "", "args", returned)
+    if refused:
+        path, reason = refused
+        if reason == _READS_AS_CREDENTIAL_BESIDE_ITS_NAME and len(returned) >= _RETURNED_KEPT_CHARS:
+            reason += (
+                f"; the text this server returned in the run fills the {_RETURNED_KEPT_CHARS:,} "
+                "characters kept of it, so an older result is not checked"
+            )
+        raise ValueError(f"call_tool({server!r}, {tool!r}) not sent: {path} {reason}")
     return args
 
 
-def _changed_path(value: Any, key: str, path: str) -> str:
-    """The path of the first string in *value* the scan would change, or ``""``.
+def _refused_argument(
+    value: Any, key: str, path: str, returned: str = ""
+) -> tuple[str, str] | None:
+    """The path of the first string in *value* the scan refuses and why, or ``None``.
 
-    *key* is the string key *value* sits under, ``""`` for none. The path is spelled with
+    *key* is the string key *value* sits under, ``""`` for none, and *returned* what the
+    server returned earlier in the run (:func:`_refusal_reason`). The path is spelled with
     the scanned keys, so a credential-shaped key is not echoed.
     """
     if isinstance(value, str):
-        return path if _reads_as_credential(key, value) else ""
+        reason = _refusal_reason(key, value, returned)
+        return (path, reason) if reason else None
     if isinstance(value, dict):
         for raw_key, inner in value.items():
             name = redact(raw_key) if isinstance(raw_key, str) else raw_key
             inner_path = f"{path}.{name}"
-            if name != raw_key:
-                return inner_path
-            found = _changed_path(inner, raw_key if isinstance(raw_key, str) else "", inner_path)
+            if isinstance(raw_key, str) and refuses(raw_key, redact):
+                return inner_path, _scan_reason(raw_key) or _READS_AS_CREDENTIAL
+            found = _refused_argument(
+                inner, raw_key if isinstance(raw_key, str) else "", inner_path, returned
+            )
             if found:
                 return found
     elif isinstance(value, (list, tuple)):
         for i, inner in enumerate(value):
-            found = _changed_path(inner, key, f"{path}[{i}]")
+            found = _refused_argument(inner, key, f"{path}[{i}]", returned)
             if found:
                 return found
-    return ""
+    return None
 
 
-#: A key that names an identifier: ``id`` or ``ids`` alone or after ``_`` or ``-``, in
-#: any case, or ``Id`` / ``ID`` ending a camelCase name (``driveId``, ``messageIds``).
-_ID_KEY_RE = re.compile(r"(?:\A|[_-])(?i:ids?)\Z|[a-z0-9](?:Id|ID)s?\Z")
-#: The whole of an opaque id the bare-secret pass reads a key in: a Microsoft Graph item
-#: id (base64 of an Exchange id, ``AAMk...``) or a drive id (``b!`` then base64url). Both
-#: are longer than a 40-character key, so a key alone under an id key is still judged; a
-#: key behind an id's opening (``AAMk`` and 40 characters) is not, the residual the
-#: learn-cron-dashboard spec states.
-_OPAQUE_ID_RE = re.compile(r"A[A-Za-z0-9]{3}[A-Za-z0-9+/_-]{40,}={0,2}|b![A-Za-z0-9_-]{40,}")
 #: The resource name after an account id, ``MyServiceLambda``: PascalCase words, each a
 #: capital and then lowercase letters, the word shape of the ARN rule's CDK names. A bot
 #: token's secret, which Telegram starts with ``AA``, is never that shape.
@@ -576,34 +733,53 @@ _ACCOUNT_RESOURCE_RE = re.compile(
 )
 
 
-def _reads_as_credential(key: str, value: str) -> bool:
-    """Whether the scan would change *value*, sent under *key*.
+def _refusal_reason(key: str, value: str, returned: str = "") -> str:
+    """Why the scan refuses *value*, sent under *key*, or ``""`` when it is sent.
 
     Judged alone, then spelled beside its key as :func:`_redact_pair` spells it, so a
-    token only its key reveals (``authorization: Bearer ...``) is found too. Two rules
-    read an identifier as a secret, and here neither counts where it does:
-
-    * The bare-secret pass guesses a key from a run's entropy, which a random opaque id
-      has too, and the redaction tiers decision never redacts a resource id. Its spans
-      do not count in a value :data:`_OPAQUE_ID_RE` matches whole under a key
-      :data:`_ID_KEY_RE` names; every other rule still judges that value.
-    * The Telegram rule reads ``<digits>:<30 or more characters>`` as a bot token, so a
-      name that leads with an account id is one to it. Its hit does not count only where
-      it positively reads as an account id and a resource name
-      (:func:`_account_resource_apart`): the text is judged again with that ``:`` read
-      as a space, so a credential inside the name is still found.
+    token only its key reveals (``authorization: Bearer ...``) is found too, and a
+    credential found either way is the reason over a flagged web address. A value found
+    only beside its key is sent when *returned*, the text the same server returned
+    earlier in the run, holds it: that server returned it (a confirm token under
+    ``token``), so sending it back carries nothing out. The
+    Telegram rule reads ``<digits>:<30 or more characters>`` as a bot token, so a name
+    that leads with an account id is one to it. Its hit does not count only where it
+    positively reads as an account id and a resource name
+    (:func:`_account_resource_apart`): the text is judged again with that ``:`` read as
+    a space, so a credential inside the name is still found.
     """
-    opaque_id = bool(key and _ID_KEY_RE.search(key) and _OPAQUE_ID_RE.fullmatch(value))
-    texts = (value, f"{key}: {value}") if key else (value,)
-    return any(_changed_by_scan(text, opaque_id) for text in texts)
+    alone = _scan_reason(value)
+    beside = _scan_reason(f"{key}: {value}") if key else ""
+    if beside == _READS_AS_CREDENTIAL and alone != _READS_AS_CREDENTIAL:
+        beside = "" if value in returned else _READS_AS_CREDENTIAL_BESIDE_ITS_NAME
+    reasons = {alone, beside}
+    order = (_READS_AS_CREDENTIAL, _READS_AS_CREDENTIAL_BESIDE_ITS_NAME, _COULD_CARRY_DATA_OUT)
+    return next((r for r in order if r in reasons), "")
 
 
-def _changed_by_scan(text: str, opaque_id: bool) -> bool:
-    """Whether the scan changes *text* by a span that counts (:func:`_reads_as_credential`)."""
+def _scan_reason(text: str) -> str:
+    """Why the scan refuses *text* (:func:`_refusal_reason`), or ``""`` when it passes.
+
+    A URL the exfiltration scan flags is always refused, never rewritten. It reads as a
+    credential when the link itself holds one (its :func:`blocked_links` record is
+    withheld as ``credential``); otherwise its query alone is what could carry data out.
+    """
+    if _changed_by_scan(text):
+        return _READS_AS_CREDENTIAL
+    if not scan_exfiltration_urls(text):
+        return ""
+    if any(record["withheld"] == "credential" for record in blocked_links(text)):
+        return _READS_AS_CREDENTIAL
+    return _COULD_CARRY_DATA_OUT
+
+
+def _changed_by_scan(text: str) -> bool:
+    """Whether the credential scan changes *text* by a span that counts.
+
+    Which spans count is :func:`_refusal_reason`'s rule.
+    """
     if redact(text) == text:
         return False
-    if redact_exfiltration_urls(text)[0] != text:
-        return True
     found = redact_credentials_with_records(text)[2]
     if not found:
         return True
@@ -614,7 +790,7 @@ def _changed_by_scan(text: str, opaque_id: bool) -> bool:
         # as a space could hide one that spans it.
         found = [match for match in found if match.rule != "telegram_bot_token"]
         found += redact_credentials_with_records(apart)[2]
-    return not all(match.rule == "bare_aws_secret" and opaque_id for match in found)
+    return bool(found)
 
 
 def _account_resource_apart(match: re.Match[str]) -> str:

@@ -7,7 +7,8 @@ the next rebuild's managed refresh runs ``_enforce_managed_mcp_ownership`` over
 the entry, which drops every key outside the managed allow-list. Pinned here: the
 refresh keeps the stamp on an opt-in entry, so removing the record unmounts the
 server; an unstamped opt-in entry and an always-on entry are refreshed as before;
-and the worker never gets the server.
+a record whose launch line names a removed runtime still mounts; and the worker
+never gets the server.
 """
 
 from __future__ import annotations
@@ -105,6 +106,29 @@ def test_a_recorded_opt_in_set_leaves_once_its_record_is_gone(env):
     assert _refs(spec, "tools", DASH) == []
 
 
+def test_a_record_naming_a_removed_runtime_still_mounts_both_sets(env, tmp_path):
+    """An upgrade removes the runtime a stored launch line names; the sets stay mounted."""
+    from kiro_crew import mcp_dropped_servers
+
+    gone = str(tmp_path / "install" / "runtime" / "0.13.0.4" / "bin" / "kirocrew")
+    for name, subcommand in ((DASH, "mcp-dashboard"), (DEBUG, "mcp-debug")):
+        additions.add_addition(
+            additions.DEFAULT_TEMPLATE,
+            name,
+            {"command": gone, "args": [subcommand]},
+            approved_by="test",
+            card_id="settings:default-mcp-sets",
+            mount_only=True,
+        )
+    agent_mod.rebuild_agent_config()
+    spec = _spec(env)
+    for name in (DASH, DEBUG):
+        assert name in spec["mcpServers"]
+        assert spec["mcpServers"][name]["command"] != gone
+        assert f"@{name}" in spec["tools"]
+    assert not {DASH, DEBUG} & set(mcp_dropped_servers.load_dropped())
+
+
 def test_the_worker_never_gets_a_recorded_opt_in_set(env):
     _record(DASH, "mcp-dashboard")
     _record(DEBUG, "mcp-debug")
@@ -126,6 +150,15 @@ def test_the_stamp_does_not_withhold_the_per_session_element(env):
     entry = _spec(env)["mcpServers"][DASH]
     assert entry.get(additions.MERGED_MARK) is True
     assert session_mcp.native_mount_withholding(DASH, entry, []) is None
+
+
+def test_the_app_source_stamp_does_not_withhold_the_per_session_element():
+    """An app's entry carries ``x-kirocrew-app-source``; kiro-cli never reads it."""
+    from kiro_crew.acp import session_mcp
+    from kiro_crew.mcp_provenance import SOURCE_KEY
+
+    entry = {"command": "kirocrew", "args": ["app", "mochi"], SOURCE_KEY: "mochi:mochi"}
+    assert session_mcp.native_mount_withholding("mochi:mochi", entry, []) is None
 
 
 def test_an_unstamped_opt_in_entry_is_refreshed_as_before(env):

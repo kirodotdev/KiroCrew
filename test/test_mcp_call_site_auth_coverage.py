@@ -5,9 +5,9 @@ A route missing from ``_STRICT_INTERNAL_API_PATHS`` and ``_MIXED_INTERNAL_API_PA
 
 Callers are in scope by "sends the internal secret", not "is an MCP module": the
 ``mcp_core`` helpers (``_post``/``_get``/``_put``/``_patch``/``_delete``), modules that
-build their own ``urllib.request.Request`` (``mcp_computer``, ``cron_script``, the
-code-review-sage driver), and ``mcp_tools.table.ToolTable`` servers, whose rows declare
-their routes and are resolved from ``_TABLE_SERVERS``.
+build their own ``urllib.request.Request`` (``mcp_computer``, ``cron_script``), and
+``mcp_tools.table.ToolTable`` servers, whose rows declare their routes and are resolved
+from ``_TABLE_SERVERS``.
 
 The scan must never skip a call site it cannot understand, since a guard that does reads
 green while checking nothing. ``test_every_transport_call_resolves_to_a_path`` fails on
@@ -40,6 +40,7 @@ import re
 from pathlib import Path
 
 import pytest
+import source_corpus
 
 from kiro_crew.dashboard.server import (
     _MIXED_INTERNAL_API_PATHS,
@@ -76,9 +77,11 @@ _SOURCES = (
     _SRC / "mcp_secrets.py",
     _SRC / "kas_connection_bridge.py",
     _SRC / "mcp_dashboard.py",
+    _SRC / "remote_turn.py",
     _SRC / "mcp_shared.py",
     _SRC / "mcp_shared_policy.py",
     _SRC / "mcp_listing_relay.py",
+    _SRC / "mcp_relay_first.py",
     _SRC / "mcp_work.py",
     _SRC / "mcp_crew_log.py",
     _SRC / "mcp_debug.py",
@@ -89,18 +92,22 @@ _SOURCES = (
     _SRC / "mcp_cron.py",
     *sorted(_SRC.glob("mcp_cron_*.py")),
     _SRC / "cli_commands_gateway_api.py",
+    _SRC / "cli_memory_provider.py",
+    _SRC / "memory_provider" / "conformance.py",
     _SRC / "cli_models.py",
+    _SRC / "cli_resource_subs.py",
     _SRC / "cli_server.py",
     _SRC / "cli_server_peer.py",
     _SRC / "cli_server_requests.py",
+    _SRC / "cli_server_status.py",
     _SRC / "cli_server_stop.py",
     _SRC / "cli_server_restart.py",
     _SRC / "cli_restart_idle.py",
+    _SRC / "cli_restart_in_place.py",
     _SRC / "cli_server_update.py",
     _SRC / "cron_script.py",
     *sorted(_SRC.glob("cron_script_*.py")),
     _SRC / "cron_trigger.py",
-    _SRC / "apps/builtins/code_review_sage/sage_lib/review_driver.py",
     _SRC / "computer_use/screencast.py",
     _SRC / "doctor_checks/workload.py",
     _SRC / "subagent_read_collected.py",
@@ -142,6 +149,11 @@ _KNOWN_UNRESOLVED = frozenset(
         "gateway.py:_patch",
         "gateway.py:_delete",
         "cron_script_context.py:_post",
+        # ``kirocrew learn`` while a memory provider replaces Crew's memory: the one
+        # helper that forwards its ``path`` to the gateway. Like ``gateway._send``,
+        # its own site takes the path as a parameter; ``_wrapper_path_arg_index``
+        # checks every caller's literal (``/api/lessons``).
+        "cli_memory_provider.py:_call",
         # The gateway liveness probe: its URL is assembled from a resolved port
         # via a helper, and the endpoint (/api/ready) carries no auth by
         # design — it answers before auth middleware exists so a starting
@@ -153,7 +165,6 @@ _KNOWN_UNRESOLVED = frozenset(
         # attached (the feed is unauthenticated display metadata; the signed
         # manifest is verified by the wheel engine before anything installs).
         "cli_server_update.py:_update_wheel",
-        "review_driver.py:_api_request",
     }
 )
 
@@ -690,12 +701,13 @@ class TestDeclaredDashboardRoutes:
         until it is a table server in ``_TABLE_SERVERS``.
         """
         builders = set()
-        for path in sorted(_SRC.rglob("*.py")):
-            rel = path.relative_to(_SRC).as_posix()
-            if "/tests/" in f"/{rel}" or path.name.startswith("test_"):
-                continue
-            if _builds_loopback_client(ast.parse(path.read_text(encoding="utf-8"))):
-                builders.add(rel)
+        with source_corpus.untraced():
+            for path in sorted(_SRC.rglob("*.py")):
+                rel = path.relative_to(_SRC).as_posix()
+                if "/tests/" in f"/{rel}" or path.name.startswith("test_"):
+                    continue
+                if _builds_loopback_client(ast.parse(path.read_text(encoding="utf-8"))):
+                    builders.add(rel)
         assert builders - _LOOPBACK_OWNERS == set(_TABLE_SERVERS), sorted(builders)
         # Inside a table server the client is built once, for the frame the table
         # runs: a second use would send paths outside every row's declaration.
@@ -1001,58 +1013,61 @@ class TestMcpCallSiteAuthCoverage:
         """
         scanned = {p.resolve() for p in _SOURCES}
         unscanned: dict[str, list[str]] = {}
-        for path in sorted(_SRC.rglob("*.py")):
-            rel = path.relative_to(_SRC).as_posix()
-            if path.resolve() in scanned:
-                continue
-            if "/tests/" in f"/{rel}" or path.name.startswith("test_"):
-                continue
-            # OUT OF SCOPE BY SHAPE, not by exception: a container image's own source
-            # under ``apps/builtins/<app>/crew/runtime/**``. This guard exists because a
-            # module that reaches THE DASHBOARD with the internal secret must have its
-            # call sites checked. That tree is not in the dashboard's process: it is
-            # built into a Linux image and its secret header is passed between the
-            # image's OWN processes over loopback, never to the owner's gateway. It is
-            # also not importable from here, which is what
-            # ``test_spawn_audit.py::test_container_image_assets_are_not_imported``
-            # holds, so adding it to ``_SOURCES`` is not available either.
-            if "/crew/runtime/" in f"/{rel}":
-                continue
-            text = path.read_text(encoding="utf-8")
-            tree = ast.parse(text)
-            reasons: list[str] = []
-            if _sends_secret(text, tree):
-                reasons.append(f"sets {_SECRET_HEADER}")
-            aliases = {"mcp_core", "core"}
-            imported: set[str] = set()
-            for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("mcp_core"):
-                    for alias in node.names:
-                        if alias.name in _TRANSPORT_HELPERS:
-                            imported.add(alias.asname or alias.name)
-                        elif alias.name == "mcp_core":
-                            aliases.add(alias.asname or alias.name)
-                elif isinstance(node, ast.Import):
-                    for alias in node.names:
-                        if alias.name.endswith("mcp_core"):
-                            aliases.add(alias.asname or alias.name.split(".")[-1])
-            if imported:
-                reasons.append(f"imports {sorted(imported)}")
-            qualified = sorted(
-                {
-                    node.func.attr
-                    for node in ast.walk(tree)
-                    if isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Attribute)
-                    and node.func.attr in _TRANSPORT_HELPERS
-                    and isinstance(node.func.value, ast.Name)
-                    and node.func.value.id in aliases
-                }
-            )
-            if qualified:
-                reasons.append(f"calls {qualified}")
-            if reasons:
-                unscanned[rel] = reasons
+        with source_corpus.untraced():
+            for path in sorted(_SRC.rglob("*.py")):
+                rel = path.relative_to(_SRC).as_posix()
+                if path.resolve() in scanned:
+                    continue
+                if "/tests/" in f"/{rel}" or path.name.startswith("test_"):
+                    continue
+                # OUT OF SCOPE BY SHAPE, not by exception: a container image's own source
+                # under ``crew_image/runtime/**``. This guard exists because a
+                # module that reaches THE DASHBOARD with the internal secret must have its
+                # call sites checked. That tree is not in the dashboard's process: it is
+                # built into a Linux image and its secret header is passed between the
+                # image's OWN processes over loopback, never to the owner's gateway. It is
+                # also not importable from here, which is what
+                # ``test_spawn_audit.py::test_container_image_assets_are_not_imported``
+                # holds, so adding it to ``_SOURCES`` is not available either.
+                if rel.startswith("crew_image/runtime/"):
+                    continue
+                text = path.read_text(encoding="utf-8")
+                tree = ast.parse(text)
+                reasons: list[str] = []
+                if _sends_secret(text, tree):
+                    reasons.append(f"sets {_SECRET_HEADER}")
+                aliases = {"mcp_core", "core"}
+                imported: set[str] = set()
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.ImportFrom) and (node.module or "").endswith(
+                        "mcp_core"
+                    ):
+                        for alias in node.names:
+                            if alias.name in _TRANSPORT_HELPERS:
+                                imported.add(alias.asname or alias.name)
+                            elif alias.name == "mcp_core":
+                                aliases.add(alias.asname or alias.name)
+                    elif isinstance(node, ast.Import):
+                        for alias in node.names:
+                            if alias.name.endswith("mcp_core"):
+                                aliases.add(alias.asname or alias.name.split(".")[-1])
+                if imported:
+                    reasons.append(f"imports {sorted(imported)}")
+                qualified = sorted(
+                    {
+                        node.func.attr
+                        for node in ast.walk(tree)
+                        if isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr in _TRANSPORT_HELPERS
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id in aliases
+                    }
+                )
+                if qualified:
+                    reasons.append(f"calls {qualified}")
+                if reasons:
+                    unscanned[rel] = reasons
         assert not unscanned, (
             "module(s) reach the dashboard with the internal secret but are not "
             f"scanned by this guard, so their call sites are unchecked: "

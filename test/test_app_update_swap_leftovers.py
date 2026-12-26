@@ -33,20 +33,24 @@ PID, OTHER_PID = unallocatable_pids(2)
 
 #: Runs ``update_app`` and exits hard at the named gap. ``retired`` is the call that
 #: removes the retired tree (the record is durable); ``marker`` is the update
-#: marker's exit (the retired tree is already gone).
+#: marker's exit (the retired tree is already gone). It first prints its own pid,
+#: the one that names the retired tree and the marker's token: on Windows a venv's
+#: ``python.exe`` is a launcher that runs the interpreter as a child of its own, so
+#: the pid ``Popen`` returns is not that one.
 _KILLED_UPDATE = """
 import os, sys
+print(os.getpid(), flush=True)
 from pathlib import Path
-from kiro_crew.apps import manager, manager_install, manager_records
+from kiro_crew.apps import manager, manager_records
 
 source, gap = Path(sys.argv[1]), sys.argv[2]
 if gap == "retired":
-    real = manager_install._remove_any_shape
-    def remove(path):
-        if "-update-old-" in Path(path).name:
+    real = manager._remove_tree
+    def remove(pin):
+        if "-update-old-" in pin.path.name:
             os._exit(0)
-        return real(path)
-    manager_install._remove_any_shape = remove
+        return real(pin)
+    manager._remove_tree = remove
 else:
     manager_records._UpdateMarker.__exit__ = lambda *_a: os._exit(0)
 manager.update_app(source, expected_name="test-app")
@@ -62,7 +66,7 @@ def _install(tmp_path: Path) -> None:
 
 
 def _killed_update(tmp_path: Path, gap: str) -> int:
-    """Update to 1.0.0 in a child that exits hard at *gap*; return the child's pid."""
+    """Update to 1.0.0 in a child that exits hard at *gap*; return the pid that ran it."""
     source = _make_app_source(tmp_path / "v2", version="1.0.0")
     child = subprocess.Popen(  # noqa: S603 - this interpreter, a literal script
         [sys.executable, "-c", _KILLED_UPDATE, str(source), gap],
@@ -72,9 +76,9 @@ def _killed_update(tmp_path: Path, gap: str) -> int:
         stderr=subprocess.PIPE,
         **UTF8_TEXT,
     )
-    _out, err = child.communicate(timeout=FALLBACK_TIMEOUT_SECS)
+    out, err = child.communicate(timeout=FALLBACK_TIMEOUT_SECS)
     assert child.returncode == 0, err
-    return child.pid
+    return int(out.splitlines()[0])
 
 
 def _sidecars() -> list[str]:

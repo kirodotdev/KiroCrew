@@ -2,14 +2,16 @@ import { useState, useCallback, useMemo } from 'react'
 import { createTranscriptRenderers, type TranscriptRendererOptions } from '../pages/chat/transcriptRenderers'
 import type { ComposerBusyMode } from './ChatInput'
 import type { CrewmateIdentity } from '../pages/chat/CrewmateMessage'
-import ErrorNotice from './ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from './ErrorNotice'
 import { Btn } from './ui'
 import { i18nT } from '../i18n/t'
 import { earlierConversationRenderer, foldEarlierConversation } from './EarlierConversation'
-import { crewmateBrowserLiveRenderer } from './chat/crewmateBrowserLive'
+import { crewmateLiveCardRenderers } from './chat/crewmateLiveCards'
+import CrewmateStarters from './chat/CrewmateStarters'
 import type { ChatPaneProps } from './ChatPaneProps'
 import { useAppDispatch } from '../store'
 import { speakReply } from '../pages/chat/speakReply'
+import { usePersistedBool } from '../hooks/usePersistedBool'
 
 /**
  * `ChatPane`'s transcript content. `useChatPaneRenderers` builds the row set the
@@ -22,14 +24,21 @@ import { speakReply } from '../pages/chat/speakReply'
 
 type Messages = Parameters<typeof foldEarlierConversation>[0]
 
-export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, messages, foldBefore, revealActions = false, resume: { continuable, interrupted, continuing, onContinue } }: {
+/** The sign-in strip (`KiroSignInStrip`) opens its own dialog; the option only
+ *  says this surface offers Kiro Crew's sign-in, so there is nothing to call. */
+const SIGN_IN_IN_PLACE = () => {}
+
+export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, appInPanel, onOpenApp, onSessionOpen, sessions, activeSession, messages, foldBefore, noSignIn = false, revealActions = false, linkPreviews = false, onSwitchProject, onOpenProjectPicker, readOnly = false, resume: { continuable, interrupted, continuing, onContinue } }: {
   slotKey: string
   busyMode: ComposerBusyMode
   onFileOpen?: ChatPaneProps['onFileOpen']
   onFolderOpen?: ChatPaneProps['onFolderOpen']
   onOpenCrewTab?: (slot: string) => void
+  onOpenCapabilities?: ChatPaneProps['onOpenCapabilities']
   crewmate?: CrewmateIdentity
   crewmateTranscript: TranscriptRendererOptions['crewmateTranscript']
+  appInPanel?: ChatPaneProps['appInPanel']
+  onOpenApp?: ChatPaneProps['onOpenApp']
   onSessionOpen?: (key: string) => void
   sessions?: ReadonlyMap<string, string>
   activeSession?: string
@@ -37,16 +46,26 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
   foldBefore?: string
   /** The Resume press for this slot (`useChatPaneContinue`), for the newest error row. */
   resume: { continuable: boolean; interrupted: boolean; continuing: boolean; onContinue: () => void }
+  /** `ChatPaneProps.noSignIn`: a signed-out row draws as text, no Sign in. */
+  noSignIn?: boolean
   /** The browser blocked this slot's playback: a crewmate reply shows its
    *  action row without hover, so the notice's More → Read aloud is reachable. */
   revealActions?: boolean
+  /** Settings -> Chat -> Link Previews (the gateway's `link_previews`). */
+  linkPreviews?: boolean
+  /** A `project_identity_changed` row's fixes through this pane's own project
+   *  picker; omitted where the pane may not switch its chat's project. */
+  onSwitchProject?: TranscriptRendererOptions['onSwitchProject']
+  onOpenProjectPicker?: TranscriptRendererOptions['onOpenProjectPicker']
+  /** `ChatPaneProps.readOnly`: a browser card shows its picture and offers no control. */
+  readOnly?: boolean
 }) {
   // Split-view panes draw the SAME transcript rows as the single-chat surface,
   // through the SDK's row registry: the live ToolCallLine (purpose / input /
   // output / live status), the workflow and sub-agent launch cards, thinking
-  // traces, sent files, auto-nudge turns, recovery injects, workflow
-  // completions. The SDK's built-in registry is store-free by design and so
-  // draws weaker rows — or nothing at all — for most of these; the
+  // traces, sent files, auto-nudge turns, workflow completions. The SDK's
+  // built-in registry is store-free by design and so draws weaker rows — or
+  // nothing at all — for most of these; the
   // store-connected set is supplied here as host entries instead, which is the
   // registry's intended extension path and keeps app-sdk/ChatMessageList
   // Redux-free for the embed SDK.
@@ -62,6 +81,10 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
   const dispatch = useAppDispatch()
   const onSpeak = useCallback((content: string) => speakReply(dispatch, slotKey, content), [dispatch, slotKey])
   const foldOpen = !!foldBefore && openFold === foldBefore
+  // Settings -> Chat -> Copy on Select, the same device-only key the Sessions
+  // chat reads (transcriptRendering), so a reply here copies a selection too.
+  const [copyOnSelect] = usePersistedBool('mc-chat-copy-on-select', false)
+  const unfold = useCallback(() => setOpenFold(foldBefore), [foldBefore])
   const listMessages = useMemo(
     () => foldEarlierConversation(messages, foldBefore, foldOpen),
     [messages, foldBefore, foldOpen],
@@ -80,6 +103,8 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
       onFileOpen,
       onFolderOpen,
       onOpenCrewTab,
+      // An error card's fix that opens a bot's settings, from a host that can.
+      onOpenCapabilities,
       crewmate,
       crewmateTranscript,
       // Session links resolve through the SAME renderer path the single-chat
@@ -94,26 +119,38 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
       interrupted,
       continuing,
       onContinue,
+      // A signed-out row offers Sign in here as on the single-chat page: the
+      // row's strip opens the sign-in dialog in place, so the pane needs no route.
+      onOpenSignIn: noSignIn ? undefined : SIGN_IN_IN_PLACE,
       // A crewmate's reply offers Read aloud like a Sessions reply. Only the
       // crewmate thread is read aloud off the active chat (`storeFocusedSlot`),
       // so a split pane keeps its menu as it is.
       onSpeak: crewmate ? onSpeak : undefined,
       revealActions: !!crewmate && revealActions,
+      copyOnSelect,
+      linkPreviews,
+      onSwitchProject,
+      onOpenProjectPicker,
     }),
-    [slotKey, toolDisclosure, setToolDisclosureFor, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, continuable, interrupted, continuing, onContinue, onSpeak, revealActions],
+    [slotKey, noSignIn, toolDisclosure, setToolDisclosureFor, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, continuable, interrupted, continuing, onContinue, onSpeak, revealActions, copyOnSelect, linkPreviews, onSwitchProject, onOpenProjectPicker],
   )
   const renderers = useMemo(() => {
-    // A crewmate's chat keeps each turn's browser call as a card row (crewmateBrowserLive).
-    const rows = crewmate ? [crewmateBrowserLiveRenderer(slotKey), ...baseRenderers] : baseRenderers
+    // A crewmate's chat keeps each turn's browser and Computer Use call as a card
+    // row, and each MCP App (crewmateLiveCards); read only, the browser card is
+    // view-only and no app runs.
+    const rows = crewmate ? [...crewmateLiveCardRenderers(slotKey, readOnly, { appInPanel, onOpenApp }), ...baseRenderers] : baseRenderers
     return foldBefore
       ? [earlierConversationRenderer(foldOpen, () => setOpenFold(foldOpen ? undefined : foldBefore)), ...rows]
       : rows
-  }, [baseRenderers, foldBefore, foldOpen, crewmate, slotKey])
+  }, [baseRenderers, foldBefore, foldOpen, crewmate, slotKey, readOnly, appInPanel, onOpenApp])
 
-  return { listMessages, renderers }
+  // Every other chat the pane shows draws the Computer Use card through its turns, as
+  // the chat page does, so each session that drives the desktop shows it in its chat.
+  const liveSessionKey = crewmate ? undefined : slotKey
+  return { listMessages, renderers, unfold, liveSessionKey }
 }
 
-export function ChatPaneAboveRows({ slotKey, activeSlot, messages, paneMessages, crewmate, crewmateLive, running, slotDetailFailed, refetchSlotDetail, hideEmptyHint, crewmateQuietUnproven, onOpenCrewWorkLog, warmHasMore, pagesPane, onOpenFull }: {
+export function ChatPaneAboveRows({ slotKey, activeSlot, messages, paneMessages, crewmate, crewmateLive, running, slotDetailFailed, refetchSlotDetail, hideEmptyHint, crewmateQuietUnproven, onOpenCrewWorkLog, warmHasMore, pagesPane, onOpenFull, starters, onStarter }: {
   slotKey: string
   activeSlot: string | null
   messages: Messages
@@ -129,19 +166,25 @@ export function ChatPaneAboveRows({ slotKey, activeSlot, messages, paneMessages,
   warmHasMore?: boolean
   pagesPane: boolean
   onOpenFull?: ChatPaneProps['onOpenFull']
+  /** The Bot's conversation starters, set only while its chat is empty and settled. */
+  starters?: string[]
+  onStarter?: (text: string) => void
 }) {
   return (
     <>
       {slotDetailFailed && (
-        <div className="mx-4 my-2 flex items-start gap-2">
+        <div className="mx-4 my-2 flex items-start gap-2 empty:hidden">
           {/* No hand-off: the composer draft (`input`) in this pane is unsaved local
               state. The retry is the recovery path for the hydration read. */}
           <ErrorNotice
             className="flex-1"
             testId="chat-pane-hydrate-error"
             message={i18nT('components.chatPane.history_load_failed')}
+            read
           />
-          <Btn onClick={() => { void refetchSlotDetail() }}>{i18nT('components.chatPane.retry')}</Btn>
+          <HiddenWhileWaiting message={i18nT('components.chatPane.history_load_failed')} read>
+            <Btn onClick={() => { void refetchSlotDetail() }}>{i18nT('components.chatPane.retry')}</Btn>
+          </HiddenWhileWaiting>
         </div>
       )}
       {/* A crewmate whose whole history is machinery (a patroller that
@@ -177,6 +220,7 @@ export function ChatPaneAboveRows({ slotKey, activeSlot, messages, paneMessages,
             </>
         </div>
       )}
+      {starters && starters.length > 0 && onStarter && <CrewmateStarters starters={starters} onPick={onStarter} />}
       {/* Suppressed on the active slot: that pane renders the store's full
           history, so the bound does not apply and the row would be false.
           Also suppressed while the pane can page itself: the bar above

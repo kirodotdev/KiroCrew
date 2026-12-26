@@ -128,6 +128,8 @@ class SelfNode:
     dns_name: str = ""
     #: The host name the daemon reports for this node (``Self.HostName``).
     host_name: str = ""
+    #: The owning user's ``DisplayName`` from the status ``User`` map; display only.
+    display_name: str = ""
 
 
 def _user_id(raw: object) -> str:
@@ -237,7 +239,15 @@ def parse_status(data: object) -> SelfNode | None:
         user_id=user_id if login else "",
         dns_name=dns_name,
         host_name=_display(self_node.get("HostName")),
+        display_name=_self_display_name(data, user_id) if login else "",
     )
+
+
+def _self_display_name(data: dict, user_id: str) -> str:
+    """The ``DisplayName`` of user *user_id* in a status ``User`` map, or ``""``."""
+    users = data.get("User")
+    profile = users.get(user_id) if isinstance(users, dict) else None
+    return _display(profile.get("DisplayName")) if isinstance(profile, dict) else ""
 
 
 @dataclass(frozen=True)
@@ -370,10 +380,22 @@ def admission_refusal(
 def is_owner(peer: DirectPeer, owner: SelfNode) -> bool:
     """Whether the daemon named this machine's own Tailscale user: id and login both match."""
     return bool(
+        not peer.tagged and peer.user_id == owner.user_id and is_owner_login(peer.login, owner)
+    )
+
+
+def is_owner_login(login: str, owner: SelfNode) -> bool:
+    """Whether *login* is this machine's own Tailscale user, for a peer the daemon named by login only.
+
+    A forwarded ``tailscale serve`` peer carries no stable user id, so only the
+    login is compared. The owner must be known (it has a user id) and an ACL-tagged
+    node, which every tagged device shares one login for, is never the owner.
+    """
+    return bool(
         owner.user_id
-        and not peer.tagged
-        and peer.user_id == owner.user_id
-        and peer.login.lower() == owner.login.lower()
+        and login
+        and login != TAGGED_DEVICES_LOGIN
+        and login.lower() == owner.login.lower()
     )
 
 

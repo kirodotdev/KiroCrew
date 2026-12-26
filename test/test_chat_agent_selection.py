@@ -900,6 +900,7 @@ async def test_discovery_before_first_allocation_preserves_owner_template_pick(
     if allocation == "eager":
         monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
         monkeypatch.setattr(chat_runner, "_prewarm_allowance", lambda: 1)
+        monkeypatch.setattr(chat_runner, "_prewarm_start_allowance", lambda: 1)
         monkeypatch.setattr(chat_runner, "_armed_prefetches", {})
         await _finished(chat_runner._eager_spawn(state, slot), "the eager spawn")
         assert state.sessions.get_or_create.call_args.kwargs["speculative"] is True
@@ -913,6 +914,31 @@ async def test_discovery_before_first_allocation_preserves_owner_template_pick(
     state.sessions.get_or_create.assert_awaited_once()
     assert state.sessions.get_or_create.call_args.kwargs["agent"] == TEMPLATE
     assert read_private_session_store("dashboard:template-chat") is None
+
+
+@pytest.mark.asyncio
+async def test_picking_the_same_agent_again_after_a_restart_vouches_nothing(tmp_path, monkeypatch):
+    """A restart drops the process-held vouch, and picking the agent again must not
+    restore it: every value on that path resolves through the session's own record."""
+    from collections import OrderedDict
+
+    from kiro_crew import execution_context
+
+    await _template_chat(tmp_path, monkeypatch)
+    key = "dashboard:template-chat"
+    cfg = KiroCrewConfig.load()
+    selected = resolve_agent_bindings(cfg, TEMPLATE)
+    await asyncio.to_thread(
+        record_agent_selection, key, TEMPLATE, selected, replace=True, vouch=True
+    )
+    restarted: OrderedDict = OrderedDict()
+    monkeypatch.setattr(execution_context, "_VOUCHED_EXECUTIONS", restarted)
+
+    again = resolve_session_agent_bindings(resolve_agent_bindings, cfg, key, TEMPLATE)
+    change = await asyncio.to_thread(record_agent_selection, key, TEMPLATE, again, vouch=True)
+
+    assert change is None, "an unchanged pick must publish nothing"
+    assert dict(restarted) == {}, "re-picking the agent re-vouched a record the session wrote"
 
 
 @pytest.mark.asyncio
@@ -943,6 +969,7 @@ async def test_prewarm_publication_retains_newer_owner_agent_pick(
     state.sessions.reset = AsyncMock(return_value=True)
     monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
     monkeypatch.setattr(chat_runner, "_prewarm_allowance", lambda: 1)
+    monkeypatch.setattr(chat_runner, "_prewarm_start_allowance", lambda: 1)
     monkeypatch.setattr(chat_runner, "_armed_prefetches", {})
     to_thread = asyncio.to_thread
     interleaved = False
@@ -991,6 +1018,7 @@ async def test_cancelled_prewarm_cannot_overwrite_owner_pick(tmp_path, monkeypat
     state.sessions.reset = AsyncMock(return_value=True)
     monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
     monkeypatch.setattr(chat_runner, "_prewarm_allowance", lambda: 1)
+    monkeypatch.setattr(chat_runner, "_prewarm_start_allowance", lambda: 1)
     monkeypatch.setattr(chat_runner, "_armed_prefetches", {})
     started, release, finished = (threading.Event() for _ in range(3))
 

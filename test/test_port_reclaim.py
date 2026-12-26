@@ -26,9 +26,7 @@ def _fabricated_holders_are_old(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
         pr.platform_compat, "probe_port_listeners", lambda _port: ([], True)
     )
 
-# ---------------------------------------------------------------------------
 # reclaim_stale_gateway_port — outcome matrix (all collaborators injected)
-# ---------------------------------------------------------------------------
 
 
 async def _healthy(_port: int, _timeout: float) -> bool:
@@ -426,15 +424,7 @@ async def test_ps_unavailable_during_identity_check_is_unavailable() -> None:
     assert outcome == pr.UNAVAILABLE
 
 
-# ---------------------------------------------------------------------------
 # _probe_gateway_healthy — real sockets
-# ---------------------------------------------------------------------------
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 @pytest.mark.asyncio
@@ -520,8 +510,13 @@ async def test_reclaim_leaves_a_live_v6_only_gateway_alone(
 
 @pytest.mark.asyncio
 async def test_probe_healthy_false_when_nothing_listening() -> None:
-    # Nothing is listening on a just-freed ephemeral port → connect refused.
-    assert await pr._probe_gateway_healthy(_free_port(), timeout=0.5) is False
+    # Bound and never listening, so a connect is refused and no other process can start
+    # listening on the port meanwhile, as one could on a picked and released number.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            held.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        held.bind(("127.0.0.1", 0))
+        assert await pr._probe_gateway_healthy(held.getsockname()[1], timeout=0.5) is False
 
 
 @pytest.mark.asyncio
@@ -538,9 +533,7 @@ async def test_probe_healthy_false_for_wedged_socket() -> None:
         listener.close()
 
 
-# ---------------------------------------------------------------------------
 # _terminate_pids — escalation logic with injected clock/liveness
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -601,9 +594,7 @@ async def test_terminate_returns_false_on_permission_error(monkeypatch) -> None:
     assert ok is False
 
 
-# ---------------------------------------------------------------------------
 # _listeners_on_port - cross-platform lookup (POSIX lsof / Windows netstat)
-# ---------------------------------------------------------------------------
 
 
 def test_listeners_windows_uses_find_listening_pids(monkeypatch) -> None:

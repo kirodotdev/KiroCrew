@@ -42,9 +42,17 @@
 
 import { parseCssColor, relativeLuminance } from './iconContrast'
 import { TAILWIND_RUNTIME_PATH as TAILWIND_RUNTIME_PATH_ROOT } from './vendorPaths'
-import { BASE_PATH, withBase } from './basePath'
-/** The runtime's served path under this build's base (the bare path in the stock build). */
-const TAILWIND_RUNTIME_PATH = withBase(TAILWIND_RUNTIME_PATH_ROOT)
+import { frameDocumentBase, withBase } from './basePath'
+// The pop-out tab's link bridge, emitted as written (see popoutLinkBridge.js).
+// no-inline: a small asset would otherwise become a data: URL, which a policy
+// admitting only 'self' refuses.
+import POPOUT_LINK_BRIDGE_URL from './popoutLinkBridge.js?url&no-inline'
+// The pop-out tab's frame loader (see popoutFrameLoader.js), emitted the same way.
+import POPOUT_FRAME_LOADER_URL from './popoutFrameLoader.js?url&no-inline'
+/** The runtime's served path under this build's base (the bare path in the stock
+ *  build). Never the relayed pane's base: this path is written into the frame
+ *  document, which must not carry the pane capability (frameDocumentBase). */
+const TAILWIND_RUNTIME_PATH = withBase(TAILWIND_RUNTIME_PATH_ROOT, frameDocumentBase())
 import { sanitizeCssValue } from './cssSanitize'
 import { SWIPE_GESTURE_IDLE_MS } from './trackpadGesture'
 import { HEIGHT_REPORTER_BODY } from './widgetHeightReporter'
@@ -58,6 +66,10 @@ import { FRAGMENT_SCROLL_BODY } from './widgetFragmentScroll'
  * link bridge (`linkBridge` here, `useFrameLinkBridge` in the host). Mirrored by
  * the `/sandbox-doc/` response header in `dashboard/handlers/sandbox_doc.py`. */
 export const AGENT_PAGE_SANDBOX = 'allow-scripts'
+
+/** Marks the widget frame of a popped-out widget's wrapper page, the frame
+ * `openMintedPopout` (lib/widgetPopoutWindow.ts) loads the minted document into. */
+export const POPOUT_FRAME_ATTR = 'data-popout-frame'
 
 /** How long a click or key press stays a live user activation: 5 s in Chromium,
  * and so in the desktop app. Within this long of a click or key outside the
@@ -156,16 +168,25 @@ const TW_ERROR_EVENT = 'mc-tw-error'
 const TW_ERROR_INLINE_HANDLER =
   `window.__mcTwError=1;window.dispatchEvent(new Event('${TW_ERROR_EVENT}'))`
 
-/** Tailwind v4 browser build: dark mode is driven by a `.dark` class on <body>
- * (set below) via a custom variant — NOT the v3 `tailwind.config` global, which
- * v4 removed. The @tailwindcss/browser runtime auto-injects preflight + theme +
+/** The attribute that marks the frame's colour scheme on <body>: `data-mode="dark"`
+ * or `data-mode="light"`. An attribute and not a class, because the body shares the
+ * page's class namespace: a page that styles its own `.light` or `.dark` element (a
+ * status dot, a dark chip) would style the body too, in whichever theme matches the
+ * name, and lay the whole page out inside that rule. Mirrored by the gateway's
+ * `dashboard_frame.MODE_ATTRIBUTE`, so an offline run marks its body the same way. */
+export const FRAME_MODE_ATTRIBUTE = 'data-mode'
+
+/** Tailwind v4 browser build: dark mode is driven by the body's `data-mode`
+ * attribute (set below) via a custom variant — NOT the v3 `tailwind.config` global,
+ * which v4 removed. The @tailwindcss/browser runtime auto-injects preflight + theme +
  * utilities on load (verified via headless render: base reset AND utilities apply
  * without an explicit `@import "tailwindcss"`), so this block only registers the
  * dark variant. Injected as a `<style type="text/tailwindcss">` block the runtime
  * compiles on load; it must precede the runtime script so the variant registers
- * before first paint. */
+ * before first paint. Kept a plain literal: the gateway pins its own copy to this
+ * text (`dashboard_snapshot_look.TAILWIND_DIRECTIVES`). */
 const TAILWIND_V4_DIRECTIVES =
-  '@custom-variant dark (&:where(.dark, .dark *));'
+  '@custom-variant dark (&:where([data-mode=dark], [data-mode=dark] *));'
 
 /** Highlight + bubble CSS for anchored comments rendered inside the iframe. */
 const COMMENT_HIGHLIGHT_CSS =
@@ -413,27 +434,36 @@ const FRAME_TOUCH_RELAY_BODY = `(function(){
  * path, so one inside a shadow root (a web component) counts, not just its host.
  * Whether a scroller has room is the host's own rule (`room`, a copy of
  * lib/trackpadGesture `hasScrollRoomX`), right-to-left scrollers included. Every other run is posted, event by event, as
- * `{type: 'mc-frame-wheel', dx, dy, mode, t}`, where `t` is when the wheel
+ * `{type: 'mc-frame-wheel', dx, dy, mode, t, inv}`, where `t` is when the wheel
  * happened, as `performance.timeOrigin + timeStamp` (epoch ms): the host's
  * own receive time would squeeze a burst queued behind a stall into a few
- * ms, and read slow fingers as a flick. A leftward-scrolling event of such
- * a run (`deltaX < 0`, the fingers moving right) is also cancelled here: the
- * host can drive only its panel's close from this frame, which is that
- * direction, and a parent cannot cancel the browser's history swipe for a
- * wheel that landed in a frame.
+ * ms, and read slow fingers as a flick. `inv` is the wheel's own
+ * `webkitDirectionInvertedFromDevice` (WebKit only, else null), which the host
+ * needs to read the raw `dx` as the fingers. An event of such a run whose
+ * fingers move right is also cancelled here: the host can drive only its
+ * panel's close from this frame, which is that direction, and a parent cannot
+ * cancel the browser's history swipe for a wheel that landed in a frame. With
+ * Natural scrolling on that is `deltaX < 0`, with it off `deltaX > 0`
+ * (`sign`, a copy of lib/trackpadGesture `fingerSign`).
  *
  * Disarmed until the host says it is listening: the frame posts
  * `{type: 'mc-frame-wheel-hello'}` when it starts, and relays (and cancels)
- * only after the parent answers `{type: 'mc-frame-wheel-armed', on: true}`. The
+ * only after the parent answers `{type: 'mc-frame-wheel-armed', on: true}`,
+ * which also carries `natural`, the desktop shell's Natural scrolling (or
+ * null) for a wheel that does not say. The
  * host sends `on: false` when its swipe stops listening (a phone-width window,
  * a creation surface), so the frame then leaves every wheel to the browser
  * instead of cancelling a run nobody will act on. Only the parent may arm it. */
 const FRAME_WHEEL_RELAY_BODY = `(function(){
-  var armed=false;
+  var armed=false,natural=null;
   window.addEventListener('message',function(e){
     var d=e.data;
-    if(e.source===parent&&d&&d.type==='mc-frame-wheel-armed')armed=d.on===true;
+    if(e.source===parent&&d&&d.type==='mc-frame-wheel-armed'){armed=d.on===true;natural=typeof d.natural==='boolean'?d.natural:null;}
   });
+  function sign(inv){
+    var on=typeof inv==='boolean'?inv:natural;
+    return on===false?-1:1;
+  }
   parent.postMessage({type:'mc-frame-wheel-hello'},'*');
   function room(sl,m,rtl,dx){
     if(m<=1)return false;
@@ -464,8 +494,9 @@ const FRAME_WHEEL_RELAY_BODY = `(function(){
       else axis=Math.abs(dx)>Math.abs(dy)&&!scrolls(e,dx)?'x':'own';
     }
     if(axis!=='x'||e.ctrlKey)return;
-    parent.postMessage({type:'mc-frame-wheel',dx:dx,dy:dy,mode:e.deltaMode,t:performance.timeOrigin+e.timeStamp},'*');
-    if(dx<0&&Math.abs(dx)>Math.abs(dy))e.preventDefault();
+    var inv=typeof e.webkitDirectionInvertedFromDevice==='boolean'?e.webkitDirectionInvertedFromDevice:null;
+    parent.postMessage({type:'mc-frame-wheel',dx:dx,dy:dy,mode:e.deltaMode,t:performance.timeOrigin+e.timeStamp,inv:inv},'*');
+    if(sign(inv)*dx<0&&Math.abs(dx)>Math.abs(dy))e.preventDefault();
   },{passive:false,capture:true});
 })();`
 
@@ -479,7 +510,7 @@ export const FRAME_ALIVE_MESSAGE_TYPE = 'mc-frame-alive'
  * URL is single-use, so such a reload gets the gateway's 404, which has no
  * script and cannot answer (see `useFrameAliveRecovery`). Replies only to the
  * parent, and carries nothing but its type. */
-const FRAME_ALIVE_REPLY_BODY = `(function(){
+export const FRAME_ALIVE_REPLY_BODY = `(function(){
   window.addEventListener('message',function(e){
     var d=e.data;
     if(e.source!==parent||!d||d.type!=='${FRAME_PING_MESSAGE_TYPE}')return;
@@ -561,7 +592,9 @@ const EXTERNAL_LINK_TARGET_SHIM_BODY = `(function(){
  * after a real click in this frame, once per click.
  *
  *   - A middle-click on a web link is handled the same way (it asks for a new
- *     tab whatever the target).
+ *     tab whatever the target). A middle or modified click is posted with
+ *     `tab: true`, so the host opens it in a new tab even when it names a page
+ *     of the dashboard, which a plain click opens in place.
  *   - A click on a link that would open a window (`target="_blank"` or any other
  *     target but `_self`) or that would navigate this frame to another site (a
  *     bare absolute `http(s)` link) is cancelled here and, when its href is an
@@ -627,8 +660,12 @@ const LINK_BRIDGE_SHIM_BODY = `(function(){
     if (u.origin !== o || u.pathname.slice(0, 2) === '//') return null;
     return u.pathname + u.search + u.hash;
   }
-  function post(url){
-    try { P.postMessage({ type: T, url: url }, '*'); } catch (_) {}
+  // tab: the click asked for a new tab (middle or modified), so the host does not
+  // open a dashboard page in place for it.
+  function post(url, tab){
+    var m = { type: T, url: url };
+    if (tab) m.tab = true;
+    try { P.postMessage(m, '*'); } catch (_) {}
   }
   function ask(raw){
     var url = web(raw);
@@ -683,14 +720,14 @@ const LINK_BRIDGE_SHIM_BODY = `(function(){
     window.addEventListener(e.type, function(ev){
       if (ev !== e || e.defaultPrevented) return;
       e.preventDefault();
-      if (p.url) post(p.url);
+      if (p.url) post(p.url, true);
     }, { once: true });
   }
   window.addEventListener('click', function(e){
     var p = planOf(e, false);
     if (!p) return;
     if (p.bare) { p.a.setAttribute('target', '_blank'); p.a.setAttribute('rel', 'noopener noreferrer'); }
-    decide(e, p, e.ctrlKey || e.metaKey || e.shiftKey);
+    decide(e, p, e.ctrlKey || e.metaKey || e.shiftKey || e.altKey);
   }, true);
   // Hover shows where a link goes, as in a session: a web link without a title
   // gets its resolved URL as one. Some hosts (the desktop app) show no status
@@ -726,77 +763,37 @@ const LINK_BRIDGE_SHIM_BODY = `(function(){
  * when the click is tied to the frame: focus came into it from the tab, and no
  * click or key in the tab itself (a Tab into the frame) is still live. Otherwise
  * it shows the same "Open <host>" button as the dashboard (`FrameLinkChip`),
- * whose click is the person's own in the tab. */
-const POPOUT_LINK_BRIDGE_BODY = `(function(){
-  var T = 'kirocrew-dashboard:open';
-  var LIFE = ${ACTIVATION_LIFESPAN_MS};
-  // The tab's own clicks and keys, never the frame's. This script runs as the
-  // tab loads, before any input in it.
-  var last = -Infinity, entered = false, chip = null;
-  ['keydown', 'mousedown', 'pointerdown', 'pointerup', 'touchend'].forEach(function(t){
-    window.addEventListener(t, function(e){
-      last = Date.now();
-      if (chip && (t === 'keydown' || t === 'pointerdown') && !chip.contains(e.target)) drop();
-    }, true);
-  });
-  // Focus coming into the frame from the tab blurs the tab's window.
-  window.addEventListener('blur', function(){ entered = document.activeElement === document.querySelector('iframe'); });
-  window.addEventListener('focus', function(){ entered = false; });
-  function drop(){ if (chip) { chip.remove(); chip = null; } }
-  function offer(href, host){
-    drop();
-    var b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = LABEL.split('%HOST%').join(host);
-    b.title = href;
-    b.setAttribute('data-frame-link-chip', '');
-    b.setAttribute('style', 'position:fixed;top:8px;right:8px;z-index:2147483647;padding:4px 10px;' +
-      'border-radius:6px;border:1px solid GrayText;background:Canvas;color:CanvasText;' +
-      'font:13px system-ui,sans-serif;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.25)');
-    b.addEventListener('click', function(){ drop(); window.open(href, '_blank', 'noopener,noreferrer'); });
-    b.addEventListener('keydown', function(e){ if (e.key === 'Escape') drop(); });
-    document.body.appendChild(b);
-    chip = b;
-    // Focus leaves the frame, so the page cannot ask again on the same click.
-    try { b.focus(); } catch (_) {}
-  }
-  function clicked(){
-    var f = document.querySelector('iframe');
-    var ua = navigator.userActivation;
-    return f && ua && ua.isActive && document.activeElement === f ? f : null;
-  }
-  function go(f, href){
-    // Once per click: focus leaves the frame, so a frame posting again from the
-    // same click fails the focus check until the next real click.
-    try { f.blur(); } catch (_) {}
-    window.open(href, '_blank', 'noopener,noreferrer');
-  }
-  window.addEventListener('message', function(e){
-    var f = document.querySelector('iframe');
-    if (!f || !e.source || e.source !== f.contentWindow) return;
-    var d = e.data;
-    if (!d || typeof d !== 'object' || d.type !== T || typeof d.url !== 'string') return;
-    if (!d.url) return;
-    // A dashboard path (/schedule) resolves against the dashboard, as in chat, and
-    // a dashboard URL takes its base, as the dashboard's window.open adds it (rebaseUrl).
-    var u;
-    try { u = new URL(d.url, ORIGIN); } catch (_) { return; }
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
-    if (u.username || u.password) return;
-    if (BASE && u.origin === ORIGIN && u.pathname !== BASE && u.pathname.indexOf(BASE + '/') !== 0) u.pathname = BASE + u.pathname;
-    if (!clicked()) return;
-    if (entered && Date.now() - last >= LIFE) go(f, u.href);
-    else offer(u.href, u.host);
-  });
-})();`
+ * whose click is the person's own in the tab.
+ *
+ * The script is a fixed file (lib/popoutLinkBridge.js) the tab loads from the
+ * dashboard's origin, so the tab carries no inline script. Its *label* (in
+ * which `%HOST%` stands for the link's host) and the dashboard's *origin* and
+ * *base* ride on the element as `data-` attributes. No widget content. */
+export function appendPopoutLinkBridge(doc: Document, label: string, origin: string = window.location.origin, base: string = frameDocumentBase()): void {
+  const script = doc.createElement('script')
+  // Absolute: a blob: page cannot resolve a path against its own URL.
+  script.setAttribute('src', new URL(POPOUT_LINK_BRIDGE_URL, document.baseURI).href)
+  script.setAttribute('data-popout-link-bridge', '')
+  script.setAttribute('data-label', label)
+  script.setAttribute('data-origin', origin)
+  script.setAttribute('data-base', base)
+  script.setAttribute('data-activation-ms', String(ACTIVATION_LIFESPAN_MS))
+  doc.body.appendChild(script)
+}
 
-/** The popped-out widget tab's link bridge: fixed first-party text, the
- * button's localized *label*, in which `%HOST%` stands for the link's host, and
- * the *origin* and *base* of the dashboard that builds the tab. No widget
- * content. */
-export function popoutLinkBridgeScript(label: string, origin: string = window.location.origin, base: string = BASE_PATH): string {
-  const literal = (s: string) => JSON.stringify(s).replace(/</g, '\\u003c')
-  return `var LABEL = ${literal(label)}, ORIGIN = ${literal(origin)}, BASE = ${literal(base)};\n${POPOUT_LINK_BRIDGE_BODY}`
+/** The popped-out widget tab's frame loader: a fixed file the tab loads from
+ * the dashboard's origin (lib/popoutFrameLoader.js), which tells the dashboard
+ * the tab is ready and loads the minted URL it answers with into the tab's
+ * widget frame. *origin* is the origin that URL must be on; *severOpener* makes
+ * the tab drop `window.opener` before the widget loads. No widget content. */
+export function appendPopoutFrameLoader(doc: Document, { severOpener = false, origin = window.location.origin }: { severOpener?: boolean; origin?: string } = {}): void {
+  const script = doc.createElement('script')
+  // Absolute: a blob: page cannot resolve a path against its own URL.
+  script.setAttribute('src', new URL(POPOUT_FRAME_LOADER_URL, document.baseURI).href)
+  script.setAttribute('data-popout-frame-loader', '')
+  script.setAttribute('data-origin', origin)
+  if (severOpener) script.setAttribute('data-sever-opener', '')
+  doc.body.appendChild(script)
 }
 
 /** In-iframe comment bridge. Vanilla JS string — no LLM/user
@@ -1228,10 +1225,9 @@ function buildThemeCss(vars: Record<string, string>, mode: 'dark' | 'light'): st
  *
  * NOT a requirement of adopting untrusted HTML — the opposite. Adopting via
  * createContextualFragment leaves scripts inert, and calling this is an explicit
- * decision to make them live. The Meetings sketch frame used to call it and
- * deliberately does NOT any more: model script in that frame was a BLOCKING
- * DNS-prefetch exfiltration channel, and it strips scripts instead (see
- * apps/meetings/lib/sketchSrcdoc.ts). Do not "restore" that call. */
+ * decision to make them live. A frame that draws model markup without needing its
+ * script strips the scripts instead, as the Meetings app's sketch frame does: model
+ * script there is a BLOCKING DNS-prefetch exfiltration channel. */
 /**
  * The live values of `THEME_VAR_NAMES`, read off the document root.
  *
@@ -1376,7 +1372,7 @@ export function buildSrcdoc({
 }: BuildSrcdocOptions): string {
   // A widget hardcoded for a light canvas renders on a light canvas even when
   // the dashboard is dark -- see resolveWidgetTheme. Resolved once here so the
-  // DOM and SSR paths, the :root vars, color-scheme and the body class agree.
+  // DOM and SSR paths, the :root vars, color-scheme and the body's mode attribute agree.
   const { themeVars, mode } = resolveWidgetTheme(html, requestedThemeVars, requestedMode)
 
   // SSR / unit-test fallback: when there's no DOM (Node.js, vitest before
@@ -1500,8 +1496,9 @@ export function buildSrcdoc({
     head.appendChild(overlayStyle)
   }
 
-  // <body class="dark|light">
-  body.className = mode
+  // <body data-mode="dark|light">, the attribute the dark variant above reads. The
+  // body gets no class: see FRAME_MODE_ATTRIBUTE.
+  body.setAttribute(FRAME_MODE_ATTRIBUTE, mode)
 
   // Clipboard write-fallback shim. Installed BEFORE the LLM html below so an
   // on-load attempt sees the wrapper too; without user activation its fallback
@@ -1706,7 +1703,7 @@ function buildSrcdocSSR({ html, themeVars, mode, includeHeightReporter }: BuildS
     // document unthemed — and painted white — until the script lands.
     `<style>${styleCss}</style>` +
     `<script src="${TAILWIND_RUNTIME_PATH}" crossorigin="anonymous" onerror="${TW_ERROR_INLINE_HANDLER}"><\/script>` +
-    `</head><body class="${mode}">` +
+    `</head><body ${FRAME_MODE_ATTRIBUTE}="${mode}">` +
     `<!-- SSR fallback: LLM body omitted -->` +
     // NO clipboard shim here. This SSR builder is unreachable in production
     // (buildSrcdoc only enters it when there is no DOM — i.e. pre-jsdom unit

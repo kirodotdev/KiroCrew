@@ -1,0 +1,9 @@
+{
+  "name": "codex-nested-sandbox-newest",
+  "private": true,
+  "description": "The newest codex-acp and codex releases on 2026-12-22.",
+  "dependencies": {
+    "@agentclientprotocol/codex-acp": "2.17.0",
+    "@openai/codex": "0.179.0"
+  }
+}

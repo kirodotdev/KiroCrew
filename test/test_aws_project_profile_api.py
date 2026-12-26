@@ -11,24 +11,36 @@ import asyncio
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from kiro_crew import aws_consent
+from kiro_crew.apps import seams
+
+
+def _provide_policy(
+    monkeypatch: pytest.MonkeyPatch, *, region: str = "", runs_out: bool = False
+) -> None:
+    """An app's account policy at the seam: *region*, and whether the sign-in runs out."""
+    policy = SimpleNamespace(
+        configured_region=AsyncMock(return_value=region),
+        is_sso_profile=AsyncMock(return_value=runs_out),
+    )
+    monkeypatch.setattr(seams, "aws_account_policy", lambda: policy)
 
 
 @pytest.fixture(autouse=True)
 def _no_real_aws_cli(_floor_monkeypatch: pytest.MonkeyPatch):
     """Fail any test that reaches the real AWS CLI through the health probe.
 
-    A GET for a bound project runs ``sts get-caller-identity`` and two ``aws configure``
-    reads in a subprocess, which the off-loopback socket hook never sees. A test that
-    needs the probe stubs it (or ``_profile_status``) itself, which replaces these.
-    Patched through ``_floor_monkeypatch`` so a test's ``monkeypatch.undo()`` cannot lift it.
+    A GET for a bound project runs ``sts get-caller-identity`` in a subprocess, which the
+    off-loopback socket hook never sees, and asks an app's account policy, which runs
+    ``aws configure`` reads. A test that needs the probe stubs both (or
+    ``_profile_status``) itself, which replaces these. Patched through
+    ``_floor_monkeypatch`` so a test's ``monkeypatch.undo()`` cannot lift it.
     """
-    from kiro_crew.apps.builtins.aws_control.backend import accounts
-
     reached: list[str] = []
 
     def _guard(name: str) -> AsyncMock:
@@ -39,8 +51,10 @@ def _no_real_aws_cli(_floor_monkeypatch: pytest.MonkeyPatch):
         return AsyncMock(side_effect=_record)
 
     _floor_monkeypatch.setattr(aws_consent, "probe_identity", _guard("probe_identity"))
-    _floor_monkeypatch.setattr(accounts, "configured_region", _guard("configured_region"))
-    _floor_monkeypatch.setattr(accounts, "classify_profile", _guard("classify_profile"))
+    policy = SimpleNamespace(
+        configured_region=_guard("configured_region"), is_sso_profile=_guard("is_sso_profile")
+    )
+    _floor_monkeypatch.setattr(seams, "aws_account_policy", lambda: policy)
     yield
     assert not reached, f"the test reached the real AWS CLI through {reached}"
 
@@ -227,8 +241,6 @@ class TestHealthIsNamesOnly:
     def test_an_expired_sso_profile_reads_expired_with_no_account_or_arn(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from kiro_crew.apps.builtins.aws_control.backend import accounts
-
         probe = AsyncMock(
             return_value=aws_consent.Identity(
                 ok=False,
@@ -238,8 +250,7 @@ class TestHealthIsNamesOnly:
             )
         )
         monkeypatch.setattr(aws_consent, "probe_identity", probe)
-        monkeypatch.setattr(accounts, "configured_region", AsyncMock(return_value="eu-west-1"))
-        monkeypatch.setattr(accounts, "classify_profile", AsyncMock(return_value=accounts.KIND_SSO))
+        _provide_policy(monkeypatch, region="eu-west-1", runs_out=True)
         proj = _project(home)
         _put({"path": str(proj), "profile": "sso-dev"})
 
@@ -248,20 +259,49 @@ class TestHealthIsNamesOnly:
         assert body["status"] == "expired"
         assert "123456789012" not in resp.text
         assert "arn:" not in resp.text
-        probe.assert_awaited_once_with("sso-dev", "eu-west-1")
+        from kiro_crew.dashboard.handlers import aws_project_profile as handler
+
+        probe.assert_awaited_once()
+        assert probe.await_args.args == ("sso-dev", "eu-west-1")
+        # The probe's CLI child is ended at the read's budget, not its own 15 s default.
+        assert probe.await_args.kwargs == {"timeout": handler._STATUS_BUDGET_SECS}
+
+    def test_the_probe_budget_is_inside_the_dashboard_read_deadline(self) -> None:
+        from kiro_crew.dashboard.handlers import aws_project_profile as handler
+
+        # The dashboard stops waiting on this read at BROWSE_FILES_TIMEOUT_MS
+        # (website/src/api/client/files.ts); past it the user is told the gateway is busy.
+        assert handler._STATUS_BUDGET_SECS < 10.0
+
+    def test_a_probe_that_never_answers_reads_unavailable_within_the_budget(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard.handlers import aws_project_profile as handler
+
+        async def _never(*_args: object, **_kwargs: object) -> aws_consent.Identity:
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+        monkeypatch.setattr(aws_consent, "probe_identity", _never)
+        _provide_policy(monkeypatch, runs_out=True)
+        # A zero budget expires at once, so the test needs no clock.
+        monkeypatch.setattr(handler, "_STATUS_BUDGET_SECS", 0)
+        proj = _project(home)
+        _put({"path": str(proj), "profile": "slow-login"})
+
+        resp = _get(str(proj))
+        assert resp.status == 200
+        body = json.loads(resp.text)
+        assert body["profile"] == "slow-login"
+        assert body["status"] == "unavailable"
 
     def test_a_non_sso_profile_that_does_not_resolve_reads_unavailable(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from kiro_crew.apps.builtins.aws_control.backend import accounts
-
         monkeypatch.setattr(
             aws_consent, "probe_identity", AsyncMock(return_value=aws_consent.Identity(ok=False))
         )
-        monkeypatch.setattr(accounts, "configured_region", AsyncMock(return_value=""))
-        monkeypatch.setattr(
-            accounts, "classify_profile", AsyncMock(return_value=accounts.KIND_OTHER)
-        )
+        _provide_policy(monkeypatch)
         proj = _project(home)
         _put({"path": str(proj), "profile": "static"})
         assert json.loads(_get(str(proj)).text)["status"] == "unavailable"

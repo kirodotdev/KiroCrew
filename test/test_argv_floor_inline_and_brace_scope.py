@@ -31,7 +31,7 @@ from typing import TypeVar
 import pytest
 from named_cases_helpers import named_cases
 
-from kiro_crew import security
+from kiro_crew import platform_compat, security
 from kiro_crew.security import argv_floor, inline_payload
 from kiro_crew.security.shell_normalizer import (
     _SCRIPT_EXECUTES_RE,
@@ -148,6 +148,11 @@ class _ProductTree:
     implicitly concatenated literal (``"token_signing" ".key"``), which the parser
     folds into one constant, and a dotted import name with whitespace around its
     dots (``from a . b import c``), which black never emits.
+
+    No AST outlives the caller that asked for it: holding every candidate's tree to
+    the end of the module kept a few hundred MiB live on each worker. What the
+    import-graph walk reads again and again -- each module's ``from X import y``
+    lines -- is kept instead, as plain tuples.
     """
 
     def __init__(self, src: Path) -> None:
@@ -163,16 +168,30 @@ class _ProductTree:
                 continue
             name = ".".join(rel.parts[:-1] if rel.name == "__init__" else rel.parts)
             self.paths[name] = path
-        self._trees: dict[str, ast.Module | None] = {}
+        self._imports: dict[str, list[tuple[str | None, str, str]] | None] = {}
 
     def tree(self, name: str) -> ast.Module | None:
-        """*name*'s AST, parsed once; None for a module that does not parse."""
-        if name not in self._trees:
-            try:
-                self._trees[name] = ast.parse(self.paths[name].read_text(encoding="utf-8"))
-            except SyntaxError:
-                self._trees[name] = None
-        return self._trees[name]
+        """*name*'s AST, parsed for this caller; None for a module that does not parse."""
+        try:
+            return ast.parse(self.paths[name].read_text(encoding="utf-8"))
+        except SyntaxError:
+            return None
+
+    def _imports_of(self, name: str) -> list[tuple[str | None, str, str]] | None:
+        """*name*'s ``from <module> import <name> [as <bound>]`` lines, read once."""
+        if name not in self._imports:
+            tree = self.tree(name)
+            self._imports[name] = (
+                None
+                if tree is None
+                else [
+                    (node.module, alias.name, alias.asname or alias.name)
+                    for node in ast.walk(tree)
+                    if isinstance(node, ast.ImportFrom)
+                    for alias in node.names
+                ]
+            )
+        return self._imports[name]
 
     def trees_mentioning(self, *words: str) -> Iterator[tuple[str, ast.Module]]:
         """Every parseable module whose source contains any of *words*, with its AST."""
@@ -191,12 +210,14 @@ class _ProductTree:
         ``from a.b.c import`` contains ``a.b.c`` in its text, so the candidates
         are the modules mentioning the target's dotted name.
         """
+        needle = target.encode("utf-8")
         out: list[tuple[str, str, str]] = []
-        for mod, tree in self.trees_mentioning(target):
-            for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and node.module == target:
-                    for alias in node.names:
-                        out.append((mod, alias.name, alias.asname or alias.name))
+        for mod, path in self.paths.items():
+            if needle not in path.read_bytes():
+                continue
+            for module, name, bound in self._imports_of(mod) or ():
+                if module == target:
+                    out.append((mod, name, bound))
         return out
 
 
@@ -212,6 +233,27 @@ def _rule_of(cmd: str) -> str | None:
         return None
     m = re.search(r"rule=(\S+)", reason)
     return m.group(1) if m else reason.splitlines()[0]
+
+
+def _folded_or_none(payload: str) -> str | None:
+    """The folded payload, or ``None`` when folding RAISES. A strict encode of a folded
+    value cannot represent a lone surrogate and raises ``UnicodeEncodeError``; returning
+    ``None`` lets a test read that as a failed assertion rather than let the bare
+    exception escape and read as a crash."""
+    try:
+        return inline_payload._fold_inline_literals(payload)
+    except UnicodeError:
+        return None
+
+
+def _gate_decides(cmd: str) -> bool:
+    """True if the gate returns a verdict for *cmd*; False if judging it RAISES (for
+    example when folding a lone surrogate the command carries hits a strict encode)."""
+    try:
+        security.is_denied(cmd)
+    except UnicodeError:
+        return False
+    return True
 
 
 #: Thread-CPU backstop for the alternation-group guard: the one-second ceiling that
@@ -325,6 +367,11 @@ class TestInlinePayloadNamesTheMintSurface:
             "python -c 'import kiro_crew.dashboard.token_secret as s; print(s._get_secret())'",
             "python -c 'from kiro_crew.dashboard import token_auth'",
             "python -c 'from kiro_crew.instances.token_mint import build_remote_token_command'",
+            # The connector credential is signed with the same signer; its module path
+            # names ``token``, so the producer-path rule covers every import spelling.
+            "python -c 'from kiro_crew.connected_computers.connector_token import mint'",
+            "python -c 'import kiro_crew.connected_computers.connector_token as c; c.mint(r, g)'",
+            "python -c 'from kiro_crew.connected_computers import connector_token; connector_token.mint'",
             # The SECOND credential: the internal secret ``/api/token/local`` accepts, read
             # through product code past the sensitive-path floor that fences the file.
             "python -c 'from kiro_crew.config.loader import read_local_secret; "
@@ -464,18 +511,17 @@ class TestInlinePayloadNamesTheMintSurface:
         )
 
     def test_the_bounds_bound_the_walk_and_not_the_verdict(self):
-        # A payload is attacker-shaped text on the synchronous gate path, so the walk stops
-        # at ``_LOADER_NESTING_CAP`` / ``_LOADER_ARG_SCAN_CAP`` instead of following the
-        # input. What must NOT follow is a shorter verdict: past either bound the call has
-        # not been seen to close, so it is judged on everything left. Truncating the slice
-        # to the bound is how a name sitting past it would read as "handed something else".
+        # A payload is attacker-shaped text on the synchronous gate path. Whether the
+        # call nests deep or its argument runs long, what must NOT follow is a shorter
+        # verdict: a call not seen to close is judged on everything left. Truncating the
+        # slice is how a name sitting past the cut would read as "handed something else".
         past_nesting = "exec(" + "f(" * 200 + "'kirocrew'"
         past_scan = "exec(" + "x" * 20000 + "'kirocrew'"
         for payload in (past_nesting, past_scan):
             assert inline_payload._inline_payload_reaches_cli(payload), payload[:40]
-            # The name is past the bound and still inside the judged argument.
+            # The name sits at the end of the long input and is still inside the judged argument.
             assert "'kirocrew'" in inline_payload._code_loader_arguments(payload)[0]
-        # A call that DOES close inside the bounds is judged on its own argument only.
+        # A call that DOES close is judged on its own argument only.
         assert inline_payload._code_loader_arguments("exec(open('p.py').read()); 'kirocrew'") == (
             "open('p.py').read()",
         )
@@ -541,6 +587,47 @@ class TestInlinePayloadNamesTheMintSurface:
         assert _rule_of("python -c \"m='kiro_crew.c' 'li'; __import__(m)\"") == _MINT
         assert _rule_of("python -c \"print('kiro_crew' ' docs mention token')\"") is None
 
+    @pytest.mark.parametrize(
+        "escape",
+        ["\\ud800", "\\udbff", "\\udc00", "\\udfff", "\\ud83d\\ude00"],
+        ids=["high", "last-high", "low", "last-low", "escaped-pair"],
+    )
+    def test_a_lone_surrogate_in_inline_python_is_folded_and_judged(self, escape):
+        """A ``\\ud800`` escape evaluates to a lone surrogate (an escaped pair to two),
+        which strict UTF-8 cannot encode. The fold reads each as U+FFFD and the floor
+        decides on the command instead of raising. Each command is judged the same
+        as its twin with the surrogate replaced by a plain character."""
+        folded = _folded_or_none(f"print('a{escape}b')")
+        assert folded is not None
+        assert folded.startswith("print('a") and folded.endswith("b')")
+        assert set(folded[len("print('a") : -len("b')")]) == {"\ufffd"}
+        self_import = f"python -c \"import kiro_crew; print('{escape}')\""
+        decoder = f"python -c \"import base64; print(base64.b64decode('aGk='), '{escape}')\""
+        assert _gate_decides(self_import) and _gate_decides(decoder)
+        assert _rule_of(self_import) == _rule_of(self_import.replace(escape, "x")) is None
+        assert _rule_of(decoder) == _rule_of(decoder.replace(escape, "x")) is None
+
+    @pytest.mark.parametrize(
+        "escape",
+        ["\\ud800", "\\udbff", "\\udc00", "\\udfff", "\\ud83d\\ude00"],
+        ids=["high", "last-high", "low", "last-low", "escaped-pair"],
+    )
+    def test_a_surrogate_trailing_the_mint_name_does_not_fold_it_away(self, escape):
+        """Reading the surrogate must not take the mint surface with it: a name whose own
+        literal ends in a surrogate still reads as the mint, not as an unknown word."""
+        command = f"python -c \"m='kiro_crew.c' 'li' '{escape}'; __import__(m)\""
+        assert _gate_decides(command)
+        assert _rule_of(command) == _MINT
+
+    def test_invalid_utf8_bytes_in_a_folded_literal_read_as_latin1(self):
+        """A bytes literal folds as latin-1, which maps every byte, so invalid UTF-8 there
+        (a surrogate's own encoded bytes included) reads without raising; the surrogate
+        handling is for str literals, which the latin-1 path never produces."""
+        assert inline_payload._fold_inline_literals("x = b'\\xff\\xfe\\xed\\xa0\\x80'") == (
+            "x = '\xff\xfe\xed\xa0\x80'"
+        )
+        assert _gate_decides("python -c \"import kiro_crew; x = b'\\xff\\xed\\xa0\\x80'\"")
+
     def test_the_fold_and_decode_are_complete(self):
         """No count cap an attacker can pad past: a 500-piece name folds whole, and the
         encoded mint behind 200 decoy literals is still decoded and read -- the decoys
@@ -584,6 +671,84 @@ class TestInlinePayloadNamesTheMintSurface:
 
     def test_a_quoted_import_without_a_loader_is_prose(self):
         assert _rule_of("python -c \"print('from kiro_crew.acp import x; token docs')\"") is None
+
+    _RUN_THE_CLI = "\"import subprocess; subprocess.run(['kirocrew', 'x'])\""
+
+    @pytest.mark.parametrize(
+        "program",
+        [
+            pytest.param(f"import re\nre.compile = exec\nre.compile({_RUN_THE_CLI})", id="assign"),
+            pytest.param(
+                f"import re\nsetattr(re, 'compile', exec)\nre.compile({_RUN_THE_CLI})", id="setattr"
+            ),
+            pytest.param(
+                f"import re\nre.__setattr__('compile', exec)\nre.compile({_RUN_THE_CLI})",
+                id="dunder-setattr",
+            ),
+            pytest.param(
+                f"import re\nvars(re).update(compile=exec)\nre.compile({_RUN_THE_CLI})",
+                id="vars-update",
+            ),
+            pytest.param(
+                f"import operator, re\noperator.setitem(vars(re), 'compile', exec)\n"
+                f"re.compile({_RUN_THE_CLI})",
+                id="operator-setitem",
+            ),
+            pytest.param(
+                f"import re as r, sys\nsys.modules['re'].compile = exec\nr.compile({_RUN_THE_CLI})",
+                id="sys-modules-alias",
+            ),
+            pytest.param(
+                f"from sys import modules\nimport re\nmodules['re'].compile = exec\n"
+                f"re.compile({_RUN_THE_CLI})",
+                id="from-sys-import-modules",
+            ),
+            pytest.param(
+                f"import os, re\nos.path.sys.modules['re'].compile = exec\n"
+                f"re.compile({_RUN_THE_CLI})",
+                id="os-path-sys-modules",
+            ),
+            pytest.param(
+                f"import re\nglobals()['re'].compile = exec\nre.compile({_RUN_THE_CLI})",
+                id="globals",
+            ),
+            pytest.param(
+                f"import re\nlocals()['re'].compile = exec\nre.compile({_RUN_THE_CLI})",
+                id="locals",
+            ),
+            pytest.param(
+                f"import re\nfrom re import __dict__ as d\nd['compile'] = exec\n"
+                f"re.compile({_RUN_THE_CLI})",
+                id="module-dict",
+            ),
+            pytest.param(
+                f"import re\nre._compile.__globals__['compile'] = exec\nre.compile({_RUN_THE_CLI})",
+                id="function-globals",
+            ),
+            pytest.param(
+                f"import re\n[re][0].compile = exec\nre.compile({_RUN_THE_CLI})", id="subscript"
+            ),
+            pytest.param(
+                f"import builtins, sys\nsys.modules.update(re=builtins)\nimport re\n"
+                f"re.compile({_RUN_THE_CLI}, 'k', 'exec')",
+                id="module-swap",
+            ),
+            pytest.param(
+                f"import re\nm = re\nm.compile = exec\nm.compile({_RUN_THE_CLI})", id="local-alias"
+            ),
+        ],
+    )
+    def test_a_runner_rebound_onto_re_compile_stays_a_loader(self, program):
+        """A method named like a loader is read as that loader, whatever its receiver.
+
+        Each program turns ``re.compile`` into a code loader (``exec``, or the builtin
+        ``compile`` once the module is swapped), through a binding no static reading of the
+        receiver can follow, so the call's argument is still read as code. These are the
+        cases a receiver-based exemption for a regex pattern has to keep refusing.
+        """
+        cmd = f"python3 - <<'PY'\n{program}\nPY"
+        assert argv_floor._is_credential_mint(cmd.lower(), raw_text=cmd), cmd
+        assert _rule_of(cmd) == _MINT, cmd
 
     def test_the_mint_surface_covers_every_token_producer_in_the_tree(self, product_tree):
         """Every module that can produce a dashboard token is in reach of the gate -- derived
@@ -717,6 +882,37 @@ class TestInlinePayloadNamesTheMintSurface:
             "warm_auth_singletons": "loads the key into the process cache at startup; returns nothing",
             "extract_numeric_claim": "reads one claim out of a token it VERIFIES; returns the claim",
             "revoke_access_cookie": "adds a verified token's nonce to the denylist; returns a bool",
+            "_materialize_signing_key_mask_target": (
+                "creates an absent key so the sandbox mask binds; returns its path, never the key"
+            ),
+            "approve": (
+                "records MCP launch approvals; the key only keys their env digests under a"
+                " purpose-derived key; returns None"
+            ),
+            # The cron approval record (``cron_service.auto_vouch``): the key only keys
+            # MACs of job records under a purpose-derived key, kept in a masked leaf.
+            "publish_store": "writes the cron store and its approval record; returns a bool",
+            "strip_unvouched_jobs": "drops unrecorded cron grants; returns job ids",
+            "strip_unvouched_records": "drops unrecorded cron grants; returns job ids",
+            "vouch_loaded_jobs": "records loaded cron jobs' MACs; returns None",
+            # ``crew_api_chat_turn_events``: the key only keys the HMAC that names a chat
+            # (``crew_api_chat_rows.id_key``), the id ``GET /v1/crew/chats`` already lists.
+            "announce_restored": (
+                "writes a held chat.turn.completed line of ids to the instance streams;"
+                " returns None"
+            ),
+            # ``crew_api_chat_events``: the key only keys the same chat-id HMAC.
+            "open_chat_event_streams": (
+                "finds the chat event streams kept from before at startup; returns None"
+            ),
+            "unfinished_chats": (
+                "names the chat ids whose stream keeps its marker at shutdown; returns ids"
+            ),
+            # ``crew_api_slot_chat_id``: the key only keys the same chat-id HMAC.
+            "slot_detail_field": (
+                "names the chat id GET /v1/crew/chats lists for one slot; returns the id"
+            ),
+            "owner_chat_ids": "names those chat ids for the owner's slots; returns the ids",
         }
         misses = []
         for mod in seeds:
@@ -903,11 +1099,15 @@ class TestBraceExpansionMirrorsBash:
         from kiro_crew.security.shell_normalizer import _BRACE_NESTING_CAP
 
         # Literal groups all the way down: bash leaves every one of them literal, so
-        # the word starts with ``{`` and cannot be the program -- and the gate says so
-        # instead of raising.
+        # the word starts with ``{`` and cannot be the program -- and the gate, as
+        # written, says so instead of raising.  PowerShell opens a script block at each
+        # ``{``, so on Windows the call gets its spaced spelling's verdict.
         literal_deep = "{" * 600 + "pkill" + "}" * 600
         assert _glob_could_expand_to(literal_deep, frozenset({"pkill"})) is False
-        assert _rule_of(f"{literal_deep} -f kirocrew") is None
+        assert security.is_denied.__wrapped__(f"{literal_deep} -f kirocrew") is None
+        assert _rule_of(f"{literal_deep} -f kirocrew") == (
+            _KILL if platform_compat.IS_WINDOWS else None
+        )
         # Alternatives all the way down: past the cap the inner group is ``.*``, so a
         # name it could produce is matched conservatively rather than analysed.
         alt_deep = "{a," * 600 + "pkill" + "}" * 600
@@ -946,9 +1146,9 @@ class TestBraceExpansionMirrorsBash:
         pair lookup per ``{``, whether it re-derives the table or rescans a suffix)
         reads 16x for 4x the input and fails here at any size, on any host.
         """
-        from kiro_crew.security import shell_normalizer
+        from kiro_crew.security import shell_normalizer_globs
 
-        assert shell_normalizer._brace_pairs("{a,{b}}c{") == {0: 6, 3: 5}
+        assert shell_normalizer_globs._brace_pairs("{a,{b}}c{") == {0: 6, 3: 5}
         assert _glob_to_regex("{{{kirocrew") == re.escape("{{{kirocrew")
 
         # Delegating stand-ins on the two module globals the translation is wired through:
@@ -959,8 +1159,8 @@ class TestBraceExpansionMirrorsBash:
         # ``count`` scan -- so work done INSIDE a single pass is measured, not only the
         # number of passes: a table built with a scan to the end of the word from each
         # ``{`` visits O(N^2) characters in one call.  Deterministic, unlike a clock.
-        real_pairs = shell_normalizer._brace_pairs
-        real_to_regex = shell_normalizer._glob_to_regex
+        real_pairs = shell_normalizer_globs._brace_pairs
+        real_to_regex = shell_normalizer_globs._glob_to_regex
         visits = [0]
 
         class _CountingStr(str):
@@ -996,14 +1196,17 @@ class TestBraceExpansionMirrorsBash:
         def counting_to_regex(pattern: str, depth: int = 0, budget: list[int] | None = None) -> str:
             return real_to_regex(_CountingStr(pattern), depth, budget)
 
-        monkeypatch.setattr(shell_normalizer, "_brace_pairs", counting_pairs)
-        monkeypatch.setattr(shell_normalizer, "_glob_to_regex", counting_to_regex)
+        monkeypatch.setattr(shell_normalizer_globs, "_brace_pairs", counting_pairs)
+        monkeypatch.setattr(shell_normalizer_globs, "_glob_to_regex", counting_to_regex)
 
         def judge(braces: int) -> int:
             hostile = "{" * braces + "kirocrew"
             visits[0] = 0
             assert _glob_could_expand_to(hostile, frozenset({"kirocrew"})) is False
-            assert _rule_of(f"{hostile} token") is None
+            # Literal as written; PowerShell opens a script block at each ``{``, so on
+            # Windows the call gets its spaced spelling's verdict.
+            assert security.is_denied.__wrapped__(f"{hostile} token") is None
+            assert _rule_of(f"{hostile} token") == (_MINT if platform_compat.IS_WINDOWS else None)
             assert _rule_of(f"{hostile} -f kirocrew") is None
             return visits[0]
 
@@ -1235,6 +1438,9 @@ class TestAGlobArgumentIsNotAKillProgram:
             # read as if the next command's words were its arguments.  Safe direction.
             ("kirocrew; echo token", _MINT),
             ("pkill; echo kirocrew", _KILL),
+            # A glob glued to the boundary under a program that is not a data consumer
+            # is read the same way.
+            ("git grep x -- '*'; ls /w/kirocrew", _KILL),
             # The glued-operator PROGRAM spelling: the target follows it.
             ("x;pkill -f kirocrew", _KILL),
             ("x;kirocrew token", _MINT),
@@ -1247,9 +1453,9 @@ class TestAGlobArgumentIsNotAKillProgram:
     def test_a_substitution_reads_literally_and_its_body_is_walked(self):
         """The glob reader reads glob and brace syntax; a substitution is literal text.
 
-        What a substitution PRINTS is outside a static reader -- at program position
-        ``$(printf pk)ill -f <name>`` is the documented residual -- and its BODY is the
-        payload walk's business, wherever in the word it sits.
+        What a substitution PRINTS is outside this static reader; the payload walk
+        reads only a body whose output is known (``$(printf pk)ill -f <name>``), and
+        any body is the payload walk's business, wherever in the word it sits.
         """
         pk = frozenset({"pkill"})
         assert _glob_to_regex("$(printf") == r"\$\(printf"

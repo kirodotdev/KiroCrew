@@ -71,12 +71,29 @@ test("Windows recovery retries a netstat that timed out once, then sees the port
   assert.ok(!result.probeFailed, "a probe that succeeded on retry is not a failed probe");
 });
 
-test("Windows recovery still fails closed when netstat never answers", async () => {
+test("Windows recovery still fails closed when netstat never answers and a bind is refused", async () => {
   const { calls, execFileFn } = scriptedNetstat([timedOut()]);
-  const result = await windowsHolders(execFileFn).forceStopGatewayPort(5476);
+  const result = await windowsHolders(execFileFn, {
+    isPortBindable: async () => false,
+  }).forceStopGatewayPort(5476);
   assert.strictEqual(calls.length, 3, "bounded: three attempts, then give up");
   assert.strictEqual(result.freed, false);
   assert.strictEqual(result.probeFailed, true);
+});
+
+// A Windows user's gateway never started: netstat timed out three times on a
+// free port and recovery stopped at "can't verify what's using port 5476".
+test("Windows recovery starts the gateway when netstat never answers but the port binds", async () => {
+  const { calls, execFileFn } = scriptedNetstat([timedOut()]);
+  const checks = [];
+  const result = await windowsHolders(execFileFn, {
+    isPortBindable: async (port) => { checks.push(port); return true; },
+  }).forceStopGatewayPort(5476);
+  assert.strictEqual(calls.length, 3);
+  assert.deepStrictEqual(checks, [5476]);
+  assert.strictEqual(result.freed, true);
+  assert.strictEqual(result.killed, 0);
+  assert.ok(!result.probeFailed);
 });
 
 test("windowsListenPidsRetrying bounds each attempt and says how the last one failed", async () => {
@@ -117,6 +134,36 @@ test("windowsListenPidsRetrying returns the first successful answer", async () =
   });
   assert.deepStrictEqual(pids, [4242]);
   assert.strictEqual(calls, 2);
+});
+
+// --- The launch checks' listener snapshot -------------------------------------
+//
+// The proven-home-gateway check and the manual-quit takeover refuse on a null
+// snapshot, so one failed netstat run must not produce one.
+
+const LISTENING_4242 = "  TCP    127.0.0.1:5476         0.0.0.0:0              LISTENING       4242\r\n";
+
+test("the Windows port snapshot retries a netstat that failed once", async () => {
+  const { calls, execFileFn } = scriptedNetstat([timedOut(), LISTENING_4242]);
+  const logs = [];
+  const pids = await windowsHolders(execFileFn, { log: (line) => logs.push(line) })
+    .snapshotGatewayPortPids(5476);
+  assert.deepStrictEqual(pids, [4242]);
+  assert.strictEqual(calls.length, 2);
+  assert.deepStrictEqual(calls.map((options) => options.timeout), [5000, 5000], "each attempt stays bounded");
+  assert.ok(logs.some((line) => line.includes("netstat probe 1/2 on :5476 failed: timed out after 5000ms")));
+});
+
+test("the Windows port snapshot is still null when netstat never answers", async () => {
+  const { calls, execFileFn } = scriptedNetstat([timedOut()]);
+  assert.strictEqual(await windowsHolders(execFileFn).snapshotGatewayPortPids(5476), null);
+  assert.strictEqual(calls.length, 2, "bounded: two attempts, then unknown");
+});
+
+test("the Windows port snapshot does not retry a netstat that names no listener", async () => {
+  const { calls, execFileFn } = scriptedNetstat([""]);
+  assert.strictEqual(await windowsHolders(execFileFn).snapshotGatewayPortPids(5476), null);
+  assert.strictEqual(calls.length, 1);
 });
 
 // --- An empty netstat answer is checked with a real bind ---------------------

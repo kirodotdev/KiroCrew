@@ -13,6 +13,11 @@ import os
 from pathlib import Path
 
 import pytest
+from hook_root_helpers import (  # noqa: F401
+    admitted_tmp_path_fixture,
+    hook_plant_root_fixture,
+    no_git_bash_fixture,
+)
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.agent import (
@@ -49,13 +54,17 @@ def _apply(kiro_hooks: object, *, bundled: dict | None = None) -> dict:
 
 @pytest.fixture()
 def sel_calls(monkeypatch) -> list[tuple[str, str, str]]:
-    """Capture every ``_sel_hook_rejected`` call as ``(event, command, reason)``."""
+    """Capture every ``_sel_hook_rejected`` call as ``(event, value, reason)``.
+
+    *value* is the refused value: a document row's ``value``, else ``command``.
+    """
     calls: list[tuple[str, str, str]] = []
-    monkeypatch.setattr(
-        agent_mod,
-        "_sel_hook_rejected",
-        lambda event, command, reason: calls.append((event, command, reason)),
-    )
+
+    def _record(event: str, command: str, reason: str, **kwargs: str | None) -> None:
+        value = kwargs.get("value", "") if kwargs.get("field") else command
+        calls.append((event, str(value), reason))
+
+    monkeypatch.setattr(agent_mod, "_sel_hook_rejected", _record)
     return calls
 
 
@@ -151,6 +160,12 @@ class TestArrayFormRoundTrip:
             "fileDeleted",
             "Manual",
             "userTriggered",
+            "PreCompact",
+            "preCompact",
+            "PostCompact",
+            "postCompact",
+            "SubagentStop",
+            "subagentStop",
         ],
     )
     def test_triggers_kiro_cli_cannot_name_are_dropped_on_emission_only(
@@ -208,7 +223,9 @@ class TestTheTriggerVocabularyMatchesKiroAgent:
     Transcribed from `packages/kiro-agent/src/hooks/trigger-names.ts` at blob
     `2d4a3127e32e5e81e68d5c2ea406a6a5728f6d78`. The table there is
     case-sensitive; Crew lowercases the key, so it accepts every spelling
-    kiro-agent does plus casings of them.
+    kiro-agent does plus casings of them. The four compaction rows are read from
+    the same table in engine 0.66.117's published bundle, and the SubagentStop row
+    from engine 0.66.127's.
     """
 
     ALIAS_TABLE = {
@@ -239,6 +256,11 @@ class TestTheTriggerVocabularyMatchesKiroAgent:
         "stop": "Stop",
         "userPromptSubmit": "UserPromptSubmit",
         "AfterFileEdit": "PostFileSave",
+        "PreCompact": "PreCompact",
+        "PostCompact": "PostCompact",
+        "preCompact": "PreCompact",
+        "postCompact": "PostCompact",
+        "SubagentStop": "SubagentStop",
     }
 
     def test_every_spelling_normalizes_to_its_canonical_trigger(self) -> None:
@@ -254,7 +276,7 @@ class TestTheTriggerVocabularyMatchesKiroAgent:
             )
             assert doc["trigger"] == canonical, spelling
 
-    def test_the_twelve_canonical_triggers_are_all_reachable(self) -> None:
+    def test_the_fifteen_canonical_triggers_are_all_reachable(self) -> None:
         assert set(self.ALIAS_TABLE.values()) == {
             "SessionStart",
             "SessionEnd",
@@ -268,9 +290,12 @@ class TestTheTriggerVocabularyMatchesKiroAgent:
             "PostFileSave",
             "PostFileDelete",
             "Manual",
+            "PreCompact",
+            "PostCompact",
+            "SubagentStop",
         }
 
-    def test_five_of_the_twelve_reach_kiro_cli(self) -> None:
+    def test_five_of_the_fifteen_reach_kiro_cli(self) -> None:
         emitted = {}
         for canonical in set(self.ALIAS_TABLE.values()):
             document = {
@@ -1175,7 +1200,7 @@ class TestDiagnosticsCarryNoSecret:
         # is which: one substitution over the interpolated field would lose the
         # shape as well as both values.
         assert all(
-            value.startswith("event=") and " command=" in value for value in resources
+            value.startswith("event=") and " value=" in value for value in resources
         ), resources
 
     def test_the_audit_value_is_passed_whole(self, sel_calls) -> None:

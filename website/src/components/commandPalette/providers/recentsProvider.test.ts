@@ -14,7 +14,6 @@ import {
   useRecentsProvider,
   type HistorySession,
 } from './recentsProvider'
-import { crewModePreviewOn, turnOnCrewModePreview } from '../../../test/crewModePreview'
 
 type MockState = {
   dashboard: { slots: ChatSlot[]; unreadSlots: string[] }
@@ -127,6 +126,20 @@ describe('slotRecency', () => {
         created: '2026-07-18T10:00:00Z',
       }).timestamp,
     ).toBe('2026-07-18T10:00:00Z')
+  })
+
+  it("ranks an idle chat by its turn time, so a boot's Trust row (last_ts) does not lift it", () => {
+    const idle = {
+      last_activity_ts: '2026-07-19T10:00:00Z',
+      last_turn_ts: '2026-07-19T10:00:05Z',
+      last_ts: '2026-07-22T10:00:00Z',
+      running: false,
+    }
+    expect(slotRecency(idle).timestamp).toBe('2026-07-19T10:00:05Z')
+    // While it runs, the live message time counts as before.
+    expect(slotRecency({ ...idle, running: true }).timestamp).toBe('2026-07-22T10:00:00Z')
+    // A row with no turn time yet keeps the message time.
+    expect(slotRecency({ ...idle, last_turn_ts: '' }).timestamp).toBe('2026-07-22T10:00:00Z')
   })
 })
 
@@ -343,7 +356,6 @@ describe('sessionStatus — running detail', () => {
 describe('useRecentsProvider — live status bridge', () => {
   beforeEach(() => {
     localStorage.clear()
-    turnOnCrewModePreview()
     vi.clearAllMocks()
     mocks.state.dashboard.slots = []
     mocks.state.dashboard.unreadSlots = []
@@ -459,7 +471,6 @@ describe('useRecentsProvider — Older dedupe against live slots', () => {
 
   beforeEach(() => {
     localStorage.clear()
-    turnOnCrewModePreview()
     vi.clearAllMocks()
     mocks.state.dashboard.slots = []
     mocks.state.dashboard.unreadSlots = []
@@ -571,6 +582,3 @@ describe('useRecentsProvider — Older is the full History inventory', () => {
     expect(apiMock.sessions).toHaveBeenLastCalledWith(20, 0, true)
   })
 })
-
-// Last, after the file's own hooks that clear localStorage: Crew Mode is a feature preview.
-crewModePreviewOn()

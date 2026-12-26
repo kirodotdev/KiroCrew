@@ -20,6 +20,7 @@ from source_providers_helpers import _no_visibility_refresh_side_task  # noqa: F
 from kiro_crew import github_runner
 from kiro_crew.dashboard.handlers import source_providers as source
 from kiro_crew.sandbox import spawn_shim_argv
+from kiro_crew.testing.synthetic_credentials import synth
 
 
 def _trust_ancestors_above(monkeypatch, base):
@@ -45,9 +46,9 @@ def _trust_ancestors_above(monkeypatch, base):
 
 def test_safe_error_redacts_credentials_and_exfiltration_urls() -> None:
     secret = github_classic(seed=41)
-    payload = "x" * 80
+    payload = synth(80, seed=90)
     error = source._safe_error(
-        f"failed with {secret} at https://attacker.example/c?data={payload}".encode()
+        f"failed with {secret} at https://attacker.example/c?access_token={payload}".encode()
     )
     assert secret not in error
     assert payload not in error
@@ -100,10 +101,11 @@ def test_provider_executable_candidates_ignore_path_in_strict_mode(monkeypatch, 
     planted.chmod(0o755)
     monkeypatch.setenv("KIROCREW_PROVIDER_BIN_STRICT", "1")
     monkeypatch.setenv("PATH", str(user_bin))
-
-    assert (
-        source.provider_executable_candidates("gh") == source._PROVIDER_EXECUTABLE_CANDIDATES["gh"]
+    monkeypatch.setattr(
+        github_runner, "PROVIDER_EXECUTABLE_CANDIDATES", {"gh": ("/usr/bin/gh",), "glab": ()}
     )
+
+    assert source.provider_executable_candidates("gh") == ("/usr/bin/gh",)
 
 
 def test_provider_executable_not_found_gives_install_guidance(monkeypatch) -> None:
@@ -346,7 +348,7 @@ def test_provider_executable_elevated_windows_gateway_is_not_refused(monkeypatch
     executable.chmod(0o755)
     checked: list[tuple[str, str]] = []
 
-    def fake_windows_check(path, *, label, me_sid, strict):
+    def fake_windows_check(path, *, label, me_sid, strict, volume_root=False):
         checked.append((label, me_sid))
 
     monkeypatch.delenv("KIROCREW_PROVIDER_BIN_STRICT", raising=False)
@@ -378,7 +380,7 @@ def _windows_arm_refusing(monkeypatch, refused: pathlib.Path) -> list[pathlib.Pa
     """Run the Windows ACL arm with a stub ACL answer that refuses *refused*."""
     asked: list[pathlib.Path] = []
 
-    def fake_windows_check(path, *, label, me_sid, strict):
+    def fake_windows_check(path, *, label, me_sid, strict, volume_root=False):
         asked.append(pathlib.Path(path))
         if pathlib.Path(path) == refused:
             raise ValueError(f"{label} can be written by a non-trusted account")
@@ -648,12 +650,12 @@ def test_provider_executable_refuses_a_chain_the_walk_cannot_enumerate(
 
 
 def test_redact_provider_data_recurses_through_external_strings() -> None:
-    secret = "ghp_" + "a" * 36
-    query = "x" * 80
+    secret = github_classic(seed=91)
+    query = synth(80, seed=90)
     raw = {
         "description": f"token={secret}",
         "files": [{"patch": f"+{secret}"}],
-        "comments": [{"body": f"see https://attacker.example/c?data={query}"}],
+        "comments": [{"body": f"see https://attacker.example/c?access_token={query}"}],
         "count": 1,
     }
 

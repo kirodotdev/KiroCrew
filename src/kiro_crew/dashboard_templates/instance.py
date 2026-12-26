@@ -34,8 +34,8 @@ instance version ambiguous -- two different pages would both have been "version 
 a client that caches by version would keep serving the page it was told was replaced.
 
 **An edit that breaks the format is refused, not stored.** Every write runs the same
-:func:`~kiro_crew.dashboard_templates.manifest.parse_manifest` and
-``check_parity`` the registry runs, so a page binding a field its manifest does not
+:func:`~kiro_crew.dashboard_templates.manifest.parse_checked` (``parse_manifest`` and
+``check_parity``) the registry runs, so a page binding a field its manifest does not
 declare never becomes a version. :data:`STATE_ERROR` is therefore about a record that
 was damaged or hand-edited after it landed, which is a real state a reader must be able
 to see, not a shape this module will write.
@@ -75,14 +75,22 @@ from kiro_crew.crew_log.entry_types import (
     DASHBOARD_INSTANCE_ENTRY_TYPE,
 )
 from kiro_crew.crew_log.store import log_exception_text
-from kiro_crew.dashboard_templates import catalog, instance_read
+from kiro_crew.dashboard_templates import catalog, instance_history, instance_read
 from kiro_crew.dashboard_templates.manifest import (
+    MAX_FIELDS,
     ManifestError,
-    check_parity,
+    parse_checked,
     parse_manifest,
 )
+from kiro_crew.dashboard_templates.shown import shown
+from kiro_crew.lock_deadline_record import try_lock_at_deadline
 from kiro_crew.owner_only_files import mkdirs_owner_only
-from kiro_crew.platform_compat import open_create_or_existing, release_lock, try_acquire_lock
+from kiro_crew.platform_compat import (
+    open_create_or_existing,
+    release_lock,
+    strip_extended_length_prefix,
+    try_acquire_lock,
+)
 from kiro_crew.user_json import loads_user_json
 
 __all__ = [
@@ -203,6 +211,10 @@ class InstanceRefused(InstanceError):
     """A write was refused, with the reason a user can be told."""
 
 
+class PinUnsupported(InstanceRefused):
+    """This platform cannot walk a directory chain without following links."""
+
+
 class NothingStaged(InstanceRefused):
     """An apply found no staged page: it was kept, discarded or expired."""
 
@@ -243,6 +255,9 @@ class Instance:
     #: draw over it. False on a record written before packages could be applied,
     #: which keeps that record's older reading (see :func:`keeps_older_package_rule`).
     package_released: bool = False
+    #: True when the record carries a ``package`` pointer that is not well formed, read
+    #: as released above: damage, which a refresh sync must not take for a release.
+    package_malformed: bool = False
 
     def wire(self) -> dict[str, Any]:
         """The response body ``GET /api/members/{slug}/dashboard`` returns.
@@ -361,8 +376,8 @@ def pinned_package(record: Instance) -> PinnedPackage | None:
 def keeps_older_package_rule(record: Instance) -> bool:
     """Whether a bound package is chosen by the rule from before packages were pinned.
 
-    True only for a record that has no ``package`` key at all -- written before this
-    change.
+    True only for a record that has no ``package`` key at all -- written before
+    packages could be applied.
     """
     return not record.package_slug and not record.package_released
 
@@ -479,7 +494,10 @@ def _refuse_linked_session_dir(directory: Path) -> None:
         ) from exc
     root = (data_home() / _SESSION_DASHBOARDS_DIR).resolve()
     resolved = directory.resolve()
-    if resolved.parent != root or resolved.name != directory.name:
+    # A resolve racing a concurrent first save's mkdir can keep Windows' \\?\
+    # prefix on one side only; the fold is lexical, so a redirect still differs.
+    strip = strip_extended_length_prefix
+    if strip(resolved.parent) != strip(root) or resolved.name != directory.name:
         raise InstanceError("this session's dashboard directory is outside the session pages")
 
 
@@ -540,7 +558,7 @@ def _pinned_session_dir(directory: Path) -> int | None:
     descriptor, which leaves the ``lstat`` walk in :func:`_refuse_linked_session_dir`
     and :func:`_refuse_linked_member_dir` as the guard.
     """
-    if not (pinned_fs.supports_pinned_walk() and pinned_parent_replace_supported()):
+    if not _can_pin():
         return None
     first, *rest = directory.relative_to(data_home()).parts
     mkdirs_owner_only(data_home())
@@ -697,7 +715,9 @@ def _write(directory: Path, name: str, body: str) -> None:
 
 
 @contextmanager
-def _locked(directory: Path, *, lock_file: str = _LOCK_FILE) -> Iterator[None]:
+def _locked(
+    directory: Path, *, lock_file: str = _LOCK_FILE, pinned_dir: int | None = None
+) -> Iterator[None]:
     """Exclusive lock over one instance directory, bounded against a live holder.
 
     The same shape the session ledger's lock has, and for the same reasons: a dedicated
@@ -706,10 +726,13 @@ def _locked(directory: Path, *, lock_file: str = _LOCK_FILE) -> Iterator[None]:
     must not interleave -- each reads the current version to compute the next, so an
     interleaving produces two writes claiming the same ``instance_version`` and one of
     the two pages is lost with nothing recorded.
+
+    *pinned_dir* is a descriptor of *directory* the caller already opened with no link
+    followed; the lock file is then made relative to it and nothing is created by name.
     """
-    pinned: int | None = None
+    pinned: int | None = os.dup(pinned_dir) if pinned_dir is not None else None
     page = _is_page_dir(directory)
-    if page:
+    if page and pinned is None:
         if directory.parent == data_home() / _SESSION_DASHBOARDS_DIR:
             _refuse_linked_session_dir(directory)
         else:
@@ -735,6 +758,8 @@ def _locked(directory: Path, *, lock_file: str = _LOCK_FILE) -> Iterator[None]:
         deadline = time.monotonic() + _LOCK_TIMEOUT_SECS
         while not try_acquire_lock(fd, exclusive=True):
             if time.monotonic() >= deadline:
+                if try_lock_at_deadline(fd, lock_file, _LOCK_TIMEOUT_SECS, logger):
+                    break
                 raise InstanceError(
                     "this dashboard instance is being written by another writer; try again"
                 )
@@ -827,6 +852,37 @@ def default_instance(slug: str, *, for_package: bool = False) -> Instance | None
     )
 
 
+#: The stored key that keeps a manifest's field order when it declares more than
+#: :data:`MAX_FIELDS` fields. Records are written with ``sort_keys``, which puts
+#: ``fields`` in alphabetical order, while :func:`parse_manifest` keeps the first
+#: ``MAX_FIELDS`` in manifest order; without this a re-read would keep other fields
+#: than the catalog showed. Written only past the ceiling, so other records are
+#: byte-for-byte what they were.
+_FIELD_ORDER_KEY: Final[str] = "field_order"
+
+
+def _field_order(manifest: Mapping[str, Any]) -> list[str] | None:
+    """The manifest's field names in order, when it has more than the ceiling."""
+    fields = manifest.get("fields")
+    if isinstance(fields, dict) and len(fields) > MAX_FIELDS:
+        return [str(name) for name in fields]
+    return None
+
+
+def _in_field_order(manifest: dict[str, Any], order: Any) -> dict[str, Any]:
+    """*manifest* with its ``fields`` put back in the stored *order*.
+
+    A name the order does not list keeps its place after the listed ones, and a
+    listed name the manifest lacks is skipped, so a hand-edited record still reads.
+    """
+    fields = manifest.get("fields")
+    if not isinstance(fields, dict) or not isinstance(order, list):
+        return manifest
+    ordered = {name: fields[name] for name in order if isinstance(name, str) and name in fields}
+    ordered.update((name, spec) for name, spec in fields.items() if name not in ordered)
+    return {**manifest, "fields": ordered}
+
+
 def _read_record(slug: str) -> dict[str, Any] | None:
     """The stored record, or ``None`` when there is none to read.
 
@@ -854,8 +910,7 @@ def _state_of(template_id: str, copied_version: int, manifest: Any, html: str) -
     first and the registry is not consulted for it.
     """
     try:
-        parsed = parse_manifest(manifest)
-        check_parity(parsed, html)
+        parse_checked(manifest, html)
     except ManifestError as exc:
         return STATE_ERROR, f"the stored copy no longer loads: {exc}"
     try:
@@ -864,14 +919,14 @@ def _state_of(template_id: str, copied_version: int, manifest: Any, html: str) -
         # The copy is complete and still renders -- nothing is missing from it -- but it
         # cannot be compared against or refreshed from its source, which is
         # precisely what the frame's stale band exists to say.
-        return STATE_STALE, f"template {template_id!r} is no longer in the registry"
+        return STATE_STALE, f"template {shown(template_id)} is no longer in the registry"
     if current.version > copied_version:
         return (
             STATE_STALE,
-            f"template {template_id!r} is now version {current.version}; "
+            f"template {shown(template_id)} is now version {current.version}; "
             f"this copy is version {copied_version}",
         )
-    return STATE_LIVE, f"copied from {template_id!r} version {copied_version}"
+    return STATE_LIVE, f"copied from {shown(template_id)} version {copied_version}"
 
 
 def read(slug: str) -> Instance:
@@ -915,7 +970,7 @@ def _instance_from_raw(slug: str, raw: dict[str, Any] | None) -> Instance:
             manifest={},
             state=STATE_ERROR,
             state_reason=(
-                f"the record is schema {raw.get('schema')!r}, and this gateway reads "
+                f"the record is schema {shown(raw.get('schema'))}, and this gateway reads "
                 f"schema {SCHEMA_VERSION}"
             ),
             updated_ms=0,
@@ -929,6 +984,7 @@ def _instance_from_raw(slug: str, raw: dict[str, Any] | None) -> Instance:
     html = html if isinstance(html, str) else ""
     manifest = raw.get("manifest")
     manifest = manifest if isinstance(manifest, dict) else {}
+    manifest = _in_field_order(manifest, raw.get(_FIELD_ORDER_KEY))
     version = raw.get("instance_version")
     version = version if isinstance(version, int) and version > 0 else 0
     if not version or not template_id:
@@ -959,6 +1015,7 @@ def _instance_from_raw(slug: str, raw: dict[str, Any] | None) -> Instance:
         package_version=package_version,
         package_digest=package_digest,
         package_released=package_released,
+        package_malformed=package_released and raw.get("package") is not None,
     )
 
 
@@ -997,39 +1054,6 @@ def _read_version(slug: str, version: int) -> dict[str, Any]:
 # The history fold
 
 
-def _history_start() -> dict[str, Any]:
-    """The fold's empty state: the retained rows, and how far each unit was folded."""
-    return {"schema": SCHEMA_VERSION, "rows": [], "seen": {}}
-
-
-def _history_row(data: Mapping[str, Any]) -> dict[str, Any]:
-    """One entry's contribution, clamped on the way in.
-
-    Clamped HERE as well as at the writer: these bytes come off a file this process
-    does not control, so a planted or damaged line is exactly the input the writer's
-    own rule never saw.
-    """
-    action = str(data.get("action") or "")
-    return {
-        "instance_version": int(data.get("instance_version") or 0),
-        "action": action if action in ACTIONS else "",
-        "template_id": str(data.get("template_id") or "")[:64],
-        "template_version": int(data.get("template_version") or 0),
-        "from_version": int(data.get("from_version") or 0),
-        "fields": int(data.get("fields") or 0),
-        "html_bytes": int(data.get("html_bytes") or 0),
-        "at_ms": int(data.get("at_ms") or 0),
-    }
-
-
-def _history_step(state: dict[str, Any], data: Mapping[str, Any]) -> None:
-    """Fold ONE entry in. Keeps :data:`MAX_HISTORY_ROWS`, newest last."""
-    rows = state["rows"]
-    rows.append(_history_row(data))
-    if len(rows) > MAX_HISTORY_ROWS:
-        del rows[: len(rows) - MAX_HISTORY_ROWS]
-
-
 def _read_history_state(slug: str) -> dict[str, Any] | None:
     try:
         raw = json.loads(_read_file(slug, _HISTORY_FILE).decode("utf-8"))
@@ -1049,7 +1073,7 @@ def _fold_history_from_log(slug: str, session_id: str) -> dict[str, Any]:
     ordinary read answers from the savepoint and the ordinary write steps it, so this is
     what makes the savepoint a cache of the log rather than a second record beside it.
     """
-    state = _history_start()
+    state = instance_history.start(SCHEMA_VERSION)
     if not session_id:
         return state
     try:
@@ -1065,7 +1089,7 @@ def _fold_history_from_log(slug: str, session_id: str) -> dict[str, Any]:
                 continue
             data = getattr(entry, "data", None)
             if isinstance(data, dict) and str(data.get("slug") or "") == slug:
-                _history_step(state, data)
+                instance_history.step(state, data, MAX_HISTORY_ROWS)
         state["seen"][session_id] = True
     except Exception:
         # The history is not the record: a log that cannot be read costs the rows and
@@ -1089,8 +1113,7 @@ def history(slug: str, *, session_id: str = "") -> tuple[dict[str, Any], ...]:
     state = _read_history_state(slug)
     if state is None:
         state = _fold_history_from_log(slug, session_id)
-    rows = state.get("rows")
-    return tuple(row for row in rows if isinstance(row, dict)) if isinstance(rows, list) else ()
+    return tuple(row for row in state["rows"] if isinstance(row, dict))
 
 
 # Writing
@@ -1133,8 +1156,7 @@ def _check(manifest: Any, html: str) -> dict[str, Any]:
             f"the page is {size} bytes, over the {MAX_INSTANCE_HTML_BYTES}-byte ceiling"
         )
     try:
-        parsed = parse_manifest(manifest)
-        check_parity(parsed, html)
+        parsed = parse_checked(manifest, html)
     except ManifestError as exc:
         raise InstanceRefused(f"this page and manifest do not load: {exc}") from None
     if parsed.source not in RENDERABLE_SOURCES:
@@ -1232,6 +1254,9 @@ def _commit(
             else None
         ),
     }
+    order = _field_order(stored_manifest)
+    if order is not None:
+        payload[_FIELD_ORDER_KEY] = order
     body = json.dumps(payload, ensure_ascii=False, sort_keys=True)
     if pinned is not None:
         # The versions subdirectory is opened from the pinned page directory, so it
@@ -1309,7 +1334,7 @@ def _append_history(slug: str, entry: dict[str, Any], session_id: str) -> None:
     a version its own history does not mention.
     """
     state = _read_history_state(slug) or _fold_history_from_log(slug, session_id)
-    _history_step(state, entry)
+    instance_history.step(state, entry, MAX_HISTORY_ROWS)
     try:
         _write(
             instance_dir(slug),
@@ -1558,16 +1583,16 @@ def edit(
     -- it can name fields and fold paths, so the worst a wrong one does is draw a
     cell nothing fills, and the parity rule refuses even that.
     """
-    if html is None and manifest is None:
-        raise InstanceRefused("an edit must change the page, the manifest, or both")
     if html is not None:
         raise InstanceRefused(EDITED_PAGE_REFUSAL)
+    if manifest is None:
+        raise InstanceRefused("an edit must change the page, the manifest, or both")
     with _locked(instance_dir(slug)):
         current = read(slug)
         if current.instance_version == 0:
             raise InstanceRefused("this Bot has no dashboard yet; adopt a template first")
         new_html = current.html
-        new_manifest = dict(current.manifest) if manifest is None else dict(manifest)
+        new_manifest = dict(manifest)
         checked = _check(new_manifest, new_html)
         return _commit(
             slug,
@@ -1612,6 +1637,7 @@ def rollback(slug: str, to_version: int, *, session_id: str = "") -> Instance:
         manifest = payload.get("manifest")
         if not isinstance(html, str) or not isinstance(manifest, dict):
             raise InstanceError(f"instance version {to_version} holds no page to restore")
+        manifest = _in_field_order(manifest, payload.get(_FIELD_ORDER_KEY))
         checked = _check(manifest, html)
         # The version's own page comes back with it: a package version restores its
         # pinned package; a template version (an old one included) restores the
@@ -1708,12 +1734,13 @@ class Preview:
         *member* is the exact crew name the link opens; a staged page is stored per
         slug and the slug alone does not name a crewmate.
         """
-        declared = self.manifest.get("fields")
+        names = [str(n) for n in d] if isinstance(d := self.manifest.get("fields"), dict) else []
         return {
             "template_id": self.template_id,
             "template_version": self.template_version,
             "title": str(self.manifest.get("title") or ""),
-            "fields": sorted(declared) if isinstance(declared, dict) else [],
+            "fields": sorted(names[:MAX_FIELDS]),  # the parser loads only these
+            "left_out_count": max(len(names) - MAX_FIELDS, 0),
             "html_bytes": len(self.html.encode("utf-8")),
             "staged_ms": self.staged_ms,
             "preview_url": preview_url(member),
@@ -1784,6 +1811,9 @@ def stage_preview(
             "manifest": staged_manifest,
             "staged_ms": staged_ms,
         }
+        order = _field_order(staged_manifest)
+        if order is not None:
+            payload[_FIELD_ORDER_KEY] = order
         _write(
             instance_dir(slug),
             _PREVIEW_FILE,
@@ -1840,6 +1870,7 @@ def staged_preview(slug: str) -> Preview | None:
     manifest = raw.get("manifest")
     if not isinstance(html, str) or not isinstance(manifest, dict):
         return None
+    manifest = _in_field_order(manifest, raw.get(_FIELD_ORDER_KEY))
     staged_ms = int(raw["staged_ms"])
     template = raw.get("template")
     template = template if isinstance(template, dict) else {}

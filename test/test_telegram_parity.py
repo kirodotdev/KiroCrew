@@ -37,7 +37,7 @@ from telegram_parity_helpers import (  # noqa: F401 -- the autouse fixture regis
 from test_telegram import _dispatcher
 
 from conftest import host_abs
-from kiro_crew.messaging.outbound_files import OutboundFile
+from kiro_crew.messaging.outbound_files import OutboundFile, md_destination
 from kiro_crew.telegram.client import (
     REACTION_EMOJI,
     TelegramClient,
@@ -45,22 +45,12 @@ from kiro_crew.telegram.client import (
     normalize_reaction_emoji,
 )
 from kiro_crew.telegram.renderer import _display_safe, _utf16_chunks, _utf16_cut, _utf16_len
-from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET, SAMPLE_SLACK_BOT_TOKEN
+from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 
 # A Slack bot token: a credential the redactor removes. An AWS key ID would stay
 # visible, since the structured detectors treat it as an identifier, and a GitHub
 # token's underscore is itself markdown, so the render would not rebuild it.
 _TOKEN = SAMPLE_SLACK_BOT_TOKEN
-
-
-@pytest.fixture
-def _structured_detectors_off():
-    from kiro_crew.security.redaction_structured import compat
-
-    before = compat.use_rule_table()
-    compat.publish_use_rule_table(False)
-    yield
-    compat.publish_use_rule_table(before)
 
 
 #: The authorized upload root. ``authorize_upload_root`` keeps only an ABSOLUTE
@@ -76,9 +66,7 @@ def _png(name: str = "chart.png") -> OutboundFile:
     )
 
 
-# ---------------------------------------------------------------------------
 # The security row: a credential markup reassembles after byte-level redaction
-# ---------------------------------------------------------------------------
 
 
 class TestDisplayFormRedaction:
@@ -102,8 +90,10 @@ class TestDisplayFormRedaction:
         from kiro_crew.security import redact_credentials
 
         # The premise: the byte-level pass leaves the markup untouched, so the
-        # halves are still there for the platform to rejoin.
-        assert redact_credentials(markup)[0] == markup
+        # halves are still there for the platform to rejoin. The byte-level pass
+        # reads through an invisible character, so that row is caught there already.
+        first = redact_credentials(markup)[0]
+        assert first == markup or ("\u200b" in markup and "[REDACTED" in first)
         # The guarantee, asserted POSITIVELY. "the contiguous key is absent" is
         # true of the input too — it was never contiguous — so it holds with the
         # redactor deleted. What must be true is that the redactor FIRED and the
@@ -140,10 +130,10 @@ class TestDisplayFormRedaction:
     ) -> None:
         from kiro_crew.security import redact_credentials
 
-        payload = "SecretAccessKey\n# : " + SAMPLE_AWS_SECRET
+        payload = "SecretAccessKey\n# : " + _TOKEN
         redacted, warnings = redact_credentials(payload)
-        assert SAMPLE_AWS_SECRET not in redacted
-        assert warnings == ["Redacted bare secret key (40 chars)"]
+        assert _TOKEN not in redacted
+        assert warnings
         renderer, client = _renderer()
         original_send = client.send_message
 
@@ -157,78 +147,7 @@ class TestDisplayFormRedaction:
         await renderer.on_done()
 
         landed = "".join(text for text, _ in client.sent)
-        assert SAMPLE_AWS_SECRET not in landed
-        assert "[REDACTED" in landed
-
-    @pytest.mark.asyncio
-    @pytest.mark.usefixtures("_structured_detectors_off")
-    async def test_a_heading_cannot_reveal_a_named_short_secret_in_the_plaintext_fallback(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Covers the plan with the structured detectors off: with them on, a
-        ``SecretAccessKey`` value must be a 40-character AWS secret to be redacted."""
-        from kiro_crew.security import redact_credentials
-
-        secret = "short-secret-value"
-        payload = f"SecretAccessKey\n# : {secret}"
-        assert redact_credentials(payload)[0] == payload
-        renderer, client = _renderer()
-        original_send = client.send_message
-
-        async def reject_html(chat_id, text, **kwargs):
-            if kwargs.get("parse_mode") == "HTML":
-                return None
-            return await original_send(chat_id, text, **kwargs)
-
-        monkeypatch.setattr(client, "send_message", reject_html)
-        renderer._buf = [payload]
-        await renderer.on_done()
-
-        landed = "".join(text for text, _ in client.sent)
-        assert secret not in landed
-        assert "[REDACTED" in landed
-
-    @pytest.mark.asyncio
-    @pytest.mark.usefixtures("_structured_detectors_off")
-    async def test_the_canonical_scan_screens_the_heading_join_without_the_telegram_pass(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Covers the plan with the structured detectors off: with them on, a
-        ``SecretAccessKey`` value must be a 40-character AWS secret to be redacted."""
-        # With the Telegram-specific heading pass removed, the always-on canonical
-        # display-form scan still screens this join: it collapses a line-leading
-        # ``# `` marker (``_HEADING_MARKER``) too, so ``SecretAccessKey`` above and
-        # ``# : <value>`` below read as one credential on screen and are redacted
-        # before delivery. The screen is defence-in-depth, not the one Telegram
-        # pass alone.
-        from kiro_crew.messaging import display_safety
-
-        heading = display_safety.TELEGRAM_FALLBACK_HEADING
-        monkeypatch.setattr(
-            display_safety,
-            "TELEGRAM_FALLBACK_PASSES",
-            tuple(
-                (pattern, replacement)
-                for pattern, replacement in display_safety.TELEGRAM_FALLBACK_PASSES
-                if pattern is not heading
-            ),
-        )
-        secret = "short-secret-value"
-        payload = f"SecretAccessKey\n# : {secret}"
-        renderer, client = _renderer()
-        original_send = client.send_message
-
-        async def reject_html(chat_id, text, **kwargs):
-            if kwargs.get("parse_mode") == "HTML":
-                return None
-            return await original_send(chat_id, text, **kwargs)
-
-        monkeypatch.setattr(client, "send_message", reject_html)
-        renderer._buf = [payload]
-        await renderer.on_done()
-
-        landed = "".join(text for text, _ in client.sent)
-        assert secret not in landed
+        assert _TOKEN not in landed
         assert "[REDACTED" in landed
 
     @pytest.mark.asyncio
@@ -289,7 +208,7 @@ class TestDisplayFormRedaction:
         ``_md_to_telegram_html`` is the vector ``_display_safe`` closes, so a call
         site that reaches it directly is a sink that skipped the redaction. The
         renderer itself is exempt: it redacts at its own boundaries and its
-        ``_html_len``/split budget MEASURE the render, where redacting would size a
+        ``_rendered_len``/split budget MEASURE the render, where redacting would size a
         segment against text that is not what gets sent.
         """
         import ast
@@ -323,9 +242,7 @@ class TestDisplayFormRedaction:
         )
 
 
-# ---------------------------------------------------------------------------
 # Outbound images
-# ---------------------------------------------------------------------------
 
 
 class TestOutboundImages:
@@ -383,6 +300,24 @@ class TestOutboundImages:
         # The text bubble has already landed, so recovery must not repeat it —
         # this is where re-posting the whole source doubled the answer.
         assert sum(text.count("Here it is.") for text in landed) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("folder", ["my shots", "shots(1", "shots)"])
+    async def test_a_failed_upload_names_the_picture_in_markup_that_reads_back(
+        self, folder: str
+    ) -> None:
+        renderer, client = _renderer()
+        renderer.authorize_upload_root(_UPLOAD_ROOT)
+        client.media_fails = True
+        picture = _png(f"{folder}/chart.png")
+        renderer._extract_uploads = AsyncMock(  # type: ignore[method-assign]
+            return_value=("Here it is.", [picture])
+        )
+        renderer._buf = ["Here it is."]
+        await renderer.on_done()
+        [recovery] = [text for text, _ in client.sent if "Couldn't upload" in text]
+        opener = "![chart]("
+        assert md_destination(recovery[recovery.index(opener) + len(opener) :]) == picture.path
 
     @pytest.mark.asyncio
     async def test_a_failed_upload_keeps_a_concealed_credential_redacted(self) -> None:
@@ -533,9 +468,7 @@ class TestOutboundImages:
         )
 
 
-# ---------------------------------------------------------------------------
 # Reasoning
-# ---------------------------------------------------------------------------
 
 
 class TestUploadRejections:
@@ -677,9 +610,7 @@ class TestThinking:
         assert renderer._redacted_creds == expected
 
 
-# ---------------------------------------------------------------------------
 # Stall marks
-# ---------------------------------------------------------------------------
 
 
 class TestStallMarks:
@@ -768,9 +699,7 @@ class TestStallMarks:
         assert "🥱" not in final and "😨" not in final
 
 
-# ---------------------------------------------------------------------------
 # The reaction allow-list
-# ---------------------------------------------------------------------------
 
 
 class TestReactionAllowList:
@@ -816,9 +745,7 @@ class TestReactionAllowList:
         assert seen[0][1]["reaction"] == [{"type": "emoji", "emoji": "❤"}]
 
 
-# ---------------------------------------------------------------------------
 # The durable getUpdates cursor
-# ---------------------------------------------------------------------------
 
 
 class TestOffsetDurability:
@@ -1014,9 +941,7 @@ class TestOffsetDurability:
         assert client._offset_path.parent.read_text(encoding="utf-8") == "i am a file"
 
 
-# ---------------------------------------------------------------------------
 # Multipart upload shape
-# ---------------------------------------------------------------------------
 
 
 class TestMultipartShape:

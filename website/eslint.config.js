@@ -20,7 +20,7 @@ const REACT_COMPILER_RULES = Object.fromEntries([
 
 const HLJS_IMPORT_RULE = {
   name: 'highlight.js',
-  message: "Import the core build instead: `import hljs from '<relative>/utils/hljs'`. The full barrel pulls every bundled grammar into the eager bundle.",
+  message: "Highlight through the worker instead: `highlightAsync` from '<relative>/utils/highlightClient'. The full barrel pulls every bundled grammar into the eager bundle.",
   allowTypeImports: true,
 }
 
@@ -57,6 +57,21 @@ const RAW_API_FETCH_SELECTORS = [
   },
 ]
 
+// A write on the global `fetch` (an init object whose `method` is not GET) skips
+// the transport's edge-throttle retry as well as its journal: a tunnel-edge 429
+// loses the action while its message says the dashboard retries (issue #40178).
+// This one matches by AST shape, whatever the URL, so a write to a computed base
+// (`fetch(BASE + '/deploy', { method: 'POST' })`) is caught too. Send it through
+// `apiTransport.request`, which keeps the same arguments. A method passed in a
+// variable is not caught. Apps (`src/apps/**`) sit on their own iframe boundary
+// and are exempted below, as is `src/api/**`, which defines the transport.
+const BARE_FETCH_WRITE_SELECTORS = [
+  {
+    selector: "CallExpression[callee.name='fetch'] > ObjectExpression.arguments:nth-child(2) > Property[key.name='method']:not([value.value='GET']):not([value.value='HEAD'])",
+    message: "No write on the global fetch — it skips the edge-throttle retry and the transport journal. Use apiTransport.request(url, init) from api/apiTransport (same arguments), or a typed api.* method. See issue #40178.",
+  },
+]
+
 // The standing inventory of files that still call `fetch('/api/…')` directly
 // (issue #18723), each mapped to the EXACT number of raw API fetches it holds
 // today. Exported so `src/test/rawApiFetchGate.test.ts` can enforce the
@@ -72,31 +87,20 @@ const RAW_API_FETCH_SELECTORS = [
 // a new raw fetch.
 export const RAW_API_FETCH_INVENTORY = {
   'src/apps/crew-companion/petBridge.ts': 1,
-  'src/apps/design-critique/api.ts': 1,
-  'src/apps/md-notebook/api.ts': 3,
   'src/apps/mochi/api.ts': 2,
   'src/apps/mochi/panel/panelBridge.ts': 30,
   'src/apps/mochi/pet/main.tsx': 1,
   'src/apps/mochi/pet/petBridge.ts': 4,
   'src/apps/mochi/src/mochiApi.ts': 10,
-  'src/components/AutoNudgePopover.tsx': 2,
-  'src/components/CliPanel.tsx': 2,
+  'src/components/AutoNudgePopover.tsx': 1,
   'src/components/FileRenderers.tsx': 1,
-  'src/components/McpAppFrame.tsx': 2,
-  'src/components/TerminalCompletion.tsx': 1,
   'src/components/WebAppArtifactCard.tsx': 2,
-  'src/components/chat-input/optimizer.ts': 1,
   'src/components/settingRef/useConfigSchema.ts': 1,
-  'src/components/useMarkdownPanelFileState.ts': 4,
-  'src/hooks/usePanelDocumentActions.ts': 1,
-  'src/hooks/usePathKind.ts': 1,
+  'src/components/useMarkdownPanelFileState.ts': 2,
   'src/hooks/useRefreshScheduler.ts': 2,
   'src/hooks/useRunInTerminalBridge.ts': 1,
-  'src/lib/externalTerminal.ts': 1,
   'src/lib/linkMeta.ts': 1,
   'src/pages/ArtifactDeployPage.tsx': 1,
-  'src/pages/knowledge/api.ts': 1,
-  'src/pages/overview/PortabilityTab.tsx': 2,
   'src/shell/boot/terminalRestore.ts': 2,
 }
 
@@ -218,7 +222,7 @@ export default [
       // pane a remote Crew hides, so it stays painted over the other Crew.
       // OverlayPortal / useOverlayRoot resolve the owning pane's overlay root
       // instead (see src/components/overlayRoot.tsx).
-      'no-restricted-syntax': ['error', ...NATIVE_UI_SELECTORS, ...RAW_API_FETCH_SELECTORS],
+      'no-restricted-syntax': ['error', ...NATIVE_UI_SELECTORS, ...RAW_API_FETCH_SELECTORS, ...BARE_FETCH_WRITE_SELECTORS],
     },
   },
   {
@@ -230,18 +234,8 @@ export default [
     // PRs. This list only SHRINKS: delete a path the moment its last native
     // dialog is gone, never add one. Keep it sorted.
     files: [
-      'src/apps/auto-improvement/AutoImprovementPage.tsx',
-      'src/apps/design-tweak/DesignTweakPage.tsx',
-      'src/apps/meetings/MeetingsPage.tsx',
-      'src/apps/papyrus/ProjectList.tsx',
       'src/components/themeEditor.tsx',
       'src/hooks/useSessionActions.ts',
-      'src/pages/ArtifactDetailPage.tsx',
-      'src/pages/ArtifactsPage.tsx',
-      'src/pages/ChannelPage.tsx',
-      'src/pages/knowledge/DetailView.tsx',
-      'src/pages/knowledge/SourcesList.tsx',
-      'src/pages/knowledge/index.tsx',
       'src/pages/members/MembersPage.tsx',
       'src/pages/members/NewCrewmateDialog.tsx',
       'src/pages/overview/AgentTemplatesTab.tsx',
@@ -282,7 +276,27 @@ export default [
     // the gate is a hard zero everywhere else. `src/api/client.ts` is not listed
     // because it DEFINES the journaled transport (jfetch) the gate
     // steers callers toward.
-    files: Object.keys(RAW_API_FETCH_INVENTORY),
+    //
+    // The bare-fetch WRITE gate (#40178) still applies to these files: only
+    // their remaining raw reads are inventoried.
+    files: Object.keys(RAW_API_FETCH_INVENTORY).filter((path) => !path.startsWith('src/apps/')),
+    rules: {
+      'no-restricted-syntax': ['error', ...NATIVE_UI_SELECTORS, ...BARE_FETCH_WRITE_SELECTORS],
+    },
+  },
+  {
+    // Apps are MCP-app iframes on their own `credentials: 'same-origin'` trust
+    // boundary, not the core transport, so the bare-fetch write gate (#40178)
+    // does not apply to them; the raw-`/api` gate does, except for the
+    // inventoried app files in the next block.
+    files: ['src/apps/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-syntax': ['error', ...NATIVE_UI_SELECTORS, ...RAW_API_FETCH_SELECTORS],
+    },
+  },
+  {
+    // The inventoried app files: the raw-`/api` gate is dropped as above.
+    files: Object.keys(RAW_API_FETCH_INVENTORY).filter((path) => path.startsWith('src/apps/')),
     rules: {
       'no-restricted-syntax': ['error', ...NATIVE_UI_SELECTORS],
     },
@@ -318,28 +332,6 @@ export default [
     files: ['src/components/ui/native-select.tsx'],
     rules: {
       'no-restricted-syntax': 'off',
-    },
-  },
-  {
-    // `.mjs` build/codegen scripts under `src/` are matched by no other block, so
-    // without this one they lint against an EMPTY rule set: the `no-eval` directive
-    // in `crew-ghost-sprite.gen.mjs` sits above a real `eval()` and is reported as
-    // unused, which is a warning that can never be burned down without deleting a
-    // true statement. Enabling the rule the directive names makes it live, so the
-    // exemption is a deliberate, reviewed one instead of an accident of config
-    // coverage — and a second `eval()` here would now be an error.
-    //
-    // This block is ONE rule wide on purpose and that is a known gap: `.mjs` here
-    // still gets no `no-unused-vars`, no `no-undef`, none of the base set the
-    // `.{ts,tsx}` block above carries. It is scoped to the rule an existing
-    // directive already named rather than guessing a rule set for a file type with
-    // exactly one member (`crew-ghost-sprite.gen.mjs`). A SECOND `.mjs` file under
-    // `src/` inherits that near-empty coverage silently, so widening this is the
-    // right move the moment one lands — a codegen script wants different rules from
-    // an application module, which is the decision being deferred, not skipped.
-    files: ['src/**/*.mjs'],
-    rules: {
-      'no-eval': 'error',
     },
   },
   {
@@ -410,11 +402,7 @@ export default [
         allow: [
           // Apps whose stylesheet is a TS template string injected as <style>,
           // so no .css file exists for the linter to follow.
-          'cc-*', 'is-remove',   // apps/crew-companion/styles.ts + panel.css
-          'mc-fe-*',             // apps/file-explorer/styles.ts
-          'mdnb-*',              // apps/md-notebook/styles.ts
-          'sb-*',                // apps/spec-builder/inlineStyles.ts
-          'wc-*',                // apps/issue-radar/WelcomeCarousel.tsx <style>
+          'cc-*',                // apps/crew-companion/panel.css
           'spin',                // components/PullRequestPanel.tsx <style>
           // Selector hooks with no CSS by design: Playwright specs, tests and
           // hooks/useMessageSearch.ts locate these elements by class.
@@ -441,6 +429,11 @@ export default [
           // components/chat/warmBriefWaiting.css (imported by WarmBriefWaiting.tsx,
           // outside index.css's @source graph): the catch-up's waiting cards.
           'wb-wait-*',
+          // pages/settings/approvalFlow/approvalFlow.css (imported by
+          // SecurityPanelApprovalFlow.tsx, outside index.css's @source graph): the
+          // "How approvals work" figure's scope. Its drawing is sanitized SVG
+          // markup, so the classes inside it never pass through className.
+          'pa-figure',
         ],
       }],
       'shadcn/require-static-classes': 'error',

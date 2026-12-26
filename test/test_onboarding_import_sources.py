@@ -242,9 +242,9 @@ class TestScannerIsolation:
     def test_a_whole_source_failure_is_not_attributed_to_a_category(self, tmp_path, monkeypatch):
         """The failure is the SOURCE, not one of its categories.
 
-        Filing it under `settings` rendered "Codex: Settings — scanner_failed"
-        while the source itself disappeared from the picker, sending the user to
-        look at a category that was never the problem.
+        Filed under `settings`, it would read "Codex: Settings — source_unreadable"
+        while the source itself is gone from the picker, sending the user to look
+        at a category that was never the problem.
         """
 
         def _explode(scan):

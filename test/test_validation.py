@@ -895,6 +895,16 @@ class TestDeployArtifactSchema:
         result = validate_tool_args(args, DEPLOY_ARTIFACT_SCHEMA)
         assert result["local_dir"] == "/home/user/app/public"
 
+    def test_schema_preserves_an_nfd_local_dir_byte_for_byte(self):
+        from kiro_crew.validation import DEPLOY_ARTIFACT_SCHEMA
+
+        # local_dir names a real directory, so the tool boundary must not
+        # NFC-normalise it: a decomposed (NFD) non-ASCII name has to reach the
+        # deploy handler unchanged to match the folder on disk.
+        nfd = "/home/user/cafe\u0301/public"
+        result = validate_tool_args({"site_id": "my-app", "local_dir": nfd}, DEPLOY_ARTIFACT_SCHEMA)
+        assert result["local_dir"] == nfd
+
     def test_schema_rejects_missing_site_id(self):
         from kiro_crew.validation import DEPLOY_ARTIFACT_SCHEMA
         with pytest.raises(ValidationError, match="site_id"):
@@ -1035,10 +1045,9 @@ class TestValidateMcpToolArguments:
 
     def test_unsupported_validation_keywords_reject_fail_closed(self):
         """A constraint the subset can't enforce must never be silently
-        dropped — oneOf/$ref/multipleOf/patternProperties reject outright."""
+        dropped — not/multipleOf/patternProperties reject outright."""
         for kw, val in [
-            ("oneOf", [{"type": "string"}]),
-            ("$ref", "#/defs/x"),
+            ("not", {"type": "string"}),
             ("multipleOf", 2),
             ("patternProperties", {"^x": {}}),
             ("if", {"type": "string"}),
@@ -1071,18 +1080,46 @@ class TestValidateMcpToolArguments:
         self._raises({"mode": "other"}, schema, "does not equal const")
         self._raises({"path": "/etc/passwd"}, schema, "does not match pattern")
 
-    def test_pattern_redos_is_bounded_fail_closed(self):
+    def test_pattern_redos_is_bounded_fail_closed(self, monkeypatch):
         """A pathological server-controlled pattern + app-controlled
         near-match must not spin the validator: the bounded matcher times
-        out (or size-caps) and the call fails closed."""
-        import time as _time
+        out (or size-caps) and the call fails closed.
+
+        Bounded is asserted as the wait the validator hands the match child: its
+        own timeout, and the child's timeout is what failed the call closed."""
+        import subprocess
+        import threading
+
+        from kiro_crew.validation import _PATTERN_TIMEOUT_SECS
+
+        caller = threading.get_ident()
+        runs: list[tuple[float | None, str]] = []
+        real_run = subprocess.run
+
+        def recording_run(*args, **kwargs):
+            if threading.get_ident() != caller:
+                return real_run(*args, **kwargs)
+            timeout = kwargs.get("timeout")
+            assert timeout == _PATTERN_TIMEOUT_SECS, (
+                f"the match child was given {timeout!r}s, not the validator's "
+                f"{_PATTERN_TIMEOUT_SECS}s bound"
+            )
+            try:
+                done = real_run(*args, **kwargs)
+            except subprocess.TimeoutExpired:
+                runs.append((timeout, "killed on timeout"))
+                raise
+            runs.append((timeout, f"exited {done.returncode}"))
+            return done
 
         evil = {"type": "object",
                 "properties": {"s": {"type": "string", "pattern": r"(a+)+$"}}}
-        start = _time.monotonic()
-        self._raises({"s": "a" * 3000 + "b"}, evil,
-                     "could not be safely evaluated")
-        assert _time.monotonic() - start < 5.0  # bounded, not exponential
+        with monkeypatch.context() as m:
+            m.setattr(subprocess, "run", recording_run)
+            self._raises({"s": "a" * 3000 + "b"}, evil,
+                         "could not be safely evaluated")
+        # bounded, not exponential: the child ran under the bound and was killed by it
+        assert runs == [(_PATTERN_TIMEOUT_SECS, "killed on timeout")], runs
         # Oversized inputs are also refused without running the regex.
         self._raises({"s": "x" * 5000},
                      {"type": "object",
@@ -1277,6 +1314,15 @@ class TestFilePathShape:
                     r"C:\Users\me\a file with spaces.md",
                 ],
             ),
+            *named_cases(
+                "test_accepts_windows_extended_length",
+                "path",
+                [
+                    r"\\?\C:\work\notes.md",
+                    r"\\?\c:\Users\me\Notes (draft).md",
+                    r"\\?\UNC\host\share\notes.md",
+                ],
+            ),
         ],
     )
     def test_accepts_a_file_path_shape(self, path):
@@ -1304,6 +1350,22 @@ class TestFilePathShape:
             "/tmp/a\nb",
             "/tmp/a\rb",
             "/tmp/a\tb",
+            # The extended-length prefix admits only the drive-absolute form: a
+            # drive-relative or stream path behind it stays refused, as does its
+            # bare root.
+            r"\\?\C:notes.md",
+            r"\\?\C:\Users\me\notes.md:hidden",
+            r"\\?\C:/Users/me/notes.md",
+            "\\\\?\\C:\\",
+            # A name only the verbatim spelling reaches: the screen downstream
+            # folds the prefix off, which would redirect it to a sibling file.
+            r"\\?\C:\work\name.",
+            r"\\?\C:\work\folder \notes.md",
+            # A trailing space on the last name is judged before the field
+            # pass trims it: the handler acts on the untrimmed path.
+            "\\\\?\\C:\\work\\name ",
+            r"\\?\C:\work\CON.txt",
+            r"\\?\UNC\host\share\name.",
         ],
     )
     def test_refuses(self, path):
@@ -1340,3 +1402,24 @@ class TestFilePathShape:
         validate_tool_args({"path": r"C:\Users\me\notes.md", "content": "x"}, FILE_WRITE_SCHEMA)
         with pytest.raises(ValidationError):
             validate_tool_args({"path": r"C:notes.md", "content": "x"}, FILE_WRITE_SCHEMA)
+        validate_tool_args({"path": r"\\?\C:\Users\me\notes.md", "content": "x"}, FILE_WRITE_SCHEMA)
+        with pytest.raises(ValidationError):
+            validate_tool_args(
+                {"path": r"\\?\C:\Users\me\name.", "content": "x"}, FILE_WRITE_SCHEMA
+            )
+        with pytest.raises(ValidationError):
+            validate_tool_args(
+                {"path": "\\\\?\\C:\\Users\\me\\name ", "content": "x"}, FILE_WRITE_SCHEMA
+            )
+        # The plain spelling is not verbatim-only, so its trailing space is
+        # trimmed and admitted as before.
+        validate_tool_args({"path": "C:\\Users\\me\\name ", "content": "x"}, FILE_WRITE_SCHEMA)
+
+
+def test_numeric_field_with_bounds_rejects_nan():
+    from kiro_crew.validation import validate_field
+
+    spec = FieldSpec("delay", (int, float), min_val=1, max_val=10)
+    with pytest.raises(ValidationError):
+        validate_field(float("nan"), spec)
+    assert validate_field(5, spec) == 5

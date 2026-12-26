@@ -63,7 +63,11 @@ async def test_settings_writes_a_boolean(tmp_config, value) -> None:  # noqa: F8
 
 
 def test_the_app_is_a_migrated_builtin_that_no_longer_ships() -> None:
-    from kiro_crew.apps.builtins import _FOLDED_BUILTIN_SWITCHES, _MIGRATED_BUILTINS
+    from kiro_crew.apps.builtins import (
+        _FOLDED_BUILTIN_SWITCHES,
+        _FOLDED_OFF_BY_DEFAULT,
+        _MIGRATED_BUILTINS,
+    )
     from kiro_crew.apps.manager import (
         _DEFAULT_ON_BACKFILL,
         _DEFAULT_ON_BUILTINS,
@@ -73,14 +77,17 @@ def test_the_app_is_a_migrated_builtin_that_no_longer_ships() -> None:
     assert NAME in _MIGRATED_BUILTINS
     assert NAME not in shipped_builtin_names()
     assert NAME not in _DEFAULT_ON_BUILTINS | _DEFAULT_ON_BACKFILL
-    # Every folded switch names a real config flag that defaults on, as the app
-    # did, because the carry writes only an opt-out.
+    # Every folded switch names a real config flag that defaults to what its app's
+    # defaultEnabled was, because the carry writes only a state that differs. Task
+    # Runner (``projects``) is the one exception: its app shipped on, so the carry
+    # writes only an off record, and the setting itself now defaults off.
     for name, path in _FOLDED_BUILTIN_SWITCHES.items():
         assert name in _MIGRATED_BUILTINS
         value: object = KiroCrewConfig()
         for part in path.split("."):
             value = getattr(value, part)
-        assert value is True, path
+        expected = name not in _FOLDED_OFF_BY_DEFAULT and name != "projects"
+        assert value is expected, path
 
 
 def test_an_enabled_record_is_removed_and_writes_nothing(app_home) -> None:  # noqa: F811
@@ -189,3 +196,19 @@ def test_the_retired_builtin_uninstall_carries_the_opt_out_too(app_home) -> None
 
     assert result.ok, result.error
     assert _dashboard(app_home)[KEY] is False
+
+
+def test_carrying_the_switch_over_a_non_object_dashboard_keeps_previews_off(
+    app_home,  # noqa: F811
+) -> None:
+    from kiro_crew import edition_locks
+
+    data = json.loads((app_home / "config.json").read_text(encoding="utf-8"))
+    data["dashboard"] = False
+    (app_home / "config.json").write_text(json.dumps(data), encoding="utf-8")
+    _seed_record(app_home, enabled=False, defaultOnBackfilled=True)
+
+    assert _cleanup().ok
+
+    assert _dashboard(app_home)[KEY] is False
+    assert edition_locks.preview_on("installed_app_crew_api", KiroCrewConfig.load()) is False

@@ -43,8 +43,8 @@ offers when the harness is missing:
 | Harness | Install | What it installs |
 |---|---|---|
 | OpenCode | `npm i -g opencode-ai@1` | The `opencode` binary, which serves ACP itself (`opencode acp`). This is OpenCode 1, the line the launch is tested against; a binary of any other major is refused. OpenCode's [intro](https://opencode.ai/docs/) lists its other installers. |
-| Pi | `npm i -g pi-acp @earendil-works/pi-coding-agent` | The `pi-acp` adapter and the `pi` agent it starts. Pi needs Node.js 22.19 or newer. |
-| goose | `curl -fsSL https://raw.githubusercontent.com/block/goose/main/download_cli.sh \| bash` | A standalone `goose` binary, which also serves ACP itself (`goose acp`). No Node and no separate adapter package. |
+| Pi | `npm i -g pi-acp@0.0.35 @earendil-works/pi-coding-agent` | The `pi-acp` adapter at the release Kiro Crew is tested against, and the latest `pi` agent it starts (Kiro Crew names no tested release of the agent, only a minimum). Pi needs Node.js 22.19 or newer. |
+| goose | `curl -fsSL https://raw.githubusercontent.com/block/goose/main/download_cli.sh \| GOOSE_VERSION=1.63.0 bash` | A standalone `goose` binary at the release Kiro Crew is tested against (the installer's own default is the latest stable release), which also serves ACP itself (`goose acp`). No Node and no separate adapter package. On Linux the installer needs `bzip2`. |
 
 Then select it in **Settings → Agent Harness**, or set it in
 `~/.kiro/crew/config.json`:
@@ -60,21 +60,42 @@ Then select it in **Settings → Agent Harness**, or set it in
 Use `"pi"` for Pi or `"goose"` for goose. The switch takes effect on the
 **next** session; an existing chat keeps the backend it started on. The Agent
 Harness tab reports a harness whose binary is missing, with the install
-command to run. (`kirocrew doctor` shows each selected harness's sign-in state,
-but it checks the installed binary only for kiro-cli, Claude, and Codex, so use the
-Agent Harness tab to confirm an OpenCode, Pi, or goose binary is present.) A
+command to run. (`kirocrew doctor` shows the sign-in state only of the harnesses
+on the host identity store: KAS, whose row also reflects Kiro Crew's own
+sign-in vault. Every other harness row names its credential store,
+ends in "(not checked here)" and prints the sign-in advice instead of a state:
+Claude, Codex, OpenCode, Pi and goose keep their sign-in in a file of their own,
+and Strands and DeepSeek use a key in **Settings → Secrets**. Doctor also checks the installed binary only for
+Claude and Codex, so use the Agent Harness tab to confirm an OpenCode, Pi, or
+goose binary is present.) A
 chat started on a `pi` too old for the adapter fails with a message that names
 the update command.
 
-New chats start on the selected harness. Crew Member DM threads follow
+New chats start on the selected harness. Bot DM threads follow
 `agent.member_acp_backend` when it holds a value; when it is unset they follow
-`agent.acp_backend`, but only onto a harness that can also carry the member's
-workers. OpenCode, Pi, and goose cannot (only Claude, Codex, and KAS carry a
-member's worker kit), so with one of them selected, members run on KAS and the
-log says why. A stored `agent.member_acp_backend` of `"opencode"`, `"pi"`, or
-`"goose"` gives the DM thread its dispatch tools, but the member's workers are
-refused on that harness, and a member with a saved agent spec is refused on
-OpenCode and goose.
+`agent.acp_backend`, but only onto a harness that can also carry the Bot's
+workers. Pi can (with KAS, Claude, and Codex it carries a Bot's worker kit), so
+with Pi selected, Bots run on Pi too. OpenCode and goose cannot, so with one of
+them selected, Bots run on KAS and the log says why. Where a policy denies KAS,
+they run where a Bot pinned to that harness lands (the first of Claude, Codex
+and Pi that the policy allows) and the log names it; when no allowed harness can
+carry a Bot, they stay on the first allowed harness, which refuses their workers.
+A stored
+`agent.member_acp_backend` of `"opencode"` or `"goose"` gives the DM thread its
+dispatch tools, but the Bot's workers are refused on that harness, and a Bot
+with a saved agent spec is refused there.
+
+On all three harnesses every model request carries the tool specs of Kiro
+Crew's own core and cron servers, about 130-180 KB (none of the three defers
+them yet), so pick a model with a large context window: one of about 32K tokens
+does not fit them. The small models this guide uses as examples
+(`google/gemma-3n-e4b`, `llama3.2:3b`) only show the setup. To run a small
+model without those tools in a chat and the sub-agents it opens, remove
+`@kirocrew-core` and `@kirocrew-cron` from that agent's `tools` list (a
+sub-agent that names no agent runs the chat's agent); workers copy the default
+agent's spec, so for them remove the refs from the default agent. Sessions
+whose tools list Kiro Crew builds itself, for example heartbeat tasks and
+conductor chats, keep the core server.
 
 ## 2. LM Studio
 
@@ -85,7 +106,8 @@ OpenCode and goose.
    ([LM Studio server docs](https://lmstudio.ai/docs/developer/core/server)).
 2. Load the model you want to use. An agent harness calls tools on most turns,
    so pick a model that supports
-   [tool use](https://lmstudio.ai/docs/developer/openai-compat/tools).
+   [tool use](https://lmstudio.ai/docs/developer/openai-compat/tools) and has a
+   large context window (see the end of section 1).
 3. Confirm the OpenAI-compatible endpoint answers and note the model's
    identifier:
 
@@ -104,7 +126,10 @@ its server settings
 
 1. Add LM Studio as a provider in OpenCode's global config,
    `~/.config/opencode/opencode.json`, so it applies to every project a chat
-   runs in. A project's own `opencode.json` works too; OpenCode merges the two.
+   runs in. A project's own `opencode.json` works too once you turn that
+   folder on: until then Kiro Crew leaves the folder's own OpenCode config
+   out, and a new chat there shows a row with a **Turn on** link. OpenCode
+   merges the two.
 
    ```json
    {
@@ -370,10 +395,11 @@ pool.
 one session uses one harness and one endpoint, you can split work by pointing
 different parts of Kiro Crew at different Ollama hosts: run more than one
 session or worker, each driving a harness configured for a different Ollama
-host. For **crew-member DM sessions** specifically, the backend is chosen by
-`agent.member_acp_backend` when it is set. A member's workers cannot run on
-OpenCode, Pi, or goose (section 1), so this split works for regular sessions
-and workers you start yourself, not for members that dispatch work.
+host. For **Bot DM sessions** specifically, the backend is chosen by
+`agent.member_acp_backend` when it is set. A Bot's workers cannot run on
+OpenCode or goose (section 1), so on those two this split works for regular
+sessions and workers you start yourself, not for Bots that dispatch work; on
+Pi it works for Bots as well.
 
 Approach A spreads load per request; Approach B spreads it per session or
 member. Approach A is the cleaner answer for raw throughput across N boxes;
@@ -397,7 +423,7 @@ While a turn runs on Ollama, `ollama ps` on the Ollama host shows the model
 loaded and serving the request, which confirms the turn landed there rather
 than on a hosted provider.
 
-## 6. Switching back and forth with kiro-cli / KAS
+## 6. Switching back and forth with KAS
 
 The backend is one config key, so moving between a local or hosted-model
 harness and the cloud defaults is a single command each way. Set `acp_backend`
@@ -412,18 +438,21 @@ kirocrew config set agent.acp_backend goose
 | Use the local **OpenCode** harness | `kirocrew config set agent.acp_backend opencode` |
 | Use the local **Pi** harness | `kirocrew config set agent.acp_backend pi` |
 | Use the local **goose** harness | `kirocrew config set agent.acp_backend goose` |
-| Back to **kiro-cli** | `kirocrew config set agent.acp_backend kiro` |
 | Back to the cloud default **KAS** | `kirocrew config set agent.acp_backend kas` |
 
 `agent.provider` always stays `acp`; you only ever change `acp_backend`. The
 switch takes effect on the **next** session - an existing chat keeps the
 backend it started on, so start a new chat after switching. An explicit value
-that is unrecognized or unselectable logs a warning and falls back to the Kiro
-CLI (kiro-cli) floor, not KAS; read it back with
+that is unrecognized or unselectable logs a warning and falls back to the KAS
+floor, or, outside an LTS build, when a deployment policy denies KAS, to the
+first remaining selectable harness in sorted order. Outside an LTS build, a policy
+that denies every harness leaves KAS as a placeholder that refuses to start, so no
+new chat starts until an administrator allows a harness. An LTS build keeps KAS as
+a floor no policy can deny. Read it back with
 `kirocrew config get agent.acp_backend`, and check **Settings → Agent Harness**
-to confirm the harness is installed. To move crew-member DM sessions too, set
-`agent.member_acp_backend` the same way (`kiro` there selects KAS, not
-kiro-cli).
+to confirm the harness is installed. To move Bot DM sessions too, set
+`agent.member_acp_backend` the same way. A saved `kiro`, in either key, reads
+as KAS: the Kiro CLI harness is removed.
 
 ## 7. Choosing a harness: OpenCode vs Pi vs goose
 
@@ -435,11 +464,11 @@ and configure it:
 | Aspect | OpenCode | Pi | goose |
 |---|---|---|---|
 | Project | [OpenCode](https://opencode.ai) (sst) | [Pi](https://github.com/badlogic/pi-mono/tree/main/packages/coding-agent) | [goose](https://block.github.io/goose/) (Block) |
-| Install | `npm i -g opencode-ai@1` (Node/npm) | `npm i -g pi-acp @earendil-works/pi-coding-agent` (Node 22.19+) | `curl … download_cli.sh \| bash` (standalone installer, no Node) |
+| Install | `npm i -g opencode-ai@1` (Node/npm) | `npm i -g pi-acp@0.0.35 @earendil-works/pi-coding-agent` (Node 22.19+) | `curl … download_cli.sh \| GOOSE_VERSION=1.63.0 bash` (standalone installer, no Node) |
 | Binary override env var | `OPENCODE_BIN` | `PI_ACP_BIN` / `PI_ACP_PI_COMMAND` | `GOOSE_BIN` |
 | Provider config | `provider.<id>` block in `opencode.json`, `@ai-sdk/openai-compatible` for a local/compatible endpoint | `providers.<id>` block in `~/.pi/agent/models.json`, `api: "openai-completions"` for a local/compatible endpoint | `goose configure` / `~/.config/goose/config.yaml` |
 | Hosted-provider sign-in | `opencode auth login` (OpenRouter and others) | `/login <provider>` inside the `pi` TUI | Per-provider, through `goose configure` |
-| Crew members | DM dispatch tools only; workers and saved specs refused | DM dispatch tools and saved specs; workers refused | DM dispatch tools only; workers and saved specs refused |
+| Bots | DM dispatch tools only; workers and saved specs refused | DM dispatch tools, saved specs, and workers | DM dispatch tools only; workers and saved specs refused |
 
 Reach for **OpenCode** when your gateway host already has Node/npm and you are
 mainly pointing at LM Studio, OpenRouter, or Ollama through one JSON provider
@@ -453,7 +482,7 @@ Reach for **Pi** when you want its own model picker and sign-in flow
 Reach for **goose** when you would rather not manage an npm global and prefer
 a standalone binary, or you already use goose's own configuration and
 extension ecosystem for Ollama or another OpenAI-compatible endpoint. Kiro Crew
-tested goose on the 1.50.x line; a goose outside it still runs, with a warning
+tested goose on the 1.63.x line; a goose outside it still runs, with a warning
 row in the chat that names the installed version and the tested range.
 
 All three reach the same providers the same way underneath, so you can try one
@@ -477,16 +506,16 @@ command that installs it.
 
 | Symptom | Check |
 |---|---|
-| "OpenCode is not signed in" or "Pi is not signed in" when a chat starts | The harness found no usable provider. Run the sign-in step for OpenRouter, or add the LM Studio or Ollama provider entry, then start a new chat. |
+| "OpenCode has no model provider it can use" or "Pi is not signed in" when a chat starts | The harness found no usable provider. Run the sign-in step for OpenRouter, or add the LM Studio or Ollama provider entry, then start a new chat. With no provider of its own, OpenCode would start on its own hosted models, so Kiro Crew refuses the chat before anything is sent. To use those hosted models on purpose, pick one in the model picker or set it as `model` in `opencode.json`. |
 | The model is missing from the Kiro Crew picker | Run `opencode models <provider>` or Pi's `/model` (goose: `/model` inside its TUI). If the harness does not list it, fix the harness config first. If it does, start a new chat so a session reports it. |
 | LM Studio requests fail | `curl http://localhost:1234/v1/models` must answer on the gateway host. Check that the server is started and the port in the config matches. |
 | Harness cannot reach Ollama | `curl http://HOST:11434/api/tags` must answer from the Kiro Crew host. For a remote host, confirm `OLLAMA_HOST=0.0.0.0:11434` on the Ollama side and that the firewall allows port `11434`. |
 | Pi lists the LM Studio or Ollama model nowhere | The provider entry needs an `apiKey`, and `models.json` must be valid JSON. `pi --list-models` reads the file on each run; inside Pi, opening `/model` reloads it. |
 | `opencode models openrouter` answers "Provider not found" | No OpenRouter key is stored yet. Run `opencode auth login` and choose OpenRouter. |
 | A turn on Ollama stalls or loops without using tools | The chosen Ollama model likely lacks tool/function-calling support. Pick a tool-capable model from [ollama.com/library](https://ollama.com/library). |
-| New chats still hit the cloud after switching to a local harness | The switch applies on the next session - start a new chat. Re-read `agent.acp_backend` with `kirocrew config get agent.acp_backend`; an explicit value that is unrecognized or unselectable falls back to the Kiro CLI (kiro-cli) floor, not KAS. |
-| The selected harness is not installed | **Settings → Agent Harness** reports a missing harness binary and prints the command that installs it (`npm i -g opencode-ai@1`, Pi's install command, or goose's `download_cli.sh`). If the binary lives somewhere unusual, set `OPENCODE_BIN` / `PI_ACP_BIN` / `GOOSE_BIN`. |
-| A Crew Member DM does not use the model | Member threads follow `agent.member_acp_backend` when it is set; when it is unset they follow `agent.acp_backend` only onto a harness that can carry their workers, which OpenCode, Pi, and goose cannot, so they run on KAS. See section 1. |
+| New chats still hit the cloud after switching to a local harness | The switch applies on the next session - start a new chat. Re-read `agent.acp_backend` with `kirocrew config get agent.acp_backend`; an explicit value that is unrecognized or unselectable falls back to the KAS floor, or, outside an LTS build, to the first remaining selectable harness in sorted order when a policy denies KAS. Outside an LTS build, a policy that denies every harness keeps KAS only as a placeholder, and new chats refuse to start until an administrator allows a harness. |
+| The selected harness is not installed | **Settings → Agent Harness** reports a missing harness binary and prints the command that installs it (`npm i -g opencode-ai@1`, Pi's install command, or goose's `download_cli.sh`). OpenCode's own installer folder (`~/.opencode/bin`) is searched too, and on Windows so is npm's global folder (`%APPDATA%\npm`) for a harness installed with `npm i -g`, so **Check again** finds an install made while the gateway runs. If the binary lives somewhere unusual, set `OPENCODE_BIN` / `PI_ACP_BIN` / `GOOSE_BIN`. |
+| A Bot DM does not use the model | Bot threads follow `agent.member_acp_backend` when it is set; when it is unset they follow `agent.acp_backend` only onto a harness that can carry their workers, which OpenCode and goose cannot, so they run on KAS, or elsewhere where a policy denies KAS. See section 1. |
 
 For the authoritative backend reference, see the `agent.acp_backend` section of
 [configuration.md](../../src/kiro_crew/docs/configuration.md).

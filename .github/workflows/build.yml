@@ -32,8 +32,11 @@ jobs:
     # Skipped only on a queue-landed push (see `concurrency`): the merge group
     # built this wheel and the Windows installer that consumes it on this
     # exact tree, so that push path is the macOS desktop build only. Any other
-    # push to main builds everything.
-    if: github.event_name != 'push' || vars.MERGE_QUEUE_ENABLED != 'true' || github.actor != 'github-merge-queue[bot]'
+    # push to main builds everything. A docs-only pull request (see
+    # desktop-matrix) builds nothing; `!cancelled()` keeps a failed resolver
+    # from skipping the build.
+    needs: [desktop-matrix]
+    if: ${{ !cancelled() && needs.desktop-matrix.outputs.docs_only != 'true' && (github.event_name != 'push' || vars.MERGE_QUEUE_ENABLED != 'true' || github.actor != 'github-merge-queue[bot]') }}
     runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
@@ -41,6 +44,7 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -57,6 +61,12 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run build
+
+      # The npm section of THIRD-PARTY-NOTICES is generated from the packages
+      # npm ci just installed: a dependency change that did not regenerate it
+      # fails here.
+      - name: Verify the npm notices match the installed packages
+        run: python scripts/npm_notices.py --check
 
       - name: Stage frontend into package
         run: |
@@ -117,8 +127,9 @@ jobs:
   #
   # This is the SAME assembly packaging/build-desktop.sh's build_backend_windows
   # performs, minus the voice extras: PBS runtime, pip install, the relocatable
-  # bin/kirocrew.cmd shim, the same prune, then packaging/precompile_windows.py
-  # for the measured gateway import closure. The extras are deliberately omitted -- they add a
+  # bin/kirocrew.cmd shim, the same prune, the Python notices, then
+  # packaging/precompile_windows.py for the measured gateway import closure.
+  # The extras are deliberately omitted -- they add a
   # pywhispercpp + numpy download for a code path the gateway boot never reaches
   # -- which is why the pyc floor below is passed explicitly rather than left at
   # the script's full-bundle default.
@@ -238,10 +249,29 @@ jobs:
           Set-Content -Encoding ascii -LiteralPath (Join-Path $out "Scripts\kirocrew.cmd") `
             -Value @('@echo off', 'setlocal', 'set "PYTHONPATH="', 'set "PYTHONHOME="', '"%~dp0..\python.exe" -s -P -m kiro_crew %*')
           # Every other pip console script in Scripts\ has the same frozen
-          # shebang; turn each into a relocatable <name>.cmd, as
+          # shebang; turn each into a relocatable <name>.exe, as
           # build_backend_windows does. Native uv.exe is left alone.
           & $python -B -s packaging/relocate_windows_scripts.py --root $out
           if ($LASTEXITCODE -ne 0) { throw "relocating the Scripts launchers failed." }
+          # Start a copy of one relocated launcher, beside a script that prints
+          # its arguments, so a pip or launcher-stub change that breaks them
+          # fails here: each argument must arrive exactly as sent.
+          $scripts = Join-Path $out "Scripts"
+          $relocated = @(Get-ChildItem -LiteralPath $scripts -File -Filter "*-script.py")
+          if ($relocated.Count -lt 1) { throw "relocate_windows_scripts.py wrote no <name>-script.py." }
+          $stem = $relocated[0].Name.Substring(0, $relocated[0].Name.Length - "-script.py".Length)
+          $probe = Join-Path $scripts "kc-argv-probe.exe"
+          $probeScript = Join-Path $scripts "kc-argv-probe-script.py"
+          Copy-Item -LiteralPath (Join-Path $scripts "$stem.exe") -Destination $probe
+          Set-Content -Encoding ascii -LiteralPath $probeScript -Value 'import json, sys; print(json.dumps(sys.argv[1:]))'
+          $env:KC_PROBE = "expanded"
+          $got = (& $probe "a&b" "x^y" "%KC_PROBE%" "two words") -join "`n"
+          $code = $LASTEXITCODE
+          $env:KC_PROBE = $null
+          Remove-Item -Force -LiteralPath $probe, $probeScript
+          if ($code -ne 0 -or $got -cne '["a&b", "x^y", "%KC_PROBE%", "two words"]') {
+            throw "a relocated Scripts launcher changed its arguments (exit $code): $got"
+          }
           # Self-containment gate, same as the packaging script's: a missing
           # dependency must fail here, not at gateway boot.
           & $python -s -P -m kiro_crew --version
@@ -272,11 +302,16 @@ jobs:
             $path = Join-Path $out $relative
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
           }
-          # Ship checked-hash bytecode for the measured gateway import closure,
-          # which is what the script's pyc floor then verifies survived into the
-          # installed artifact.
+          # The notices build_backend_windows writes, after the prune for the same
+          # reason: a bundled package with no license text fails here.
+          & $python -B -I packaging/python_notices.py --extra-licenses packaging/python-licenses `
+            --output (Join-Path $out "THIRD-PARTY-NOTICES.txt")
+          if ($LASTEXITCODE -ne 0) { throw "a bundled Python package has no license text." }
+          # Ship unchecked-hash bytecode for the measured gateway and MCP stub
+          # import closures, which is what the script's pyc floor then verifies
+          # survived into the installed artifact.
           $env:PYTHONDONTWRITEBYTECODE = "1"
-          & $python -s packaging/precompile_windows.py --root $out --module kiro_crew.cli_server
+          & $python -s packaging/precompile_windows.py --root $out --module kiro_crew.cli_server --module kiro_crew.mcp_gateway.stub
           if ($LASTEXITCODE -ne 0) { throw "precompiling the gateway import closure failed." }
           Remove-Item Env:PYTHONDONTWRITEBYTECODE
           # Fail here, before the installer is built, when a payload file is too
@@ -319,6 +354,7 @@ jobs:
             website/electron/runtime-evidence/gateway-stdout.log
             website/electron/runtime-evidence/gateway-stderr.log
             website/electron/runtime-evidence/native-install-mode.png
+            website/electron/runtime-evidence/update-refused-path-too-long.png
           if-no-files-found: warn
 
   # Resolve which desktop platforms a PR builds. Linux (both arches) ALWAYS
@@ -355,6 +391,10 @@ jobs:
       # Runner for the ubuntu-22.04 (x64) desktop leg: the large CodeBuild label
       # or the hosted ubuntu-22.04. See the `runner` step.
       linux_x64_runner: ${{ steps.runner.outputs.linux_x64_runner }}
+      # 'true' only on a pull request that changes nothing but prose docs
+      # (.github/scripts/docs_only.py): no build can differ, so Build Wheel and
+      # Build Desktop skip. Absent (a failed step) reads as "build".
+      docs_only: ${{ steps.docs-only.outputs.docs_only }}
     steps:
       # Same admission as ci.yml's `changes` resolver: this repository, a push,
       # a merge group or an opened/synchronize same-repository PR, and an actor
@@ -406,13 +446,19 @@ jobs:
               # macOS app left the macos-15 leg uninstantiated on a PR. `ci.yml`'s
               # own filter has the qualified form; this copy had drifted.
               - 'packaging/build-desktop.sh'
-              # Also run by that script, so they are packaging inputs too: the
+              # Run by electron-builder's beforePack stage on every macOS pack.
+              - 'packaging/desktop-ask-app.sh'
+              # Also run by build-desktop.sh, so they are packaging inputs too: the
               # bytecode steps it sources and the closure helper the macOS
               # lane runs.
               - 'scripts/stamp-distribution.sh'
               - 'packaging/desktop-bytecode.sh'
               - 'packaging/relocate_posix_scripts.py'
               - 'packaging/precompile_windows.py'
+              - 'packaging/python_notices.py'
+              - 'packaging/python-licenses/**'
+              - 'packaging/kas_notices.py'
+              - 'packaging/kas-licenses/**'
               - 'Makefile'
               - 'pyproject.toml'
               - 'setup.cfg'
@@ -441,6 +487,19 @@ jobs:
               - 'src/kiro_crew/cli_server.py'
               - 'src/kiro_crew/cli_server_*.py'
               - 'src/kiro_crew/testing/**'
+      # The same docs-only rule ci.yml's `changes` job applies. Two-dot against
+      # the base commit is the change this merge makes, which is all a build
+      # sees; any git or script failure classifies as "not docs-only".
+      - name: Decide docs-only scope
+        id: docs-only
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -uo pipefail
+          paths="$(git diff --no-renames --name-only "$BASE_SHA" HEAD 2>/dev/null || true)"
+          printf '%s\n' "$paths" | python3 .github/scripts/docs_only.py classify >> "$GITHUB_OUTPUT" \
+            || echo "docs_only=false" >> "$GITHUB_OUTPUT"
       - id: compute
         env:
           EVENT: ${{ github.event_name }}
@@ -472,6 +531,7 @@ jobs:
 
   build-desktop:
     needs: [desktop-matrix]
+    if: needs.desktop-matrix.outputs.docs_only != 'true'
     name: Build Desktop (${{ matrix.os }})
     # Only the x64 leg maps to the resolved runner; `matrix.os`, and so the job
     # name the ruleset requires, stays `ubuntu-22.04`. The arm64 and macOS legs

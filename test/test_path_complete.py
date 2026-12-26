@@ -15,6 +15,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.dashboard.handlers import api_path_complete
+from kiro_crew.testing.links import make_dir_link
 
 
 class _Slot:
@@ -270,7 +271,7 @@ class TestPathComplete:
         outside = tmp_path / "outside"
         outside.mkdir()
         (outside / "secrets.txt").write_text("x")
-        (project / "link").symlink_to(outside, target_is_directory=True)
+        make_dir_link(project / "link", outside)
         status, data = await _get(str(project), path=str(project), dir="./link/")
         assert status == 200
         assert data["results"] == []
@@ -390,7 +391,7 @@ class TestPathComplete:
         real_name = str(project / ".ssh")
 
         monkeypatch.setattr(files_mod.pinned_fs, "fd_real_path", lambda fd: real_name)
-        monkeypatch.setattr(files_mod, "is_sensitive_resolved_path", lambda p: p == real_name)
+        monkeypatch.setattr(files_mod, "is_sensitive_resolved_path", lambda p, **_: p == real_name)
         status, data = await _get(str(project), path=str(project), dir="./SSH~1/")
         assert status == 403
         assert data["code"] == "access_denied"
@@ -446,7 +447,7 @@ class TestPathComplete:
     async def test_a_sensitive_project_root_is_403(self, project, mock_sel):
         from kiro_crew.dashboard.handlers import files as files_mod
 
-        with patch.object(files_mod, "is_sensitive_resolved_path", lambda p: True):
+        with patch.object(files_mod, "is_sensitive_resolved_path", lambda p, **_: True):
             status, data = await _get(str(project), path=str(project), dir="./")
         assert status == 403
         assert data["code"] == "access_denied"
@@ -456,7 +457,7 @@ class TestPathComplete:
         from kiro_crew.dashboard.handlers import files as files_mod
 
         secret = os.path.realpath(str(project / "readme.md"))
-        with patch.object(files_mod, "is_sensitive_resolved_path", lambda p: p == secret):
+        with patch.object(files_mod, "is_sensitive_resolved_path", lambda p, **_: p == secret):
             status, data = await _get(str(project), path=str(project), dir="./")
         assert status == 200
         assert _names(data) == ["src"]

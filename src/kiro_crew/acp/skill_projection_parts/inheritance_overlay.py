@@ -89,6 +89,36 @@ def _settings(path: Path, *, may_pause: bool = True) -> dict[str, Any]:
     return data
 
 
+def _previous_inheritance(settings: dict[str, Any]) -> Any:
+    """The native key as *settings* held it before Crew's overlay, as the overlay recorded it."""
+    previous = settings.get(_PREVIOUS_INHERITANCE)
+    if previous is None:
+        # Views prepared before rollback support recorded source and a boolean.
+        previous = {
+            "present": settings.get(_INHERIT_SOURCE) == "local",
+            "value": not settings.get(_MANAGED_SETTING),
+        }
+    return previous
+
+
+def _global_native(global_settings: dict[str, Any]) -> Any:
+    """The global native key as the user set it; ``None`` when they did not.
+
+    A session whose workspace is the home folder overlays the global file itself:
+    that folder's ``.kiro/settings/cli.json`` is the global one. Its native ``true``
+    is then Crew's, so the value the overlay recorded beside it decides.
+    """
+    if not (
+        isinstance(global_settings.get(_MANAGED_SETTING), bool)
+        and global_settings.get(_INHERIT_SETTING) is True
+    ):
+        return global_settings.get(_INHERIT_SETTING)
+    previous = _previous_inheritance(global_settings)
+    if isinstance(previous, dict) and previous.get("present") is True:
+        return previous.get("value")
+    return None
+
+
 def _inheritance_preference(
     local: dict[str, Any], global_settings: dict[str, Any]
 ) -> tuple[bool, Any, bool]:
@@ -96,19 +126,19 @@ def _inheritance_preference(
 
     Once Crew's overlay is in place the native key reads ``true`` whatever the
     user chose, so the recorded preference decides: a ``global`` source follows
-    the live global setting and any other source keeps the recorded value.
-    Without the overlay, or after the user moves the native key off ``true``,
-    the native key decides -- the workspace value when present, else the global
-    one -- and only the literal ``true`` opts out.
+    the user's global setting (:func:`_global_native`) and any other source keeps
+    the recorded value. Without the overlay, or after the user moves the native
+    key off ``true``, the native key decides -- the workspace value when present,
+    else the user's global one -- and only the literal ``true`` opts out.
     """
     inherited = local.get(_MANAGED_SETTING)
     source = local.get(_INHERIT_SOURCE)
     if not isinstance(inherited, bool) or local.get(_INHERIT_SETTING) is not True:
         source = "local" if _INHERIT_SETTING in local else "global"
-        native = local.get(_INHERIT_SETTING, global_settings.get(_INHERIT_SETTING))
+        native = local.get(_INHERIT_SETTING, _global_native(global_settings))
         return native is not True, source, False
     if source == "global":
-        return global_settings.get(_INHERIT_SETTING) is not True, source, True
+        return _global_native(global_settings) is not True, source, True
     return inherited, source, True
 
 
@@ -126,6 +156,34 @@ _UNREADABLE_SETTINGS_ERRORS: tuple[type[BaseException], ...] = (
 )
 
 
+def default_resources_opt_out(work_dir: str | os.PathLike[str] | None) -> Path | None:
+    """The ``cli.json`` whose setting keeps kiro-cli's default resources from a custom
+    agent started in *work_dir*, or ``None`` when that agent inherits them.
+
+    The file is the workspace's when its own value decides, else the global one.
+    Settings that cannot be read keep inheritance. A workspace on a mapped network
+    drive is stored as the share the drive is linked to, so its file is read in
+    the drive letter's spelling, the one the file gate admits.
+    """
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
+
+    local_path = None if work_dir is None else Path(work_dir) / ".kiro" / "settings" / "cli.json"
+    try:
+        global_path = kiro_home() / "settings" / "cli.json"
+        global_settings = _settings(global_path)
+        local = _settings(Path(_share_as_drive(str(local_path)))) if local_path is not None else {}
+    except _UNREADABLE_SETTINGS_ERRORS:
+        logger.warning(
+            "skill projection: Kiro settings unreadable; keeping inherited resources",
+            exc_info=True,
+        )
+        return None
+    inherited, source, _overlaid = _inheritance_preference(local, global_settings)
+    if inherited:
+        return None
+    return local_path if source == "local" and local_path is not None else global_path
+
+
 def inherits_default_resources(work_dir: str | os.PathLike[str] | None) -> bool:
     """Whether a custom agent started in *work_dir* inherits kiro-cli's default resources.
 
@@ -136,20 +194,7 @@ def inherits_default_resources(work_dir: str | os.PathLike[str] | None) -> bool:
     that cannot be read keep inheritance, which is how those callers behaved
     before they asked.
     """
-    try:
-        global_settings = _settings(kiro_home() / "settings" / "cli.json")
-        local = (
-            _settings(Path(work_dir) / ".kiro" / "settings" / "cli.json")
-            if work_dir is not None
-            else {}
-        )
-    except _UNREADABLE_SETTINGS_ERRORS:
-        logger.warning(
-            "skill projection: Kiro settings unreadable; keeping inherited resources",
-            exc_info=True,
-        )
-        return True
-    return _inheritance_preference(local, global_settings)[0]
+    return default_resources_opt_out(work_dir) is None
 
 
 def _restore_inheritance(path: Path, local: dict[str, Any]) -> None:
@@ -158,10 +203,7 @@ def _restore_inheritance(path: Path, local: dict[str, Any]) -> None:
     source = local.get(_INHERIT_SOURCE)
     if not isinstance(inherited, bool) or source not in ("local", "global"):
         return
-    previous = local.get(_PREVIOUS_INHERITANCE)
-    if previous is None:
-        # Views prepared before rollback support recorded source and a boolean.
-        previous = {"present": source == "local", "value": not inherited}
+    previous = _previous_inheritance(local)
     if (
         not isinstance(previous, dict)
         or not isinstance(previous.get("present"), bool)

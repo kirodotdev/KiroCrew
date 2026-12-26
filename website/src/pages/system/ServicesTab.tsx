@@ -8,12 +8,12 @@
  * Layout uses CSS multi-column with break-inside:avoid per section to pack tight
  * and eliminate the ~400px dead space the old card grid left.
  */
+import { Fragment } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle } from 'lucide-react'
 import { useAppSelector } from '../../store'
 import { Uptime } from '../../components/Uptime'
 import { api } from '../../api/client'
-import { useProvider } from '../../providers'
 import { Card, CardTitle } from '../../components/ui'
 import InfoTip from '../../components/InfoTip'
 import McpGatewayCard from '../McpGatewayCard'
@@ -134,23 +134,19 @@ export default function ServicesTab() {
     refetchInterval: 2000,
   })
   const status = useAppSelector(s => s.dashboard.status)
-  const providerAdapter = useProvider()
 
   const d = data ?? null
 
   // The breakdown is ONE interpolated catalog string, not a template literal:
-  // the separators and the word order between the counts are translatable copy,
-  // and the provider label is spelled by the active provider adapter rather than
-  // hardcoded, so a non-kiro backend does not read as "kiro".
+  // the separators and the word order between the counts are translatable copy.
+  // The middle count is the gateway's kiro-cli SIGNATURE scan, independent of
+  // the active backend, so its label names the program counted, not an adapter id.
   const mcpBreakdown = (() => {
     if (d?.mcp_total == null) return '—'
     const s = d.mcp_processes?.sandbox ?? 0
     const k = d.mcp_processes?.kiro_cli ?? 0
     const m = d.mcp_processes?.builder_mcp ?? 0
-    const providerLabel =
-      providerAdapter.labels.processCountLabel === 'kiro_cli'
-        ? 'kiro'
-        : providerAdapter.labels.processCountLabel
+    const providerLabel = 'kiro'
     const unique = s + k + m > d.mcp_total
     return i18nT(
       unique
@@ -165,6 +161,20 @@ export default function ServicesTab() {
       },
     )
   })()
+  // Each `·`-separated part holds together with the dot after it, so a narrow
+  // column breaks the breakdown only after a separator, never between a count
+  // and its label. A catalog value without ` · ` renders whole.
+  const mcpParts = mcpBreakdown.split(' · ')
+  const mcpValue = mcpParts.length < 2 ? mcpBreakdown : (
+    <span data-testid="services-mcp-breakdown">
+      {mcpParts.map((part, i) => (
+        <Fragment key={i}>
+          {i > 0 && ' '}
+          <span className="whitespace-nowrap">{part}{i < mcpParts.length - 1 && ' ·'}</span>
+        </Fragment>
+      ))}
+    </span>
+  )
 
   // child_processes reads /proc/<pid>/task (threads), contradicting thread_count.
   // Excluded deliberately — thread_count is the accurate metric.
@@ -182,7 +192,7 @@ export default function ServicesTab() {
         { label: i18nT('pages.servicesTab.memory_rss'), value: d?.proc_mem_mb != null ? fmtUnit(d.proc_mem_mb, 'megabyte', { maximumFractionDigits: 0 }) : '—' },
         { label: i18nT('pages.servicesTab.threads'), value: d?.thread_count != null ? fmtNumber(d.thread_count) : '—' },
         { label: i18nT('pages.servicesTab.cpu'), value: d?.proc_cpu_pct != null ? fmtPercent(d.proc_cpu_pct / 100, { maximumFractionDigits: 1 }) : '—' },
-        { label: i18nT('pages.servicesTab.mcp_processes'), value: mcpBreakdown },
+        { label: i18nT('pages.servicesTab.mcp_processes'), value: mcpValue },
       ],
     },
   ]
@@ -277,22 +287,26 @@ export default function ServicesTab() {
             <span className="text-[12.5px] font-mono text-text-strong break-all">{d.cwd}</span>
           </div>
         )}
-        {/* `columns-3` as a CLASS, not `style={{ columns: 3 }}`. An inline style
-            outranks any stylesheet rule, so the two responsive overrides beside
+        {/* The column count is a CLASS, not `style={{ columns: 3 }}`. An inline
+            style outranks any stylesheet rule, so the responsive overrides beside
             it were dead: measured at a 390px viewport the container still
             reported `column-count: 3` and each card got 119px, which is what
-            squeezed the value column to roughly 24px. As classes all three
-            participate in the cascade, so 390px resolves to one column. */}
-        <div className="columns-3 gap-6 max-[900px]:columns-2 max-[600px]:columns-1">
-          {gatewaySections.map(sec => (
-            <SectionBlock key={sec.title} section={sec} />
-          ))}
-          {embeddingSections.map(sec => (
-            <SectionBlock key={sec.title} section={sec} />
-          ))}
-          {integrationSections.map(sec => (
-            <SectionBlock key={sec.title} section={sec} />
-          ))}
+            squeezed the value column to roughly 24px.
+            The breakpoint reads the CARD's width (`@container`), not the
+            viewport's: the grouped settings frame caps the card at 720px, so a
+            viewport query kept three ~210px columns on every desktop window. */}
+        <div className="@container">
+          <div className="columns-1 gap-6 @min-[480px]:columns-2">
+            {gatewaySections.map(sec => (
+              <SectionBlock key={sec.title} section={sec} />
+            ))}
+            {embeddingSections.map(sec => (
+              <SectionBlock key={sec.title} section={sec} />
+            ))}
+            {integrationSections.map(sec => (
+              <SectionBlock key={sec.title} section={sec} />
+            ))}
+          </div>
         </div>
       </Card>
 
@@ -323,9 +337,11 @@ function SectionBlock({ section }: { section: Section }) {
       {section.rows.map(row => (
         <div
           key={row.label}
-          className="flex justify-between gap-3 py-1.5 border-b border-border text-[12.5px] last:border-b-0"
+          className="flex flex-wrap justify-between gap-x-3 gap-y-0.5 py-1.5 border-b border-border text-[12.5px] last:border-b-0"
         >
           <span className="text-muted shrink-0">{row.label}</span>
+          {/* `flex-wrap` + `ml-auto min-w-0`: a value too wide to sit beside its
+              label drops under it, right-aligned, instead of overflowing. */}
           {/* `break-words`, not `break-all`. `break-all` breaks between letters
               whether or not anything would overflow, so it split values mid-digit:
               a 5,289 MB reading rendered as `5,` / `28` / `9 MB`, and an uptime of
@@ -333,7 +349,7 @@ function SectionBlock({ section }: { section: Section }) {
               corrupted data. `break-words` breaks only where a line cannot
               otherwise fit, which still contains a long value such as a path.
               `tabular-nums` keeps the column from shifting as values update. */}
-          <span className="text-text-strong font-mono tabular-nums text-right break-words">{row.value}</span>
+          <span className="text-text-strong font-mono tabular-nums text-right break-words ml-auto min-w-0">{row.value}</span>
         </div>
       ))}
     </div>

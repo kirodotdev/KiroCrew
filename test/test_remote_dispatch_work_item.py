@@ -306,7 +306,10 @@ async def test_a_decision_on_a_closed_item_is_refused(state, preview):
 
 
 @pytest.mark.asyncio
-async def test_a_duplicate_item_id_is_refused_and_leaves_no_second_slot(state, preview):
+@pytest.mark.parametrize("restored", [False, True], ids=["before-restore", "after-restore"])
+async def test_a_duplicate_item_id_is_refused_and_leaves_no_second_slot(state, preview, restored):
+    # A live worker keeps its item whether or not the startup restore has run.
+    state.open_slots_restored = restored
     status, first = await _call(state, "POST", "/api/chat/slots", {"work_item": _work_item()})
     assert status == 200
     slots_before = set(state._slots)
@@ -317,6 +320,24 @@ async def test_a_duplicate_item_id_is_refused_and_leaves_no_second_slot(state, p
     assert set(state._slots) == slots_before
     # The first worker keeps its binding.
     assert wl.read_binding(first["key"]) == (f"hub:{HUB_CONDUCTOR}", "it_0000abcd")
+
+
+@pytest.mark.asyncio
+async def test_an_item_bound_to_a_slot_that_never_came_back_is_dispatched_again(state, preview):
+    # What a create cut off between the bind and the birth line leaves: the item
+    # stored and bound to a worker key no slot holds.
+    mailbox.open_mailbox(mailbox.parse_work_item(_work_item()), "chat-cut-off")
+
+    # Before the startup restore has run, a missing slot may still be on its way back.
+    status, body = await _call(state, "POST", "/api/chat/slots", {"work_item": _work_item()})
+    assert status == 409 and body["code"] == wl.CODE_DUPLICATE_ITEM, body
+    assert wl.read_binding("chat-cut-off") == (f"hub:{HUB_CONDUCTOR}", "it_0000abcd")
+
+    state.open_slots_restored = True
+    status, body = await _call(state, "POST", "/api/chat/slots", {"work_item": _work_item()})
+    assert status == 200, body
+    assert wl.read_binding(body["key"]) == (f"hub:{HUB_CONDUCTOR}", "it_0000abcd")
+    assert wl.read_binding("chat-cut-off") is None
 
 
 @pytest.mark.asyncio
@@ -603,7 +624,9 @@ async def test_the_get_reply_redacts_artifact_keys_too(state, preview, worker_ro
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_bind_finishes_its_write_before_the_cancellation_lands(monkeypatch):
+async def test_a_cancelled_bind_finishes_its_write_before_the_cancellation_lands(
+    monkeypatch, preview
+):
     """The unwind then sees the binding it must undo, and the discard removes it."""
     import asyncio
 
@@ -613,7 +636,7 @@ async def test_a_cancelled_bind_finishes_its_write_before_the_cancellation_lands
     async def _gated(fn: Any, *args: Any, **kwargs: Any) -> Any:
         # The write is held on the loop, not on a pool thread, until the
         # cancellation has been delivered. Every other off-loop read runs at once.
-        if fn is not mailbox.open_mailbox:
+        if fn is not remote_dispatch_headroom.bind_if_room:
             return fn(*args, **kwargs)
         entered.set()
         await asyncio.wait_for(gate.wait(), _BOUND_SECS)
@@ -1182,3 +1205,21 @@ def test_a_remote_grant_is_masked_once_the_crews_policy_denies_trust(monkeypatch
     # Only the remote scope stands in for Trust; another scoped grant is unchanged.
     assert _slot_is_trusted(app) is True
     assert slot_projection.live_trust_scope(app) == app._trust_scope
+
+
+@pytest.mark.asyncio
+async def test_a_relayed_pane_cannot_start_a_trusted_worker(state, preview):
+    # A trusted item grants a standing auto-approval that outlives the pane's
+    # capability; a relayed approval is one call only, so the create is refused.
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
+
+    async with TestClient(TestServer(_app(state))) as client:
+        resp = await client.post(
+            "/api/chat/slots",
+            json={"work_item": _work_item(trust=True)},
+            headers={PANE_RELAY_MARKER: "1"},
+        )
+        body = await resp.json()
+    assert resp.status == 403, body
+    assert body["code"] == "relayed_pane_one_call_only"
+    assert not mailbox.item_exists(mailbox.parse_work_item(_work_item(trust=True)))

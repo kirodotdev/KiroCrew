@@ -12,11 +12,8 @@ as ``kiro_crew.apps.routes.<name>``, and a patch there reaches this module too
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac as _hmac
 import logging
 import threading
-import time
 
 import aiohttp
 import yarl
@@ -33,12 +30,9 @@ from kiro_crew.apps.proxy_auth import (
     PRINCIPAL_APP_TOKEN,
     PRINCIPAL_NONE,
     PRINCIPAL_OWNER_SESSION,
-    PROXY_NONCE_HEADER,
     PROXY_PRINCIPAL_HEADER,
-    PROXY_V2_HEADER,
-    new_proxy_nonce,
     sign_proxy_principal_claim,
-    sign_proxy_request_v2,
+    signed_proxy_headers,
 )
 from kiro_crew.sel import sel
 
@@ -120,6 +114,14 @@ _PROXY_HOP_HEADERS = frozenset(
         "upgrade",
     }
 )
+
+#: Response headers an app's backend may not send to the dashboard's origin: the
+#: dashboard page calls ``/apps/<app>/api/``, and relays the fetch route, with its
+#: own credentials, so a ``Set-Cookie`` would overwrite or expire its session and a
+#: ``Clear-Site-Data`` would wipe its cookies and storage.
+APP_RESPONSE_HEADERS_DROPPED = ("Set-Cookie", "Clear-Site-Data")
+#: What the relay never copies from a backend's answer.
+_PROXY_RESPONSE_DROPPED = _PROXY_HOP_HEADERS | {h.lower() for h in APP_RESPONSE_HEADERS_DROPPED}
 
 # Strip sensitive auth headers — app backends authenticate via the per-app
 # X-KiroCrew-Proxy HMAC (injected below), never via user cookies or the
@@ -212,8 +214,8 @@ def _resolve_app_backend_url(name: str) -> str | None:
             pass
 
     # 3. Fallback: derive from the MCP server URL (common for self-managed apps)
-    # e.g. crew-companion declares mcpServers."crew-companion".url =
-    # "http://127.0.0.1:7778/mcp" -> the backend is at http://127.0.0.1:7778
+    # e.g. an app that declares mcpServers."<name>".url =
+    # "http://127.0.0.1:7778/mcp" has its backend at http://127.0.0.1:7778
     #
     # Shared with register_builtin_apps(), which uses the SAME function to decide
     # whether to issue the .app_secret this proxy signs with. Keeping one
@@ -250,6 +252,27 @@ def _proxy_principal(request: web.Request) -> tuple[str, str]:
     return PRINCIPAL_NONE, ""
 
 
+def _is_memory_provider_route(name: str, path: str) -> bool:
+    """Whether *path* falls under a memory provider route app *name* declares."""
+    manifest = get_app_manifest(name)
+    if manifest is None:
+        return False
+    # A URL path, read with POSIX path rules: empty and ``.`` segments drop out.
+    # Imported here: every module-level name of this owner is served by the
+    # ``apps.routes`` facade, and a stray import would join that surface.
+    from pathlib import PurePosixPath
+
+    # Letter case is folded on both sides: a backend whose router ignores case
+    # serves ``MEMORY-PROVIDER`` as its provider route, so that spelling is the
+    # declared route too. Only the compare folds; the path forwarded is unchanged.
+    parts = tuple(part.casefold() for part in PurePosixPath(path.lstrip("/")).parts)
+    for decl in manifest.contributes.memoryProviders.usable():
+        route = tuple(part.casefold() for part in PurePosixPath(decl.route.lstrip("/")).parts)
+        if route and parts[: len(route)] == route:
+            return True
+    return False
+
+
 async def handle_app_api_proxy(
     request: web.Request, *, read_body: bytes | None = None
 ) -> web.StreamResponse:
@@ -270,6 +293,26 @@ async def handle_app_api_proxy(
     # Path traversal guard (input validation first)
     if ".." in path:
         return web.json_response({"error": "invalid path"}, status=400)
+
+    # A declared memory provider route answers the gateway's own provider calls,
+    # which carry the store scope Crew resolved for the caller. The proxy signs
+    # with the same secret, so a proxied call could name any store; it is refused.
+    if await asyncio.to_thread(_is_memory_provider_route, name, path):
+        sel().log_api_access(
+            caller=request.get("app", "") or "dashboard",
+            operation="app_proxy_memory_provider_route",
+            outcome="denied",
+            source="app_routes",
+            resources=f"/apps/{name}/{path}",
+            error="memory provider routes are called by the gateway only",
+        )
+        return web.json_response(
+            {
+                "code": "memory_provider_route",
+                "error": "memory provider routes are called by the gateway only",
+            },
+            status=403,
+        )
 
     # Cross-app guard (CWE-269): if the caller authenticated with an APP token
     # (``request["app"]`` set by token_auth_middleware), it may only proxy into
@@ -329,7 +372,6 @@ async def handle_app_api_proxy(
             status=403,
         )
 
-    # Resolve backend URL
     backend_url = _resolve_app_backend_url(name)
     if not backend_url:
         return web.json_response(
@@ -337,19 +379,28 @@ async def handle_app_api_proxy(
             status=502,
         )
 
-    # Build target URL — preserve the exact wire encoding of path and query
-    # params so the gateway's HMAC signature matches what the backend sees on
-    # self.path. `request.query_string` is DECODED by aiohttp, so signing it causes
-    # HMAC verification to fail closed (401) whenever query parameters contain
-    # percent-encodable characters like spaces, non-ASCII, or '+'. The gateway's
-    # own ``?token=`` credential is dropped first, so what is signed is what is sent.
+    # Build target URL. ``path`` is the percent-decoded string the checks above
+    # judged, escaped once more so a backend that decodes once reads exactly it.
+    # The query keeps its wire encoding (`request.query_string` is DECODED by
+    # aiohttp, and signing it fails HMAC verification closed on a space,
+    # non-ASCII or '+'), minus the gateway's own ``?token=`` credential, so what
+    # is signed is what is sent. Imported here: a module-level name would join
+    # the ``apps.routes`` facade surface.
+    from urllib.parse import quote
+
     raw_qs = _forwarded_query(request.rel_url.raw_query_string)
-    target_path = f"/api/{path}" + (f"?{raw_qs}" if raw_qs else "")
+    forwarded = quote(path, safe="/:@!$&'()*+,=")
+    target_path = f"/api/{forwarded}" + (f"?{raw_qs}" if raw_qs else "")
     target_url = yarl.URL(f"{backend_url}{target_path}", encoded=True)
     wire_target = target_url.raw_path_qs
 
     # Forward headers (strip hop-by-hop, inject proxy auth)
     from kiro_crew.dashboard.relay_headers import is_relay_header
+
+    # circular import: server -> routes.system -> apps.routes -> routes_proxy. From
+    # the composed facade, which binds the names the helper reads, and before the
+    # relay's timeouts start, as its first import is slow.
+    from kiro_crew.dashboard.server import _apply_security_headers
 
     headers: dict[str, str] = {}
     for key, value in request.headers.items():
@@ -378,22 +429,12 @@ async def handle_app_api_proxy(
                 {"error": f"app {name!r} has no secret — cannot authenticate proxy request"},
                 status=502,
             )
-        ts = str(int(time.time()))
-        body_hash = hashlib.sha256(body or b"").hexdigest()
-        msg = f"{ts}:{request.method}:{wire_target}:{body_hash}"
-        sig = _hmac.new(secret.encode(), msg.encode(), hashlib.sha256).hexdigest()
-        headers["X-KiroCrew-Proxy"] = f"{ts}:{sig}"
         # The replay-proof v2 signature rides in separate headers beside the
         # unchanged v1 value, so a backend that only knows v1 ignores them.
-        nonce = new_proxy_nonce()
-        headers[PROXY_NONCE_HEADER] = nonce
-        headers[PROXY_V2_HEADER] = sign_proxy_request_v2(
-            secret=secret,
-            ts=int(ts),
-            nonce=nonce,
-            method=request.method,
-            target=wire_target,
-            body=body or b"",
+        headers.update(
+            signed_proxy_headers(
+                secret=secret, method=request.method, target=wire_target, body=body or b""
+            )
         )
     except OSError as exc:
         # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure -- logs the app name and the OSError only and never the secret value
@@ -450,8 +491,10 @@ async def handle_app_api_proxy(
         session = request.app.get("_proxy_session")
         owns_session = session is None or session.closed
         if owns_session:
-            # As the shared session in routes.py: relay the encoded bytes as-is.
-            session = aiohttp.ClientSession(auto_decompress=False)
+            # As the shared session in routes.py: the encoded bytes as-is, no cookie jar.
+            session = aiohttp.ClientSession(
+                auto_decompress=False, cookie_jar=aiohttp.DummyCookieJar()
+            )
         try:
             async with asyncio.timeout(_PROXY_TIMEOUT) as total_bound:
                 async with session.request(
@@ -467,15 +510,19 @@ async def handle_app_api_proxy(
                         # up front because only the response says what it is, and
                         # the request's own leg stays bounded either way.
                         total_bound.reschedule(None)
-                    # Stream response back
+                    # Stream response back. Pairs, not a dict: a header the backend
+                    # sent as several field lines reaches the client as all of them.
                     resp = web.StreamResponse(
                         status=upstream.status,
-                        headers={
-                            k: v
+                        headers=[
+                            (k, v)
                             for k, v in upstream.headers.items()
-                            if k.lower() not in _PROXY_HOP_HEADERS
-                        },
+                            if k.lower() not in _PROXY_RESPONSE_DROPPED
+                        ],
                     )
+                    # The head leaves on prepare(), before the dashboard middleware
+                    # can add its headers, so the relay adds them here.
+                    _apply_security_headers(resp, request.app, request.path, request)
                     try:
                         await resp.prepare(request)
                         async for chunk in upstream.content.iter_any():

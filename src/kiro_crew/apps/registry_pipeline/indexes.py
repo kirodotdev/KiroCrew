@@ -30,10 +30,17 @@ from kiro_crew.apps.registry_pipeline.caches import (
 from kiro_crew.apps.registry_pipeline.checkout import (
     _CLONE_TIMEOUT,
     _HOOKS_NEUTRALIZER_ARGV,
-    _communicate_with_timeout,
     _git_fetch_branch,
+    _local_checkout,
     _mkdtemp_settled,
     _rmtree_force_settled,
+    _transfer_env,
+    _trusted_git,
+)
+from kiro_crew.apps.registry_pipeline.gh_credential import (
+    _gh_access,
+    _github_https_repo,
+    _private_github_shaped,
 )
 from kiro_crew.apps.registry_pipeline.git_targets import (
     _FETCH_CAUSE_AUTH,
@@ -50,6 +57,7 @@ from kiro_crew.apps.registry_pipeline.git_targets import (
     _same_git_target,
     _strip_git_target_userinfo,
 )
+from kiro_crew.apps.registry_pipeline.process_wait import _communicate_with_timeout
 from kiro_crew.apps.registry_pipeline.sources import (
     _TRUST_OWNER,
     _context_clone_sandbox_mode,
@@ -64,9 +72,9 @@ from kiro_crew.apps.registry_pipeline.store_art import (
     _prewarm_owner_tier_store_assets,
 )
 from kiro_crew.apps.registry_pipeline.subprocess_env import (
-    _git_network_env,
     _proxy_env_has_credentials,
     minimal_env,
+    transfer_home,
 )
 from kiro_crew.sandbox import (
     cgroup_scope_argv,
@@ -277,6 +285,8 @@ def _load_index_entries_sync(
 async def _fetch_external_registry_index(
     repo: str,
     branch: str,
+    *,
+    gh_path: str = "",
 ) -> list[dict[str, Any]] | None:
     """Fetch app-registry.json from an external repo via a shallow git clone.
 
@@ -304,6 +314,14 @@ async def _fetch_external_registry_index(
     - Timeout + kill: _communicate_with_timeout() kills on timeout.
     - Read-only: only ``git clone`` (no write operations to the remote).
     - SEL audit (best-effort): start/outcome events logged when SEL is present.
+
+    A private ``https://github.com/<owner>/<repo>`` index: when the clone fails the
+    way a private repository fails (:func:`_private_github_shaped`), the host's
+    ``gh`` is checked (:func:`_gh_access`) and the fetch runs once more with
+    *gh_path*, through the split fetch whose network step alone signs in. When
+    ``gh`` cannot read it, the recorded cause is the ``gh_*`` one. A URL with
+    embedded credentials never reaches ``gh``; a credential-bearing proxy keeps
+    the retry on the split path.
     """
     failure_key = (_strip_git_target_userinfo(repo), branch)
     _FETCH_FAILURE_CAUSES.pop(failure_key, None)
@@ -327,9 +345,25 @@ async def _fetch_external_registry_index(
     credential_target = repo
     git_url = _strip_git_target_userinfo(credential_target)
     credentialed_transport = credential_target != git_url
+    if gh_path and credentialed_transport:
+        raise ValueError("a gh sign-in is only for a credential-free registry URL")
     # A proxy URL holding a password is a credential too: it takes the split path,
     # so no checkout-time filter inherits it (see `_proxy_env_has_credentials`).
-    isolate_transport = credentialed_transport or _proxy_env_has_credentials(git_url)
+    # A gh sign-in takes it as well: only the network step may run the helper.
+    isolate_transport = (
+        credentialed_transport or bool(gh_path) or _proxy_env_has_credentials(git_url)
+    )
+
+    async def _retry_with_gh(output: str, cause: str) -> list[dict[str, Any]] | None:
+        """Retry an eligible private source once, otherwise record the failure."""
+        if not credentialed_transport and not gh_path:
+            github_repo = _github_https_repo(git_url)
+            if github_repo and _private_github_shaped(output):
+                found_gh, gh_cause = await _gh_access(github_repo)
+                if gh_cause:
+                    return _failed(gh_cause)
+                return await _fetch_external_registry_index(repo, branch, gh_path=found_gh)
+        return _failed(cause)
 
     # SEL audit: log external subprocess invocation for traceability (best-effort).
     def _sel_outcome(outcome: str) -> None:
@@ -362,8 +396,10 @@ async def _fetch_external_registry_index(
                 clone_path,
                 fetch_log,
                 credential_target=credential_target,
-                clone_env=minimal_env(),
-                sandbox_mode=_context_clone_sandbox_mode(git_url),
+                clone_env=minimal_env(GIT_LFS_SKIP_SMUDGE="1"),
+                sandbox_mode=await asyncio.to_thread(_context_clone_sandbox_mode, git_url),
+                gh_path=gh_path,
+                index_originated=False,
             )
             if err is not None:
                 _sel_outcome("failed")
@@ -383,36 +419,65 @@ async def _fetch_external_registry_index(
                         else failure_class or "unclassified git failure"
                     ),
                 )
-                return _failed(cause)
+                return await _retry_with_gh(fetch_text, cause)
         else:
+            git_bin = await asyncio.to_thread(_trusted_git)
+            if not git_bin:
+                _sel_outcome("failed")
+                return _failed(_FETCH_CAUSE_OTHER)
             clone_cmd = [
-                "git",
+                git_bin,
                 *_HOOKS_NEUTRALIZER_ARGV,
                 "clone",
+                "--no-checkout",
                 "--depth",
                 "1",
                 "--branch",
                 branch,
                 "--single-branch",
+                "--",
                 git_url,
                 tmp_root,
             ]
             # An owner-configured registry row, never an index entry: ask for the
-            # ssh-agent socket and let wrap_argv re-judge it against the tier.
-            mode = _context_clone_sandbox_mode(git_url)
+            # ssh-agent socket and let wrap_argv re-judge it against the tier. The
+            # environment below takes the forward the wrap reports, not this request.
+            mode = await asyncio.to_thread(_context_clone_sandbox_mode, git_url)
+            forward_applied: list[bool] = []
             sandboxed_cmd, _ = await wrap_argv_async(
-                clone_cmd, mode=mode, forward_ssh_auth_sock=True, _prepare=wrap_argv
+                clone_cmd,
+                mode=mode,
+                forward_ssh_auth_sock=True,
+                forward_ssh_auth_sock_out=forward_applied,
+                _prepare=wrap_argv,
             )
             sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
-            proc = await create_subprocess_limited(
-                *sandboxed_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=_git_network_env(minimal_env(), git_url),
-                start_new_session=platform_compat.IS_POSIX,
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+            # TRANSFER only (``--no-checkout``) under the isolated transfer env plus
+            # the owner subset (the owner configured this registry URL). The ssh
+            # agent socket is kept and repaired only when the wrap applied the
+            # forward (``forward_applied``). The LOCAL checkout below runs under the
+            # normal env.
+            process_env = await _transfer_env(
+                minimal_env(),
+                git_url,
+                git_url,
+                owner_designated=True,
+                forward_applied=forward_applied,
             )
-            _, stderr = await _communicate_with_timeout(proc, timeout=_CLONE_TIMEOUT)
+            # The owner configured this registry URL, so the transfer is
+            # owner-designated: keep the real HOME (its credential store / .netrc
+            # still work), with global and system config off via _git_network_env.
+            with transfer_home(owner_designated=True) as _home_env:
+                process_env = {**process_env, **_home_env}
+                proc = await create_subprocess_limited(
+                    *sandboxed_cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=process_env,
+                    start_new_session=platform_compat.IS_POSIX,
+                    creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+                )
+                _, stderr = await _communicate_with_timeout(proc, timeout=_CLONE_TIMEOUT)
             if proc.returncode != 0:
                 text = stderr.decode(errors="replace")
                 tail = _loggable_git_transport_output(text, credentialed=False)[-400:]
@@ -422,7 +487,16 @@ async def _fetch_external_registry_index(
                     "external registry clone failed (git exit %s): %r", proc.returncode, tail
                 )
                 _sel_outcome("failed")
-                return _failed(_classify_registry_fetch_failure(text))
+                return await _retry_with_gh(text, _classify_registry_fetch_failure(text))
+            # LOCAL checkout under the normal env so the index tree materialises.
+            # Git LFS downloads nothing: the listing reads only JSON.
+            env = minimal_env(GIT_LFS_SKIP_SMUDGE="1")
+            co_code, _co_out = await _local_checkout(
+                git_bin, git_url, branch, Path(tmp_root), mode, env, True
+            )
+            if co_code != 0:
+                _sel_outcome("failed")
+                return _failed(_FETCH_CAUSE_OTHER)
 
         # Prefer an explicit app-registry.json index, then the apps/*/app.json
         # fallback. Both walk the clone's disk, so they run in ONE
@@ -645,11 +719,11 @@ async def _load_external_registries() -> list[dict[str, Any]]:
         from kiro_crew.apps.installed_app_tips import refresh_installed_tips
 
         # Two bounded batches per fresh registry, all run together so the
-        # listing waits at most the longer batch budget (plus its cancellation
-        # cleanup), however many registries were fresh: the owner-tier
+        # listing waits for the slower of them (the prewarm at most its listing
+        # wait), however many registries were fresh: the owner-tier
         # prewarm, and for an index-tier registry, which has no prewarm, the
         # branch tips of the apps installed from its versionless rows. Each
-        # returns at once for the other tier. Both finish before the caller
+        # returns at once for the other tier. The tips finish before the caller
         # resolves the rows, so a tip read here is what the row's ``version``
         # and ``update_status`` report. A failing batch is logged and never
         # fails the listing: the rows are already in hand.

@@ -14,25 +14,22 @@ root is enumerated, and a symlink to an arbitrary target is still refused.
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 
 import pytest
 
 import kiro_crew.skills as skills_mod
 import kiro_crew.skills_discovery as skills_disc
+from conftest import requires_symlinks
 from kiro_crew.skills import _iter_skill_files, _within_any
 from kiro_crew.skills_builtin_provenance import _skill_script_index
+from kiro_crew.testing.links import make_dir_link
 
 # Creating a symlink on Windows needs elevation or Developer Mode, which CI
 # runners do not have. The repo's established idiom is to skip such a test there
 # (see test/test_agent_home_isolation.py). Applied per-class rather than to the
 # whole module on purpose: the pure path-semantics tests below carry their weight
 # precisely ON Windows, where separators and case-folding differ.
-requires_symlinks = pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="symlink creation needs elevation on Windows",
-)
 
 
 def _write_skill(directory: Path, body: str = "# Skill\n") -> Path:
@@ -43,15 +40,13 @@ def _write_skill(directory: Path, body: str = "# Skill\n") -> Path:
 
 
 def _packaged_app_skill() -> Path:
-    """A skill dir that a built-in app ships INSIDE the installed package.
+    """A skill dir that ships INSIDE the installed package, as a built-in app's would.
 
-    Resolved rather than hardcoded per-test so drift fails with this message
-    instead of a bare ``FileNotFoundError`` from ``os.symlink``.
+    No built-in app ships a skill, so a packaged deploy skill stands in: the walk admits
+    both for one reason, that the target is inside the package.
     """
-    skill = (
-        Path(skills_mod.__file__).parent / "apps" / "builtins" / "dev_fleet" / "skills" / "pod-e2e"
-    )
-    assert skill.is_dir(), f"fixture drift: expected a built-in app skill at {skill}"
+    skill = Path(skills_mod.__file__).parent / "deploy" / "skills" / "deploy-web"
+    assert skill.is_dir(), f"fixture drift: expected a packaged skill at {skill}"
     return skill
 
 
@@ -61,11 +56,11 @@ class TestBuiltinAppSkillsAreVisible:
         """A built-in app's skill lives under the installed package, not the skills base."""
         base = tmp_path / "skills"
         base.mkdir()
-        os.symlink(str(_packaged_app_skill()), str(base / "pod-e2e"))
+        os.symlink(str(_packaged_app_skill()), str(base / "deploy-web"))
 
         found = dict(_iter_skill_files(base))
-        assert "pod-e2e" in found, "app skill symlinked into the skills tree must be indexed"
-        assert found["pod-e2e"].is_file()
+        assert "deploy-web" in found, "app skill symlinked into the skills tree must be indexed"
+        assert found["deploy-web"].is_file()
 
     def test_double_registration_yields_one_key(self, tmp_path: Path) -> None:
         """bridges registers BOTH ``skills/<app>/<skill>`` and a flat ``skills/<skill>``.
@@ -76,13 +71,13 @@ class TestBuiltinAppSkillsAreVisible:
         """
         packaged = _packaged_app_skill()
         base = tmp_path / "skills"
-        (base / "dev-fleet").mkdir(parents=True)
-        os.symlink(str(packaged), str(base / "dev-fleet" / "pod-e2e"))
-        os.symlink(str(packaged), str(base / "pod-e2e"))
+        (base / "aaa-app").mkdir(parents=True)
+        os.symlink(str(packaged), str(base / "aaa-app" / "deploy-web"))
+        os.symlink(str(packaged), str(base / "deploy-web"))
 
         names = [name for name, _ in _iter_skill_files(base)]
         assert (
-            names.count("dev-fleet/pod-e2e") + names.count("pod-e2e") == 1
+            names.count("aaa-app/deploy-web") + names.count("deploy-web") == 1
         ), f"one skill must yield one key, got {names}"
 
     def test_surviving_key_is_a_function_of_the_names_not_the_filesystem(
@@ -91,24 +86,24 @@ class TestBuiltinAppSkillsAreVisible:
         """The sort buys DETERMINISM, not a namespacing preference.
 
         Which of the two registered keys survives depends on how the app
-        directory name collates against the skill name — ``dev-fleet`` sorts
-        before ``pod-e2e`` so the namespaced key wins, while ``zzz-app`` sorts
+        directory name collates against the skill name — ``aaa-app`` sorts
+        before ``deploy-web`` so the namespaced key wins, while ``zzz-app`` sorts
         after it so the flat key wins. Both are correct; the point is that the
         outcome is a pure function of the names rather than of ``scandir`` order.
         """
         packaged = _packaged_app_skill()
 
         early = tmp_path / "early"
-        (early / "dev-fleet").mkdir(parents=True)
-        os.symlink(str(packaged), str(early / "dev-fleet" / "pod-e2e"))
-        os.symlink(str(packaged), str(early / "pod-e2e"))
-        assert "dev-fleet/pod-e2e" in [n for n, _ in _iter_skill_files(early)]
+        (early / "aaa-app").mkdir(parents=True)
+        os.symlink(str(packaged), str(early / "aaa-app" / "deploy-web"))
+        os.symlink(str(packaged), str(early / "deploy-web"))
+        assert "aaa-app/deploy-web" in [n for n, _ in _iter_skill_files(early)]
 
         late = tmp_path / "late"
         (late / "zzz-app").mkdir(parents=True)
-        os.symlink(str(packaged), str(late / "zzz-app" / "pod-e2e"))
-        os.symlink(str(packaged), str(late / "pod-e2e"))
-        assert "pod-e2e" in [n for n, _ in _iter_skill_files(late)]
+        os.symlink(str(packaged), str(late / "zzz-app" / "deploy-web"))
+        os.symlink(str(packaged), str(late / "deploy-web"))
+        assert "deploy-web" in [n for n, _ in _iter_skill_files(late)]
 
         # Repeating a walk must give the identical key both times.
         assert [n for n, _ in _iter_skill_files(early)] == [n for n, _ in _iter_skill_files(early)]
@@ -319,6 +314,90 @@ class TestOutsideRootLinkIsReported:
         ], "a link whose target is under an extra-path root must not warn"
 
 
+class _NtNameOs:
+    """Delegate everything to the real ``os`` except ``name``.
+
+    Patched through the ``kiro_crew.skills`` facade, which sets it on every module
+    of the family, so ``skills_discovery``'s Windows-only branch runs here while
+    ``os.path`` and ``pathlib`` keep the host's own semantics.
+    """
+
+    name = "nt"
+
+    def __getattr__(self, attr):
+        return getattr(os, attr)
+
+
+class TestWindowsContainmentDiagnostic:
+    """The Windows-only containment diagnostic repeats no line and skips extra paths.
+
+    A child of the skills base that resolves outside every allowed root is
+    refused on every platform; on Windows the walk also logs the rejected
+    (candidate, roots) pair. That line is said once per candidate per process,
+    and a target under a configured ``skills.extra_paths`` root is not logged,
+    since it loads through the extra-path walk. The refusal itself is unchanged.
+    """
+
+    _LINE = "_within_any rejected a child of base"
+
+    @pytest.fixture(autouse=True)
+    def _reset_dedup(self):
+        skills_disc._CHAIN_REFUSALS_WARNED.clear()
+        yield
+        skills_disc._CHAIN_REFUSALS_WARNED.clear()
+
+    def _linked_base(self, tmp_path: Path) -> tuple[Path, Path]:
+        outsider = tmp_path / "repo" / "my-skill"
+        _write_skill(outsider)
+        base = tmp_path / "skills"
+        base.mkdir()
+        make_dir_link(base / "my-skill", outsider)
+        return base, outsider
+
+    def test_a_target_under_an_extra_path_root_is_not_logged(
+        self, tmp_path: Path, monkeypatch, caplog
+    ) -> None:
+        base, _ = self._linked_base(tmp_path)
+        extra_root = os.path.realpath(str(tmp_path / "repo"))
+        monkeypatch.setattr(skills_mod, "os", _NtNameOs())
+
+        with caplog.at_level("WARNING", logger="kiro_crew.skills"):
+            for _ in range(3):
+                names = {
+                    name
+                    for name, _ in _iter_skill_files(
+                        base, warn_outside_links=True, extra_path_roots=(extra_root,)
+                    )
+                }
+                assert "my-skill" not in names, "the base walk still refuses the link"
+
+        lines = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.skills" and self._LINE in r.getMessage()
+        ]
+        assert lines == [], f"a target under an extra-path root must not be logged, got {lines}"
+
+    def test_a_refused_child_is_logged_once_per_process(
+        self, tmp_path: Path, monkeypatch, caplog
+    ) -> None:
+        base, outsider = self._linked_base(tmp_path)
+        monkeypatch.setattr(skills_mod, "os", _NtNameOs())
+
+        with caplog.at_level("WARNING", logger="kiro_crew.skills"):
+            for _ in range(3):
+                names = {name for name, _ in _iter_skill_files(base)}
+                assert "my-skill" not in names, "the containment boundary must still refuse it"
+
+        lines = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.skills" and self._LINE in r.getMessage()
+        ]
+        assert len(lines) == 1, f"expected one line over three walks, got {lines}"
+        assert repr(os.path.realpath(str(outsider))) in lines[0]
+
+
 class TestPreExistingBehaviourPreserved:
     def test_plain_in_base_skill_still_found(self, tmp_path: Path) -> None:
         base = tmp_path / "skills"
@@ -363,3 +442,10 @@ class TestWithinAny:
     def test_prefix_lookalike_does_not_match(self, tmp_path: Path) -> None:
         """``/x/skills-evil`` is not under ``/x/skills`` despite the string prefix."""
         assert not _within_any(str(tmp_path / "skills-evil"), (str(tmp_path / "skills"),))
+
+    def test_extended_spelling_matches_on_either_side(self, tmp_path: Path) -> None:
+        r"""A data home spelled ``\\?\C:\...`` is the root its plain spelling is."""
+        prefixed = "\\\\?\\" + str(tmp_path)
+        assert _within_any(str(tmp_path / "a"), (prefixed,))
+        assert _within_any("\\\\?\\" + str(tmp_path / "a"), (str(tmp_path),))
+        assert not _within_any(str(tmp_path.parent / "other"), (prefixed,))

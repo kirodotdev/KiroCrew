@@ -266,7 +266,9 @@ class TestWebex:
         d, sessions, client, key = _webex()
         seen: list[str] = []
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             seen.append(inbound.text)
 
         with mock.patch.object(type(d), "handle_message", _replay):
@@ -290,7 +292,9 @@ class TestWebex:
         sessions.queued = []
         seen: list[str] = []
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             seen.append(inbound.text)
 
         with mock.patch.object(type(d), "handle_message", _replay):
@@ -312,7 +316,9 @@ class TestWebex:
         d, sessions, _client, key = _webex()
         seen: list[str] = []
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             seen.append(inbound.text)
 
         with mock.patch.object(type(d), "handle_message", _replay):

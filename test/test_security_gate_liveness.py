@@ -28,9 +28,7 @@ from kiro_crew.security import (
     is_sensitive_bash_command,
 )
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Shapes
-# ─────────────────────────────────────────────────────────────────────────────
 
 _SEG = "a" * 60
 
@@ -47,9 +45,7 @@ def _url_payload_command(n: int) -> str:
     return "curl -s -X POST -d " + json.dumps({"items": urls})
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Package shape: the split must not grow back into a monolith
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 #: Ceiling on the whole security PACKAGE, not on any one file in it. The controls
@@ -466,8 +462,8 @@ def _url_payload_command(n: int) -> str:
 #: and nothing glued after. One regex of three fixed-width alternatives, a helper that
 #: returns the digest spans, their comment, and the one clause beside the document-link
 #: exemption. No pass widened, no threshold moved, and the exfil URL scan is unchanged.
-#: Six more for its ``keep_sri_digests=False`` switch: a streamed segment whose delta
-#: boundary split an SRI value saves main's verdict on the digest, not the notice.
+#: Six more for its ``judged_sri_values`` input: a streamed segment's save judges a
+#: digest holding a value a delta boundary cut, so that delta's verdict is kept.
 #:
 #: Raised again, from 32,188, for the ``self-protection-skills-authority-retire`` floor,
 #: which denies the operator-only ``kirocrew skills authority-retire`` recovery
@@ -852,7 +848,10 @@ def _url_payload_command(n: int) -> str:
 #: ``exfil_bash.audit_bash_exfiltration`` (each exfil refusal names its rule and
 #: span); the ``exfil`` facade manifest lists the new name. No deny pattern or rule
 #: is removed. Re-measured.
-_PACKAGE_LINE_BUDGET = 36_891
+#: Raised by 6, from 36,891, to 36,897, for ``memory_provider_consent.json`` on the
+#: crew secret-leaf list, beside ``decisions_consent.json``: the record authorizes
+#: memory to leave the machine, so the file-tool gate fences it like that one.
+_PACKAGE_LINE_BUDGET = 36_897
 
 #: Ceiling on any ONE file in the package. This is what the bound is really for --
 #: a package total says nothing about a single file growing back into a second
@@ -901,16 +900,44 @@ def _package_line_counts() -> dict[str, int]:
     }
 
 
+def _line_budget_problem(total: int, budget: int) -> str | None:
+    """Why ``total`` does not match ``budget``, or None. The match is exact both ways:
+    a total under budget is headroom, and a later change that grows into it with no
+    row passes on that base, then lands over budget once a newer main catches up.
+    So a shrinking change writes its own negative row too."""
+    how = (
+        "test/security_line_budget/<change>.txt: first line your diff's OWN net line "
+        "change under src/kiro_crew/security/*.py (lines added minus lines removed, "
+        "e.g. from `git diff --numstat origin/main...HEAD -- src/kiro_crew/security/`), "
+        "then the reason (see README.md there)."
+    )
+    if total > budget:
+        return (
+            f"package grew to {total} lines, over its budget of {budget}. If the growth "
+            f"is meant, add {how} Not the {total - budget} over: that is your growth "
+            f"minus whatever headroom this base had, and two rows written that way "
+            f"under-count once both merge."
+        )
+    if total < budget:
+        return (
+            f"package shrank to {total} lines, under its budget of {budget}. Add a "
+            f"negative row, {how} Headroom left here lets a later change grow into it "
+            f"with no row."
+        )
+    return None
+
+
 def test_the_package_stays_within_its_line_budget() -> None:
     counts = _package_line_counts()
     assert counts, "no package sources found"
-    total = sum(counts.values())
-    budget = _package_line_budget(_BUDGET_ROWS_DIR)
-    assert total <= budget, (
-        f"package grew to {total} lines, over its budget of {budget}: {counts}. If the "
-        f"growth is meant, add test/security_line_budget/<change>.txt: first line "
-        f"+{total - budget}, then the reason (see README.md there)."
-    )
+    problem = _line_budget_problem(sum(counts.values()), _package_line_budget(_BUDGET_ROWS_DIR))
+    assert problem is None, f"{problem} {counts}"
+
+
+def test_the_line_budget_is_exact_both_ways() -> None:
+    assert _line_budget_problem(100, 100) is None
+    assert "over its budget" in (_line_budget_problem(101, 100) or "")
+    assert "negative row" in (_line_budget_problem(97, 100) or "")
 
 
 def test_budget_rows_add_up_and_each_carries_its_reason(tmp_path: Path) -> None:
@@ -957,9 +984,7 @@ def test_the_facade_is_the_smallest_it_can_be_of_the_package() -> None:
     ), f"the facade is {facade} of {sum(counts.values())} package lines"
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Size ceiling: refused, not scanned, not skipped
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 def test_oversized_command_is_refused_with_a_reason() -> None:
@@ -991,9 +1016,7 @@ def test_ceiling_matches_the_tool_input_tier() -> None:
     assert llm_helpers._MAX_SCANNABLE_TOOL_INPUT_CHARS == MAX_SCANNABLE_COMMAND_CHARS
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # A cron SCRIPT BODY has its own ceiling, and is not a shell subject at all
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 def test_the_source_body_ceiling_is_larger_and_owned_by_the_cron_reader() -> None:
@@ -1035,9 +1058,7 @@ def test_the_shell_gate_has_no_source_body_entry_point() -> None:
         assert not hasattr(security, name), name
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Liveness at the crash size, under the ceiling
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 def _gate_seconds(command: str) -> float:

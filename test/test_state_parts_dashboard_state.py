@@ -35,7 +35,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "context_builder: 'ContextBuilder | None' = None, conversation_log: "
         "'ConversationLog | None' = None, consolidator: 'HistoryConsolidator | None' = "
         "None, task_runner: 'TaskRunner | None' = None, slack_client: 'Any' = None, "
-        "owner_id: 'str' = '')",
+        "owner_id: 'str' = '', notifications: 'list[dict[str, Any]] | None' = None)",
     ),
     "_atomic_write_json": ("staticmethod", False, False, "(path: 'Path', data: 'Any') -> 'None'"),
     "_atomic_write_json_strict": (
@@ -109,6 +109,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     "_flush_dirty_slots": ("function", False, False, "(self) -> 'None'"),
     "_flush_loop": ("function", True, False, "(self) -> 'None'"),
     "_has_generic_slots_audience": ("function", False, False, "(self) -> 'bool'"),
+    "alink_slack": (
+        "function",
+        True,
+        False,
+        "(self, slot_name: 'str', thread_ts: 'str', channel_id: 'str', *, app: 'str') -> 'None'",
+    ),
     "answer_slots_resync": (
         "function",
         False,
@@ -122,7 +128,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, slot: 'Any', slot_name: 'str', thread_ts: 'str', " "channel_id: 'str') -> 'None'",
+        "(self, slot: 'Any', slot_name: 'str', thread_ts: 'str', channel_id: 'str', "
+        "*, owner_dm_mark: 'str' = '') -> 'None'",
     ),
     "_notify_channel_compaction": (
         "function",
@@ -173,6 +180,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, slot_key: 'str', msg: 'dict') -> 'None'",
     ),
+    "_redact_brief": (
+        "function",
+        False,
+        False,
+        "(self, brief: 'dict[str, str] | None') -> 'dict[str, str]'",
+    ),
     "_redact_questions": (
         "function",
         False,
@@ -181,6 +194,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     ),
     "_reload_cron_folders_if_unknown": ("function", False, False, "(self) -> 'None'"),
     "_reload_folders_if_unknown": ("function", False, False, "(self) -> 'None'"),
+    "_reload_tag_boards_if_load_failed": ("function", False, False, "(self) -> 'None'"),
     "_remove_ws": ("function", False, False, "(self, ws: 'web.WebSocketResponse') -> 'None'"),
     "_reproject_slots": (
         "function",
@@ -193,7 +207,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     "_running_loop": ("staticmethod", False, False, "() -> 'asyncio.AbstractEventLoop | None'"),
     "_schedule_trailing_flush": ("function", False, False, "(self, delay: 'float') -> 'None'"),
     "_send_slot_patch": ("function", False, False, "(self, data: 'dict[str, Any]') -> 'None'"),
-    "_send_web_push_all": ("function", True, False, "(self, note: 'dict[str, Any]') -> 'None'"),
+    "_send_web_push_all": ("function", True, False, "(self) -> 'None'"),
     "_send_ws_all": (
         "function",
         False,
@@ -272,6 +286,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, matches: 'Callable[[dict[str, Any]], bool]') -> 'int'",
     ),
+    "acknowledge_visible_notifications": (
+        "function",
+        True,
+        False,
+        "(self, hidden: 'Callable[[dict[str, Any]], bool] | None') -> 'list[Any] | None'",
+    ),
     "add_fold_watch_listener": (
         "function",
         False,
@@ -330,6 +350,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     "cancel_questions_for_slot": ("function", False, False, "(self, slot_key: 'str') -> 'int'"),
     "channel_status": ("function", False, False, "(self) -> 'dict[str, dict[str, Any]]'"),
     "clear_notifications": ("function", True, False, "(self) -> 'None'"),
+    "clear_visible_notifications": (
+        "function",
+        True,
+        False,
+        "(self, hidden: 'Callable[[dict[str, Any]], bool]') -> 'tuple[bool, list[Any]]'",
+    ),
     "clear_question_pending": (
         "function",
         False,
@@ -338,8 +364,14 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "card_id: 'str | None' = None, reason: 'str | None' = None) -> "
         "'bool'",
     ),
-    "clear_update_progress": ("function", False, False, "(self) -> 'None'"),
+    "clear_update_progress": (
+        "function",
+        False,
+        False,
+        "(self, *, announce: 'bool' = False) -> 'None'",
+    ),
     "close_all_ws": ("function", True, False, "(self) -> 'None'"),
+    "close_ws_for_shutdown": ("function", True, False, "(self) -> 'None'"),
     "context_snapshot_for": ("function", False, False, "(self, slot_key: 'str') -> 'dict | None'"),
     "create_cron_folder": (
         "function",
@@ -351,6 +383,18 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     "dashboard_user_ws_count": ("function", False, False, "(self) -> 'int'"),
     "delete_cron_folder": ("function", False, False, "(self, folder_id: 'str') -> 'bool'"),
     "delete_notification": ("function", True, False, "(self, ts: 'str') -> 'bool'"),
+    "deliver_ws_host_owners": (
+        "function",
+        True,
+        False,
+        "(self, msg_type: 'str', data: 'WsPayload') -> 'int'",
+    ),
+    "deliver_ws_host_owners_bytes": (
+        "function",
+        True,
+        False,
+        "(self, payload: 'bytes') -> 'int'",
+    ),
     "deliver_ws_owners": (
         "function",
         True,
@@ -364,6 +408,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, payload: 'bytes') -> 'int'",
     ),
     "disable_yolo": ("function", False, False, "(self) -> 'None'"),
+    "dismiss_native_subagent": ("function", False, False, "(self, card_id: 'str') -> 'bool'"),
     "dismiss_notification": (
         "function",
         True,
@@ -372,6 +417,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     ),
     "effective_max_background_turns": ("function", False, False, "(self) -> 'int'"),
     "enable_yolo": ("function", False, False, "(self, *, from_config: 'bool' = False) -> 'None'"),
+    "end_restore_progress": ("function", False, False, "(self) -> 'None'"),
     "end_slot_construction": ("function", False, False, "(self, key: 'str') -> 'None'"),
     "ensure_context_snapshots_loaded": ("function", False, False, "(self) -> 'bool'"),
     "ensure_dynamic_card_store": ("function", False, False, "(self) -> 'Any'"),
@@ -380,7 +426,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, slot: '_ChatSlot', takeover_basis: 'TakeoverBasis | None' = None) -> 'None'",
+        "(self, slot: '_ChatSlot', takeover_basis: 'TakeoverBasis | None' = None) -> 'bool'",
     ),
     "fold_apply_watch": ("function", False, False, "(self) -> 'frozenset[str]'"),
     "fold_watch_routing": (
@@ -440,7 +486,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, slot_name: 'str', thread_ts: 'str', channel_id: 'str') -> 'None'",
+        "(self, slot_name: 'str', thread_ts: 'str', channel_id: 'str', "
+        "*, owner_dm_mark: 'str' = '') -> 'None'",
     ),
     "linked_session_busy": ("function", False, False, "(self, session_key: 'str') -> 'bool'"),
     "live_slot_count": ("function", False, False, "(self) -> 'int'"),
@@ -486,7 +533,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, kind: 'str', title: 'str', body: 'str', *, meta: 'dict | None' = None, "
         "url: 'str | None' = None, actions: 'list[dict[str, Any]] | None' = None, channel: "
         "'str | None' = None, member: 'dict[str, str] | None' = None, publisher_session: "
-        "'str | None' = None, i18n: 'dict[str, Any] | None' = None) -> 'None'",
+        "'str | None' = None, i18n: 'dict[str, Any] | None' = None, dnd_exempt: 'bool' = "
+        "False, waits_on_person: 'bool' = False, kas_ask: 'str' = '') -> 'dict[str, Any] | None'",
     ),
     "notify_dashboard_card": (
         "function",
@@ -499,7 +547,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         True,
         False,
         "(self, ask_id: 'str', slot_key: 'str', session_key: 'str', questions: "
-        "'list[dict]') -> 'int | None'",
+        "'list[dict]', brief: 'dict[str, str] | None' = None) -> 'int | None'",
     ),
     "pending_coordinator_approvals": (
         "function",
@@ -515,6 +563,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, slot_key: 'str', questions: 'list[dict]', *, native: 'bool' = " "False) -> 'int'",
     ),
+    "publish_restored_slots": ("function", False, False, "(self) -> 'bool'"),
     "push_artifact_update": (
         "function",
         False,
@@ -623,14 +672,19 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, approval_id: 'str', source: 'str', tool: 'str', *, tool_input: "
         "'str' = '', tool_purpose: 'str' = '', slot: 'str' = '', is_background: "
         "'bool' = False, run_task_id: 'str' = '', task_index: 'int | None' = None, "
-        "on_host_decision: 'Callable[[str], object] | None' = None) -> 'bool'",
+        "on_host_decision: 'Callable[[str], object] | None' = None, person_only: "
+        "'bool' = False, yolo_answers: 'bool' = False, aws_first_use: 'str' = '', "
+        "soft_confirm: 'str' = '', soft_confirm_why: 'str' = '', session_allow: 'str' = '', "
+        "deny_override: 'dict[str, str] | None' = None, "
+        "requester: 'str' = '') -> 'bool'",
     ),
     "request_question": (
         "function",
         True,
         False,
         "(self, ask_id: 'str', slot_key: 'str', questions: 'list[dict]', "
-        "timeout: 'int | None' = None) -> 'dict[str, str] | None'",
+        "timeout: 'int | None' = None, brief: 'dict[str, str] | None' = None) -> "
+        "'dict[str, str] | None'",
     ),
     "reseed_slot_counter": ("function", False, False, "(self) -> 'None'"),
     "resolve_approval": (
@@ -660,7 +714,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, slot: 'Any', approval_id: 'str', approved: 'bool', *, "
         "rejected_once: 'bool' = False, expected_future: "
-        "'asyncio.Future[str] | None' = None) -> 'bool'",
+        "'asyncio.Future[str] | None' = None, by_session: 'bool' = False) -> 'bool'",
     ),
     "resolve_state_approval": (
         "function",
@@ -778,6 +832,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "update_last_checked_at: "
         "'float | None' = None, update_check_interval_secs: 'int' = 43200, "
         "update_required: 'bool' = False, update_min_version: 'str' = '', "
+        "update_required_by_policy: 'bool' = False, "
+        "update_image_version: 'str' = '', update_image_command: 'str' = '', "
         "update_can_arm: 'bool' = False, update_auto_effect: 'str' = 'unknown', "
         "update_auto_manual_only: 'bool' = False, "
         "update_bundled_by_app: 'bool' = False, update_restart_ready: 'bool' = False, "
@@ -839,7 +895,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, slot: 'Any', *, channel_origin: 'bool' = False) -> 'bool'",
+        "(self, slot: 'Any', *, channel_origin: 'bool' = False, any_turn: 'bool' = False) -> 'bool'",
     ),
 }
 

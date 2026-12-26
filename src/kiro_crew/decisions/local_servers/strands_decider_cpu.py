@@ -1,4 +1,4 @@
-"""Serve Strands Decider 2B on this machine's CPU for Kiro Crew's decision seam.
+"""Serve Strands Decider 2B for Kiro Crew's decision seam.
 
 Runs inside the model's own environment, never the gateway's: it imports torch,
 transformers, peft and strands_decider, which Kiro Crew does not depend on. The
@@ -9,10 +9,13 @@ nothing here reaches the network.
 
 import argparse
 import asyncio
+import contextlib
+import gc
 import json
 import os
 import sys
 import threading
+import time
 from typing import Any
 
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -77,7 +80,7 @@ import torch  # noqa: E402
 import uvicorn  # noqa: E402
 from fastapi.responses import PlainTextResponse  # noqa: E402
 from strands_decider import modeling  # noqa: E402
-from strands_decider.server import create_app  # noqa: E402
+from strands_decider.server import create_app, get_engine  # noqa: E402
 
 torch.set_num_threads(TORCH_THREADS)
 torch.set_num_interop_threads(1)
@@ -101,7 +104,42 @@ def _from_json_local_base(path: str) -> "modeling.StrandsDeciderConfig":
 
 modeling.StrandsDeciderConfig.from_json = staticmethod(_from_json_local_base)  # type: ignore[method-assign]
 
-app = create_app(args.weights, device="cpu", model_name="strands-decider-2b")
+
+def _model_device() -> str:
+    try:
+        if torch.backends.mps.is_available():
+            return "mps"
+    except Exception:
+        return "cpu"
+    return "cpu"
+
+
+def _release_mps() -> None:
+    gc.collect()
+    try:
+        torch.mps.empty_cache()
+    except Exception:
+        pass
+
+
+def _load_app(weights: str) -> Any:
+    device = _model_device()
+    try:
+        app = create_app(weights, device=device, model_name="strands-decider-2b")
+    except Exception as exc:
+        if device == "cpu":
+            raise
+        print(f"strands-decider: loading on {device} failed ({exc!r})", file=sys.stderr, flush=True)
+        app = None
+    if app is None:
+        _release_mps()
+        device = "cpu"
+        app = create_app(weights, device=device, model_name="strands-decider-2b")
+    print(f"strands-decider device={device}", file=sys.stderr, flush=True)
+    return app
+
+
+app = _load_app(args.weights)
 
 
 @app.get("/kirocrew-attest", include_in_schema=False)
@@ -159,22 +197,73 @@ class _NullCriteriaToEmpty:
         await self.inner(dict(scope, headers=headers), replay, send)
 
 
+def _disk_waits() -> tuple[int, int | None]:
+    """This process's major page faults and bytes read from disk so far.
+
+    Windows reports neither (0 faults), and only Linux has the bytes (else None).
+    """
+    try:
+        import resource
+
+        faults = resource.getrusage(resource.RUSAGE_SELF).ru_majflt
+    except ImportError:
+        faults = 0
+    try:
+        with open("/proc/self/io", encoding="utf-8") as f:
+            return faults, next(int(line[12:]) for line in f if line.startswith("read_bytes: "))
+    except (OSError, StopIteration, ValueError):
+        return faults, None
+
+
+@contextlib.contextmanager
+def _log_disk_waits(name: str):  # type: ignore[no-untyped-def]
+    """Log one decision's time and disk reads when it waited for pages from disk.
+
+    Weights served from their mapped file are read back when memory cannot hold
+    them, which makes every decision slow while the machine still shows memory
+    free. A decision that found its pages in memory logs nothing. The first one
+    after a start may log a line for weights nothing has read yet.
+    """
+    faults, read = _disk_waits()
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        took = time.monotonic() - started
+        faults_after, read_after = _disk_waits()
+        if faults_after > faults:
+            line = f"{name}: decision took {took:.1f} s, {faults_after - faults} major page faults"
+            if read is not None and read_after is not None:
+                line += f", {(read_after - read) / (1 << 20):.0f} MiB read from disk"
+            print(line, file=sys.stderr, flush=True)
+
+
 class _OneAtATime:
     """ASGI wrapper running one decision request at a time.
 
     Strands' endpoint is synchronous, so its framework runs each request on a
     thread pool of about 40 with no lock, and every inference uses
     ``TORCH_THREADS`` cores. Concurrent requests then oversubscribe the CPU until
-    each takes longer than the client waits, and an abandoned request is still
-    computed to the end. A request that cannot start within ``QUEUE_WAIT_SECS``
-    is answered 503 at once; the gate records it as a provider error and the
-    caller falls back as it does for any refused decision.
+    each takes longer than the client waits, and an abandoned request would
+    still be computed to the end. A request that cannot start within
+    ``QUEUE_WAIT_SECS`` is answered 503 at once; the gate records it as a
+    provider error and the caller falls back as it does for any refused
+    decision. ``stop_if_client_gone``, registered on each model layer, stops
+    the decision in progress before its next layer once its client has closed
+    the connection, so the lock is free for the next one.
     """
 
     def __init__(self, inner: Any, wait_secs: float) -> None:
         self.inner = inner
         self.wait_secs = wait_secs
         self.lock = asyncio.Lock()
+        # Set once the client of the decision in progress has gone.
+        self.client_gone = threading.Event()
+
+    def stop_if_client_gone(self, _layer: object, _inputs: object) -> None:
+        # Runs on the endpoint's worker thread before each model layer.
+        if self.client_gone.is_set():
+            raise ConnectionAbortedError("the client closed the connection")
 
     async def __call__(self, scope, receive, send):  # type: ignore[no-untyped-def]
         if scope["type"] != "http" or scope.get("path") != "/v1/systemone":
@@ -195,15 +284,37 @@ class _OneAtATime:
             )
             await send({"type": "http.response.body", "body": body})
             return
+        gone = self.client_gone = threading.Event()
+        watching: list[asyncio.Task[None]] = []
+
+        async def watch_client() -> None:
+            # Once the body is in, the server's next message is the disconnect.
+            await receive()
+            gone.set()
+
+        async def receive_then_watch():  # type: ignore[no-untyped-def]
+            message = await receive()
+            if not message.get("more_body") and not watching:
+                watching.append(asyncio.create_task(watch_client()))
+            return message
+
         try:
-            await self.inner(scope, receive, send)
+            with _log_disk_waits("strands-decider-2b"):
+                await self.inner(scope, receive_then_watch, send)
+        except ConnectionAbortedError:
+            # Its client has gone: there is no one to answer and no error to log.
+            pass
         finally:
+            for task in watching:
+                task.cancel()
             self.lock.release()
 
 
-uvicorn.run(
-    _OneAtATime(_NullCriteriaToEmpty(app), QUEUE_WAIT_SECS),
-    host="127.0.0.1",
-    port=args.port,
-    log_level="warning",
-)
+gate = _OneAtATime(_NullCriteriaToEmpty(app), QUEUE_WAIT_SECS)
+# Strands has no step of its own to stop a decision at, but the Qwen base it
+# adapts calls each decoder layer as a module, so torch runs this check before
+# every layer.
+for layer in get_engine().model.torso.get_base_model().layers:
+    layer.register_forward_pre_hook(gate.stop_if_client_gone)
+
+uvicorn.run(gate, host="127.0.0.1", port=args.port, log_level="warning")

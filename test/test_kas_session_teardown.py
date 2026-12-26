@@ -5,8 +5,9 @@ the transcript for the caller to unlink. KAS's extension namespace is ``_kiro/``
 (no ``.dev``), and its teardown, the delete, disposes the resident AND removes the
 persisted record. Reusing the kiro verb against KAS returns ``-32603``, so the
 session would never be freed and RSS would grow with every background task. KAS's
-evict-only ``session/close`` is sent only to release a session whose record is
-kept for a while (``test_kas_released_sessions.py``).
+evict-only ``session/close`` is sent where the record must outlive the resident
+copy: a resume that failed after its load, or a session whose record is kept for a
+while (``test_kas_released_sessions.py``).
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from kiro_crew.acp.runtime import (
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     METHOD_KAS_SESSION_DELETE,
+    METHOD_SESSION_CLOSE,
     METHOD_SESSION_TERMINATE,
 )
 from kiro_crew.testing.wait import await_until, finished
@@ -112,24 +114,23 @@ def _readiness_subject(tmp_path, monkeypatch, wait_mcp_ready):
     monkeypatch.setattr(runtime, "_send_and_await", send)
     monkeypatch.setattr(runtime_mod, "required_managed_servers", lambda *_a, **_k: {"core"})
     monkeypatch.setattr(runtime_mod, "active_custom_agent", lambda *_a, **_k: None)
-    handle = SimpleNamespace(session_id="failed", wait_mcp_ready=wait_mcp_ready)
+    handle = SimpleNamespace(
+        session_id="failed", wait_mcp_ready=wait_mcp_ready, settle_kas_model_select=AsyncMock()
+    )
     return runtime, handle, send, sibling_queue
 
 
 def _assert_readiness_cleanup(runtime, send, sibling_queue, *, resumed):
     assert runtime._session_queues == {"sibling": sibling_queue}
-    if resumed:
-        send.assert_not_awaited()
-    else:
-        send.assert_awaited_once_with(
-            METHOD_KAS_SESSION_DELETE,
-            {"sessionId": "failed"},
-            timeout=_TERMINATE_TIMEOUT,
-        )
+    send.assert_awaited_once_with(
+        METHOD_SESSION_CLOSE if resumed else METHOD_KAS_SESSION_DELETE,
+        {"sessionId": "failed"},
+        timeout=_TERMINATE_TIMEOUT,
+    )
 
 
 class TestReadinessFailureLifetime:
-    """Fresh failures are disposable; resumed KAS history is not."""
+    """Both are freed on the host; only a resumed session keeps its record."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("resumed", [False, True], ids=["new", "load"])
@@ -205,7 +206,10 @@ class TestReadinessReadsTheWireBatch:
             waited.append("drain")
 
         handle = SimpleNamespace(
-            session_id="s", wait_mcp_ready=wait_mcp_ready, drain_init=drain_init
+            session_id="s",
+            wait_mcp_ready=wait_mcp_ready,
+            drain_init=drain_init,
+            settle_kas_model_select=AsyncMock(),
         )
         params: dict = {"mcpServers": []}
         attach_kas_custom_agents(

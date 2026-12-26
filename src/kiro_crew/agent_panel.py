@@ -103,6 +103,7 @@ from typing import Any, Callable, Iterator
 from kiro_crew import conductor_board_contract, pipeline_board_contract, platform_compat
 from kiro_crew.atomic_write import atomic_write, read_json_or
 from kiro_crew.config.paths import data_home
+from kiro_crew.lock_deadline_record import try_lock_at_deadline
 from kiro_crew.platform_compat import release_lock, try_acquire_lock
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.validation import sanitize_string
@@ -197,8 +198,8 @@ def override_templates_dir() -> Path:
     return _real_dir_under_data_home(TEMPLATES_DIRNAME)
 
 
-#: Mirrors ``members.MEMBERS_DIR_NAME`` and ``members._SLUG_RE`` rather than
-#: importing them, and a test pins the two pairs equal so they cannot drift.
+#: Mirrors ``members._SLUG_RE`` rather than importing it, and a test pins the two
+#: equal so they cannot drift.
 #:
 #: Mirrored because ``members`` reaches ``artifacts -> hooks -> webhooks ->
 #: validation``, which imports ``artifacts`` back. That cycle is LATENT while
@@ -379,7 +380,9 @@ def available_templates() -> list[str]:
     in ``resolve_template``, so a linked directory is a coded refusal the operator
     sees on the templates route and on publish, never a silent fall-through to the
     shipped templates that would hide their override being ignored. Pinned by
-    ``test_a_linked_template_dir_is_a_coded_refusal_not_a_500``.
+    ``test_a_linked_template_dir_is_a_coded_refusal_not_a_500``. An entry linked
+    to a file outside its directory is not offered, because ``resolve_template``
+    would not serve it.
     """
     found: set[str] = set()
     for root in (shipped_templates_dir(), override_templates_dir()):
@@ -388,9 +391,16 @@ def available_templates() -> list[str]:
         except OSError:
             continue
         for entry in entries:
+            # ``is_file()`` first: it is False for a symlink loop, where
+            # ``resolve()`` raises ``RuntimeError`` on Python 3.12.
             if entry.suffix != ".html" or not entry.is_file():
                 continue
-            if TEMPLATE_ID_RE.match(entry.stem):
+            try:
+                if _contained(root, entry) is None:
+                    continue
+            except OSError:
+                continue
+            if TEMPLATE_ID_RE.fullmatch(entry.stem):
                 found.add(entry.stem)
     return sorted(found)
 
@@ -427,9 +437,19 @@ def template_for_crew(name: str) -> str:
     slug. It also matches how the crew's own record path is addressed.
     """
     candidate = _slug_candidate(name)
-    if TEMPLATE_ID_RE.match(candidate) and candidate in available_templates():
+    if TEMPLATE_ID_RE.fullmatch(candidate) and candidate in available_templates():
         return candidate
     return DEFAULT_TEMPLATE_ID
+
+
+def _contained(root: Path, candidate: Path) -> Path | None:
+    """*candidate* resolved, or ``None`` when a link takes it outside *root*.
+
+    ``resolve_template`` and ``available_templates`` both apply it, so the two
+    agree on which links are followed.
+    """
+    resolved = candidate.resolve()
+    return resolved if resolved.is_relative_to(root.resolve()) else None
 
 
 def resolve_template(template_id: str) -> str:
@@ -443,7 +463,7 @@ def resolve_template(template_id: str) -> str:
     exist, so a typo in a publish call is reported rather than rendering the
     fallback and looking like the template is broken.
     """
-    if not TEMPLATE_ID_RE.match(template_id or ""):
+    if not TEMPLATE_ID_RE.fullmatch(template_id or ""):
         raise PanelError("bad_template_id", f"invalid template id: {template_id!r}")
     for root in (override_templates_dir(), shipped_templates_dir()):
         candidate = root / f"{template_id}.html"
@@ -451,8 +471,8 @@ def resolve_template(template_id: str) -> str:
             # The id is already pinned to a traversal-free pattern; this second
             # check catches a symlink inside the override directory pointing
             # somewhere else entirely.
-            resolved = candidate.resolve()
-            if not resolved.is_relative_to(root.resolve()):
+            resolved = _contained(root, candidate)
+            if resolved is None:
                 continue
             return resolved.read_text(encoding="utf-8")
         except (OSError, ValueError):
@@ -585,6 +605,8 @@ def _locked(lock_path: Path) -> Iterator[None]:
         deadline = time.monotonic() + _LOCK_TIMEOUT_SECS
         while not try_acquire_lock(fd, exclusive=True):
             if time.monotonic() >= deadline:
+                if try_lock_at_deadline(fd, lock_path.name, _LOCK_TIMEOUT_SECS, logger):
+                    break
                 raise OSError("panel lock is held by another process; try again")
             time.sleep(_LOCK_POLL_SECS)
         try:
@@ -761,7 +783,7 @@ def publish(
     not unique, and ``record_activity`` matches on BOTH the session and the exact
     ``member`` name for exactly this reason.
     """
-    if not TEMPLATE_ID_RE.match(template or ""):
+    if not TEMPLATE_ID_RE.fullmatch(template or ""):
         raise PanelError("bad_template_id", f"invalid template id: {template!r}")
     # SHAPE AND DEPTH BEFORE ANYTHING RECURSES.
     #
@@ -914,7 +936,7 @@ def read(slug: str) -> dict[str, Any] | None:
     raw = read_json_or(path, None, logger=logger, what="crew panel record")
     if not isinstance(raw, dict) or not isinstance(raw.get("data"), dict):
         return None
-    if not TEMPLATE_ID_RE.match(str(raw.get("template", ""))):
+    if not TEMPLATE_ID_RE.fullmatch(str(raw.get("template", ""))):
         return None
     return raw
 

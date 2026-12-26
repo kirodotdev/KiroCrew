@@ -43,7 +43,7 @@ describe('TrustAppModal worker auto-approve disclosure', () => {
     expect(dialog.getByText(`${K}.worker_auto_approve_heading`)).toBeTruthy()
     expect(dialog.getByText(`${K}.worker_auto_approve_desc`)).toBeTruthy()
     // The three-row ceiling is still there, unchanged.
-    expect(dialog.getByText(`${K}.capability_note`)).toBeTruthy()
+    expect(dialog.getByText(`${K}.capability_shell`)).toBeTruthy()
   })
 
   it('shows no such box for an app that does not declare it', () => {
@@ -81,6 +81,23 @@ describe('TrustAppModal desktop capabilities disclosure', () => {
   it('shows no such box when nothing it knows is declared', () => {
     const dialog = renderModal({ ...BASE, desktopCapabilities: ['everything'] })
     expect(dialog.queryByText(`${K}.desktop_capabilities_heading`)).toBeNull()
+  })
+})
+
+describe('TrustAppModal browser verbs disclosure', () => {
+  it('names each declared verb, says install approves none, and says the preview is off', () => {
+    const dialog = renderModal({ ...BASE, browser: ['act', 'view', 'inject'] })
+    expect(dialog.getByText(`${K}.browser_heading`)).toBeTruthy()
+    expect(dialog.getByText(`${K}.browser_verb_view`)).toBeTruthy()
+    expect(dialog.getByText(`${K}.browser_verb_act`)).toBeTruthy()
+    expect(dialog.queryByText(`${K}.browser_verb_read`)).toBeNull()
+    expect(dialog.getByText(`${K}.browser_note`)).toBeTruthy()
+    expect(dialog.getByText(`${K}.browser_preview_off`)).toBeTruthy()
+  })
+
+  it('shows no such box when nothing it knows is declared', () => {
+    const dialog = renderModal({ ...BASE, browser: ['inject'] })
+    expect(dialog.queryByText(`${K}.browser_heading`)).toBeNull()
   })
 })
 

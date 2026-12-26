@@ -33,9 +33,11 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from session_handle_helpers import bare_session_handle
 
 from kiro_crew.acp import _dispatch
 from kiro_crew.acp.client import AcpClient
+from kiro_crew.acp.compaction_summary import CompactionSummaries
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_provider import AcpSessionProvider
@@ -92,9 +94,7 @@ def parse_codex_compaction_update(update: dict[str, Any]) -> str | None:
     return func(update)
 
 
-# --------------------------------------------------------------------------- #
 # The captured frames
-# --------------------------------------------------------------------------- #
 
 #: The first frame of a compaction, manual or automatic alike.
 CAPTURED_START: dict[str, Any] = {
@@ -127,8 +127,8 @@ CAPTURED_HISTORY_REPLAY: dict[str, Any] = {
 }
 
 
-#: codex-acp's ``/compact`` turn on the lane pin (2.3.0; 2.2.2 sent the same),
-#: captured in the Real Adapter Contract Tests lane: the same pair with NO
+#: codex-acp's ``/compact`` turn on the lane pin (2.15.0; 2.2.2, 2.3.0, 2.12.1 and 2.13.0 sent
+#: the same), captured in the Real Adapter Contract Tests lane: the same pair with NO
 #: ``_meta``, and a terminal with no title.
 FIXTURE_222 = (
     Path(__file__).resolve().parent / "fixtures" / "acp_frames" / "codex" / "compact-live.jsonl"
@@ -153,9 +153,7 @@ def _update_msg(update: dict[str, Any]) -> JsonRpcMessage:
     )
 
 
-# --------------------------------------------------------------------------- #
 # 1. Membership
-# --------------------------------------------------------------------------- #
 
 
 class TestMembership:
@@ -208,9 +206,7 @@ class TestMembership:
         )
 
 
-# --------------------------------------------------------------------------- #
 # 2. The frame translation
-# --------------------------------------------------------------------------- #
 
 
 class TestParseCodexCompactionUpdate:
@@ -269,22 +265,21 @@ class TestParseCodexCompactionUpdate:
         assert parse_codex_compaction_update(error_text) is None
 
 
-# --------------------------------------------------------------------------- #
 # 3. The client-side event
-# --------------------------------------------------------------------------- #
 
 
 def _bare_client(backend: str = ACP_BACKEND_CODEX) -> AcpClient:
     """An AcpClient carrying only the fields the compaction helper touches.
 
     Built without ``__init__`` because the real one spawns a backend process;
-    ``_is_codex`` is a read-only property over ``backend``, so the FIELD it reads
-    is set rather than the property shadowed.
+    the helper reads the backend from the ``_acp_backend`` field, so that field is set.
     """
     client = AcpClient.__new__(AcpClient)
     client._acp_backend = backend
     client._codex_compaction_pending = False
     client._native_compaction_states = _dispatch.NativeCompactionStates()
+    client._compaction_summaries = CompactionSummaries()
+    client._session_id = None
     client._compaction_failed_at = None
     client.last_prompt_stats = AcpPromptStats()
     return client
@@ -388,9 +383,7 @@ class TestEveryPromptLoopAppliesIt:
         assert "_codex_compaction_event" in inspect.getsource(func)
 
 
-# --------------------------------------------------------------------------- #
 # 4. Both entry points stop refusing
-# --------------------------------------------------------------------------- #
 
 
 class TestTheManualCommandIsOffered:
@@ -430,9 +423,7 @@ class TestCrewsOwnThresholdCompactionRuns:
         assert _compact_unsupported_backend(provider) == ACP_BACKEND_DEEPSEEK
 
 
-# --------------------------------------------------------------------------- #
 # 4b. A compaction that never reports
-# --------------------------------------------------------------------------- #
 
 
 class TestADanglingStartedIsSettled:
@@ -563,9 +554,7 @@ class TestADanglingStartedIsSettled:
         assert "_codex_compaction_pending" in cleared
 
 
-# --------------------------------------------------------------------------- #
 # 5. The LIVE transport
-# --------------------------------------------------------------------------- #
 
 
 def _bare_handle(backend: str = ACP_BACKEND_CODEX) -> Any:
@@ -575,7 +564,7 @@ def _bare_handle(backend: str = ACP_BACKEND_CODEX) -> Any:
     one needs a runtime with a live process. The backend is read off the RUNTIME
     (``self._runtime.acp_backend``), which is the seam the method actually uses.
     """
-    handle = AcpSessionHandle.__new__(AcpSessionHandle)
+    handle = bare_session_handle()
     handle._runtime = SimpleNamespace(acp_backend=backend)
     handle._session_id = "s-1"
     handle._codex_compaction_pending = False
@@ -691,9 +680,7 @@ class TestTheRuntimeTransportTranslatesToo:
         assert "_compact_result" in source
 
 
-# --------------------------------------------------------------------------- #
 # 6. The in-place autocompact arm
-# --------------------------------------------------------------------------- #
 
 _AUTOCOMPACT_KEY = "dashboard:codex-autocompact"
 
@@ -843,9 +830,7 @@ def _stub_provider(impl: Any, backend: str) -> Any:
     return stub
 
 
-# --------------------------------------------------------------------------- #
 # 2b. The codex-acp 2.2.2 shape: the same pair, unmarked
-# --------------------------------------------------------------------------- #
 
 
 class TestTheUnmarked222Pair:
@@ -1062,7 +1047,12 @@ def test_native_compaction_is_advertised_only_where_translated() -> None:
     for backend in (ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX):
         assert backend in ACP_BACKENDS_INLINE_COMPACTION
         capabilities = client_capabilities_for(backend)
-        assert capabilities["session"] == {"compaction": {}}
+        # Claude also presents the adapter's notices; codex declares compaction alone.
+        expected = {
+            ACP_BACKEND_CLAUDE: {"compaction": {}, "notices": {}},
+            ACP_BACKEND_CODEX: {"compaction": {}},
+        }[backend]
+        assert capabilities["session"] == expected
         assert (
             AcpClient(acp_backend=backend)._initialize_params()["clientCapabilities"]
             is capabilities

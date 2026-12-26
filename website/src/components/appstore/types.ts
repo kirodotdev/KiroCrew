@@ -1,5 +1,7 @@
 import { i18nT } from '../../i18n/t'
 import type { BackendStatus } from '../../utils/backendStatus'
+import type { AgentToolGrant } from './agentTools'
+import type { DeclaredOwnerAction } from './ownerActions'
 
 /** An app row's `composerActionGrant`: the approved composer buttons, and the ids
  *  of the ones an update added that wait (`apps/composer_action_grants.py`). */
@@ -88,6 +90,12 @@ export type RegistryApp = {
    * (``_apply_trust_fields``) and built-ins never carry it.
    */
   stargazersCount?: number
+  /**
+   * When the app's repository was last updated: ISO 8601 UTC (`2026-10-27T21:33:03Z`),
+   * baked into git-type catalog rows by the publisher. Absent means unknown (built-ins
+   * and release entries); the Discover "Recently updated" sort lists those last.
+   */
+  updatedAt?: string
   _registry?: string
   /**
    * Server-computed trust fields — the API trust boundary of
@@ -102,6 +110,12 @@ export type RegistryApp = {
   verified?: boolean
   installed: boolean
   installedVersion?: string
+  /**
+   * `"market"` when the installed app of this name came from a Kiro Space store
+   * (its source is `market:<ref>@<n>`). The row then offers no Update: that would
+   * reinstall it from this git row.
+   */
+  installedFrom?: 'market'
   enabled?: boolean
   updateAvailable?: boolean
   origin?: string     // "builtin" | "registry" | "local" | "external"
@@ -112,9 +126,13 @@ export type RegistryApp = {
     // global shortcuts, tray). A UX gate only — the marker is client-side.
     requiresDesktopApp?: boolean }
   manifest?: {
-    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; webhookSource?: boolean }
+    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; pods?: boolean; pullRequests?: boolean; hosts?: boolean; webhookConnections?: boolean; hostData?: string[] }
     mcpServers?: Record<string, McpServerView>
     platform?: { requiresDesktopApp?: boolean }
+    /** The manifest `agentTools` block, as written: the install card lists its tools. */
+    agentTools?: unknown
+    /** The manifest `ownerActions` block, as written: the install card lists its kinds. */
+    ownerActions?: unknown
   }
 }
 
@@ -142,6 +160,8 @@ export interface AppAdoptionRow {
   state: 'pending' | 'staged' | 'blocked' | 'adopted'
   /** Present only while `state` is `'pending'` (the last transient failure) or `'blocked'`. */
   reason?: AdoptionReasonCode
+  /** Beside `reason`, when this Kiro Crew ships no copy of the app that could run until then. */
+  copyGone?: boolean
   /** Present only once adopted, for a record whose source is the pinned repository.
    *  Copied from the wheel's pin, never from the app's manifest. */
   legacyNav?: { route: string; icon: string }
@@ -149,15 +169,69 @@ export interface AppAdoptionRow {
   hostTooOld?: boolean
 }
 
+/**
+ * The grant rows an installed app's record carries (``manager_lookup``) for each grant family
+ * an update can hold back: what the owner approved and what waits for them. The store's
+ * `InstalledApp` and the detail page's `AppInfo` both read them.
+ */
+export type StagedGrantRows = {
+  /** Whether the owner approved `permissions.workerAutoApprove`; absent when undeclared. */
+  workerAutoApproveGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.members`; absent when undeclared. */
+  membersGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.unattended`; absent when undeclared. */
+  unattendedGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.slack`; absent when undeclared. */
+  slackGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.pods`; absent when undeclared. */
+  podsGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.pullRequests`; absent when undeclared. */
+  pullRequestsGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.hosts`; absent when undeclared. */
+  hostsGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.webhookConnections`; absent when undeclared. */
+  webhookConnectionsGrant?: { approved: boolean; staged: boolean }
+  /** `permissions.reachableByUserSessions` verbs the owner approved, and the ones an update holds back; absent when undeclared. */
+  userSessionReachGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.desktopCapabilities` the owner approved, and the ones an update holds back; absent when undeclared. */
+  desktopCapabilitiesGrant?: { approved: string[]; staged: string[] }
+  /** `ui.frameSources` origins the owner approved, and the ones an update or edit holds back; absent when undeclared. */
+  frameSourcesGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.browserSites` pages the owner approved, and the ones waiting; absent when undeclared. */
+  browserSitesGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.kiroOperations` the owner approved, and the ones waiting; absent when undeclared. */
+  kiroOperationsGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.harnessRequirements` guarantees the owner approved, and the ones waiting; absent when none is known. */
+  harnessRequirementsGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.githubCli` commands: approved, and held for the owner (apps/github_cli_commands.py). */
+  githubCliGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.crewApi` scopes: approved, and held for the owner (apps/crew_api_grant.py). */
+  crewApiGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.awsCli` operations: approved, and held for the owner (apps/aws_cli_operations.py). */
+  awsCliGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.workflows` ids: approved, and held for the owner (apps/app_workflows.py). */
+  workflowsGrant?: { approved: string[]; staged: string[] }
+  /** The `ownerActions` kinds the owner approved, and the ones an install or update holds back. */
+  ownerActionsGrant?: { approved: DeclaredOwnerAction[]; staged: DeclaredOwnerAction[] }
+  /** `permissions.hostData` entries: approved, and held for the owner (apps/host_data_grants.py). */
+  hostDataGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.browserRecipes` the owner approved, the ones waiting, the watch ones split by the separate run-by-itself yes, and whether the `app_browser_sdk` preview is on; grant entries, absent when undeclared. */
+  browserRecipesGrant?: { approved: string[]; staged: string[]; watchOn?: string[]; watchOff?: string[]; preview?: boolean }
+  /** Third-party `agentTools` the owner approved, the ones an install or update holds back, and the ones the owner turned off; absent when none. */
+  agentToolsGrant?: { approved: AgentToolGrant[]; staged: AgentToolGrant[]; revoked?: AgentToolGrant[] }
+  /** `permissions.browser` verbs the owner approved, the ones waiting, and whether the `app_browser_sdk` preview is on; absent when undeclared. */
+  browserGrant?: { approved: string[]; staged: string[]; preview: boolean }
+}
+
 /** Installed app shape from ``GET /api/apps`` (mirrors app manager records). */
-export type InstalledApp = {
+export type InstalledApp = StagedGrantRows & {
   name: string
   version: string
   displayName: string
   enabled: boolean
   sessionApprovalConsentPending?: boolean
   /** Approved api/events entries, present only while an update's new ones await approval. */
-  approvedGrants?: { api?: string[]; events?: string[] }
+  approvedGrants?: { api?: string[]; events?: string[]; bots?: string[] }
   /** Approved link-preview hosts and text patterns, and the ones an update holds back. */
   linkPreviewGrant?: LinkPreviewGrantRow
   /** Approved message actions, and the entries an update holds back. */
@@ -167,12 +241,6 @@ export type InstalledApp = {
   composerActionGrant?: ComposerActionGrantRow
   /** Approved selection-action items, and the changed ones an update holds back. */
   selectionActionGrant?: SelectionActionGrantRow
-  /** Whether the owner approved `permissions.workerAutoApprove`; absent when undeclared. */
-  workerAutoApproveGrant?: { approved: boolean; staged: boolean }
-  /** `permissions.reachableByUserSessions` verbs the owner approved, and the ones an update holds back; absent when undeclared. */
-  userSessionReachGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.desktopCapabilities` the owner approved, and the ones an update holds back; absent when undeclared. */
-  desktopCapabilitiesGrant?: { approved: string[]; staged: string[] }
   installedAt: string
   source?: string
   origin?: string     // "builtin" | "registry" | "local" | "external"
@@ -206,12 +274,22 @@ export type InstalledApp = {
   backend_status?: BackendStatus
   /** Present for a former built-in the gateway moves to its registry copy. */
   adoption?: AppAdoptionRow
+  /**
+   * The app's `ui.startup` module and whether this dashboard may mount it, from
+   * `apps/startup_modules.py`. Absent when the app declares none. Only `admitted`
+   * mounts; the gateway recomputes it on every read.
+   */
+  startup?: { entry: string; state: 'admitted' | 'needs-approval' | 'denied'; reason: string; digest?: string }
   manifest: {
     name: string
     version: string
     displayName: string
     description: string
     author: string
+    /** The manifest `agentTools` block, as written: the install card lists its tools. */
+    agentTools?: unknown
+    /** The manifest `ownerActions` block, as written: the install card lists its kinds. */
+    ownerActions?: unknown
     agents?: string[]
     skills?: string[]
     sops?: string[]
@@ -255,9 +333,43 @@ export type InstalledApp = {
       memberThreads?: boolean
       workerAutoApprove?: boolean
       chatSlots?: boolean
+      hiddenSessions?: boolean
+      chatLaunch?: unknown
       reachableByUserSessions?: string[]
       desktopCapabilities?: string[]
+      /** `permissions.browser` verbs (apps/browser_sdk.py). */
+      browser?: string[]
       webhookSource?: boolean
+      /** `permissions.mcpInventory` (apps/mcp_inventory_sdk.py). */
+      mcpInventory?: boolean
+      /** Long-lived sandboxed children of its own (apps/backend_sdk/children.py). */
+      sandboxedChildren?: boolean
+      /** The gh commands the gateway runs for it (apps/github_cli_commands.py). */
+      githubCli?: string[]
+      /** The Crew API scopes of its installed grant (apps/crew_api_grant.py). */
+      crewApi?: string[]
+      /** The AWS CLI operations it runs through the gateway's chokepoint (apps/aws_cli_sdk.py). */
+      awsCli?: string[]
+      /** The workflows it ships and runs as itself (apps/app_workflows.py). */
+      workflows?: string[]
+      /** Bots of its own it creates, runs and retires (apps/app_members_sdk.py). */
+      members?: boolean
+      /** Its own agents' tasks run with nobody watching (apps/agent_turn_unattended.py). */
+      unattended?: boolean
+      /** Its own messages in the Slack channels the owner set up (apps/slack_sdk.py). */
+      slack?: boolean
+      /** A pinned pod's API, and its sign-in link for the owner (apps/pods_sdk.py). */
+      pods?: boolean
+      /** Reads of a pull request and its checks under the owner's code site sign-in (apps/source_sdk.py). */
+      pullRequests?: boolean
+      /** Its own remote hosts through core's cloud launcher, inside the owner's limits (apps/hosts_sdk.py). */
+      hosts?: boolean
+      /** Webhook tokens for its own Bots and chats (apps/webhook_connections_sdk.py). */
+      webhookConnections?: boolean
+      /** The gateway's own records it reads or edits (apps/host_data_grants.py). */
+      hostData?: string[]
+      /** Bot scopes, `"read"` and `"wake"` (apps/bot_grants.py). */
+      bots?: string[]
     }
     setup?: { onInstall?: string; onUpdate?: string; onUninstall?: string; onEnable?: string; onDisable?: string }
     minKiroCrewVersion?: string
@@ -382,6 +494,112 @@ export function isRegistrySourced(app: Pick<InstalledApp, 'source' | 'origin'>):
   const source = app.source
   if (typeof source === 'string' && source) return source.startsWith(REGISTRY_SOURCE_PREFIX)
   return app.origin === 'registry'
+}
+
+/**
+ * Whether an installed app came from a Kiro Space store (`market:<ref>@<n>`).
+ *
+ * Such an app has no Sync and no Update yet: its recorded source is not a folder,
+ * and the gateway refuses both (`app_update_market_source`). Same untrusted-shape
+ * guard as {@link isRegistrySourced}.
+ */
+export function isMarketSourced(app: Pick<InstalledApp, 'source'>): boolean {
+  return typeof app.source === 'string' && app.source.startsWith('market:')
+}
+
+/** One Kiro Space store the build offers (`GET /api/apps/market/registries`). */
+export type MarketRegistryOffer = { id: string; label: string; web: string }
+
+/** A store's sign-in state; `detail` says why it is `unknown`, when known. */
+export type MarketRegistryStatus = {
+  state: 'signed_in' | 'needs_sign_in' | 'no_access' | 'unknown'
+  account: string
+  detail?: 'cli_missing' | 'cli_outdated'
+}
+
+export type MarketRegistriesResponse = {
+  offers: MarketRegistryOffer[]
+  added: string[]
+  status: Record<string, MarketRegistryStatus>
+}
+
+/** A number the store gave (`ok`), did not give (`absent`) or could not read. */
+export type MarketCount = { status: 'ok'; value: number } | { status: 'absent' | 'unavailable' }
+
+/** One app listing in a Kiro Space store, as the gateway shapes it. */
+export type MarketListingRow = {
+  registry: string
+  ref: string
+  name: string
+  displayName: string
+  summary: string
+  category: string
+  tags: string[]
+  publisher: string
+  latestVersion: number | null
+  latestSemver: string
+  trust: string
+  official: boolean
+  canPublish: boolean
+  rating: MarketCount
+  ratingCount: MarketCount
+  downloads: MarketCount
+  installed: boolean
+  installedVersion: number | null
+  /** An app of this name is installed from another source. */
+  nameTaken: boolean
+  lastPublishedAt?: string
+}
+
+/** A failed store read: the code, and the status read again after it. */
+export type MarketReadError = { code: string }
+
+export type MarketListingsResponse = {
+  ok: boolean
+  registry: string
+  status: MarketRegistryStatus
+  /** The account the rows were read for; `''` with no rows. */
+  account: string
+  rows: MarketListingRow[]
+  truncated: boolean
+  error?: MarketReadError
+}
+
+export type MarketListingResponse = {
+  ok: boolean
+  registry: string
+  status: MarketRegistryStatus
+  /** The account the listing was read for; `''` without one. */
+  account: string
+  listing: MarketListingRow | null
+  error?: MarketReadError
+}
+
+/** A store sign-in view: a device code and the page to approve it on. */
+export type MarketSignInView = {
+  ok: boolean
+  registry: string
+  state?: string
+  reason?: string
+  code?: string
+  approvalPage?: string
+}
+
+/** The confirm data `POST /api/apps/market/install` answers (`build_confirm`). */
+export type MarketInstallConfirm = {
+  app: { ref: string; version: number; appVersion: string; publisher: string; sha256Prefix: string }
+  components: { kind: string; name: string; sha256Prefix: string }[]
+  permissions: {
+    notice: string
+    commands: string[]
+    network: string[]
+    files: string[]
+    background: string[]
+    mcpServers: string[]
+    agents: string[]
+  }
+  size: number
+  trustLabel: string
 }
 
 /**

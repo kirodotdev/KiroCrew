@@ -22,6 +22,7 @@ import { PopoverContent } from './ui/popover'
 import AutoNudgePopover, { type AutoNudgeLoop } from './AutoNudgePopover'
 import { i18nT } from '../i18n/t'
 import MonitorRadar from './MonitorRadar'
+import MonitorAlsoWakeList from './MonitorAlsoWakeList'
 import ErrorNotice from './ErrorNotice'
 import { useQueryIsFetching } from '../hooks/useQueryIsFetching'
 
@@ -56,20 +57,24 @@ type EditorState = {
   sourceId: string | null
 }
 
-type FormErrors = Partial<Record<keyof Draft | 'request', string>>
+/** `targetRequest` is the backend's refusal of the link itself, kept apart from
+ * `target` (the browser's own check) so a failed submission is announced as a
+ * blocking ErrorNotice beside the field rather than as a polite field hint. */
+type FormErrors = Partial<Record<keyof Draft | 'request' | 'targetRequest', string>>
 
 type Mutation = ({ captured: AutomationRecord | null; slotKey: string; editorKey: string } & (
-  | { action: 'create'; payload: Required<MonitorWrite> }
+  | { action: 'create'; payload: Parameters<typeof api.monitorCreate>[0] }
   | { action: 'update'; id: string; payload: MonitorWrite }
   | { action: 'stop'; id: string }
   | { action: 'clear'; id: string }
   | { action: 'restart'; id: string }
 ))
 
-function monitorRequestError(failure: unknown): string {
-  if (!(failure instanceof ApiError) || failure.status !== 400) {
-    return i18nT('components.sessionAutomationPopover.request_failed')
-  }
+/** A backend refusal of the link itself on a create or update is shown under
+ * the link field; any other failure is shown at the bottom of the form. */
+function monitorRequestError(failure: unknown, action: Mutation['action']): FormErrors {
+  const requestFailed = { request: i18nT('components.sessionAutomationPopover.request_failed') }
+  if (!(failure instanceof ApiError) || failure.status !== 400) return requestFailed
   let code = ''
   try {
     const body = JSON.parse(failure.body) as unknown
@@ -78,15 +83,18 @@ function monitorRequestError(failure: unknown): string {
       code = typeof rawCode === 'string' ? rawCode : ''
     }
   } catch {
-    return i18nT('components.sessionAutomationPopover.request_failed')
+    return requestFailed
   }
   if (code === 'gitlab_host_not_allowed') {
-    return i18nT('components.sessionAutomationPopover.gitlab_host_not_allowed')
+    return { request: i18nT('components.sessionAutomationPopover.gitlab_host_not_allowed') }
   }
   if (code === 'invalid_pull_request_url') {
-    return i18nT('components.sessionAutomationPopover.invalid_pull_request_url')
+    const message = i18nT('components.sessionAutomationPopover.invalid_pull_request_url')
+    // Only a create or update sends a link; the link field is not shown for
+    // the other actions, so their refusal stays at the bottom.
+    return action === 'create' || action === 'update' ? { targetRequest: message } : { request: message }
   }
-  return i18nT('components.sessionAutomationPopover.request_failed')
+  return requestFailed
 }
 
 const defaults = (): Draft => ({
@@ -165,6 +173,18 @@ function armedNow(current: AutomationRecord | null, pressed: AutoNudgeLoop, nowT
   return { ...current, nextDueAt: nowTs }
 }
 
+/** An https URL with a host and no credentials: the only shape the backend lets
+ * any monitored kind, built-in or contributed, claim. Anything else is refused
+ * here without a request. */
+function isHttpsUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw)
+    return url.protocol === 'https:' && !!url.hostname && !url.username && !url.password
+  } catch {
+    return false
+  }
+}
+
 function boundedInteger(
   raw: string,
   limits: { minimum: number; maximum: number },
@@ -197,6 +217,14 @@ function describeDuration(secs: number): string {
     }
   }
   return fmtUnit(secs, 'second', { unitDisplay: 'long' })
+}
+
+/* The command-line tool each of these kinds reads its provider through, and the
+   command that signs it in, for a `provider_setup` stop. Same words as the stop
+   notification (`_notify_nudge_expired`). Tool and command names, not copy. */
+const PROVIDER_SETUP_TOOLS: Readonly<Record<string, { tool: string; command: string }>> = {
+  github_pull_request: { tool: 'gh', command: 'gh auth login' },
+  gitlab_merge_request: { tool: 'glab', command: 'glab auth login' },
 }
 
 function FieldError({ id, message }: { id: string; message?: string }) {
@@ -275,9 +303,13 @@ export default function SessionAutomationPopover({
   }
   /* Both read-failure notices sit behind the request error: a failed save is
      what the reader must act on first, and stacking a read alert under it puts
-     two unrelated errors in front of them at once. */
-  const ceilingFailed = !errors.request && liveCeiling.isError
-  const snapshotNoticeDue = !errors.request && snapshotFailed
+     two unrelated errors in front of them at once. A refused link counts only
+     while its field is shown: a monitor that stops keeps its id, so the editor
+     keeps the refusal, but the terminal view has no field to show or clear it. */
+  const targetRequestShown = !!errors.targetRequest && !monitor?.terminal
+  const requestFailed = !!errors.request || targetRequestShown
+  const ceilingFailed = !requestFailed && liveCeiling.isError
+  const snapshotNoticeDue = !requestFailed && snapshotFailed
 
   useEffect(() => {
     if (!open) return
@@ -359,9 +391,7 @@ export default function SessionAutomationPopover({
     onError: (failure, request) => {
       setErrorsByEditor(current => ({
         ...current,
-        [request.editorKey]: {
-          request: monitorRequestError(failure),
-        },
+        [request.editorKey]: monitorRequestError(failure, request.action),
       }))
     },
   })
@@ -399,10 +429,12 @@ export default function SessionAutomationPopover({
     }))
     setErrorsByEditor(current => {
       const slotErrors = current[editorKey] ?? {}
-      if (!slotErrors[field] && !slotErrors.request) return current
+      const clearsTargetRequest = field === 'target' && !!slotErrors.targetRequest
+      if (!slotErrors[field] && !slotErrors.request && !clearsTargetRequest) return current
       const next = { ...slotErrors }
       delete next[field]
       delete next.request
+      if (field === 'target') delete next.targetRequest
       return { ...current, [editorKey]: next }
     })
   }
@@ -425,12 +457,14 @@ export default function SessionAutomationPopover({
       'components.sessionAutomationPopover.limit_range',
       { min: fmtNumber(limits.minimum), max: fmtNumber(limits.maximum) },
     )
-    // Editing a contributed-kind monitor: only the built-in kinds have a
-    // client-side parser, so a contributed kind's target is sent trimmed for the
-    // backend's kind-specific validation (`api_monitor_update`) and surfaced
-    // through the mutation's error path on refusal. Built-in editing and all
-    // creation (which infers a built-in kind from the URL) run the client parser
-    // unchanged.
+    // Only the built-in kinds have a client-side parser. A contributed kind's
+    // target is sent trimmed for the backend's kind-specific validation and a
+    // refusal is surfaced through the mutation's error path: when editing a
+    // contributed-kind monitor (`api_monitor_update`), and when creating from an
+    // https URL no built-in parser accepts, which goes out with no `kind` for
+    // `api_monitor_create` to infer. That create path does not wait for the
+    // runtime kind list: the backend tries every registered parser and refuses
+    // a URL none accepts, so a missing or late contract cannot block it.
     const editingContributedKind = !!editedMonitor
       && !isBuiltInPullRequestMonitorKind(editedMonitor.monitorKind)
     if (validates('target') && !draft.target.trim()) {
@@ -439,7 +473,9 @@ export default function SessionAutomationPopover({
     const normalizedTarget = editingContributedKind
       ? null
       : normalizePullRequestMonitorTarget(draft.target.trim())
-    if (!editingContributedKind) {
+    const creatingContributedKind = !editedMonitor && !normalizedTarget
+      && isHttpsUrl(draft.target.trim())
+    if (!editingContributedKind && !creatingContributedKind) {
       if (validates('target') && draft.target.trim() && !normalizedTarget) {
         nextErrors.target = i18nT('components.sessionAutomationPopover.invalid_pull_request_url')
       } else if (validates('target') && editedMonitor && normalizedTarget
@@ -449,11 +485,9 @@ export default function SessionAutomationPopover({
         )
       }
     }
-    // The target value the update sends: the client-canonicalized form for a
+    // The target value a write sends: the client-canonicalized form for a
     // built-in kind, the trimmed input for a contributed one.
-    const targetToSend = editingContributedKind
-      ? draft.target.trim()
-      : normalizedTarget?.target
+    const targetToSend = normalizedTarget?.target ?? draft.target.trim()
     if (validates('cadence') && cadence === null) {
       nextErrors.cadence = rangeError(STRUCTURED_MONITOR_LIMITS.cadenceSecs)
     }
@@ -496,9 +530,9 @@ export default function SessionAutomationPopover({
         action: 'create',
         payload: {
           slot_key: slotKey,
-          kind: normalizedTarget!.kind,
+          ...(normalizedTarget ? { kind: normalizedTarget.kind } : {}),
           objective: 'review_ready',
-          target: normalizedTarget!.target,
+          target: targetToSend,
           cadence_secs: cadence!,
           max_runtime_secs: runtime!,
           max_agent_turns: turns!,
@@ -513,7 +547,7 @@ export default function SessionAutomationPopover({
       return
     }
     const payload: MonitorWrite = {}
-    if (editor.dirty.target) payload.target = targetToSend!
+    if (editor.dirty.target) payload.target = targetToSend
     if (editor.dirty.cadence) payload.cadence_secs = cadence!
     if (editor.dirty.runtime) payload.max_runtime_secs = runtime!
     if (editor.dirty.turns) payload.max_agent_turns = turns!
@@ -595,8 +629,9 @@ export default function SessionAutomationPopover({
         <PopoverContent
           side="top"
           align="start"
-          className="w-[min(calc(100vw-1rem),32rem)] max-h-[min(80vh,42rem)] overflow-y-auto p-4 text-[12px]"
+          className="w-[min(calc(100vw-1rem),32rem)] max-h-[min(80vh,42rem)] flex flex-col p-0 text-[12px]"
         >
+        <div className="min-h-0 overflow-y-auto px-4 pt-4 pb-1">
         <div className="flex items-start justify-between gap-3 mb-3">
           <div className="min-w-0">
             <h2 className="flex items-center gap-2 text-sm font-semibold text-text">
@@ -622,13 +657,16 @@ export default function SessionAutomationPopover({
         ) : null}
 
         {monitor ? (
-          <div className="mb-4 rounded-lg border border-border bg-bg p-3 space-y-3">
+          <div className="mb-4 last:mb-0 rounded-lg border border-border bg-bg p-3 space-y-3">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant={terminal ? (status === 'success' ? 'ok' : status === 'blocked' ? 'err' : 'warn') : 'aim'}>
                 {statusLabel}
               </Badge>
               <span className="min-w-0 truncate text-muted" translate="no">{monitor.target}</span>
             </div>
+            {monitor.alsoWakeOn ? (
+              <MonitorAlsoWakeList extras={monitor.alsoWakeOn} stopped={!!terminal} />
+            ) : null}
             <dl className="grid grid-cols-1 min-[390px]:grid-cols-2 gap-x-3 gap-y-2 text-[11px]">
               <div><dt className="text-muted">{i18nT('components.sessionAutomationPopover.objective')}</dt><dd>{i18nT('components.sessionAutomationPopover.review_ready')}</dd></div>
               <div><dt className="text-muted">{i18nT('components.sessionAutomationPopover.next_probe')}</dt><dd>{monitor.nextProbeAt ? fmtDateTimeNumeric(monitor.nextProbeAt) : i18nT('components.sessionAutomationPopover.not_scheduled')}</dd></div>
@@ -679,6 +717,15 @@ export default function SessionAutomationPopover({
                   <div className="mt-0.5 font-mono break-words text-muted" translate="no">
                     {terminal.reason || terminal.outcome}
                   </div>
+                  {terminal.reason === 'provider_setup' && Object.hasOwn(PROVIDER_SETUP_TOOLS, monitor.monitorKind) ? (
+                    // A stopped monitor shows no edit form, so the hand-off loses no draft.
+                    <ErrorNotice
+                      message={i18nT('components.sessionAutomationPopover.provider_setup_hint', PROVIDER_SETUP_TOOLS[monitor.monitorKind])}
+                      askAgent
+                      className="mt-1"
+                      testId="monitor-provider-setup-hint"
+                    />
+                  ) : null}
                   {terminal.stoppedAt > 0 ? (
                     <div className="mt-0.5 text-muted">{fmtDateTimeNumeric(terminal.stoppedAt)}</div>
                   ) : null}
@@ -696,6 +743,11 @@ export default function SessionAutomationPopover({
                     ? i18nT('components.sessionAutomationPopover.clear_monitor_question')
                     : i18nT('components.sessionAutomationPopover.terminal_exits')}
                 </p>
+                {monitor.alsoWakeOn && !confirmClear ? (
+                  <p data-testid="monitor-restart-skips-also-wake" className="text-muted leading-relaxed">
+                    {i18nT('components.sessionAutomationPopover.restart_skips_also_wake')}
+                  </p>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -714,13 +766,23 @@ export default function SessionAutomationPopover({
                 onChange={event => updateDraft('target', event.target.value)}
                 placeholder={i18nT('components.sessionAutomationPopover.pull_request_url_placeholder')}
                 aria-labelledby={`${id}-target-label`}
-                aria-invalid={!!errors.target}
-                aria-describedby={`${id}-target-help${errors.target ? ` ${id}-target-error` : ''}`}
+                aria-invalid={!!errors.target || !!errors.targetRequest}
+                aria-describedby={[
+                  `${id}-target-help`,
+                  errors.target ? `${id}-target-error` : '',
+                  errors.targetRequest ? `${id}-target-request-error` : '',
+                ].filter(Boolean).join(' ')}
               />
               <p id={`${id}-target-help`} className="text-[11px] text-muted">
                 {i18nT('components.sessionAutomationPopover.supported_source_providers')}
               </p>
               <FieldError id={`${id}-target-error`} message={errors.target} />
+              {/* No hand-off: navigating away would discard the unsaved monitor draft. */}
+              <ErrorNotice
+                id={`${id}-target-request-error`}
+                message={errors.targetRequest}
+                testId="monitor-target-request-error"
+              />
             </div>
             <div className="grid grid-cols-1 min-[390px]:grid-cols-2 gap-3">
               <div className={fieldClass}>
@@ -848,7 +910,7 @@ export default function SessionAutomationPopover({
         ) : null}
 
         {/* No hand-off: navigating away would discard the unsaved monitor draft. */}
-        <ErrorNotice message={errors.request} className="mt-3" />
+        <ErrorNotice message={errors.request} className="mt-3" testId="monitor-request-error" />
         {ceilingFailed || snapshotNoticeDue ? (
           <div className="mt-3 space-y-2">
             {/* ONE notice for the two reads that can fail together. The snapshot
@@ -875,8 +937,13 @@ export default function SessionAutomationPopover({
             </Btn>
           </div>
         ) : null}
+        </div>
 
-        <div className="mt-4 flex flex-wrap justify-end gap-2">
+        {/* Outside the scroll body, so a tall panel cannot push these actions
+            below its edge, where no scrollbar shows at rest. The body's 4px
+            bottom plus this row's 12px top make the 16px gap above it, with
+            room for the last field's focus ring. */}
+        <div className="flex shrink-0 flex-wrap justify-end gap-2 px-4 pb-4 pt-3">
           {!monitor ? (
             <>
               <Btn

@@ -12,12 +12,30 @@ deterministic, rather than trying to trigger the GC race.
 from __future__ import annotations
 
 import asyncio
+import socket
 from unittest.mock import MagicMock
 
 import pytest
 
 import kiro_crew.slack.events as events
+from kiro_crew.slack import events_slash
 from kiro_crew.slack.events import _handle_slash, register_slash_command
+
+
+@pytest.fixture(autouse=True)
+def slash_replies(_floor_monkeypatch) -> list[tuple[str, dict]]:
+    """Record each reply ``_respond`` posts to the payload's response_url.
+
+    The payloads carry the placeholder ``https://example.test/r``, so a real POST
+    would ask the resolver for ``example.test`` on every reply.
+    """
+    posted: list[tuple[str, dict]] = []
+
+    async def _post(_session, url: str, **kwargs) -> None:
+        posted.append((url, kwargs.get("json") or {}))
+
+    _floor_monkeypatch.setattr(events_slash.aiohttp.ClientSession, "post", _post)
+    return posted
 
 
 def _make_orch() -> MagicMock:
@@ -78,6 +96,36 @@ async def test_unauthorized_reply_task_is_retained(tmp_path, monkeypatch) -> Non
     await asyncio.gather(*list(events._bg_tasks), return_exceptions=True)
     await asyncio.sleep(0)
     events._bg_tasks.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_reply_reaches_the_response_url_without_a_name_lookup(
+    monkeypatch, slash_replies
+) -> None:
+    looked_up: list[object] = []
+    real_getaddrinfo = socket.getaddrinfo
+
+    def _spy(host, *args, **kwargs):
+        looked_up.append(host)
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", _spy)
+    monkeypatch.setattr(events, "is_allowed_user", lambda _cid: False)
+    monkeypatch.setattr(events, "sel", lambda: MagicMock())
+
+    events._bg_tasks.clear()
+    payload = {
+        "command": "/kirocrew",
+        "user_id": "U_BAD",
+        "text": "status",
+        "response_url": "https://example.test/r",
+    }
+    await _handle_slash(_make_orch(), payload)
+    await asyncio.gather(*list(events._bg_tasks), return_exceptions=True)
+    events._bg_tasks.clear()
+
+    assert looked_up == []
+    assert [url for url, _ in slash_replies] == ["https://example.test/r"]
 
 
 @pytest.mark.asyncio

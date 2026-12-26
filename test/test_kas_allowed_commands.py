@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from denied_builtins_on import config_with_builtins_on, manager_with_builtins_on
 from test_kas_spec_builtin_grant import _handle, _permission
 from test_tool_call_classification_kas import _kas_builtin_flow
 
@@ -36,7 +37,6 @@ from kiro_crew.hooks import (
     TOOL_AUTO_APPROVE,
     TOOL_DENY,
     HookManager,
-    HooksConfig,
     hook_gate_kwargs,
 )
 from kiro_crew.platform import context as ctx_mod
@@ -67,7 +67,7 @@ def _shell(command: str) -> AcpEvent:
 
 def _judge(event: AcpEvent, patterns: list[str], **surface: Any):
     event.spec_granted_commands = tuple(allowed_command_pattern(p) or p for p in patterns)
-    return HookManager(HooksConfig(**surface.pop("config", {}))).on_tool_call(
+    return HookManager(config_with_builtins_on(**surface.pop("config", {}))).on_tool_call(
         event.title, **hook_gate_kwargs(event), **surface
     )
 
@@ -430,7 +430,7 @@ def test_a_posix_class_is_read_as_rust_reads_it() -> None:
     followed by a ``]``, wider than kiro-cli does."""
     event = _shell("rm a]")
     event.spec_granted_commands = ("rm [[:alpha:]]+",)
-    verdict = HookManager(HooksConfig()).on_tool_call(event.title, **hook_gate_kwargs(event))
+    verdict = manager_with_builtins_on().on_tool_call(event.title, **hook_gate_kwargs(event))
     assert verdict.action != TOOL_AUTO_APPROVE
 
 

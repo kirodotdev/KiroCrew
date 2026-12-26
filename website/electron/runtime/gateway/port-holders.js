@@ -1,7 +1,7 @@
 "use strict";
 
 const { findKirocrewBin } = require("../../find-bin");
-const { forceStopPort, isKirocrewCommand } = require("../../gateway-stop");
+const { confirmedFree, forceStopPort, isKirocrewCommand } = require("../../gateway-stop");
 const {
   canonicalWindowsPath,
   windowsGatewayExecutablePaths,
@@ -95,10 +95,12 @@ function descendantPids(rootPid, psTable) {
  * @param {object} deps
  * @param {() => string[]} deps.getSpawnedExecutablePaths  executables the
  *        CURRENT child was spawned from, read at call time.
- * @param {(port:number) => Promise<boolean>} [deps.isPortBindable]  Windows
- *        force-stop's bind check for an empty netstat answer.
+ * @param {(port:number) => Promise<boolean>} [deps.isPortBindable]  force-stop's
+ *        bind check for an empty netstat answer on Windows, and for an lsof
+ *        probe that could not run on macOS and Linux.
  * @param {(ms:number) => Promise<void>} [deps.sleep]  the wait between bind
- *        checks while that answer stays refused.
+ *        checks while that answer stays refused, and between the Windows
+ *        snapshot's netstat attempts.
  */
 function createPortHolders({
   fs,
@@ -143,6 +145,16 @@ function createPortHolders({
   // POSIX ones do; production passes the real child_process.execFile.
   const winListenPids = (p) => windowsListenPids(p, { execFileFn: execFile });
 
+  // For callers that refuse on a failed probe: one slow or failed netstat run
+  // gets a second bounded attempt before it rejects.
+  const winListenPidsRetrying = (p) => windowsListenPidsRetrying(p, {
+    execFileFn: execFile,
+    attempts: 2,
+    timeoutMs: 5000,
+    sleep,
+    log: glog,
+  });
+
   // Signal 0 probes without delivering on POSIX. EPERM still means the process
   // is alive and may be holding gateway.lock.
   function pidAlive(pid) {
@@ -152,13 +164,24 @@ function createPortHolders({
 
   // Capture the listener while the socket is still bound. Once it clears,
   // neither lsof nor netstat can name the process still holding gateway.lock.
+  // Its callers refuse on a failed probe, so on Windows one slow or failed
+  // netstat run gets a second bounded attempt before it reads as unknown.
   function snapshotGatewayPortPids(probePort) {
     return snapshotPortPids({
       port: probePort,
       isWindows: IS_WIN,
-      getWindowsPids: winListenPids,
+      getWindowsPids: winListenPidsRetrying,
       getPosixPids: lsofListenPids,
     });
+  }
+
+  // The local mint's listener proof. The mint refuses when it cannot be taken,
+  // so on Windows one failed or slow netstat run must not decide that: two
+  // bounded attempts, rejecting with how the last one failed so the refusal can
+  // say so. Force-stop's three of 10 s would hold a boot connect for ~31 s.
+  function mintPortPids(probePort) {
+    if (!IS_WIN) return snapshotGatewayPortPids(probePort);
+    return windowsListenPidsRetrying(probePort, { execFileFn: execFile, attempts: 2, timeoutMs: 5000, sleep });
   }
 
   function unverifiedIncumbent(pids) {
@@ -258,6 +281,18 @@ function createPortHolders({
     });
   }
 
+  // A pid's process group, raw; "" when ps fails.
+  function psGroup(pid) {
+    return new Promise((resolve) => {
+      execFile(
+        "/bin/ps",
+        ["-p", String(pid), "-o", "pgid="],
+        { timeout: 5000 },
+        (_error, stdout) => resolve(String(stdout || "")),
+      );
+    });
+  }
+
   // macOS only: the pids launchd runs as jobs in this user's gui and user
   // domains and in the system domain. PPID 1 alone cannot tell a LaunchAgent
   // gateway from an orphan the previous app left behind (both are children of
@@ -314,10 +349,11 @@ function createPortHolders({
   /**
    * @param {number} probePort
    * @param {{ onBindWait?: () => void, isAborted?: () => boolean }} [o]
-   *        `onBindWait` is called once when an ownerless port refuses a bind and
-   *        recovery starts waiting for it to free; `isAborted` ends that wait.
+   *        `onBindWait` is called once when a port with no known owner refuses
+   *        a bind and recovery starts waiting for it to free; `isAborted` ends
+   *        that wait.
    */
-  function forceStopGatewayPort(probePort, { onBindWait = null, isAborted = null } = {}) {
+  async function forceStopGatewayPort(probePort, { onBindWait = null, isAborted = null } = {}) {
     if (IS_WIN) {
       return forceStopPort(probePort, {
         // Recovery fails closed on a probe error, so one slow netstat spawn
@@ -333,6 +369,7 @@ function createPortHolders({
         failClosedOnProbeError: true,
         // netstat can leave a held port out of its table, so "no owner" is
         // checked with a real bind before recovery respawns into the port. A
+        // netstat that fails every attempt is settled by the same bind. A
         // gateway that served connections leaves the port refusing binds for a
         // while after it exits, so a refusal is waited out for as long as the
         // splash already allows a Windows gateway to start.
@@ -343,7 +380,7 @@ function createPortHolders({
         log: glog,
       });
     }
-    return forceStopPort(probePort, {
+    const result = await forceStopPort(probePort, {
       getListenPids: lsofListenPids,
       getCommand: psCommand,
       getPpid: psPpid,
@@ -351,8 +388,24 @@ function createPortHolders({
       isLaunchdJob: processObj.platform === "darwin" ? isLaunchdJob : null,
       kill: (pid, signal) => processObj.kill(pid, signal),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      failClosedOnProbeError: true,
       log: glog,
     });
+    if (!result.probeFailed) return result;
+    // lsof can be missing for good, so a failed probe is settled with a real
+    // bind: a port that opens within the wait the splash already allows is
+    // free, and one that never does goes to the restart-required dialog.
+    const bindable = await confirmedFree(probePort, {
+      confirmFree: (p) => isPortBindable(p),
+      waitMs: LOCAL_GATEWAY_WAIT_MS,
+      sleep,
+      onWait: onBindWait,
+      isAborted,
+      log: glog,
+    });
+    if (!bindable) return result;
+    const { probeFailed: _probeFailed, ...probed } = result;
+    return { ...probed, freed: true };
   }
 
   return {
@@ -360,13 +413,16 @@ function createPortHolders({
     isTrustedWindowsGatewayCommand,
     posixDescendantPids,
     winListenPids,
+    winListenPidsRetrying,
     lsofListenPids,
     lsofHoldsFile,
     psCommand,
     psPpid,
+    psGroup,
     launchdJobPids,
     isLaunchdJob,
     snapshotGatewayPortPids,
+    mintPortPids,
     unverifiedIncumbent,
     waitForIncumbentExit,
     forceStopGatewayPort,

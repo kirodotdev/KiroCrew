@@ -25,6 +25,8 @@ const BACKEND = "http://127.0.0.1:5476";
 function fakeElectron() {
   let nextId = 1;
   const created = [];
+  /** URLs each window's session fetched to sign in, in order. */
+  const exchanges = [];
   const ipc = {};
   const registered = new Map();
   const screenEvents = {};
@@ -53,6 +55,14 @@ function fakeElectron() {
         events: {},
         zoom: 1,
         mainFrame: { main: true },
+        session: {
+          fetch: async (url) => {
+            exchanges.push(url);
+            return { arrayBuffer: async () => new ArrayBuffer(0) };
+          },
+        },
+        isDestroyed: () => win.destroyed,
+        loadURL: (url) => win.loadURL(url),
         on(ev, cb) { this.events[ev] = cb; },
         send(channel, ...args) { this.sent.push([channel, ...args]); },
         getURL() { return this.url; },
@@ -65,7 +75,7 @@ function fakeElectron() {
     setIgnoreMouseEvents(ignore, opts) { this.ignore.push([ignore, opts]); }
     setFocusable(f) { this.focusable.push(f); }
     setContentProtection(v) { this.calls.push(["contentProtection", v]); }
-    setVisibleOnAllWorkspaces(v) { this.calls.push(["allWorkspaces", v]); }
+    setVisibleOnAllWorkspaces(v, opts) { this.calls.push(["allWorkspaces", v, opts]); }
     setAlwaysOnTop(v, level) { this.calls.push(["alwaysOnTop", v, level]); }
     showInactive() { this.visible = true; this.calls.push(["showInactive"]); }
     show() { this.visible = true; this.calls.push(["show"]); }
@@ -109,6 +119,7 @@ function fakeElectron() {
   return {
     electron,
     created,
+    exchanges,
     ipc,
     registered,
     setCursor(p) { cursor = p; },
@@ -153,6 +164,9 @@ function fromWindow(win, frame) {
   return { sender: win.webContents, senderFrame: frame || win.webContents.mainFrame };
 }
 
+/** Let a load started outside a tick sign in; the fake session answers at once. */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
 async function started(rows, overrides) {
   const ctx = makeHost(rows, overrides);
   await ctx.host.start();
@@ -165,7 +179,8 @@ test("an openOnEnable overlay opens hidden, sandboxed, on the host's own route",
   assert.match(state.fetches[0].url, /\/api\/apps\?token=tok$/);
   assert.strictEqual(fake.created.length, 1);
   const [win] = fake.created;
-  assert.deepStrictEqual(win.loaded, [`${BACKEND}/popout/desktop/pets/pet?token=tok`]);
+  assert.deepStrictEqual(fake.exchanges, [`${BACKEND}/popout/desktop/pets/pet?token=tok`]);
+  assert.deepStrictEqual(win.loaded, [`${BACKEND}/popout/desktop/pets/pet`], "the address carries no token");
   assert.strictEqual(win.opts.show, false);
   assert.strictEqual(win.opts.transparent, true);
   assert.strictEqual(win.opts.alwaysOnTop, true);
@@ -179,11 +194,98 @@ test("an openOnEnable overlay opens hidden, sandboxed, on the host's own route",
   assert.strictEqual(prefs.sandbox, true);
   assert.strictEqual(prefs.nodeIntegration, false);
   assert.strictEqual(prefs.webviewTag, false);
-  assert.deepStrictEqual(prefs.additionalArguments, ["--kc-app-window=pets/pet/overlay/2/"]);
+  assert.deepStrictEqual(prefs.additionalArguments, ["--kc-app-window=pets/pet/overlay/3/"]);
   assert.deepStrictEqual(win.ignore[0], [true, { forward: true }]);
   assert.deepStrictEqual(win.focusable, [false]);
   assert.strictEqual(win.isVisible(), false, "not revealed before the page says ready");
   assert.deepStrictEqual(win.openHandler(), { action: "deny" });
+});
+
+const FULL_SCREEN_APP = {
+  windows: [
+    { id: "pet", entry: "desktop/pet.mjs", kind: "overlay", openOnEnable: true },
+    { id: "card", entry: "desktop/card.mjs", kind: "panel", openOnEnable: true },
+    { id: "poll", entry: "desktop/poll.mjs", kind: "background", openOnEnable: true },
+  ],
+};
+
+test("on macOS an overlay and a panel are non-activating panels, so they show over a full-screen app", async (t) => {
+  const { host, fake } = await started([appRow("pets", FULL_SCREEN_APP)]);
+  t.after(() => host.stop());
+  const [overlay, panel, background] = fake.created;
+  assert.strictEqual(overlay.opts.type, "panel");
+  assert.strictEqual(panel.opts.type, "panel");
+  assert.strictEqual(background.opts.type, undefined, "a background window is never shown");
+  assert.ok(
+    overlay.calls.some((call) => call[0] === "alwaysOnTop" && call[1] === true && call[2] === "screen-saver"),
+    "the overlay sits above a full-screen app",
+  );
+  assert.ok(panel.calls.some((call) => call[0] === "alwaysOnTop" && call[2] === "floating"));
+});
+
+// On macOS, `setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })` without
+// `skipTransformProcessType` turns the app into an accessory: its Dock tile goes and
+// an active app hands activation to the next one, so the window just shown can lose
+// the keys. The `type: "panel"` style alone keeps these windows over a full-screen app.
+test("an overlay goes on every Space without changing the process type, and no reveal touches the Dock", async (t) => {
+  const { host, fake } = await started([appRow("pets", FULL_SCREEN_APP)]);
+  t.after(() => host.stop());
+  const dock = [];
+  fake.electron.app = {
+    setActivationPolicy: (policy) => dock.push(policy),
+    dock: { show: () => dock.push("dock.show"), hide: () => dock.push("dock.hide") },
+  };
+  const [overlay, panel] = fake.created;
+  assert.deepStrictEqual(
+    overlay.calls.filter((call) => call[0] === "allWorkspaces"),
+    [["allWorkspaces", true, { visibleOnFullScreen: true, skipTransformProcessType: true }]],
+  );
+  assert.deepStrictEqual(panel.calls.filter((call) => call[0] === "allWorkspaces"), [], "no anchor placed it");
+  fake.ipc[CHANNELS.ready](fromWindow(overlay));
+  fake.ipc[CHANNELS.ready](fromWindow(panel));
+  assert.strictEqual(overlay.isVisible() && panel.isVisible(), true);
+  assert.deepStrictEqual(dock, [], "the process type never changed, so there is nothing to put back");
+});
+
+const protectionCalls = (win) => win.calls.filter((c) => c[0] === "contentProtection").map((c) => c[1]);
+
+test("turning content protection off reaches the open overlay and later ones, not the background page", async (t) => {
+  const { host, fake } = await started([appRow("pets", FULL_SCREEN_APP)]);
+  t.after(() => host.stop());
+  const [overlay, panel, background] = fake.created;
+  assert.deepStrictEqual(protectionCalls(overlay), [true], "hidden from screen capture by default");
+  assert.deepStrictEqual(protectionCalls(background), [true]);
+
+  host.setOverlayContentProtection(false);
+  assert.deepStrictEqual(protectionCalls(overlay), [true, false]);
+  assert.deepStrictEqual(protectionCalls(panel), []);
+  assert.deepStrictEqual(protectionCalls(background), [true]);
+
+  fake.ipc[CHANNELS.close](fromWindow(overlay));
+  await host.reconcileOnce();
+  const reopened = fake.created[fake.created.length - 1];
+  assert.notStrictEqual(reopened, overlay);
+  assert.strictEqual(reopened.opts.transparent, true);
+  assert.deepStrictEqual(protectionCalls(reopened), [false]);
+
+  host.setOverlayContentProtection(true);
+  assert.deepStrictEqual(protectionCalls(reopened), [false, true]);
+});
+
+test("an overlay opened while the setting is off is not hidden from screen capture", async (t) => {
+  const { host, fake } = await started([appRow("pets", FULL_SCREEN_APP)], { overlayContentProtection: false });
+  t.after(() => host.stop());
+  const [overlay, , background] = fake.created;
+  assert.deepStrictEqual(protectionCalls(overlay), [false]);
+  assert.deepStrictEqual(protectionCalls(background), [true]);
+});
+
+test("off macOS no window gets the macOS-only panel type or level", async (t) => {
+  const { host, fake } = await started([appRow("pets", FULL_SCREEN_APP)], { platform: "linux" });
+  t.after(() => host.stop());
+  for (const win of fake.created) assert.strictEqual(win.opts.type, undefined);
+  const [overlay] = fake.created;
+  assert.ok(!overlay.calls.some((call) => call[0] === "alwaysOnTop" && call[2] === "screen-saver"));
 });
 
 test("ready reveals the window; the declared shortcut is registered", async (t) => {
@@ -200,6 +302,7 @@ test("a shortcut opens its window and is delivered once the page is ready", asyn
   const { host, fake } = await started([appRow("pets", OVERLAY_APP)]);
   t.after(() => host.stop());
   fake.registered.get("CommandOrControl+Alt+P")();
+  await settle();
   const panel = fake.created.find((w) => w.loaded[0].includes("/panel"));
   assert.ok(panel, "the shortcut's window was opened");
   assert.deepStrictEqual(panel.webContents.sent, []);
@@ -208,6 +311,31 @@ test("a shortcut opens its window and is delivered once the page is ready", asyn
   assert.ok(panel.calls.some((c) => c[0] === "show"));
   fake.registered.get("CommandOrControl+Alt+P")();
   assert.deepStrictEqual(panel.webContents.sent.length, 2);
+});
+
+test("each shortcut press is reported once as an app open on the shell's own gateway", async (t) => {
+  const { host, fake, state } = await started([appRow("pets", OVERLAY_APP)]);
+  t.after(() => host.stop());
+  const views = () => state.fetches.filter((f) => f.url.includes("/api/telemetry/app-view"));
+  assert.deepStrictEqual(views(), [], "starting the host reports nothing");
+  fake.registered.get("CommandOrControl+Alt+P")();
+  fake.registered.get("CommandOrControl+Alt+P")();
+  await settle();
+  const sent = views();
+  assert.strictEqual(sent.length, 2);
+  assert.strictEqual(sent[0].url, `${BACKEND}/api/telemetry/app-view?token=tok`);
+  assert.strictEqual(sent[0].init.method, "POST");
+  assert.strictEqual(sent[0].init.headers["Content-Type"], "application/json");
+  assert.deepStrictEqual(JSON.parse(sent[0].init.body), { app: "pets", surface: "shortcut", event: "opened" });
+});
+
+test("a failing report leaves the shortcut working", async (t) => {
+  const { host, fake, state } = await started([appRow("pets", OVERLAY_APP)]);
+  t.after(() => host.stop());
+  state.status = new Error("offline");
+  fake.registered.get("CommandOrControl+Alt+P")();
+  await settle();
+  assert.ok(fake.created.find((w) => w.loaded[0].includes("/panel")), "the shortcut's window still opened");
 });
 
 test("disabling the app closes its windows and releases its shortcuts", async (t) => {
@@ -248,6 +376,37 @@ test("a probe that cannot be answered leaves every window and shortcut as it is"
   assert.ok(!fake.created[0].isDestroyed());
 });
 
+/** The probes of this computer's /api/apps the host's own interval makes over *ticks* 5 s ticks. */
+async function probesOver(t, state, ticks) {
+  const probes = () => state.fetches.filter((f) => f.url.startsWith(`${BACKEND}/api/apps`)).length;
+  const before = probes();
+  for (let i = 0; i < ticks; i += 1) {
+    t.mock.timers.tick(5_000);
+    for (let turn = 0; turn < 5; turn += 1) await settle();
+  }
+  return probes() - before;
+}
+
+test("an idle host probes less and less, and every tick while a shell window is focused", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let focused = false;
+  const { host, state } = await started([{ name: "notes", enabled: true, manifest: { name: "notes" } }], {
+    userActive: () => focused,
+  });
+  t.after(() => host.stop());
+  assert.strictEqual(await probesOver(t, state, 12), 2, "a flat 5 s tick probes 12 times a minute");
+  assert.strictEqual(await probesOver(t, state, 24), 2, "then once a minute");
+  focused = true;
+  assert.strictEqual(await probesOver(t, state, 2), 2, "a focused window brings back every tick");
+});
+
+test("a host serving an app's window and shortcut probes every tick", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { host, state } = await started([appRow("pets", OVERLAY_APP)]);
+  t.after(() => host.stop());
+  assert.strictEqual(await probesOver(t, state, 12), 12);
+});
+
 test("a refused credential is re-resolved once, then left as unknown", async (t) => {
   let mints = 0;
   const { host, fake, state } = makeHost([appRow("pets", OVERLAY_APP)], {
@@ -261,6 +420,24 @@ test("a refused credential is re-resolved once, then left as unknown", async (t)
   assert.ok(mints >= 2);
 });
 
+test("a link token is re-resolved before the gateway's 300 s window refuses it", async (t) => {
+  const clock = { now: 1_000_000 };
+  let mints = 0;
+  const { host, state } = makeHost([appRow("pets", OVERLAY_APP)], {
+    fetchGatewayAuth: async () => ({ value: `tok${++mints}`, viaCookie: false }),
+    now: () => clock.now,
+  });
+  t.after(() => host.stop());
+  await host.start();
+  clock.now += 239_000;
+  await host.reconcileOnce();
+  assert.strictEqual(mints, 1, "reused inside the refresh age");
+  clock.now += 1_000;
+  await host.reconcileOnce();
+  assert.strictEqual(mints, 2, "re-minted at 240 s, before any refusal");
+  assert.match(state.fetches.at(-1).url, /token=tok2$/);
+});
+
 test("a cookie credential loads the page bare and probes with the cookie", async (t) => {
   const { host, fake, state } = await started([appRow("pets", OVERLAY_APP)], {
     fetchGatewayAuth: async () => ({ value: "sess", viaCookie: true }),
@@ -270,6 +447,7 @@ test("a cookie credential loads the page bare and probes with the cookie", async
   assert.strictEqual(state.fetches[0].url, `${BACKEND}/api/apps`);
   assert.deepStrictEqual(state.fetches[0].init.headers, { Cookie: "mc_token_5476=sess" });
   assert.deepStrictEqual(fake.created[0].loaded, [`${BACKEND}/popout/desktop/pets/pet`]);
+  assert.deepStrictEqual(fake.exchanges, [], "the borrowed session needs no sign-in request");
 });
 
 // ── The boundary ──────────────────────────────────────────────────────────────
@@ -287,7 +465,8 @@ test("NEGATIVE: a page cannot open another app's window, or one its app does not
   assert.strictEqual(fake.created.length, before);
   fake.ipc[CHANNELS.open](fromWindow(pet), "panel");
   assert.strictEqual(fake.created.length, before + 1);
-  assert.match(fake.created.at(-1).loaded[0], /\/popout\/desktop\/pets\/panel\?/);
+  await settle();
+  assert.strictEqual(fake.created.at(-1).loaded[0], `${BACKEND}/popout/desktop/pets/panel`);
 });
 
 test("NEGATIVE: a sender the host did not create is ignored on every channel", async (t) => {
@@ -394,6 +573,7 @@ test("NEGATIVE: one app cannot take a chord another app already holds", async (t
   t.after(() => host.stop());
   assert.deepStrictEqual([...fake.registered.keys()], ["CommandOrControl+Alt+P"]);
   fake.registered.get("CommandOrControl+Alt+P")();
+  await settle();
   assert.ok(fake.created.some((w) => w.loaded[0].includes("/pets/panel")));
   assert.ok(!fake.created.some((w) => w.loaded[0].includes("/twin/")));
 });
@@ -410,6 +590,7 @@ test("NEGATIVE: an app enabled later never takes a chord an earlier app holds", 
   await host.reconcileOnce();
   assert.deepStrictEqual([...fake.registered.keys()], ["CommandOrControl+Alt+P"]);
   fake.registered.get("CommandOrControl+Alt+P")();
+  await settle();
   assert.ok(fake.created.some((w) => w.loaded[0].includes("/zeta/panel")));
   assert.ok(!fake.created.some((w) => w.loaded[0].includes("/alpha/")));
   // Once the holder lets the chord go, the other declaration gets it.
@@ -417,6 +598,7 @@ test("NEGATIVE: an app enabled later never takes a chord an earlier app holds", 
   await host.reconcileOnce();
   assert.deepStrictEqual([...fake.registered.keys()], ["Alt+CmdOrCtrl+p"]);
   fake.registered.get("Alt+CmdOrCtrl+p")();
+  await settle();
   assert.ok(fake.created.some((w) => w.loaded[0].includes("/alpha/w")));
 });
 
@@ -438,7 +620,9 @@ test("NEGATIVE: hit regions shape an overlay only, and a malformed list clicks t
   assert.deepStrictEqual(pet.ignore.at(-1), [true, { forward: true }]);
 
   fake.ipc[CHANNELS.open](fromWindow(pet), "panel");
+  await settle();
   const panel = fake.created.at(-1);
+  assert.strictEqual(panel.loaded[0], `${BACKEND}/popout/desktop/pets/panel`, "the panel holds its own document");
   fake.ipc[CHANNELS.ready](fromWindow(panel));
   fake.ipc[CHANNELS.hitRegions](fromWindow(panel), [{ x: 0, y: 0, width: 50, height: 50 }]);
   fake.ipc[CHANNELS.focusable](fromWindow(panel), true);
@@ -493,7 +677,9 @@ test("NEGATIVE: an error document is never revealed, and a later tick reloads it
   fake.ipc[CHANNELS.ready](fromWindow(pet));
   assert.strictEqual(pet.isVisible(), false);
   await host.reconcileOnce();
-  assert.strictEqual(pet.loaded.length, 2);
+  const page = `${BACKEND}/popout/desktop/pets/pet`;
+  assert.deepStrictEqual(pet.loaded, [page, page], "the reload signs in again without a token in the address");
+  assert.deepStrictEqual(fake.exchanges, [`${page}?token=tok`, `${page}?token=tok`]);
   pet.webContents.events["did-navigate"]({}, pet.loaded[1], 200);
   fake.ipc[CHANNELS.ready](fromWindow(pet));
   assert.strictEqual(pet.isVisible(), true);
@@ -616,7 +802,7 @@ test("NEGATIVE: a capability the app does not declare, or the owner did not appr
   t.after(() => host.stop());
   assert.strictEqual(fake.created.length, 3);
   for (const win of fake.created) {
-    assert.match(win.opts.webPreferences.additionalArguments[0], /\/2\/$/, "opened with no capability");
+    assert.match(win.opts.webPreferences.additionalArguments[0], /\/3\/$/, "opened with no capability");
     fake.ipc[CHANNELS.revealFile](fromWindow(win), "/tmp/a.png");
     assert.strictEqual(await fake.ipc[CHANNELS.openImage](fromWindow(win), "/tmp/a.png"), false);
     assert.strictEqual(await fake.ipc[CHANNELS.listGateways](fromWindow(win)), null);
@@ -634,7 +820,7 @@ test("localFiles: reveal and open-image run the shared rules, for that app's win
   );
   t.after(() => host.stop());
   const [win] = fake.created;
-  assert.match(win.opts.webPreferences.additionalArguments[0], /\/2\/localFiles$/);
+  assert.match(win.opts.webPreferences.additionalArguments[0], /\/3\/localFiles$/);
   fake.ipc[CHANNELS.revealFile](fromWindow(win), "/tmp/notes.txt");
   fake.ipc[CHANNELS.revealFile](fromWindow(win), "/tmp/dir");
   fake.ipc[CHANNELS.revealFile](fromWindow(win), 42);
@@ -668,7 +854,7 @@ test("withdrawing an approved capability closes the window opened with it", asyn
   await host.reconcileOnce();
   assert.strictEqual(first.isDestroyed(), true);
   const [, second] = fake.created;
-  assert.match(second.opts.webPreferences.additionalArguments[0], /\/2\/$/, "reopened without it");
+  assert.match(second.opts.webPreferences.additionalArguments[0], /\/3\/$/, "reopened without it");
 });
 
 /** A router over the host gateway, its instance registry and one remote crew. */
@@ -721,7 +907,7 @@ test("gatewayChoice: a chosen crew where the app is on gets the app's windows, a
   await host.start();
   t.after(() => host.stop());
   const [local] = fake.created;
-  assert.deepStrictEqual(local.loaded, [`${BACKEND}/popout/desktop/pets/panel?token=tok`]);
+  assert.deepStrictEqual(local.loaded, [`${BACKEND}/popout/desktop/pets/panel`]);
 
   const listed = await fake.ipc[CHANNELS.listGateways](fromWindow(local));
   assert.deepStrictEqual(listed, {
@@ -736,7 +922,7 @@ test("gatewayChoice: a chosen crew where the app is on gets the app's windows, a
   assert.deepStrictEqual(moved, { ok: true, chosen: "crew", showing: "crew" });
   assert.strictEqual(local.isDestroyed(), true);
   const remote = fake.created[1];
-  assert.deepStrictEqual(remote.loaded, ["http://localhost:7778/popout/desktop/pets/panel?token=remote-tok"]);
+  assert.deepStrictEqual(remote.loaded, ["http://localhost:7778/popout/desktop/pets/panel"]);
   // The remote window speaks for itself only while it holds the remote's own document.
   remote.webContents.url = remote.loaded[0];
   fake.ipc[CHANNELS.ready](fromWindow(remote));
@@ -744,7 +930,12 @@ test("gatewayChoice: a chosen crew where the app is on gets the app's windows, a
 
   const back = await fake.ipc[CHANNELS.chooseGateway](fromWindow(remote), "self");
   assert.deepStrictEqual(back, { ok: true, chosen: "self", showing: "self" });
-  assert.deepStrictEqual(fake.created[2].loaded, [`${BACKEND}/popout/desktop/pets/panel?token=tok`]);
+  assert.deepStrictEqual(fake.created[2].loaded, [`${BACKEND}/popout/desktop/pets/panel`]);
+  assert.deepStrictEqual(fake.exchanges, [
+    `${BACKEND}/popout/desktop/pets/panel?token=tok`,
+    "http://localhost:7778/popout/desktop/pets/panel?token=remote-tok",
+    `${BACKEND}/popout/desktop/pets/panel?token=tok`,
+  ], "each gateway signs its own window in with its own token");
 });
 
 test("gatewayChoice: a crew's window is served only what the app holds on BOTH gateways", async (t) => {
@@ -773,7 +964,7 @@ test("gatewayChoice: a crew's window is served only what the app holds on BOTH g
   const [remote] = fake.created;
   assert.match(remote.loaded[0], /^http:\/\/localhost:7778\//);
   remote.webContents.url = remote.loaded[0];
-  assert.match(remote.opts.webPreferences.additionalArguments[0], /\/2\/gatewayChoice$/, "only what the crew approved");
+  assert.match(remote.opts.webPreferences.additionalArguments[0], /\/3\/gatewayChoice$/, "only what the crew approved");
   assert.deepStrictEqual(captured, [], "the crew's bundle is granted no screen");
   fake.ipc[CHANNELS.revealFile](fromWindow(remote), "/tmp/a.png");
   assert.strictEqual(await fake.ipc[CHANNELS.openImage](fromWindow(remote), "/tmp/a.png"), false);
@@ -785,15 +976,49 @@ test("gatewayChoice: a crew's window is served only what the app holds on BOTH g
   await host.reconcileOnce();
   assert.strictEqual(remote.isDestroyed(), true);
   const widened = fake.created[1];
-  assert.match(widened.opts.webPreferences.additionalArguments[0], /\/2\/localFiles,gatewayChoice$/);
+  assert.match(widened.opts.webPreferences.additionalArguments[0], /\/3\/localFiles,gatewayChoice$/);
 
   // ...and withdraws it again: the window opened with it is closed.
   crew.caps = ["gatewayChoice"];
   host._targets.get("pets").at = 0;
   await host.reconcileOnce();
   assert.strictEqual(widened.isDestroyed(), true);
-  assert.match(fake.created[2].opts.webPreferences.additionalArguments[0], /\/2\/gatewayChoice$/);
+  assert.match(fake.created[2].opts.webPreferences.additionalArguments[0], /\/3\/gatewayChoice$/);
   assert.deepStrictEqual(captured, []);
+});
+
+test("gatewayChoice: a window a crew serves names its sessions on that crew", async (t) => {
+  const crew = { instances: [CONNECTED], token: "remote-tok", enabled: true };
+  const store = new Map([["appWindowGatewayChoices", { pets: "crew" }]]);
+  const shown = [];
+  const ctx = makeHost([capRow("pets", ["gatewayChoice"], ["gatewayChoice"])]);
+  const host = createAppWindowHost({
+    electron: ctx.fake.electron,
+    backendUrl: BACKEND,
+    preloadPath: "/shell/app-window-preload.js",
+    fetchGatewayAuth: async () => ({ value: "tok", viaCookie: false }),
+    fetchImpl: crewNetwork(ctx.state, crew),
+    gatewayStore: { get: (k) => store.get(k), set: (k, v) => store.set(k, v) },
+    showDashboardSession: (slotKey, crewId) => { shown.push([slotKey, crewId]); return true; },
+    log: () => {},
+    platform: "darwin",
+  });
+  await host.start();
+  t.after(() => host.stop());
+  const [remote] = ctx.fake.created;
+  assert.match(remote.loaded[0], /^http:\/\/localhost:7778\//);
+  remote.webContents.url = remote.loaded[0];
+  remote.webContents.events["input-event"]({}, { type: "mouseDown" });
+  assert.strictEqual(await ctx.fake.ipc[CHANNELS.showSession](fromWindow(remote), "cos-quick-chat"), true);
+  assert.deepStrictEqual(shown, [["cos-quick-chat", "crew"]], "the crew's key is never opened as a local session");
+
+  // Back on this computer, the same call names a local session.
+  assert.deepStrictEqual(await ctx.fake.ipc[CHANNELS.chooseGateway](fromWindow(remote), "self"), { ok: true, chosen: "self", showing: "self" });
+  const local = ctx.fake.created.at(-1);
+  local.webContents.url = local.loaded[0];
+  local.webContents.events["input-event"]({}, { type: "mouseDown" });
+  assert.strictEqual(await ctx.fake.ipc[CHANNELS.showSession](fromWindow(local), "chat-7"), true);
+  assert.deepStrictEqual(shown.at(-1), ["chat-7", ""]);
 });
 
 test("gatewayChoice: a crew that has not approved gatewayChoice never takes the windows, so they can always come back", async (t) => {
@@ -815,7 +1040,7 @@ test("gatewayChoice: a crew that has not approved gatewayChoice never takes the 
   t.after(() => host.stop());
   const fake = ctx.fake;
   const [local] = fake.created;
-  assert.deepStrictEqual(local.loaded, [`${BACKEND}/popout/desktop/pets/panel?token=tok`], "the stored crew is refused");
+  assert.deepStrictEqual(local.loaded, [`${BACKEND}/popout/desktop/pets/panel`], "the stored crew is refused");
   const listed = await fake.ipc[CHANNELS.listGateways](fromWindow(local));
   assert.strictEqual(listed.gateways[0].appEnabled, false, "the page is told it cannot move there");
   assert.deepStrictEqual(listed.showing, "self");
@@ -912,11 +1137,12 @@ async function onCrew(t) {
   await host.start();
   t.after(() => host.stop());
   const [remote] = ctx.fake.created;
-  assert.deepStrictEqual(remote.loaded, ["http://localhost:7778/popout/desktop/pets/panel?token=remote-tok"]);
+  assert.deepStrictEqual(remote.loaded, ["http://localhost:7778/popout/desktop/pets/panel"]);
+  assert.deepStrictEqual(ctx.fake.exchanges, ["http://localhost:7778/popout/desktop/pets/panel?token=remote-tok"]);
   remote.webContents.url = remote.loaded[0];
   // The crew disconnects, freeing its port, and another crew is given it.
   crew.instances = [{ ...CONNECTED, status: { state: "disconnected" } }, { ...CONNECTED, id: "other", name: "Other" }];
-  return { host, fake: ctx.fake, remote };
+  return { host, fake: ctx.fake, remote, crew };
 }
 
 /** Every page URL a window after the first loaded. */
@@ -928,12 +1154,31 @@ test("gatewayChoice: a window opened on a reused crew target loads only if that 
   const notes = fake.created[1];
   await Promise.all([...host._pendingLoads]);
   assert.deepStrictEqual(notes.loaded, [], "the crew's token never goes to the port's new owner");
+  assert.ok(!fake.exchanges.some((url) => url.includes("/notes")), fake.exchanges.join(" "));
   assert.strictEqual(notes.isDestroyed(), true);
   assert.strictEqual(host._targets.get("pets")?.instanceId ?? "self", "self", "the target is dropped");
   await host.reconcileOnce();
   assert.strictEqual(remote.isDestroyed(), true);
   assert.ok(laterLoads(fake).every((url) => url.startsWith(`${BACKEND}/`)), laterLoads(fake).join(" "));
-  assert.ok(laterLoads(fake).includes(`${BACKEND}/popout/desktop/pets/panel?token=tok`), "the app is back on this computer");
+  assert.ok(laterLoads(fake).includes(`${BACKEND}/popout/desktop/pets/panel`), "the app is back on this computer");
+});
+
+test("gatewayChoice: a crew that gives up its port while a window signs in never gets that window's load", async (t) => {
+  const { host, fake, remote, crew } = await onCrew(t);
+  const gaveUp = crew.instances;
+  crew.instances = [CONNECTED];
+  fake.ipc[CHANNELS.open](fromWindow(remote), "notes");
+  const notes = fake.created[1];
+  const signIn = notes.webContents.session.fetch;
+  notes.webContents.session.fetch = async (url, init) => {
+    crew.instances = gaveUp;
+    return signIn(url, init);
+  };
+  await Promise.all([...host._pendingLoads]);
+  assert.ok(fake.exchanges.some((url) => url.includes("/notes")), "it was still the crew's port when it signed in");
+  assert.deepStrictEqual(notes.loaded, [], "the signed-in load never goes to the port's new owner");
+  assert.strictEqual(notes.isDestroyed(), true);
+  assert.strictEqual(host._targets.get("pets")?.instanceId ?? "self", "self", "the target is dropped");
 });
 
 test("gatewayChoice: a reused crew target is re-checked every tick, so its windows leave a port it gave up", async (t) => {
@@ -941,7 +1186,7 @@ test("gatewayChoice: a reused crew target is re-checked every tick, so its windo
   // Inside the reuse window: nothing re-resolves the target unless the tick re-checks it.
   await host.reconcileOnce();
   assert.strictEqual(remote.isDestroyed(), true);
-  assert.deepStrictEqual(laterLoads(fake), [`${BACKEND}/popout/desktop/pets/panel?token=tok`]);
+  assert.deepStrictEqual(laterLoads(fake), [`${BACKEND}/popout/desktop/pets/panel`]);
 });
 
 test("gatewayChoice: a window added here is checked against the crew inside the reuse window", async (t) => {
@@ -991,10 +1236,229 @@ test("gatewayChoice: a stored crew that does not answer at start opens the windo
   await host.start();
   t.after(() => host.stop());
   const [local] = ctx.fake.created;
-  assert.deepStrictEqual(local.loaded, [`${BACKEND}/popout/desktop/pets/panel?token=tok`]);
+  assert.deepStrictEqual(local.loaded, [`${BACKEND}/popout/desktop/pets/panel`]);
   // The crew answers on a later tick: the windows move there.
   delete crew.remote;
   await host.reconcileOnce();
   assert.strictEqual(local.isDestroyed(), true);
   assert.match(ctx.fake.created[1].loaded[0], /^http:\/\/localhost:7778\//);
+});
+
+// ── Off here, served by the crew chosen for it ───────────────────────────────
+
+/** "pets" switched off on this computer's gateway, declaring *declared* and holding *approved* here. */
+function offHere(declared = ["gatewayChoice"], approved = ["gatewayChoice"], desktop = PANEL_APP) {
+  return { ...capRow("pets", declared, approved, desktop), enabled: false };
+}
+
+/** A host over *rows* and one crew, with "pets" pointed at that crew before start. */
+async function choseCrew(t, rows, crew, overrides = {}) {
+  const store = new Map([["appWindowGatewayChoices", { pets: "crew" }]]);
+  const ctx = makeHost(rows);
+  const host = createAppWindowHost({
+    electron: ctx.fake.electron,
+    backendUrl: BACKEND,
+    preloadPath: "/shell/app-window-preload.js",
+    fetchGatewayAuth: async () => ({ value: "tok", viaCookie: false }),
+    fetchImpl: crewNetwork(ctx.state, crew),
+    gatewayStore: { get: (k) => store.get(k), set: (k, v) => store.set(k, v) },
+    log: () => {},
+    platform: "darwin",
+    ...overrides,
+  });
+  await host.start();
+  t.after(() => host.stop());
+  return { host, fake: ctx.fake, state: ctx.state, store };
+}
+
+test("a host keeps every tick while the crew chosen for an app cannot tell", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const crew = { instances: [CONNECTED], token: "remote-tok", enabled: true, remote: new Error("link restarting") };
+  const { fake, state } = await choseCrew(t, [offHere()], crew);
+  assert.strictEqual(fake.created.length, 0);
+  assert.strictEqual(await probesOver(t, state, 12), 12);
+});
+
+test("a host keeps every tick while a window it should open does not open", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { electron } = fakeElectron();
+  const failing = class extends electron.BrowserWindow {
+    constructor() {
+      throw new Error("no window");
+    }
+  };
+  const { host, state } = await started([appRow("pets", PANEL_APP)], { electron: { ...electron, BrowserWindow: failing } });
+  t.after(() => host.stop());
+  assert.strictEqual(await probesOver(t, state, 12), 12);
+});
+
+test("off here: the crew chosen for the app serves its windows while the app is on there", async (t) => {
+  const crew = { instances: [CONNECTED], token: "remote-tok", enabled: true };
+  const { host, fake } = await choseCrew(t, [offHere()], crew);
+  assert.strictEqual(fake.created.length, 1);
+  const [remote] = fake.created;
+  assert.deepStrictEqual(remote.loaded, ["http://localhost:7778/popout/desktop/pets/panel"]);
+  // The crew switches it off too: a definite no, so nothing stays and nothing opens here.
+  crew.enabled = false;
+  host._targets.get("pets").at = 0;
+  await host.reconcileOnce();
+  assert.strictEqual(remote.isDestroyed(), true);
+  assert.strictEqual(fake.created.length, 1, "this computer has the app off: no window here");
+});
+
+test("off here: a non-answer keeps an open crew window and never creates one", async (t) => {
+  const crew = { instances: [CONNECTED], token: "remote-tok", enabled: true, remote: new Error("link restarting") };
+  const { host, fake } = await choseCrew(t, [offHere()], crew);
+  assert.strictEqual(fake.created.length, 0, "not knowing never opens a window for an app off here");
+  delete crew.remote;
+  await host.reconcileOnce();
+  const [remote] = fake.created;
+  assert.match(remote.loaded[0], /^http:\/\/localhost:7778\//);
+  crew.remote = new Error("link restarting");
+  host._targets.get("pets").at = 0;
+  await host.reconcileOnce();
+  assert.strictEqual(remote.isDestroyed(), false, "the open window is kept");
+  // Once it is gone, a non-answer does not bring it back.
+  remote.destroy();
+  host._targets.get("pets").at = 0;
+  await host.reconcileOnce();
+  assert.strictEqual(fake.created.length, 1);
+});
+
+test("off here: a non-answer keeps only the windows still open; none is created until the crew answers", async (t) => {
+  const DECLARED = {
+    windows: [
+      { id: "a", entry: "desktop/a.mjs", kind: "panel", openOnEnable: true },
+      { id: "b", entry: "desktop/b.mjs", kind: "panel", openOnEnable: true },
+      { id: "bg", entry: "desktop/bg.mjs", kind: "background" },
+    ],
+    shortcuts: [{ id: "show-b", accelerator: "CommandOrControl+Alt+B", window: "b" }],
+  };
+  const clock = { now: 1_000_000 };
+  const crew = { instances: [CONNECTED], token: "remote-tok", enabled: true, desktop: DECLARED };
+  const { host, fake } = await choseCrew(
+    t, [offHere(["gatewayChoice"], ["gatewayChoice"], DECLARED)], crew, { now: () => clock.now },
+  );
+  const [a, b] = fake.created;
+  assert.strictEqual(fake.created.length, 2);
+  fake.ipc[CHANNELS.open](fromWindow(a), "bg");
+  await Promise.all([...host._pendingLoads]);
+  const bg = fake.created[2];
+  assert.strictEqual(bg.loaded[0], "http://localhost:7778/popout/desktop/pets/bg");
+
+  // The crew stops answering while one of the windows is closed.
+  b.destroy();
+  crew.remote = new Error("link restarting");
+  host._targets.get("pets").at = 0;
+  await host.reconcileOnce();
+  assert.strictEqual(fake.created.length, 3, "an openOnEnable window is not reopened");
+  assert.strictEqual(a.isDestroyed(), false, "the open window is kept");
+  fake.registered.get("CommandOrControl+Alt+B")();
+  fake.ipc[CHANNELS.open](fromWindow(a), "b");
+  bg.webContents.events["render-process-gone"]();
+  assert.strictEqual(fake.created.length, 3, "neither a press, open() nor a background reopen creates one");
+
+  // Core's registry does not answer the reused target's check either.
+  host._targets.get("pets").at = clock.now;
+  crew.list = new Error("core busy");
+  await host.reconcileOnce();
+  assert.strictEqual(fake.created.length, 3);
+  assert.strictEqual(a.isDestroyed(), false);
+
+  // The crew answers: what is declared is opened from it again, the background page too.
+  delete crew.list;
+  delete crew.remote;
+  host._targets.get("pets").at = 0;
+  await host.reconcileOnce();
+  const reopened = fake.created.slice(3);
+  assert.deepStrictEqual(reopened.map((w) => w.loaded[0].split("?")[0]).sort(), [
+    "http://localhost:7778/popout/desktop/pets/b",
+    "http://localhost:7778/popout/desktop/pets/bg",
+  ]);
+});
+
+test("off here: a background page that dies while the crew is silent comes back when it answers, and not after a no", async (t) => {
+  const DECLARED = {
+    windows: [
+      { id: "a", entry: "desktop/a.mjs", kind: "panel", openOnEnable: true },
+      { id: "bg", entry: "desktop/bg.mjs", kind: "background" },
+    ],
+  };
+  const reopenedBackground = (fake, from) => fake.created.slice(from)
+    .filter((w) => w.loaded[0] === "http://localhost:7778/popout/desktop/pets/bg");
+  for (const answer of ["yes", "no"]) {
+    const clock = { now: 1_000_000 };
+    const crew = { instances: [CONNECTED], token: "remote-tok", enabled: true, desktop: DECLARED };
+    const { host, fake } = await choseCrew(
+      t, [offHere(["gatewayChoice"], ["gatewayChoice"], DECLARED)], crew, { now: () => clock.now },
+    );
+    const [a] = fake.created;
+    fake.ipc[CHANNELS.open](fromWindow(a), "bg");
+    await Promise.all([...host._pendingLoads]);
+    const bg = fake.created[1];
+    // The background page is the app's last window when the crew goes quiet.
+    a.destroy();
+    crew.remote = new Error("link restarting");
+    host._targets.get("pets").at = 0;
+    await host.reconcileOnce();
+    assert.strictEqual(bg.isDestroyed(), false, answer);
+    bg.webContents.events["render-process-gone"]();
+    // A second silent tick, with no window of the app left open.
+    host._targets.get("pets").at = 0;
+    await host.reconcileOnce();
+    assert.strictEqual(fake.created.length, 2, `${answer}: a non-answer opens nothing`);
+
+    delete crew.remote;
+    if (answer === "no") crew.enabled = false;
+    host._targets.get("pets").at = 0;
+    await host.reconcileOnce();
+    if (answer === "yes") {
+      assert.strictEqual(reopenedBackground(fake, 2).length, 1, "the crew answers: the background page is reopened");
+      continue;
+    }
+    assert.strictEqual(fake.created.length, 2, "a definite no reopens nothing");
+    // The no dropped the pending reopen: the crew turning it back on opens only openOnEnable windows.
+    crew.enabled = true;
+    host._targets.get("pets").at = 0;
+    await host.reconcileOnce();
+    assert.strictEqual(reopenedBackground(fake, 2).length, 0, "the dropped reopen does not come back");
+  }
+});
+
+test("off here: switching the app off keeps the windows a crew serves; choosing this computer closes them", async (t) => {
+  const crew = { instances: [CONNECTED], token: "remote-tok", enabled: true };
+  const { host, fake, state, store } = await choseCrew(t, [capRow("pets", ["gatewayChoice"], ["gatewayChoice"])], crew);
+  const [remote] = fake.created;
+  assert.match(remote.loaded[0], /^http:\/\/localhost:7778\//);
+  remote.webContents.url = remote.loaded[0];
+  state.rows = [offHere()];
+  await host.reconcileOnce();
+  assert.strictEqual(remote.isDestroyed(), false, "a local switch-off does not take a crew's windows away");
+  assert.strictEqual(fake.created.length, 1);
+  const back = await fake.ipc[CHANNELS.chooseGateway](fromWindow(remote), "self");
+  assert.deepStrictEqual(back, { ok: true, chosen: "self", showing: "self" });
+  assert.strictEqual(remote.isDestroyed(), true);
+  assert.strictEqual(fake.created.length, 1, "this computer has the app off: nothing opens here");
+  assert.deepStrictEqual(store.get("appWindowGatewayChoices"), {});
+});
+
+test("NEGATIVE: an app off here that does not hold gatewayChoice here is served nothing, whatever crew is stored", async (t) => {
+  for (const [declared, approved] of [[["gatewayChoice"], []], [["gatewayChoice"], null], [["localFiles"], ["localFiles"]]]) {
+    const crew = { instances: [CONNECTED], token: "remote-tok", enabled: true };
+    const { fake, state } = await choseCrew(t, [offHere(declared, approved)], crew);
+    assert.strictEqual(fake.created.length, 0, JSON.stringify([declared, approved]));
+    assert.ok(
+      state.fetches.every((f) => !f.url.includes("/api/instances") && !f.url.startsWith("http://localhost:7778")),
+      "no crew is even asked",
+    );
+  }
+});
+
+test("NEGATIVE: an app off here with no desktop block, or one skipped at boot, is served nothing", async (t) => {
+  const crew = { instances: [CONNECTED], token: "remote-tok", enabled: true };
+  const plain = { name: "pets", enabled: false, manifest: { name: "pets", permissions: { desktopCapabilities: ["gatewayChoice"] } }, desktopCapabilitiesGrant: { approved: ["gatewayChoice"], staged: [] } };
+  for (const row of [plain, { ...offHere(), unavailable: { reason: "OSError: denied" } }]) {
+    const { fake } = await choseCrew(t, [row], crew);
+    assert.strictEqual(fake.created.length, 0);
+  }
 });

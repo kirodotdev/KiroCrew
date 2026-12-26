@@ -24,10 +24,13 @@ import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest'
 vi.mock('@radix-ui/react-dropdown-menu', async () => await import('./__mocks__/@radix-ui/react-dropdown-menu'))
 
 import { screen, waitFor, fireEvent, act, within } from '@testing-library/react'
+import { i18nT } from '../i18n/t'
+import { confirmAction } from './confirmAction'
 import userEvent from '@testing-library/user-event'
 import ChannelPage from '../pages/ChannelPage'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
+import { pressMouse } from './mousePress'
 
 vi.mock('../api/client')
 
@@ -103,6 +106,8 @@ async function openAgentsPanel(name = '1 agent') {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(api.viewerOwnerOk).mockReset()
+  vi.mocked(api.viewerOwnerOnlyActions).mockReset()
   mockApi([channelOf()])
 })
 
@@ -186,7 +191,7 @@ describe('ChannelPage — message list', () => {
     await renderPage()
     await userEvent.click(screen.getByRole('button', { name: /Approve/ }))
     await waitFor(() => expect(vi.mocked(api).channelApproveAgent)
-      .toHaveBeenCalledWith('ch1', 'a1', 'approved', undefined))
+      .toHaveBeenCalledWith('ch1', 'a1', 'approved', undefined, undefined))
   })
 
   it('hides the per-command tiers on a non-shell approval card', async () => {
@@ -238,7 +243,7 @@ describe('ChannelPage — message list', () => {
     const cmdItem = items.find(b => b.textContent?.includes('rm -rf build'))!
     fireEvent.click(cmdItem)
     await waitFor(() => expect(vi.mocked(api).channelApproveAgent)
-      .toHaveBeenCalledWith('ch1', 'a1', 'trust_command', 'rm -rf build'))
+      .toHaveBeenCalledWith('ch1', 'a1', 'trust_command', 'rm -rf build', undefined))
   })
 
   it('forwards the trust_base pattern from the trust dropdown', async () => {
@@ -254,7 +259,7 @@ describe('ChannelPage — message list', () => {
     const baseItem = items.find(b => b.textContent?.includes('commands'))!
     fireEvent.click(baseItem)
     await waitFor(() => expect(vi.mocked(api).channelApproveAgent)
-      .toHaveBeenCalledWith('ch1', 'a1', 'trust_base', 'rm *'))
+      .toHaveBeenCalledWith('ch1', 'a1', 'trust_base', 'rm *', undefined))
   })
 
   it('restores the live card when a command trust decision is refused', async () => {
@@ -306,7 +311,7 @@ describe('ChannelPage — message list', () => {
     await renderPage()
     await userEvent.click(screen.getByRole('button', { name: 'Trust all tools in this channel — persists across restarts' }))
     await waitFor(() => expect(vi.mocked(api).channelApproveAgent)
-      .toHaveBeenCalledWith('ch1', 'a1', 'trust', undefined))
+      .toHaveBeenCalledWith('ch1', 'a1', 'trust', undefined, undefined))
     // Legacy cards must never send a command-scoped action.
     for (const call of vi.mocked(api).channelApproveAgent.mock.calls) {
       expect(['approved', 'rejected', 'trust']).toContain(call[2])
@@ -467,6 +472,51 @@ describe('ChannelPage — agents sidebar', () => {
     expect(screen.queryByText('all')).not.toBeInTheDocument()
   })
 
+  // The server's read carries only its newest 50 messages, so a refusal must
+  // take the member list from it and keep the transcript the page holds.
+  const growLiveTranscript = () => {
+    const live = Array.from({ length: 55 }, (_, i) => message({ id: `m${i}`, content: `Live note ${i}` }))
+    for (const m of live) wsEvent('channel_message', { channel_id: 'ch1', message: m })
+    vi.mocked(api).channelGet = vi.fn().mockResolvedValue(channelOf({ messages: live.slice(-50) }))
+  }
+
+  it('keeps the whole live transcript when a listen-mode change is refused', async () => {
+    vi.mocked(api).channelUpdateAgent = vi.fn().mockRejectedValue(new Error('nope'))
+    await renderPage()
+    growLiveTranscript()
+    await openAgentsPanel()
+    await userEvent.click(screen.getByText('mention'))
+    await userEvent.click(within(await screen.findByRole('menu')).getByText('all'))
+    await screen.findByTestId('channel-error')
+    expect(vi.mocked(api).channelGet).toHaveBeenCalledWith('ch1')
+    await waitFor(() => expect(screen.getByText('mention')).toBeInTheDocument())
+    for (let i = 0; i < 55; i++) expect(screen.getByText(`Live note ${i}`)).toBeInTheDocument()
+  })
+
+  it('keeps the whole live transcript when a dismiss is refused', async () => {
+    vi.mocked(api).channelDismissAgent = vi.fn().mockRejectedValue(new Error('nope'))
+    await renderPage()
+    growLiveTranscript()
+    await openAgentsPanel()
+    await userEvent.click(screen.getByTitle('Dismiss'))
+    await screen.findByTestId('channel-error')
+    expect(vi.mocked(api).channelGet).toHaveBeenCalledWith('ch1')
+    for (let i = 0; i < 55; i++) expect(screen.getByText(`Live note ${i}`)).toBeInTheDocument()
+  })
+
+  it("keeps the whole live transcript when one agent's context is cleared", async () => {
+    // A per-agent clear resets that agent's session; the shared history stays.
+    vi.mocked(api).channelClearContext = vi.fn().mockResolvedValue({ ok: true, cleared: ['Researcher'] })
+    await renderPage()
+    growLiveTranscript()
+    await openAgentsPanel()
+    await userEvent.click(screen.getByTitle('Clear context'))
+    await confirmAction('Clear context')
+    await waitFor(() => expect(vi.mocked(api).channelGet).toHaveBeenCalledWith('ch1'))
+    await screen.findByTestId('clear-context-done')
+    for (let i = 0; i < 55; i++) expect(screen.getByText(`Live note ${i}`)).toBeInTheDocument()
+  })
+
   it('closes the listen menu on Escape', async () => {
     await renderPage()
     await openAgentsPanel()
@@ -482,10 +532,10 @@ describe('ChannelPage — agents sidebar', () => {
     await userEvent.click(screen.getByText('mention'))
     const menu = await screen.findByRole('menu')
 
-    fireEvent.mouseDown(menu)
+    pressMouse(menu)
     expect(screen.getByRole('menu')).toBeInTheDocument()
 
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
   })
 
@@ -495,7 +545,9 @@ describe('ChannelPage — agents sidebar', () => {
     await userEvent.click(screen.getByTitle('Dismiss'))
     await waitFor(() => expect(vi.mocked(api).channelDismissAgent)
       .toHaveBeenCalledWith('ch1', 'a1'))
-    await waitFor(() => expect(screen.getByTitle('Dismiss')).toBeInTheDocument())
+    // The row stays, listed as done, without the controls of a live seat.
+    await waitFor(() => expect(screen.getByText('done')).toBeInTheDocument())
+    expect(screen.queryByTitle('Dismiss')).not.toBeInTheDocument()
     expect(screen.queryByTitle('Clear context')).not.toBeInTheDocument()
   })
 
@@ -779,21 +831,124 @@ describe('ChannelPage — New Channel dialog', () => {
 })
 
 describe('ChannelPage — close channel', () => {
+  it('is off for a teammate: closing a channel deletes its transcript', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue(['session.delete'])
+    await renderPage()
+    expect(await screen.findByTitle(i18nT('sharedCrew.owner_only'))).toBeDisabled()
+  })
+
   it('closes the channel on confirm and clears the selection', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     await renderPage()
     await userEvent.click(screen.getByTitle('Close channel'))
+    const dialog = await screen.findByRole('dialog', { name: 'Close channel' })
+    expect(within(dialog).getByText(i18nT('pages.channelPage.close_this_channel_all_agents_will_be_dismissed'), { selector: 'p' })).toBeInTheDocument()
+    await confirmAction('Close')
     await waitFor(() => expect(vi.mocked(api).channelClose).toHaveBeenCalledWith('ch1'))
     await waitFor(() => expect(screen.getByText('Create a channel to get started')).toBeInTheDocument())
+  })
+
+  it('returns to the narrow channel list after confirming the selected channel close', async () => {
+    const originalMatchMedia = window.matchMedia.bind(window)
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)'
+      ? { matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
+      : originalMatchMedia(query))
+    try {
+      await renderPage()
+      const list = screen.getByText('+ New').parentElement!.parentElement!
+      fireEvent.click(screen.getAllByText('Gamma rollout').find(node => node.tagName !== 'H2')!)
+      expect(list).toHaveClass('hidden')
+      await userEvent.click(screen.getByTitle('Close channel'))
+      await confirmAction('Close')
+      await waitFor(() => expect(vi.mocked(api).channelClose).toHaveBeenCalledWith('ch1'))
+      await waitFor(() => expect(list).not.toHaveClass('hidden'))
+      expect(screen.getByText('+ New')).toBeInTheDocument()
+      expect(screen.getByText('No channels yet')).toBeInTheDocument()
+    } finally {
+      media.mockRestore()
+    }
+  })
+
+  it('returns to the narrow list when channel_closed arrives before the close response', async () => {
+    const originalMatchMedia = window.matchMedia.bind(window)
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)'
+      ? { matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
+      : originalMatchMedia(query))
+    let finishClose: () => void = () => {}
+    vi.mocked(api).channelClose = vi.fn().mockReturnValue(new Promise<void>(resolve => { finishClose = resolve }))
+    try {
+      await renderPage()
+      const list = screen.getByText('+ New').parentElement!.parentElement!
+      fireEvent.click(screen.getAllByText('Gamma rollout').find(node => node.tagName !== 'H2')!)
+      expect(list).toHaveClass('hidden')
+      await userEvent.click(screen.getByTitle('Close channel'))
+      await confirmAction('Close')
+      await waitFor(() => expect(vi.mocked(api).channelClose).toHaveBeenCalledWith('ch1'))
+      wsEvent('channel_closed', { channel_id: 'ch1' })
+      await screen.findByText('No channels yet')
+      expect(list).toHaveClass('hidden')
+      await act(async () => { finishClose() })
+      await waitFor(() => expect(list).not.toHaveClass('hidden'))
+    } finally {
+      media.mockRestore()
+    }
+  })
+
+  it('returns to the narrow list, not to a fallback channel, when channel_closed beats the close response', async () => {
+    mockApi([channelOf(), channelOf({ id: 'ch2', topic: 'Other rollout' })])
+    const originalMatchMedia = window.matchMedia.bind(window)
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)'
+      ? { matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
+      : originalMatchMedia(query))
+    let finishClose: () => void = () => {}
+    vi.mocked(api).channelClose = vi.fn().mockReturnValue(new Promise<void>(resolve => { finishClose = resolve }))
+    try {
+      await renderPage()
+      const list = screen.getByText('+ New').parentElement!.parentElement!
+      fireEvent.click(screen.getAllByText('Gamma rollout').find(node => node.tagName !== 'H2')!)
+      expect(list).toHaveClass('hidden')
+      await userEvent.click(screen.getByTitle('Close channel'))
+      await confirmAction('Close')
+      await waitFor(() => expect(vi.mocked(api).channelClose).toHaveBeenCalledWith('ch1'))
+      wsEvent('channel_closed', { channel_id: 'ch1' })
+      await screen.findByRole('heading', { name: 'Other rollout' })
+      await act(async () => { finishClose() })
+      await waitFor(() => expect(list).not.toHaveClass('hidden'))
+    } finally {
+      media.mockRestore()
+    }
+  })
+
+  it('returns to the narrow list when the closed channel was a fallback shown after the selected one was closed elsewhere', async () => {
+    mockApi([channelOf(), channelOf({ id: 'ch2', topic: 'Other rollout' })])
+    const originalMatchMedia = window.matchMedia.bind(window)
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)'
+      ? { matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
+      : originalMatchMedia(query))
+    try {
+      await renderPage()
+      const list = screen.getByText('+ New').parentElement!.parentElement!
+      fireEvent.click(screen.getAllByText('Gamma rollout').find(node => node.tagName !== 'H2')!)
+      wsEvent('channel_closed', { channel_id: 'ch1' })
+      await screen.findByRole('heading', { name: 'Other rollout' })
+      expect(list).toHaveClass('hidden')
+      await userEvent.click(screen.getByTitle('Close channel'))
+      await confirmAction('Close')
+      await waitFor(() => expect(vi.mocked(api).channelClose).toHaveBeenCalledWith('ch2'))
+      await waitFor(() => expect(list).not.toHaveClass('hidden'))
+      expect(screen.getByText('No channels yet')).toBeInTheDocument()
+    } finally {
+      media.mockRestore()
+    }
   })
 
   it('keeps the channel and reports it when the close request fails', async () => {
     // Removing the channel under a "Failed to close channel" notice would show
     // the action as done; a refused close leaves the list as it was.
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     vi.mocked(api).channelClose = vi.fn().mockRejectedValue(new Error('already gone'))
     await renderPage()
     await userEvent.click(screen.getByTitle('Close channel'))
+    await confirmAction('Close')
     const notice = await screen.findByTestId('channel-error')
     expect(notice).toHaveTextContent('Failed to close channel')
     expect(notice).toHaveTextContent('already gone')
@@ -801,10 +956,23 @@ describe('ChannelPage — close channel', () => {
     expect(screen.queryByText('No channels yet')).not.toBeInTheDocument()
   })
 
-  it('does nothing when the confirm is cancelled', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(false)
+  it('closes the channel the dialog was raised for and keeps showing the channel opened while the dialog was up', async () => {
+    mockApi([channelOf(), channelOf({ id: 'ch2', topic: 'Other rollout' }), channelOf({ id: 'ch3', topic: 'Third rollout' })])
     await renderPage()
     await userEvent.click(screen.getByTitle('Close channel'))
+    await screen.findByRole('dialog')
+    fireEvent.click(screen.getByText('Third rollout'))
+    await screen.findByRole('heading', { name: 'Third rollout' })
+    await confirmAction('Close')
+    await waitFor(() => expect(vi.mocked(api).channelClose).toHaveBeenCalledWith('ch1'))
+    expect(screen.getByRole('heading', { name: 'Third rollout' })).toBeInTheDocument()
+  })
+
+  it('does nothing when the confirm is cancelled', async () => {
+    await renderPage()
+    await userEvent.click(screen.getByTitle('Close channel'))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     expect(vi.mocked(api).channelClose).not.toHaveBeenCalled()
     expect(screen.getByRole('heading', { name: 'Gamma rollout' })).toBeInTheDocument()
   })
@@ -860,6 +1028,58 @@ describe('ChannelPage — socket events', () => {
     expect(screen.getByText('is working…')).toBeInTheDocument()
     wsEvent('channel_agent_left', { channel_id: 'ch1', agent_id: 'a1' })
     await waitFor(() => expect(screen.queryByText('is working…')).not.toBeInTheDocument())
+  })
+
+  it('re-reads the channel when the orchestrator leaves, so the successor shows its new listen mode', async () => {
+    mockApi([channelOf({ members: {
+      a1: member({ role: 'Lead', is_orchestrator: true, listen_mode: 'all' }),
+      a2: member({ id: 'a2', role: 'Researcher', listen_mode: 'mention' }),
+    } })])
+    // The server hands the seat to a2 and switches it to listen to all messages.
+    const afterHandover = channelOf({
+      members: { a2: member({ id: 'a2', role: 'Researcher', is_orchestrator: true, listen_mode: 'all' }) },
+      departed: [{ id: 'a1', role: 'Lead', agent_name: 'kirocrew' }],
+    })
+    await renderPage()
+    await openAgentsPanel('2 agents')
+    expect(screen.getByText('mention')).toBeInTheDocument()
+    vi.mocked(api).channelGet = vi.fn().mockResolvedValue(afterHandover)
+    wsEvent('channel_agent_left', { channel_id: 'ch1', agent_id: 'a1' })
+    await waitFor(() => expect(api.channelGet).toHaveBeenCalledWith('ch1'))
+    await waitFor(() => expect(screen.queryByText('mention')).not.toBeInTheDocument())
+    // The departed orchestrator stays listed as done, as a departed member does.
+    expect(screen.getByText('Lead')).toBeInTheDocument()
+    expect(screen.getByText('done')).toBeInTheDocument()
+  })
+
+  it('keeps the whole live transcript when the orchestrator leaves', async () => {
+    const lead = member({ role: 'Lead', is_orchestrator: true, listen_mode: 'all' })
+    mockApi([channelOf({ members: { a1: lead, a2: member({ id: 'a2', role: 'Researcher', listen_mode: 'mention' }) } })])
+    await renderPage()
+    const live = Array.from({ length: 55 }, (_, i) => message({ id: `m${i}`, content: `Live note ${i}` }))
+    for (const m of live) wsEvent('channel_message', { channel_id: 'ch1', message: m })
+    expect(screen.getByText('Live note 0')).toBeInTheDocument()
+    // The server's read carries only its newest 50 messages.
+    vi.mocked(api).channelGet = vi.fn().mockResolvedValue(channelOf({
+      members: { a2: member({ id: 'a2', role: 'Researcher', is_orchestrator: true, listen_mode: 'all' }) },
+      messages: live.slice(-50),
+    }))
+    await openAgentsPanel('2 agents')
+    wsEvent('channel_agent_left', { channel_id: 'ch1', agent_id: 'a1' })
+    await waitFor(() => expect(screen.queryByText('mention')).not.toBeInTheDocument())
+    expect(screen.getByText('all')).toBeInTheDocument()
+    for (let i = 0; i < 55; i++) expect(screen.getByText(`Live note ${i}`)).toBeInTheDocument()
+  })
+
+  it('does not re-read the channel when a non-orchestrator member leaves', async () => {
+    mockApi([channelOf({ members: {
+      a1: member({ role: 'Lead', is_orchestrator: true, listen_mode: 'all' }),
+      a2: member({ id: 'a2', role: 'Researcher', listen_mode: 'mention' }),
+    } })])
+    await renderPage()
+    vi.mocked(api).channelGet = vi.fn()
+    wsEvent('channel_agent_left', { channel_id: 'ch1', agent_id: 'a2' })
+    expect(api.channelGet).not.toHaveBeenCalled()
   })
 
   it('empties the transcript on a shared channel_context_cleared', async () => {

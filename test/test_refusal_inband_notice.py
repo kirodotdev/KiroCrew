@@ -62,7 +62,7 @@ class _SteerClient:
         self.calls: list[str] = []
         self.steered: list[str] = []
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         self.steered.append(message)
         return self._steer_result
@@ -72,7 +72,7 @@ class _SteerClient:
 
 
 class _RaisingSteerClient(_SteerClient):
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         raise RuntimeError("transport gone")
 
@@ -150,7 +150,9 @@ class TestSteerPolicyNotice:
     @pytest.mark.asyncio
     async def test_client_missing_the_attribute_is_treated_as_unsupported(self):
         class _Bare:
-            async def steer(self, message: str) -> bool:  # pragma: no cover - never reached
+            async def steer(
+                self, message: str, *, origin: str = "user"
+            ) -> bool:  # pragma: no cover - never reached
                 raise AssertionError("must not be called")
 
         notices: list[str] = []
@@ -294,7 +296,8 @@ class TestFloorDenialExplainsItself:
 
     def test_regex_tier_denial_carries_no_explanation_line(self):
         # Unchanged for a real pattern match: there the identifier IS accurate.
-        out = self._deny("rm -rf /")
+        # under ``/``, not ``/`` itself: the root-wipe floor is not a regex tier
+        out = self._deny("rm -rf /opt")
         assert out
         assert len(out.splitlines()) == 1
 
@@ -320,13 +323,17 @@ class TestRefusalRowKeepsItsReason:
 
     def test_running_row_is_still_refined(self):
         # The refinement is useful on a live row; only refusals are exempt.
-        assert _refined_tool_row_content("🔧 old title", "new title") == "🔧 new title"
+        assert _refined_tool_row_content("🔧 old title", "new title") == "Tool: new title"
+        assert _refined_tool_row_content("Tool: old title", "new title") == "Tool: new title"
 
     def test_completed_row_is_still_refined(self):
-        assert _refined_tool_row_content("✅ old title", "new title") == "✅ new title"
+        assert _refined_tool_row_content("✅ old title", "new title") == "Approved: new title"
+        assert (
+            _refined_tool_row_content("Approved: old title", "new title") == "Approved: new title"
+        )
 
     def test_unprefixed_row_gets_the_running_icon(self):
-        assert _refined_tool_row_content("bare text", "new title") == "🔧 new title"
+        assert _refined_tool_row_content("bare text", "new title") == "Tool: new title"
 
 
 class TestRecoveryIsNowAFallback:
@@ -861,7 +868,7 @@ class TestEveryHostDenyCallSiteIsWired:
             ),
             (
                 "approval timeout",
-                "format_approval_timeout_card(_approval_window)",
+                "format_approval_timeout_card(\n            _approval_window, yolo_covers=",
                 400,
                 "DENY_CAUSE_APPROVAL_TIMEOUT",
             ),

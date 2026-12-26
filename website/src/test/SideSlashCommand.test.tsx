@@ -130,7 +130,7 @@ describe('/side slash command interception', () => {
     // The COMPOSER's wording, not the panel's notice: nothing opened, so there is
     // no Retry button here, and copy that told the reader to press one would point
     // at a control they cannot see.
-    expect(result.intercepted && result.error).toMatch(/the command was not run\. Your message is still in the composer\./)
+    expect(result.intercepted && result.error).toMatch(/the command did not run\. Send your message again\. It is still in the composer\./)
     expect(result.intercepted && result.error).not.toMatch(/Retry before asking/)
     expect(mockSideTurn).not.toHaveBeenCalled()
     expect(store.getState().chat.slotSideRestored[SLOT]).toBeUndefined()
@@ -154,7 +154,7 @@ describe('/side slash command interception', () => {
     expect(settled).toBe(true)
     const result = await pending
     expect(result).toMatchObject({ intercepted: true, failed: true, stage: 'open' })
-    expect(result.intercepted && result.error).toMatch(/the command was not run\. Your message is still in the composer\./)
+    expect(result.intercepted && result.error).toMatch(/the command did not run\. Send your message again\. It is still in the composer\./)
     expect(mockSideTurn).not.toHaveBeenCalled()
     expect(store.getState().chat.activityTab).not.toBe('side')
   })

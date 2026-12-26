@@ -232,17 +232,18 @@ def _start_command(session_id: str, remote_argv: Sequence[str], orphan_timeout: 
         'command -v python3 >/dev/null || { echo "python3 is not installed" >&2; exit 4; }; '
         # A private launcher script keeps the quoted argv intact.
         f'R="$S/{sid}.run"; printf "%s\\n" {shlex.quote(launcher)} > "$R"; '
-        f'W="/bin/sh $R"; : >"$S/{sid}.log"; '
+        f': >"$S/{sid}.log"; '
         # Coder reaps SSH-session processes (setsid included); a systemd user unit escapes.
         'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; '
         'export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"; '
         "if command -v systemd-run >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then "
         f'echo "launch: systemd-run" >>"$S/{sid}.log"; '
         f'systemd-run --user --collect --quiet --unit="kirocrew-worker-{sid}" -E PATH="$PATH" '
-        f'-p StandardOutput="append:$S/{sid}.log" -p StandardError="append:$S/{sid}.log" $W; '
+        f'-p StandardOutput="append:$S/{sid}.log" -p StandardError="append:$S/{sid}.log" '
+        '/bin/sh "$R"; '
         "else if command -v setsid >/dev/null 2>&1; then L=setsid; else L=; fi; "
         f'echo "launch: nohup ${{L:-plain}}" >>"$S/{sid}.log"; '
-        f'nohup $L $W >>"$S/{sid}.log" 2>&1 </dev/null & fi; '
+        f'nohup $L /bin/sh "$R" >>"$S/{sid}.log" 2>&1 </dev/null & fi; '
         f'i=0; while [ ! -s "$S/{sid}.port" ]; do i=$((i+1)); '
         f'if [ $i -gt 150 ]; then echo "worker did not start" >&2; '
         f'tail -n 3 "$S/{sid}.log" >&2 || true; exit 3; fi; sleep 0.1; done; '
@@ -406,7 +407,7 @@ class RemoteWorkerLaunch:
         return out.decode("utf-8", "replace")[-2000:]
 
     def dial_argv(self, port: int) -> list[str]:
-        return self.shell.argv(f"python3 {WORKER_DIR}/worker.py attach --port {int(port)}")
+        return self.shell.argv(f'python3 "{WORKER_DIR}/worker.py" attach --port {int(port)}')
 
     async def workspace_server(self, workdir: str) -> dict[str, object]:
         """Install the guest files and return the bridge's ``mcpServers`` element."""

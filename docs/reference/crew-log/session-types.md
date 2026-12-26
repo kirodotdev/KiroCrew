@@ -3,7 +3,7 @@
 **Local page, not a mirror.** Part of the [crew log reference](README.md), which is
 marked as a named exception in [the Reference index](../README.md).
 
-Fifty-three types. Read [envelope.md](envelope.md) first for the fields every entry
+Fifty-four types. Read [envelope.md](envelope.md) first for the fields every entry
 carries; this page covers only each type's `data`.
 
 Session entries are written with `src` `gateway` or `acp` and nothing else. They
@@ -14,19 +14,21 @@ failed-turn closer writes `turn/completed` with `gateway` too. Each type's secti
 names its writers.
 
 Every subsection below follows one template: summary, kind and `src`, when written,
-pairing, fields, invariants, example, reader hint, since.
+pairing, fields, invariants, example, reader hint.
 
 ## Summary
 
 The **Emitter** column says whether this build writes the type. Every row below is
 `live`. A type this kind owns with no producing site is kept under
-[Removed types](#removed-types) instead of being presented as live API.
+[Removed types](#removed-types) instead of being presented as live API, and a type an
+earlier build wrote that logs still hold is under [Retired types](#retired-types).
 
 | Type | One line | Emitter | `src` | Pairing |
 |---|---|---|---|---|
 | [`session/opened`](#sessionopened) | The crew log was created, or a claim re-attached to it. | live | `gateway` | — |
 | [`session/class`](#sessionclass) | The session's class changed after its log was opened. | live | `gateway` | supersedes `session/opened.class` |
 | [`session/closed`](#sessionclosed) | The gateway stopped serving this session. | live | `gateway` | — |
+| [`session/carried`](#sessioncarried) | One slot fold's state, carried into this unit from its slot's earlier units. | live | `gateway` | replaces that fold's state |
 | [`session/unrestored`](#sessionunrestored) | This session's tab was listed as open at startup and did not come back. | live | `gateway` | — |
 | [`session/adopted`](#sessionadopted) | Another session took this one over. | live | `gateway` | supersedes `session/opened.parent` |
 | [`session/released`](#sessionreleased) | This session's parent let it go. | live | `gateway` | retracts the parent edge |
@@ -60,7 +62,6 @@ The **Emitter** column says whether this build writes the type. Every row below 
 | [`subagent/failed`](#subagentfailed) | A child did not finish its work. | live | `gateway` | closer, by `agent_id` |
 | [`ledger/recorded`](#ledgerrecorded) | One session-ledger update: the fields it set and the event explaining them. | live | `gateway` | — |
 | [`object/observed`](#objectobserved) | The state of an object outside the session, as a named producer observed it. | live | `gateway` | — |
-| [`radar/recorded`](#radarrecorded) | One Issue Radar crew-ledger update: the work-item fields it set and the event explaining them. | live | `gateway` | — |
 | [`work/recorded`](#workrecorded) | One work-board mutation: who acted, on which item, and the fields it set. | live | `gateway` | — |
 | [`work/charged`](#workcharged) | One bound worker's charge, relayed by the gateway into the board's own log. | live | `gateway` | — |
 | [`panel/published`](#panelpublished) | One publish of a crew's own webview: the data, and the template that renders it. | live | `gateway` | — |
@@ -99,6 +100,7 @@ entry's write is the point the interrupted-turn repair runs.
 |---|---|---|---|---|
 | `agent` | string | required | Agent name, defaulted to `kirocrew` when the caller names none. | |
 | `slot` | string | required | Slot key. May be empty. | |
+| `session_key` | string | when the opener states it | The session key this session's turns run under: a dashboard tab's effective session key (its linked key when it has one), or a channel conversation's own key. It differs from `slot` for a tab linked to another conversation's key (a workflow's `workflow-<run>` fallback tab linked to the originating chat), and a work-ledger caller in this session is keyed by it. The slot carry reads it back from the slot's new crew log and joins the crew logs headed with its ledger spelling; a new crew log that states none is not carried. Absent on entries written before the field existed. | |
 | `model` | string | required | Model the backend confirmed is serving this session. Empty when that id is not known. | |
 | `model_requested` | string | when this process observed the allocation and a tier resolved one | Model the gateway selected for the allocation that produced this session, before the provider decides whether to send it. | |
 | `cwd` | string | required | Working directory. May be empty. | |
@@ -140,11 +142,10 @@ applies"; that is what
 [reading-from-an-agent.md](reading-from-an-agent.md) means by a closed target
 staying decidable.
 
-`model_requested` is written from #12017 onward. An entry older than that carries
-no such field whatever the gateway chose, so even the qualified reading of an
-absent field holds only for entries written since. A fold spanning the upgrade must
-read an absent field on an older entry as *unknown*, which is the same misreading
-#12017 exists to remove.
+An entry written before `model_requested` existed carries no such field whatever
+the gateway chose, so even the qualified reading of an absent field holds only for
+entries that can carry it. A fold spanning such older entries reads an absent field
+there as *unknown*.
 
 `previous` never names this same session: a re-attach is the same crew log, and a
 self-edge would make a chain walker revisit the crew log it started from.
@@ -214,8 +215,6 @@ repeats. A `null` answer is "no edge to follow", never "there was no earlier cre
 log": retention deletes whole segments off the front, and the edge rides on the
 creating entry.
 
-**Since** — #10091.
-
 ### `session/class`
 
 The session's class changed after its log was opened.
@@ -276,10 +275,17 @@ The gateway stopped serving this session, for a stated reason.
 
 | Field | Type | Required | Meaning | Enum |
 |---|---|---|---|---|
-| `reason` | string | required | The gateway's own end reason, verbatim. The format names these three without clamping them, so a reader handles an unlisted one. | `reset`, `destroyed`, `destroyed_sid_retained` |
+| `reason` | string | required | The gateway's own end reason, verbatim. The format names these four without clamping them, so a reader handles an unlisted one. | `reset`, `destroyed`, `destroyed_sid_retained`, `superseded` |
+| `successor` | string | with `superseded` | The session id of the slot's unit whose `session/carried` entries took over this unit's slot state. | |
+| `by` | string | with `removed`, optional | `self` when the session closed its own tab (`session_close` naming the caller). That close cancels the caller's own turn, so `session_status` does not read that cancelled turn as cut-off work. Absent on every other close. | `self` |
 
 **Invariants** — **Not the end of the file.** Entries from turns already in flight
-may land after it.
+may land after it. `superseded` is written only once a later unit of the same slot
+carries this unit's slot state and no session-map key maps its id; with `destroyed`
+it is one of the two reasons the retention sweep collects a unit on age. It is never
+written on a unit of a slot that holds a session-tree or creation record, nor on one
+that holds a `radar/recorded` entry or an app's own `app:<name>/<action>` entry, and the
+sweep keeps a `superseded` unit that holds any of them.
 
 ```json
 {"type":"session/closed","seq":210,"time":1789000090000,"src":"gateway","data":{"reason":"reset"}}
@@ -288,7 +294,39 @@ may land after it.
 **Reader hint** — Do not stop folding here, and do not treat a later entry as
 corruption. Read to the end of the last segment.
 
-**Since** — #10091.
+### `session/carried`
+
+One slot fold's state, carried into this unit from the units its slot ran under before it.
+
+**Kind and `src`** — `session`; `src` is `gateway`.
+
+**When written** — In a slot's NEWEST unit, once per slot fold, once for the `status`
+session fold the slot's gone rows read, and once for the `worktree` fold of the board
+tree the slot roots, whose state is not its empty start, after the gateway created
+this unit for a slot that already had units and the unit before it settled. All of
+one carry's entries land in one write. Carries no `turn`.
+
+**Pairing** — Replaces the named fold's state for the named slot.
+
+| Field | Type | Required | Meaning | Enum |
+|---|---|---|---|---|
+| `fold` | string | required | The fold whose state this is: a slot-keyed fold, the `status` session fold a slot's gone rows decide on, or a tree fold read from this unit's slot as its root. | |
+| `slot` | string | required | The slot the state belongs to, this unit's own header slot. | |
+| `version` | integer | required | The fold's state version when the state was written. | |
+| `state` | string | required | The fold's state as JSON text, so its key order survives. | |
+
+**Invariants** — A fold that meets this entry for its own fold and the slot it is
+folding (a tree fold folds its root) takes `state` as its state from here on, so the units before this one no longer
+change that fold's answer. That is what lets the gateway close those units
+`superseded` and retention collect them.
+
+```json
+{"type":"session/carried","seq":3,"time":1789000100000,"src":"gateway","data":{"fold":"ledger","slot":"chat-7","version":4,"state":"{\"goal\":\"ship it\"}"}}
+```
+
+**Reader hint** — A reader folding one session ignores it. A reader joining a slot's
+units folds this unit after the earlier ones and replaces the fold's state here; it
+applies the entry only when `slot` is the slot it is folding.
 
 ### `session/unrestored`
 
@@ -318,8 +356,6 @@ something against the set.
 
 **Reader hint** — Read it as "this tab was not shown", never as "this session ended".
 `kept` against `listed` tells a lost working set from one unreadable transcript.
-
-**Since** — #18262.
 
 ### `session/adopted`
 
@@ -356,8 +392,6 @@ states who holds it now.
 `session/adopted` and `session/released`; do not merge them. No fold reads
 `previous_parent`; it is there for a person reading who held the session and when.
 
-**Since** — #12962.
-
 ### `session/released`
 
 This session's parent let it go, so it stands on its own again.
@@ -384,8 +418,6 @@ retraction: it means that entry did not repeat a creator.
 
 **Reader hint** — After this entry the session is a root in the tree until a later
 `session/adopted` says otherwise.
-
-**Since** — #12962.
 
 ### `session/spawned`
 
@@ -418,8 +450,6 @@ entry a gateway restart in between lost the edge.
 own `session/opened` entries names a `parent`. A `session/adopted` or
 `session/released` on the child's log still wins over it.
 
-**Since** — #18341.
-
 ### `turn/started`
 
 A turn was authorized and is about to run.
@@ -435,7 +465,7 @@ stop-before-dispatch gates. A `turn/started` therefore always means the turn ran
 | Field | Type | Required | Meaning | Enum |
 |---|---|---|---|---|
 | `turn` | int | required | Message-boundary ordinal identifying the turn. | |
-| `actor` | string | required | Who caused the turn. An unrecognized value is folded to `other`. | `user`, `app`, `crew`, `cron`, `autonudge`, `subagent`, `agent`, `gateway`, `other` |
+| `actor` | string | required | Who caused the turn. An unrecognized value is folded to `other`. | `user`, `app`, `crew`, `cron`, `autonudge`, `subagent`, `agent`, `resource`, `gateway`, `other` |
 | `depth` | int | required | Prompt depth. | |
 | `message_seq` | int | optional | `seq` of the causing message entry. Omitted when 0 or unknown. | |
 | `attempt` | int | optional | Which try at this ordinal. Omitted at 1; present and greater than 1 on a rerun of the same ordinal. | |
@@ -449,8 +479,6 @@ stop-before-dispatch gates. A `turn/started` therefore always means the turn ran
 
 **Reader hint** — Key a turn on `(turn, attempt)` rather than `turn` alone, taking
 a missing `attempt` as 1.
-
-**Since** — #10091.
 
 ### `turn/refused`
 
@@ -467,7 +495,7 @@ attracts a repair closer.
 | Field | Type | Required | Meaning | Enum |
 |---|---|---|---|---|
 | `turn` | int | required | Turn ordinal. | |
-| `actor` | string | required | Who caused the turn. Same folding as `turn/started`. | `user`, `app`, `crew`, `cron`, `autonudge`, `subagent`, `agent`, `gateway`, `other` |
+| `actor` | string | required | Who caused the turn. Same folding as `turn/started`. | `user`, `app`, `crew`, `cron`, `autonudge`, `subagent`, `agent`, `resource`, `gateway`, `other` |
 | `reason` | string | required | Which gate refused. The writer records the caller's value without constraining it. | `not_authorized`, `gateway_closing`, `stopped_before_dispatch`, `replay_superseded_before_dispatch`, `blocked`, `too_large` |
 | `depth` | int | required | Prompt depth. | |
 
@@ -479,8 +507,6 @@ attracts a repair closer.
 
 **Reader hint** — Count refusals separately from turns. Folding them together
 makes a session look busier than it was.
-
-**Since** — #10091.
 
 ### `turn/completed`
 
@@ -533,8 +559,6 @@ that reported it beside it (`usage` serves `turns.credits_reported` and
 `turns.tokens_reported`). Older logs carry `tokens` as four zeros on a closer whose
 provider reported nothing; read that block as absent, as the fold does.
 
-**Since** — #10091.
-
 ### `write/dropped`
 
 One durable account of writer losses, before later entries resume.
@@ -563,8 +587,6 @@ the point it gives up.
 **Reader hint** — This is the one entry that says the record is incomplete. A
 reader reporting on a session should surface it rather than fold it away, and
 should not try to infer *which* facts are missing.
-
-**Since** — #10091.
 
 ## Message, request and step
 
@@ -604,8 +626,6 @@ or split.
 **Reader hint** — Handle both body forms. Reconstruct an overflow body by reading
 the `chunks` seqs in order and concatenating their `delta` values.
 
-**Since** — #10091.
-
 ### `message/sent`
 
 A finished assistant message — one model call's worth of text.
@@ -636,8 +656,6 @@ rides on [`turn/completed`](#turncompleted).
 
 **Reader hint** — Several of these per turn is normal — one per model call. Do not
 treat the first as the turn's answer.
-
-**Since** — #10091.
 
 ### `message/chunk`
 
@@ -670,8 +688,6 @@ citing entry.
 list; a reader that does not understand the type may skip them, which is what
 `ignorable` promises.
 
-**Since** — #10091.
-
 ### `message/queued`
 
 A message arrived while a turn was already running.
@@ -698,8 +714,6 @@ drains.
 
 **Reader hint** — `queued_seq` names a queue slot and must not be resolved as a
 crew log `seq` or fed to a `ref`.
-
-**Since** — #10091.
 
 ### `request/configured`
 
@@ -731,8 +745,6 @@ list is written: with tool search on, the gateway does not receive one.
 **Reader hint** — The absence of this entry on a turn means the configuration
 matches the last one recorded, not that it is unknown. Carry the value forward.
 
-**Since** — #10091.
-
 ### `context/composed`
 
 What the gateway put in front of the model, block by block.
@@ -753,7 +765,7 @@ there are no blocks to tally.
 | `tokens_estimated` | bool | required | Always `true`. | `true` |
 | `step` | int | optional | Model call ordinal. Omitted when 0. A turn-opening composition is written before the first `step/started`, so it is step-less; join it to the turn's FIRST model call. | |
 | `phase` | string | optional | Which population this composition belongs to: the one-off session-start injection or a per-turn one. Absent when the composer does not state it. | `session_start`, `per_turn` |
-| `omitted` | object | optional | What the composer's budgets cut, keyed by block: `lesson_rules`, `lesson_findings`, `preference_facts`, `preferences_file`, `background`, `member_briefing`, `folder_steering`. Each entry carries a `reason` (`budget`, `cap` or `relevance`) and whichever of `omitted`, `total`, `budget_chars`, `omitted_chars` and `sections` that block's decision has. Counts and budgets only, never omitted content. Absent when nothing was cut. | |
+| `omitted` | object | optional | What the composer's budgets cut, keyed by block: `lesson_rules`, `lesson_findings`, `preference_facts`, `preferences_file`, `background`, `member_briefing`, `folder_steering`, `member_guides`. Each entry carries a `reason` (`budget`, `cap` or `relevance`) and whichever of `omitted`, `total`, `budget_chars`, `omitted_chars` and `sections` that block's decision has. Counts and budgets only, never omitted content. Absent when nothing was cut. | |
 
 **Invariants** — `tokens` is an estimate derived from `chars`, which is why
 `tokens_estimated` is written on every entry rather than only when it is true.
@@ -772,8 +784,6 @@ from.
 **Reader hint** — Do not report these token numbers as billed usage. The billed
 figures are on [`turn/completed`](#turncompleted). An entry with no `step` is the
 turn's opening composition; attribute it to the turn's first model call.
-
-**Since** — #10091.
 
 ### `context/measured`
 
@@ -804,8 +814,6 @@ row.
 ```
 
 **Reader hint** — An absent entry means the engine measured nothing for the turn, never a measurement of zero.
-
-**Since** — #23648.
 
 ### `step/started`
 
@@ -838,8 +846,6 @@ those calls into one step.
 not an exact count: consecutive tool-only calls may share one step. Use `call_index`
 on the tool entries to order every tool call regardless of how the steps fell.
 
-**Since** — #10091.
-
 ### `step/completed`
 
 Closes one model call and records how long it took.
@@ -866,8 +872,6 @@ closer, so a step may be left open by a crash.
 
 **Reader hint** — An open `step/started` with a `turn/completed` after it means the
 turn ended mid-step. That is expected, not damage.
-
-**Since** — #10091.
 
 ## Tool and approval
 
@@ -903,8 +907,6 @@ calls be compared for equality without recording what was passed.
 
 **Reader hint** — `call_id` may be empty, so it is not a safe dictionary key on its
 own. Fall back to `(turn, call_index)`.
-
-**Since** — #10091.
 
 ### `tool/completed`
 
@@ -948,8 +950,6 @@ unmatched completion is a real close rather than a dropped one.
 **Reader hint** — Do not count `unknown` as a failure. Distinguish it from
 `is_error: true`, which is a real reported error.
 
-**Since** — #10091.
-
 ### `approval/requested`
 
 A tool call is waiting on a human.
@@ -982,8 +982,6 @@ so two children's prompts never share an id.
 **Reader hint** — An unmatched request means the process died while a human was
 still deciding.
 
-**Since** — type #10091; written by #11185.
-
 ### `approval/decided`
 
 How an approval resolved.
@@ -1013,8 +1011,6 @@ not read it as an unattributed decision.
 
 **Reader hint** — To count what a person actually approved, filter to entries with
 no `by`.
-
-**Since** — type #10091; written by #11185.
 
 ### `approval/bridged`
 
@@ -1052,8 +1048,6 @@ the decision, and the waiter writes `approval/decided` as it does for any surfac
 **Reader hint** — To see refused or expired attempts on an approval, filter to
 entries that carry a `reason`.
 
-**Since** — introduced with the notification bridge actions (RFC phase B4b).
-
 ## Model, compaction and plan
 
 ### `model/selected`
@@ -1083,8 +1077,6 @@ not written here; it rides on [`session/opened`](#sessionopened).
 **Reader hint** — To know which model served turn N, take the latest
 `model/selected` at or before it, falling back to `session/opened`.
 
-**Since** — #10091.
-
 ### `compaction/applied`
 
 A compaction, recorded as context-usage percentages.
@@ -1113,8 +1105,6 @@ percentages.
 **Reader hint** — A negative `freed_pct` is a real reading, not a bug. Do not clamp
 it to zero.
 
-**Since** — #10091.
-
 ### `plan/updated`
 
 The session's own task list, as the agent just restated it.
@@ -1141,8 +1131,6 @@ greater than `len(items)` means what is written is a prefix.
 
 **Reader hint** — Diff consecutive entries to see progress. Treat an empty `items`
 as "plan cleared", not as "no data".
-
-**Since** — type #10091; written by #11185.
 
 ## Background work and children
 
@@ -1176,8 +1164,6 @@ missing dimension means zero, not unknown.
 **Reader hint** — Add this cost to a session's total separately from
 `turn/completed`; it is real spend that belongs to no turn. Treat `kind` as an open
 set and keep an "other" bucket.
-
-**Since** — type #10091; written by #11185.
 
 ### `subagent/spawned`
 
@@ -1213,8 +1199,6 @@ no task line for it rather than an empty one.
 **Reader hint** — A missing `turn` is normal and does not mean the entry is
 damaged. Group children by `agent_id`, not by turn.
 
-**Since** — type #10091; written by #11185; `task` added by #16386.
-
 ### `subagent/steered`
 
 A correction sent into a running child.
@@ -1238,8 +1222,6 @@ none of its own.
 ```
 
 **Reader hint** — Several of these may sit between one spawn and its close.
-
-**Since** — type #10091; written by #11185.
 
 ### `subagent/dismissed`
 
@@ -1271,8 +1253,6 @@ dismissal does not change what the session dispatched or what it spent, so a spe
 figure that fell when someone tidied the panel would be wrong. The flag does not come
 back off: the log does not un-record an act.
 
-**Since** — #16386.
-
 ### `subagent/completed`
 
 A child finished its work.
@@ -1299,8 +1279,6 @@ An absent `credits` means the provider reported no credit spend, not a free run.
 
 **Reader hint** — Attribute child cost from `credits` when it is present; never
 derive tokens from it.
-
-**Since** — type #10091; written by #11185.
 
 ### `subagent/failed`
 
@@ -1333,8 +1311,6 @@ separates them. Like `subagent/completed`, it carries no `tokens`.
 
 **Reader hint** — A spawn with no close at all means the parent died while the
 child was running and no liveness predicate was available.
-
-**Since** — type #10091; written by #11185.
 
 ## The session ledger
 
@@ -1377,8 +1353,6 @@ rather than keeping a document of its own.
 **Reader hint** — Fold the slot's entries oldest first across every unit the slot
 ran under; a later entry's set fields overwrite an earlier one's, and an omitted
 field leaves the folded value unchanged.
-
-**Since** — #11185.
 
 ## Observed objects
 
@@ -1427,87 +1401,6 @@ entries. Read `state`, `mergeability`, `review_decision` and the `checks` bucket
 `facts` for a review subject, and treat a member that is absent or listed in
 `facts_omitted` as unknown, never as its default.
 
-**Since** — the producer half of #12397.
-
-## The Issue Radar crew ledger
-
-### `radar/recorded`
-
-One Issue Radar crew-ledger update: the work-item fields it set, and the event
-explaining them.
-
-**Kind and `src`** — `session`; `src` is `gateway`.
-
-**When written** — One entry per `issue_radar_crew_record` call, appended to the
-crew log of the session the crew runs on. A crew's work items, its progress lines
-and its passes are the `radar` fold of these entries over every unit the crew's
-slot ran under, so the ledger is a projection of the log rather than a stored
-document. The repository's shared skip index is the union of that fold across
-every crew of the repository.
-
-**Pairing** — None.
-
-| Field | Type | Required | Meaning | Enum |
-|---|---|---|---|---|
-| `crew_id` | string | required | The crew this update belongs to. | |
-| `owner` | string | required | Repository owner the crew works in. | |
-| `repo` | string | required | Repository name the crew works in. | |
-| `number` | int | optional | The issue this update is about. ABSENT on a crew-level step (a queue sweep that took nothing), which patches no work item. A carried pass (`carried` true, a `skip`, and no `phase`) names a number and also patches no work item: it records the skip and the progress line only. Every other entry patches the item it names. | |
-| `phase` | string | optional | The item's new phase. Never written without `event` and `event_kind`, which is what makes the phase-requires-a-reason rule a property of ONE entry. Closed: the writer refuses an unknown phase before anything is appended. | `selected`, `claimed`, `investigating`, `implementing`, `awaiting-ci`, `addressing-review`, `awaiting-merge`, `awaiting-reply`, `resolved`, `skipped`, `yielded`, `handed-back`, `preempted` |
-| `outcome` | string | optional | Terminal outcome; an empty string clears it. | |
-| `decision` | string | optional | What the crew decided to do. | |
-| `why` | string | optional | On what grounds. | |
-| `next` | string | optional | The resumable intent — the concrete next step. | |
-| `tried` | object | optional | One rejected approach, appended to the item's list. | |
-| `tried.approach` | string | required | What was tried. | |
-| `tried.rejected_because` | string | optional | Why it was rejected. | |
-| `worktree` | string | optional | Local only; never echoed into a comment. | |
-| `branch` | string | optional | Local only. | |
-| `base_sha` | string | optional | Local only. | |
-| `pr_number` | int | optional | The pull request this item opened. | |
-| `ci_state` | object | optional | CI reading merged into the item's `ci_state` map, key by key. Members are `state`, `passed`, `total`, `round`, `inherited_reds`; the fold keeps no other key and re-bounds each to the record tool's own type and ceiling (a 32-character `state`, counters as ints within the tool's ranges). | |
-| `claim_comment_id` | int | optional | Which forge comment carries the claim. | |
-| `labels_applied` | array of string | optional | Labels this crew put on the issue, replaced whole; the fold keeps at most 20. | |
-| `clear` | array of string | optional | Work-item fields this update EMPTIES, by name. How an explicit null in a record call is carried: a typed field cannot hold one, so the writer names the cleared fields and the fold empties them before applying the fields the same update sets. | `decision`, `why`, `next`, `worktree`, `branch`, `base_sha`, `pr_number`, `claim_comment_id`, `ci_state`, `labels_applied`, `outcome` (open) |
-| `skip` | object | optional | Present when this update records a PASS on the issue. The repository's shared skip index is a fold of these across every crew of the repository. | |
-| `skip.reason` | string | required | Why the issue was passed over. | |
-| `skip.scope` | string | required | Closed: the writer coerces an unknown scope to `other`. | `architecture`, `new-feature`, `needs-design`, `needs-decision`, `needs-investigation`, `duplicate`, `already-fixed`, `not-reproducible`, `wrong-root-cause`, `breaking-change`, `gate-config`, `other` |
-| `skip.crew_id` | string | optional | The crew that decided the pass, when it is not the entry's own — only a carried entry sets it. | |
-| `skip.decided_at` | string | optional | When the pass was decided, when not this entry's time — carry only. | |
-| `skip.deferred` | boolean | optional | True when another crew's decision on this number already stood in the shared index as this pass was recorded. A deferred pass never stands over the decision it saw, whatever the clocks say: the writer's own observation is the first-writer token, not a timestamp. | |
-| `carried` | bool | optional | True on an entry that carries a pre-projection on-disk record forward, once, so a crew upgraded mid-work keeps its items and the repository keeps its passes. | |
-| `claimed_at` | string | optional | The carried record's own stamp; the fold stamps every other entry itself. | |
-| `last_progress_at` | string | optional | Carry only, as `claimed_at`. | |
-| `finished_at` | string | optional | Carry only, as `claimed_at`. | |
-| `event` | string | required | The public progress line. | |
-| `event_kind` | string | required | Which kind of step this records. `sweep` is the one crew-level kind and the only one an entry without `number` may carry. Closed: the writer refuses an unknown kind before anything is appended. | `claim`, `investigate`, `reply`, `implement`, `ci`, `review`, `conflict`, `merge`, `handback`, `skip`, `yield`, `sweep` |
-
-**Invariants** — One entry per call, carrying only the fields that call set — an
-omitted field means "unchanged", which is what lets a partial patch be one line. A
-phase change carries its event in the SAME entry, and a pass carries its skip row in
-the same entry as the phase that records it, so no reader can observe a phase that
-moved without its reason or an issue skipped without its index entry. Stamps
-(`claimed_at`, `last_progress_at`, `finished_at`) come off the entry's own `time`
-except on a carried entry, which re-states a record that already had them. The crew
-ledger therefore DEPENDS on this log: a crew whose session has no crew log cannot
-record, and the tool refuses rather than keeping a document of its own.
-
-```json
-{"type":"radar/recorded","seq":81,"time":1789000002700,"src":"gateway","data":{"crew_id":"c_0a1b2c3d","owner":"kirodotdev","repo":"KiroCrew","number":2251,"phase":"implementing","next":"add the Windows branch to _safe_chmod","tried":{"approach":"hasattr guard","rejected_because":"loses the ACL"},"branch":"fix/safe-chmod-2251","pr_number":2271,"ci_state":{"state":"running","round":3},"event":"entered implementing: the test already fails","event_kind":"implement"}}
-```
-
-**Reader hint** — Fold a crew's entries oldest first across every unit its slot ran
-under, the live unit last; a later entry's set fields overwrite an earlier one's, an
-omitted field leaves the folded value unchanged, a name in `clear` empties that
-field before the same entry's set fields apply, `tried` appends, and the FIRST pass
-recorded on a number stands. An entry that repeats an item's OWN LAST applied update
-exactly — same payload, whatever its line id, which a retry re-stamps — is applied
-once; an item that legitimately returns to identical fields after intervening updates
-is a new update and applies. An entry naming a `crew_id` other than
-the fold's first is left out: every unit of one slot belongs to one crew.
-
-**Since** — #12303.
-
 ## The work board
 
 ### `work/recorded`
@@ -1549,7 +1442,8 @@ the routes still read that cache.
 | `fails` | int | optional | The item's failed-verdict count, when it moved. | |
 | `status` | string | optional | The worker's status, set by `report`. | `progress`, `done`, `blocked`, `question`, `reply` (closed) |
 | `reason` | string | optional | Why a `blocked` or `question` report waits on a person, set by `report`. A report without it clears the item's reason. | `approval`, `needs_human` (closed) |
-| `wake_at` | string | optional | When a `progress` report's worker will resume, set by `report`. A report without it clears the item's `wake_at`. | |
+| `wake_at` | string | optional | When a `progress` report's worker will resume, set by `report`. A report without it clears the item's `wake_at`, and so does a `bind`: the newly bound worker has not reported yet. | |
+| `deliverables` | array of object | optional | The item's whole list of reported files and links, newest first (`seq`, `ref`, `at`), set by `report`. A row a remote worker reported also carries its crew (`worker_instance_id`). A report without it keeps the item's list. | |
 | `discussion` | object | optional | Where a discussion the worker hosts stands, set by report: phase, round, minutes, direction, agreed, disputed, checking, recent and thread, checked for shape by the fold. A report without it clears the item's discussion. | |
 | `summary` | string | optional | The worker's summary, set by `report`. | |
 | `artifacts` | object | optional | String-to-string pointers replacing the item's map, set by `report`. The members are the worker's own keys and are checked for shape. | |
@@ -1560,16 +1454,22 @@ the routes still read that cache.
 | `event_ts` | string | optional | The store's stamp on that event. | |
 | `created_at` | string | optional | The item's committed creation stamp, carried by `create`. | |
 | `last_report_at` | string | optional | The item's committed last-report stamp, carried by `report`. | |
+| `received_at` | string | optional | On a report the hub ingested from a remote peer: the hub's clock when it filed it (`last_report_at` is then the peer's stamp). The quiet-window rules measure from it. A report without it clears the item's `received_at`. | |
 | `closed_at` | string | optional | The item's committed close stamp, carried by `close`. | |
 | `decided_at` | string | optional | The item's committed decide stamp, carried by `decide`. | |
 | `pending_since` | string | optional | When the item's run of `pending` verdicts began, carried by a `pending` `verdict`. Any other verdict, or an `accept`, clears it. | |
+| `pending_wake_at` | string | optional | When the patrol rechecks the item's acceptance, carried by a `pending` `verdict` that named one. A verdict without it, or an `accept`, clears it. | |
 | `ask` | object | optional | What the item needs from the person, set by `ask`: `{what, why, options: [{label, outcome}], pick, pick_why, written_at}`, `written_at` the store's stamp. `decide` and `close` clear it without logging the field. | |
 | `board_round` | int | optional | The board's committed round, carried by a baseline entry. | |
 | `board_created_at` | string | optional | The board's committed creation stamp, carried by a baseline entry. | |
 | `goal_version` | int | optional | The header's goal-write count after this write, set by `goal`. | |
 | `baseline` | bool | optional | `true` when the entry carries the WHOLE committed item rather than a delta. | |
 | `board_copy` | bool | optional | True on the copy of a worker's report the gateway wrote into the board's own log. A report without it is a worker-log copy, which the rebuild's join of worker logs never lets undo a board copy. | |
-| `mirror` | bool | optional | True on the worker's own copy of a report whose board copy landed. The work and worktree folds skip it (the board copy is the record); the workers fold reads it as the worker's own report. | |
+| `mirror` | bool | optional | True on the worker's own copy of a report whose board copy landed. The work, worktree and workstreams folds skip it (the board copy is the record); the workers fold reads it as the worker's own report. | |
+| `peer_event_id` | string | optional | On a report the hub ingested from a remote peer: the peer's own id for that report event, verbatim (also the entry's `event_id`). The work fold files each peer event id once per binding and derives where ingest stands from the ids it holds. | |
+| `peer_seen` | array[string] | optional | On an ingested peer report: peer ids before it the hub passes over for good (reports that can never file, or, on a binding filed before peer ids were kept, the reports filed then). The work fold holds them as filed. | |
+| `peer_skipped` | int | optional | On an ingested peer report: places before it in the peer's reports the hub could not file. A peer log that rolled past where ingest stood counts one; a report that can never file counts one. | |
+| `peer_deliverable_seq` | int | optional | On an ingested peer report that read new rows of the peer's `deliverables` (taken, or dropped as too large): the highest peer row `seq` among them. The work fold keeps the highest per binding, and the hub takes only the rows numbered above it. | |
 | `relay` | string | optional | Set on a copy relayed up from a sub-board's log into its parent board's log: the origin entry as `<unit>:<seq>`. | |
 
 **Invariants** — A delta: only the fields the one `action` set are present,
@@ -1601,8 +1501,6 @@ and `board_created_at`.
 first, keyed by `item_id`. A bound worker's report reaches them as the board's own
 copy; an open bound item with no report there yet is waiting for the worker's next
 report. A sub-board's entries arrive with `relay` set and their own `slot`.
-
-**Since** — #12314.
 
 ### `work/charged`
 
@@ -1695,8 +1593,6 @@ publish" is answered by the durable `crew-panels/<slug>.json`, not here: the app
 best-effort, so a publish whose entry never landed leaves the fold with no record while
 the file still serves that crew's panel.
 
-**Since** — #13440.
-
 ## The dynamic dashboard
 
 A Bot's Dashboard tab: its own copy of a template, the values it writes into
@@ -1738,8 +1634,6 @@ construction. The instance's history is a fold over these entries.
 **Reader hint** — Read the current page from the instance file, not from here. A
 change with the log off still succeeds, so a missing entry is not a missing change.
 
-**Since** — #17507.
-
 ### `dashboard/agentic_value`
 
 One agentic dashboard value the Bot wrote, already type-checked.
@@ -1771,8 +1665,6 @@ re-checks `v` against `type`, because these are bytes off a file.
 **Reader hint** — Unwrap `value.v`. Compare `instance_version` with the instance's
 current one to spot a value written for a field set since edited away.
 
-**Since** — #17507.
-
 ### `dashboard/agentic_refused`
 
 One refused agentic write, or one write that corrected an earlier refusal.
@@ -1803,8 +1695,6 @@ correction carries `code` `corrected` and `corrects`.
 **Reader hint** — Branch on `code`, not on whether `corrects` is present. Read the
 `mistakes` fold, not the raw entries, to get each group's latest correction.
 
-**Since** — #17507.
-
 ## A Bot's own record
 
 Two snapshots the gateway appends to a Bot's own DM session log so its
@@ -1821,9 +1711,9 @@ cron's failed run (`dashboard/custom_failed`), and the gateway's stale-field wak
 Kind `session`, `src` `gateway`. Written after every write of the Bot's goal
 record (a goal set, milestones applied, a reading recorded), through
 `member_goals.add_change_listener`, and only when it differs from the last one
-recorded for that thread. A write while the thread has no live session (an idle
-thread between turns, or after a restart) is held, newest wins, and recorded on
-the thread's next growth, when its session is known. Folded as `goal`.
+recorded for that thread. A write before the gateway knows the thread's session
+(no turn logged yet, or a restart still restoring the tabs) is held, newest wins,
+and recorded on the thread's next growth, when its session is known. Folded as `goal`.
 
 | field | type | notes |
 | --- | --- | --- |
@@ -1891,8 +1781,9 @@ as text, and nothing frames it as an instruction to an agent.
 Kind `session`, `src` `gateway`. Written by the gateway's scheduler
 (`slack/gateway_runtime/cron_fire.py` through `agent_panel_record.record_cron_failure`)
 when a run of a script cron bound to this Bot ends with `last_status` `error`: an
-exception, a refused `ctx.crew_log_append` (`quota_exceeded` among them), a timeout or a
-denial. Best-effort: a Bot with no crew log yet gets none. No script can write one,
+exception, a refused `ctx.crew_log_append` (`quota_exceeded` among them; the error
+names the record door's code in parentheses, `crew_log_append() failed (<code>): ...`,
+and `gateway_unreachable` when the gateway gave no answer), a timeout or a denial. Best-effort: a Bot with no crew log yet gets none. No script can write one,
 because the record route only appends `dashboard/custom_value`. Folded by `custom`: each
 latest record the same `writer` wrote before it gains `failed_at` and `last_error`, until
 that writer's next record replaces the row, and `custom.failures` lists the writer.
@@ -1905,13 +1796,13 @@ that writer's next record replaces the row, and `custom.failures` lists the writ
 | `crew_key` | string | digest of that Bot's exact name |
 
 ```json
-{"type":"dashboard/custom_failed","seq":97,"time":1789000004600,"src":"gateway","data":{"writer":"cron:nightly-build","error":"crew_log_append() failed: this cron job has sent 30 records in the last minute; wait before sending more","member":"conductor","crew_key":"04b27504d7cf4733ace180d2bd7123c36aebb36fcfdb2aebc6525affd6383c02"}}
+{"type":"dashboard/custom_failed","seq":97,"time":1789000004600,"src":"gateway","data":{"writer":"cron:nightly-build","error":"crew_log_append() failed (quota_exceeded): this cron job has sent 30 records in the last minute; wait before sending more","member":"conductor","crew_key":"04b27504d7cf4733ace180d2bd7123c36aebb36fcfdb2aebc6525affd6383c02"}}
 ```
 
 ### `dashboard/stale_wake`
 
 Kind `session`, `src` `gateway`. Written by the gateway (`dashboard/stale_wake.py`,
-preview `dashboard_stale_wake`) right after it starts a hidden turn in this Bot's thread
+every build but LTS) right after it starts a hidden turn in this Bot's thread
 because agentic fields on its page went out of date. Best-effort: a Bot with no crew log
 yet gets none. No fold reads it; it is the record of a model turn no one typed, for a
 reader adding up what wakes cost.
@@ -1941,7 +1832,9 @@ The agent proposed a change card, at this point in the conversation.
 
 **Kind and `src`** — `session`; `src` is `gateway`.
 
-**When written** — Once per card, when `POST /api/cards/agent/propose` lands, beside
+**When written** — Once per card, when a card is proposed (`propose_change`,
+`request_server`, `propose_hook` and the other card routes, all through
+`change_cards_propose.propose_in_slot`), beside
 the append of the card's transcript row. The propose call is a tool call of the
 running turn, so `seq` orders the entry after that call's `tool/called`.
 
@@ -1969,8 +1862,6 @@ nothing here.
 **Reader hint** — To rebuild the conversation, draw the card at its `mid`; its
 outcome is the newest `card/finished` with the same `card_id`, and a card with none
 is still open (or its closer was not written).
-
-**Since** — the change that moved change cards into the conversation.
 
 ### `card/finished`
 
@@ -2001,8 +1892,6 @@ from the page.
 
 **Reader hint** — Take the newest entry per `card_id` as the outcome.
 
-**Since** — the change that moved change cards into the conversation.
-
 ### `guide/offered`
 
 The agent offered a guide, at this point in the conversation.
@@ -2029,8 +1918,6 @@ the append of the offer's transcript row.
 **Reader hint** — Draw the offer at its `mid`; its outcome is the `guide/finished`
 with the same `guide_id`.
 
-**Since** — the change that moved change cards into the conversation.
-
 ### `guide/started`
 
 The person started an offered guide.
@@ -2052,8 +1939,6 @@ Start. A tab re-claiming after its lease lapsed is not a second start.
 
 **Reader hint** — Its absence before a `guide/finished {cancelled}` means the
 person dismissed the offer without starting it.
-
-**Since** — the change that moved change cards into the conversation.
 
 ### `guide/finished`
 
@@ -2078,7 +1963,17 @@ A guide ended.
 **Reader hint** — A guide finishes once; the store holds no terminal-to-terminal
 transition.
 
-**Since** — the change that moved change cards into the conversation.
+## Retired types
+
+These were written by an earlier build and are written by none now, so their domain left
+the `session` kind's owned domains and an append of one is refused. A log written before
+holds them, so every folding reader in this build still knows each one
+(`entry_types.RETIRED_SESSION_ENTRY_TYPES`) and passes it by, rather than stopping at it as
+an unknown type.
+
+| Type | Why it is retired |
+|---|---|
+| `radar/recorded` | The Issue Radar built-in's crew ledger appended one per record-tool call, signed `gateway`. The wheel copy is gone; the app runs from its own repository and reads those entries back through `read_log(..., legacy=True)` ([app-kit-platform § 41](../../system-specs/modules/app-kit-platform.md), "Legacy entries"). |
 
 ## Removed types
 

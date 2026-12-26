@@ -43,8 +43,11 @@ by an indexer that writes the deleted session's text back. That is guarded by th
 per-session lock in ``history`` (``ConversationLog._locked``), which layers a
 POSIX ``flock`` on a ``.lock`` sidecar — an advisory lock held against the file,
 not against the process — so it serializes this child against the gateway exactly
-as it serialized two gateway threads before. ``index_session`` takes it for the
-whole stat -> read -> write, so the race stays closed across the process boundary.
+as it serialized two gateway threads before. ``index_session`` reads the session
+and derives its row without it, then takes it for the write, and writes only if
+the session's files are still the ones it read (``history_index_hold``), so the
+race stays closed across the process boundary while a long chat's writers never
+wait out its read.
 
 Deletion itself stays in the gateway on purpose. ``delete_session`` removes the
 index row BEFORE unlinking the transcript and aborts the delete when the row
@@ -74,8 +77,14 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kiro_crew.config.resolution import NOT_UTF8_NOTICE
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from multiprocessing.context import SpawnProcess
+    from types import ModuleType
+
+    from kiro_crew.history import ConversationLog
+    from kiro_crew.history_vectors_index import Tokenizer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -140,6 +149,7 @@ def _configure_child_logging(log_level: int) -> None:
         handler.setFormatter(
             logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%H:%M:%S")
         )
+        handler.addFilter(lambda r: not hasattr(r, NOT_UTF8_NOTICE))  # the gateway logs it itself
         root.addHandler(handler)
     root.setLevel(log_level)
 
@@ -223,7 +233,10 @@ def run_index_worker(
 
     log = ConversationLog(Path(sessions_dir))
     projection = log._catalog_projection
+    chunks = _ChunkPass(log, pass_budget_secs)
     passes = 0
+    # What the last complete optimize left, so an unwritten index is not rewritten.
+    optimized_marker: tuple[int, int, int] | None = None
     try:
         while not stopping.is_set():
             try:
@@ -236,11 +249,13 @@ def run_index_worker(
                 if not _wait_or_retire(stopping, idle_pause_secs):
                     break
                 continue
+            report = chunks.run(report)
             passes += 1
             if passes % optimize_every_passes == 0:
                 try:
-                    projection.search_index.optimize()
+                    optimized_marker = projection.search_index.optimize_if_written(optimized_marker)
                 except Exception:  # noqa: BLE001
+                    optimized_marker = None
                     _LOGGER.warning("Session search index optimize failed", exc_info=True)
             if not _wait_or_retire(
                 stopping,
@@ -254,6 +269,58 @@ def run_index_worker(
     finally:
         try:
             projection.search_index.close()
+        except Exception:  # noqa: BLE001 — exiting anyway
+            pass
+        chunks.close()
+
+
+class _ChunkPass:
+    """The semantic chunk pass, run after each keyword pass.
+
+    Chunking needs the flag on and a tokenizer, which loads on the first such
+    pass and again when the active model file changes. The prune needs neither:
+    while a store file exists, every pass drops private and departed sessions,
+    so turning the flag off or losing the model never strands their text. A
+    failure here leaves the keyword index untouched.
+    """
+
+    def __init__(self, log: "ConversationLog", budget_secs: float) -> None:
+        from kiro_crew.history_vectors_index import vector_store_for
+
+        self._log = log
+        self._budget_secs = budget_secs
+        self._store = vector_store_for(log._dir)
+        self._tokenizer: "Tokenizer | None" = None
+        self._failed_signature = ""
+
+    def run(self, report: dict[str, int]) -> dict[str, int]:
+        """*report* with this pass's ``remaining`` added, for the worker's pacing."""
+        from kiro_crew import history_vectors_index as chunking
+
+        try:
+            enabled = chunking.configured_semantic_search()
+            tokenizer = self._current_tokenizer(chunking) if enabled else None
+            done = chunking.backfill_chunks(
+                self._log, self._store, tokenizer, budget_secs=self._budget_secs
+            )
+        except Exception:  # noqa: BLE001 — the keyword index must not depend on this
+            _LOGGER.warning("Session chunk pass failed", exc_info=True)
+            return report
+        return {**report, "remaining": report.get("remaining", 0) + done["remaining"]}
+
+    def _current_tokenizer(self, chunking: "ModuleType") -> "Tokenizer | None":
+        expected = chunking.tokenizer_signature()
+        if self._tokenizer is not None and self._tokenizer.signature == expected:
+            return self._tokenizer
+        if not expected or expected == self._failed_signature:
+            return None
+        self._tokenizer = chunking.load_tokenizer()
+        self._failed_signature = "" if self._tokenizer is not None else expected
+        return self._tokenizer
+
+    def close(self) -> None:
+        try:
+            self._store.close()
         except Exception:  # noqa: BLE001 — exiting anyway
             pass
 

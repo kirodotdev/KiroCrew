@@ -12,6 +12,7 @@ import contextlib
 import errno
 import json
 import re
+import signal
 import threading
 import time
 from pathlib import Path
@@ -40,6 +41,7 @@ from kiro_crew.cron_script import (
     kill_running_process,
     run_command_sandboxed,
 )
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.handlers.cron import api_cron_cancel
 from kiro_crew.testing.wait import LoopHop, await_until, finished, wait_until
 
@@ -121,6 +123,8 @@ class TestCronServiceCancel:
         assert total == 1
         assert runs[0]["status"] == "cancelled"
         assert runs[0]["trigger"] == "manual"
+        # The run's marker token, which the next boot's breaker looks the run up by.
+        assert runs[0]["run_id"] == claim.marker_run
         mock_sel().log_tool_invocation.assert_called_once()
         assert mock_sel().log_tool_invocation.call_args.kwargs["tool_name"] == "cron_cancel"
 
@@ -459,11 +463,12 @@ class TestCronServiceCancel:
             "fence down cron:fenced",
         ], "the ending fence lifted before the run's terminal record and audit were written"
         tree_kill.assert_not_awaited()
-        assert mock_sel().log_tool_invocation.call_args.kwargs["outcome"] == "failed"
-        assert (
-            "kill failed: a cold start under the key was past its spawn door when the run was ended"
-            in (job.last_error or "")
-        )
+        # The audit names the start; the user's record does not call the fence's
+        # own refusal a failed kill.
+        audit = mock_sel().log_tool_invocation.call_args.kwargs
+        assert audit["outcome"] == "failed"
+        assert "past its spawn door" in audit["metadata"]["kill_failed"]
+        assert re.fullmatch(r"Cancelled by user after \d+s", job.last_error or ""), job.last_error
 
     @pytest.mark.asyncio
     async def test_cancel_names_a_session_registered_under_the_key_after_the_pop_as_a_failed_kill(
@@ -588,6 +593,8 @@ class TestCronServiceCancel:
         assert row["error"] == "Interrupted: the cron service stopped before this run finished"
         assert row["summary"] == row["error"]
         assert prior_error not in json.dumps(row)
+        # The marker token, so a marker the best-effort clear left is not filed again.
+        assert row["run_id"] == claim.marker_run
         merged = mock_merge.call_args.args[0]
         assert (merged.last_status, merged.last_error) == ("error", prior_error)
         assert (job.last_status, job.last_error) == ("error", prior_error)
@@ -738,7 +745,7 @@ class TestCronServiceCancel:
         """A sequential run's earlier agent, kept alive for its sub-agents, is ended beside the hung newest.
 
         Mirrors the reaper (``TestEveryKeyOfTheRunIsEnded``): both keys the run
-        registered are reset and their processes killed, newest first, and the
+        registered are reset, newest first, and their processes killed, and the
         audit lists every key ended. A cancel that ended the newest key alone
         recorded ``cancelled`` while the earlier agent's session still ran.
         """
@@ -775,7 +782,8 @@ class TestCronServiceCancel:
         ):
             assert await svc.cancel("seq1") is True
 
-        assert [called.args[0] for called in group_kill.call_args_list] == [6002, 6001], (
+        # The keys end concurrently, each kill on its own thread: any order is right.
+        assert sorted(called.args[0] for called in group_kill.call_args_list) == [6001, 6002], (
             "cancel ended only the newest agent's key and recorded cancelled while the earlier "
             "agent's session, kept alive for its pending sub-agents, still runs"
         )
@@ -871,28 +879,24 @@ class TestSubprocessRegistry:
         ):
             t = threading.Thread(target=_run)
             t.start()
-            # Wait for the subprocess to register.
+            # Wait for the subprocess to register, or for the run to end without
+            # one: a spawn that failed fast must fail here, not after the wait's bound.
             wait_until(
-                lambda: "cancelme" in _RUNNING_PROCS,
+                lambda: "cancelme" in _RUNNING_PROCS or not t.is_alive(),
                 describe=lambda: f"running={list(_RUNNING_PROCS)}",
             )
-            assert "cancelme" in _RUNNING_PROCS
-            started = time.time()
+            assert "cancelme" in _RUNNING_PROCS, f"the command never registered: {result}"
             assert kill_running_process("cancelme") is True
-            # Poll for thread death (same pattern as the registration wait
-            # above) instead of one fixed-budget join: an instantaneous
-            # is_alive() read behind a single join can report a still-dying
-            # thread on a loaded runner even when SIGTERM worked. The 20s
-            # deadline stays comfortably below the child's 30s sleep, so
-            # passing still proves death-by-cancellation, not natural expiry.
-            deadline = started + 20
-            while time.time() < deadline and t.is_alive():
-                t.join(timeout=0.1)
-        assert not t.is_alive(), "thread still alive 20s after SIGTERM"
-        # 25, not 20: the final join may return ~0.1s past the poll deadline
-        # with the thread already dead; the headroom keeps that success from
-        # failing here while staying well below the 30s natural expiry.
-        assert time.time() - started < 25  # died well before the 30s sleep
+            # Lost-run bound only: what proves the cancellation is the exit code below.
+            wait_until(
+                lambda: not t.is_alive(),
+                describe=lambda: "the cancelled command's thread is still running",
+            )
+        # The child died of the SIGTERM the cancel sent: a natural expiry of the
+        # 30 s sleep exits 0, and a SIGTERM that did not land is escalated to SIGKILL.
+        assert (
+            result["exit_code"] == -signal.SIGTERM
+        ), f"cancelled command exited {result['exit_code']}, not by the cancel's SIGTERM"
         assert result["status"] == "cancelled"
         assert "cancelme" not in _RUNNING_PROCS
         assert "cancelme" not in _CANCELLED_PROC_JOBS  # flag consumed
@@ -937,6 +941,8 @@ def _make_state(job: CronJob | None, cancel_result: bool = True) -> MagicMock:
     state = MagicMock()
     state.crons = MagicMock()
     state.crons.list_jobs.return_value = [job] if job else []
+    state.crons.list_jobs_async = AsyncMock(return_value=[job] if job else [])
+    state.crons.raise_if_store_unreadable = MagicMock()
     state.crons.cancel = AsyncMock(return_value=cancel_result)
     state.push_refresh = MagicMock()
     return state
@@ -1411,7 +1417,8 @@ class TestCancelledOneShotIsParked:
         svc = CronService(base_dir=tmp_path, on_job=on_job)
         await _start_without_timer(svc)
         job = await svc.add_job_async("remind-once", "msg", at_ts=time.time() - 1)
-        store = tmp_path / "crons.json"
+        store = tmp_path / _CRONS_FILE
+        store.parent.mkdir(parents=True, exist_ok=True)
         real_merge = svc._merge_terminal_state_locked
         real_read = Path.read_bytes
 

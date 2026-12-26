@@ -26,6 +26,8 @@
  *  null and the caller posts the complete input immediately.
  */
 
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 /** Gap between frames, per element.
  *
  *  excalidraw's own reference harness (`dev-mock.ts`
@@ -262,3 +264,4 @@ export function markRevealed(spoolId: string): void {
 export function __resetRevealedForTests(): void {
   revealedSpools.clear()
 }
+registerModuleStateReset(__resetRevealedForTests)

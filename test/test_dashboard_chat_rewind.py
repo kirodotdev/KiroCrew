@@ -8,7 +8,7 @@ import gc
 import json
 import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -69,11 +69,41 @@ class TestRewindSlot:
         assert slot.messages[0]["content"] == "edited first question"
         # The replacement must not resume the discarded native conversation.
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:src", skip_if_busy=True
+            "dashboard:src", skip_if_busy=True, refuse_if=ANY
         )
         state.sessions.remove.assert_not_awaited()
         if slot.task:
             slot.task.cancel()
+
+    @pytest.mark.asyncio
+    async def test_app_rewind_keeps_its_actor_and_chimes(self, tmp_path, _mock_run_chat):
+        """The app relays a person's edit: the app actor stays, with no quiet mark."""
+        from aiohttp.test_utils import make_mocked_request
+
+        from kiro_crew.dashboard.chat_rewind import api_chat_slot_rewind
+
+        state = _make_state(tmp_path)
+        slot = _populate_slot(state)
+        slot._app = "some-app"
+        state.sessions._session_map.get = MagicMock(return_value="")
+        request = make_mocked_request(
+            "POST",
+            "/api/chat/slots/src/rewind",
+            match_info={"slot": "src"},
+            app=_make_app(state),
+        )
+        request["app"] = "some-app"
+
+        async def _json():
+            return {"at_message_index": 0, "content": "edited first question"}
+
+        request.json = _json  # type: ignore[method-assign]
+        resp = await api_chat_slot_rewind(request)
+        assert resp.status == 200, resp.text
+        await slot.task
+
+        assert _mock_run_chat.await_args.kwargs["_turn_actor"] == "app"
+        assert "_sound_automation" not in _mock_run_chat.await_args.kwargs
 
     @pytest.mark.asyncio
     async def test_rewind_discards_queued_successors(self, tmp_path):
@@ -191,7 +221,7 @@ class TestRewindSlot:
 
         assert slot.messages == original_messages
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:src", skip_if_busy=True
+            "dashboard:src", skip_if_busy=True, refuse_if=ANY
         )
 
     @pytest.mark.asyncio
@@ -308,6 +338,8 @@ class TestRewindSlot:
             expected_disk_older_count,
             expected_slot_name,
             takeover_basis=None,
+            expected_rotation_generation=None,
+            expected_live_tail=None,
         ):
             # Emulate the real save's post-write bookkeeping on the live slot.
             assert expected_slot_name == "src", "the write must carry the slot's map key"
@@ -369,6 +401,8 @@ class TestRewindSlot:
             expected_disk_older_count,
             expected_slot_name,
             takeover_basis=None,
+            expected_rotation_generation=None,
+            expected_live_tail=None,
         ):
             seen["boundary"] = expected_disk_older_count
             seen["slot_name"] = expected_slot_name
@@ -562,7 +596,7 @@ class TestRewindSlot:
 
         assert slot.messages == original_messages
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:src", skip_if_busy=True
+            "dashboard:src", skip_if_busy=True, refuse_if=ANY
         )
         state.sessions.aflush.assert_awaited_once()
 
@@ -838,6 +872,7 @@ class TestRewindSlot:
         state = _make_state(tmp_path)
         slot = _populate_slot(state)
         state.sessions._session_map.get = MagicMock(return_value="")
+        state.sessions._session_map.pointer_snapshot = MagicMock(return_value=None)  # no sid
 
         def _fail_save(*_args, **_kwargs):
             raise OSError("disk full")
@@ -883,6 +918,7 @@ class TestRewindSlot:
         state = _make_state(tmp_path)
         slot = _populate_slot(state)
         state.sessions._session_map.get = MagicMock(return_value="")
+        state.sessions._session_map.pointer_snapshot = MagicMock(return_value=None)  # no sid
         dispatched: list[object] = []
 
         def _records_dispatch(*_args, **_kwargs):
@@ -1278,7 +1314,7 @@ class TestRewindSlot:
 
         assert slot.messages == original_messages
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:src", skip_if_busy=True
+            "dashboard:src", skip_if_busy=True, refuse_if=ANY
         )
         state.sessions.aflush.assert_not_awaited()
 
@@ -1428,7 +1464,7 @@ class TestRewindSlot:
         assert slot.messages[1]["content"] == "first answer"
         assert slot.messages[2]["content"] == "edited second question"
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:src", skip_if_busy=True
+            "dashboard:src", skip_if_busy=True, refuse_if=ANY
         )
         if slot.task:
             slot.task.cancel()

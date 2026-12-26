@@ -23,12 +23,14 @@ from kiro_crew.acp._dispatch import build_permission_event
 from kiro_crew.acp.kas_permissions import KAS_TOOL_IDS_BY_KIRO_TOOL, kas_tool_match_names
 from kiro_crew.agent_sdk import spec_hooks
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
     ACP_BACKEND_MIMOCODE,
     ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS,
+    ACP_BACKENDS_KNOWN,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.dashboard.chat import _run_chat
@@ -75,9 +77,16 @@ def test_every_backend_crew_fires_spec_hooks_for_has_a_translation_table():
     assert ACP_BACKEND_CLAUDE not in ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS
     assert ACP_BACKEND_CODEX not in ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS
     assert ACP_BACKEND_MIMOCODE not in ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS
-    assert frozenset(HARNESS_TOOL_TABLES) == (
-        ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS - {ACP_BACKEND_KAS}
-    ) | {ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_MIMOCODE}
+    # antigravity's file reads never ask, so its table, like codex's, names a call
+    # for the observer events only.
+    assert ACP_BACKEND_ANTIGRAVITY not in ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS
+    # Every firing backend but KAS has a table; a table outside that set is allowed
+    # (hook matching only) as long as it belongs to a known harness other than KAS.
+    tables = frozenset(HARNESS_TOOL_TABLES)
+    firing = ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS - {ACP_BACKEND_KAS}
+    assert firing, "no backend other than KAS fires spec hooks"
+    assert sorted(firing - tables) == []
+    assert sorted(tables - (ACP_BACKENDS_KNOWN - {ACP_BACKEND_KAS, ACP_BACKEND_KIRO})) == []
 
 
 def test_a_kas_shell_call_answers_to_its_kiro_cli_name():
@@ -234,7 +243,7 @@ def test_an_mcp_server_tool_matcher_is_kept_without_a_warning(matcher, caplog):
     with caplog.at_level("WARNING", logger="kiro_crew.agent_sdk.spec_hooks"):
         hooks = _pre_tool_hooks(matcher)
     assert [h.matcher for h in hooks] == [matcher]
-    assert not caplog.records
+    assert not [r for r in caplog.records if r.name == "kiro_crew.agent_sdk.spec_hooks"]
 
 
 @pytest.mark.parametrize(

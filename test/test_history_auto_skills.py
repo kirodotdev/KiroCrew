@@ -915,8 +915,8 @@ class TestConsolidationPromptJsonShape:
         # boundaries).
         assert '"description": "<=150 chars, starts with verb>",' in src, (
             "The description value in the new_skill prompt must end with "
-            "a closing quote before the comma.  review-bot round 2 finding #6 "
-            "caught this when it was missing; do not reintroduce."
+            "a closing quote before the comma; without it the model is shown an "
+            "unterminated value."
         )
         # Same check for procedure_md
         assert '"procedure_md": "<concise markdown body with' in src, (
@@ -1036,7 +1036,7 @@ class TestSkillDetectionFullWindow:
         for i in range(6):
             conv_log.append(key, "assistant", f"step {i}", tools=["execute_bash"])
         # ...already consolidated away: advance the offset past them.
-        conv_log.mark_consolidated(key, 6)
+        await asyncio.to_thread(conv_log.mark_consolidated, key, 6)
         # A trivial, tool-free tail. Tail-only detection would see 0 tool calls
         # (< the 5 floor) and skip; full-window detection still sees the 6.
         conv_log.append(key, "user", "thanks!")

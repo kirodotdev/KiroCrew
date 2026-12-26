@@ -25,6 +25,28 @@ from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
 # collects against the code before the change and its assertions are what fail there.
 KEY = "dashboard:shared"
 _SRC = Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
+#: The binding fields a shallow copy of a slot must never write (see the guard below).
+SHALLOW_COPY_GUARDED = frozenset(
+    {
+        "project",
+        "autocompact_pct",
+        "_binding",
+        "agent",
+        "agent_kind",
+        "crew_mode_agent",
+        "workspace",
+        "memory_store",
+        "model",
+        "jev_route",
+        "reasoning_effort",
+        "_effort_overlay_clear",
+        "_model_pick_gen",
+        "_effort_pick_gen",
+        "_deferred_model_switch_key",
+        "_turn_pick_gen",
+        "_model_runtime_pick_gen",
+    }
+)
 
 
 def _state(tmp_path, monkeypatch):
@@ -214,7 +236,7 @@ def test_a_fresh_slot_holds_a_private_binding():
     assert one.project == ""
 
 
-def test_the_shallow_copy_paths_never_write_project():
+def test_the_shallow_copy_paths_never_write_a_binding_field():
     """Edit-resend and rewind ``copy.copy`` the slot; the copy shares the binding.
 
     That is right, since the copy writes the same transcript, but it means a write of a
@@ -228,8 +250,7 @@ def test_the_shallow_copy_paths_never_write_project():
             for node in ast.walk(tree)
             if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign))
             for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
-            if isinstance(target, ast.Attribute)
-            and target.attr in {"project", "autocompact_pct", "_binding"}
+            if isinstance(target, ast.Attribute) and target.attr in SHALLOW_COPY_GUARDED
         ]
         assert writes == [], f"{rel} writes a binding field at lines {writes}"
 
@@ -671,3 +692,77 @@ def test_surfacing_beside_a_running_unseeded_alias_arms_the_reset(tmp_path, monk
     assert slot is not None and fallback.project == str(tmp_path / "disk")
     assert fallback._pending_reset_history_key == CHANNEL_KEY
     assert slot._pending_reset_history_key == CHANNEL_KEY
+
+
+def test_a_persons_pick_holds_across_an_alias_save_and_its_worker_turn(tmp_path, monkeypatch):
+    """One alias picks the folder; the other saves and runs a Bot worker turn."""
+    import asyncio
+
+    from kiro_crew import crewmate_worktree as cw
+    from kiro_crew.dashboard import crewmate_worktree_scope as scope
+
+    state = _state(tmp_path, monkeypatch)
+    a = state.get_or_create_slot("a", linked_session_key=KEY)
+    b = state.get_or_create_slot("b", linked_session_key=KEY)
+    proj = str(tmp_path / "p")
+    a.project = proj
+    a._project_picked = True
+
+    _save_slot_to_history(state, b, force=True)
+    assert state.conversation_log._read_metadata(KEY).get("project_picked") is True
+
+    hit = cw.CrewmateWorktree(repo=proj, path="/ws/wt", branch="crew/atlas/p", cwd="/ws/wt")
+    monkeypatch.setattr(scope, "_worker_crewmate", lambda *_a: "Atlas")
+    monkeypatch.setattr(scope, "resolve_worker_project", lambda *_a: hit)
+    assert asyncio.run(scope.scope_worker_turn(state, b, None, None, "")) == ""
+    assert (a.project, b.project, b._project_picked) == (proj, proj, True)
+
+
+def test_a_project_write_that_moves_the_folder_drops_the_pick():
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    slot = _ChatSlot("lone")
+    slot.project = "/p"
+    slot._project_picked = True
+    slot.project = "/p"
+    assert slot._project_picked is True
+    slot.project = "/q"
+    assert slot._project_picked is False
+
+
+def test_a_rolled_back_pick_restores_the_earlier_pick():
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    slot = _ChatSlot("lone")
+    slot.project = "/p"
+    slot._project_picked = True
+    token = _CommitToken("/q")
+    slot.project = token
+    assert slot._project_picked is False
+    _rollback(slot, token, "/p")
+    assert (slot.project, slot._project_picked) == ("/p", True)
+
+
+def test_a_stored_pick_is_restored_beside_an_unseeded_alias(tmp_path, monkeypatch):
+    """A second tab not yet loaded does not cost the restored folder its pick."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from kiro_crew import crewmate_worktree as cw
+    from kiro_crew.dashboard import crewmate_worktree_scope as scope
+    from kiro_crew.dashboard.slot_persistence.metadata_codec import _read_project
+
+    state = _state(tmp_path, monkeypatch)
+    a = state.get_or_create_slot("a", linked_session_key=KEY)
+    b = state.get_or_create_slot("b", linked_session_key=KEY)
+    proj = str(tmp_path / "picked")
+    meta = {"project": proj, "project_picked": True}
+
+    _read_project(SimpleNamespace(state=state, slot=b, meta=meta))
+
+    assert (a.project, b.project, a._project_picked, b._project_picked) == (proj, proj, True, True)
+    hit = cw.CrewmateWorktree(repo=proj, path="/ws/wt", branch="crew/atlas/p", cwd="/ws/wt")
+    monkeypatch.setattr(scope, "_worker_crewmate", lambda *_a: "Atlas")
+    monkeypatch.setattr(scope, "resolve_worker_project", lambda *_a: hit)
+    assert asyncio.run(scope.scope_worker_turn(state, b, None, None, "")) == ""
+    assert b.project == proj

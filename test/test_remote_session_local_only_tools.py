@@ -11,6 +11,7 @@ import json
 from dataclasses import replace
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 from kiro_crew import hooks, mcp_core
 from kiro_crew import session_environment as se
@@ -177,8 +178,8 @@ def test_a_known_placement_answers_for_its_own_session_only(home, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_directive_replay_reads_placement_off_the_gateway_loop(home, monkeypatch):
-    # GPT 6.1 on 359b3eaa06: the gateway replays set_project on its event loop, and
-    # the remote-workspace guard read the choices store there, blocking every task.
+    # A remote-workspace guard that reads the choices store on the gateway's event
+    # loop blocks every task.
     import threading
     from unittest.mock import AsyncMock, MagicMock
 
@@ -273,7 +274,13 @@ def test_computer_use_dispatch_refuses_a_remote_session(home, monkeypatch):
     _bind(home, "dashboard:a")
     name = sorted(computer_tools.MCP_COMPUTER_SCHEMAS)[0]
     out = computer_tools._dispatch(
-        name, {}, session_key="dashboard:a", agent="default", app="", approval_recorded=False
+        name,
+        {},
+        session_key="dashboard:a",
+        agent="default",
+        app="",
+        approval_recorded=False,
+        attested=True,
     )
     payload = json.loads(out) if out.lstrip().startswith("{") else {"text": out}
     assert "remote workspace" in json.dumps(payload)
@@ -369,7 +376,8 @@ def _workspace_call(tool, session_key="chat-remote", kind="read", **params):
         attached = se.session_attached_remotely(session_key)
         event = _permission_event(tool, kind, params, remote=attached)
         call = ToolCall.from_event(event)
-        return hooks.HookManager().on_tool_call(
+        # Every built-in rule ships off; the owner turned them on.
+        return manager_with_builtins_on().on_tool_call(
             event.title, session_key=session_key, **call.kwargs()
         )
     finally:
@@ -468,24 +476,24 @@ def test_workspace_shell_meets_the_gateway_deny_floor():
 #: Core tools reviewed as safe for a remote session: they act on gateway state on
 #: purpose (artifacts, memory, crons, chats) or take content, never a gateway path.
 REMOTE_SAFE_CORE_TOOLS = frozenset("""
-artifact_delete artifact_delete_comment artifact_folder_create artifact_folder_delete
+app_store_search artifact_delete artifact_delete_comment artifact_folder_create artifact_folder_delete
 artifact_folder_list artifact_folder_move artifact_folder_rename artifact_get
 artifact_get_comments artifact_list artifact_mark_review artifact_move artifact_post_comment
 artifact_reply_comment artifact_revert artifact_save artifact_update artifact_versions
-ask_question autonudge_stop chat_tag code_channel_publish_plan_canvas code_channel_rename
-code_channel_set_context_bar code_channel_set_status code_channel_set_view code_channel_wrap_up
-delete_message deploy_artifact design_tweak_update_thread
-dismiss_notification get_chat_session issue_radar_crew_read issue_radar_crew_record
-issue_radar_record_investigation kiro_cli_logs knowledge_add_document knowledge_dedup
-knowledge_list_sources learn_add learn_list learn_remove learn_update list_sessions
-local_knowledge_search mcp_server_wait memory_recall monitor_inspect monitor_start monitor_stop
-monitor_update monitor_watch nothing_to_do ops_mission_control_api pod_ls pod_status
-read_slack_history read_slack_profile register_hook reset_conversation resource_status route_crew
-search_chat_history select_crew send_message send_notification session_ledger_read
+ask_question autonudge_stop cancel chat_rename chat_tag code_channel_publish_plan_canvas
+code_channel_read_plan_canvas code_channel_rename code_channel_set_context_bar code_channel_set_status code_channel_set_view
+code_channel_wrap_up delete_message deploy_artifact
+dismiss_notification get_chat_session kiro_cli_logs knowledge_add_document knowledge_dedup
+knowledge_list_sources knowledge_remove_source learn_add learn_list learn_remove learn_update list list_sessions
+local_knowledge_search mcp_server_wait memory_rate memory_recall monitor_inspect monitor_start monitor_stop
+monitor_update monitor_watch nothing_to_do ops_mission_control_api permissions pinned_memory pod_ls pod_provision_status pod_status
+read_slack_history read_slack_profile register_hook reset_conversation resource_status
+resource_subscribe resource_subscriptions resource_unsubscribe route_crew
+schedule search_chat_history section_marker select_crew send_message send_notification session_ledger_read
 session_ledger_record skill_discover skill_fetch skill_search spawn_continue spawn_list
-spawn_release spawn_run spawn_status spawn_steer spawn_sub_agents suggest_followup
-update_message wait workflow_author workflow_cancel workflow_library_list workflow_list
-workflow_result workflow_status request_server
+spawn_release spawn_run spawn_status spawn_steer spawn_stop spawn_sub_agents suggest_followup
+update_message wait webhook_connection workflow_author workflow_cancel workflow_library_list workflow_list
+workflow_result workflow_status request_server propose_hook
 """.split())
 
 
@@ -684,10 +692,18 @@ def test_a_deferred_shell_keeps_its_command():
     assert event.title == "ls -la"
 
 
+def test_a_resource_v2_deferred_call_is_read_by_its_inner_arguments():
+    envelope = _deferred("read_file", server="tool::workspace", path="src/a.py")
+    event = _permission_event("read_file", "other", envelope)
+    assert event.raw_tool_params == {"path": "/workspace/app/src/a.py"}
+    assert not event.mcp_identity_unreadable
+
+
 @pytest.mark.parametrize(
     "envelope",
     [
         _deferred("write_file", path="x"),  # names another workspace tool
+        _deferred("write_file", server="tool::workspace", path="x"),  # the same, resource-v2
         _deferred("read_file", server="other", path="x"),  # names another server
         {**_deferred("read_file", path="x"), "extra": 1},  # carries something else
         {"tool_id": "workspace::read_file", "arguments": "path=x"},  # not an object

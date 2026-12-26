@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { shallowEqual } from 'react-redux'
 import { useQuery } from '@tanstack/react-query'
 import { useGuardedLeave } from '../NavigationLeaveGuard'
+import { useOpenNoteLink } from './openNoteLink'
 import { useAppSelector, useAppDispatch } from '../../store'
 import { ackNotification, unackNotification, decideApprovalRow, rowPhase } from '../../store/notificationsSlice'
 import { switchSlot, resumeFromHistory, openCreatedSlot } from '../../store/chatSlice'
@@ -14,16 +15,19 @@ import ErrorNotice from '../ErrorNotice'
 import StatusNotice from '../StatusNotice'
 import { CronAckBar } from '../../pages/chat'
 import { api } from '../../api/client'
-import type { Notification } from '../../types'
-import { KIND_META, DEFAULT_META, fmtFull, noteLinkLabel, noteText, safeInternalUrl, decisionFailedCopy, decidedClearFailedCopy } from './notifMeta'
+import type { ChatSlot, Notification } from '../../types'
+import { KIND_META, DEFAULT_META, fmtFull, noteActionLabel, noteLinkLabel, noteText, safeInternalUrl, decisionFailedCopy, decidedClearFailedCopy } from './notifMeta'
 import { CrewmateNoteFace, CrewmateNoteName, CrewmateRosterError, noteMember } from './CrewmateNoteFace'
 import { safeHttpUrl } from '../../lib/safeUrl'
 import { isGatewayConnected, sendErrorToChat, subscribeGatewayConnected } from '../../utils/errorReport'
 import { buildNotificationPrompt, isCutCronResult, wholeCronResult } from './notificationHandoff.prompt'
-import { cronJobsQuery } from '../../api/cronJobsQuery'
-import { isMemberThreadSlot } from '../../hooks/unreadOnAttention'
+import { useLoadedInstalledApps } from '../../hooks/panelTabRegistry'
+import { hiddenChatAppPage, memberThreadPage, noteResumeTarget } from './chatPlace'
 
 import { i18nT } from '../../i18n/t'
+import { crewApiAppOf } from './crewApiNote'
+import { coversIrreversible, sessionAllowLabel } from '../chat-input/sessionAllow'
+import { SessionRiskLine } from '../HighRiskLine'
 import { uiLocation } from '../../uiLocations/uiLocation'
 /** Intentional failure diagnostic for the navigation/approval actions below. */
 function logError(msg: string, err: unknown): void {
@@ -31,23 +35,20 @@ function logError(msg: string, err: unknown): void {
   console.error(msg, err)
 }
 
-/** The Members page that shows a note's mate thread, or null for a note from any
- *  other session. The chat page does not render a mate's DM thread, so both of the
- *  note's buttons open the page its sidebar row opens: the open slot's `agent`
- *  names the mate, and an open thread without one opens the bare Members page.
- *  Once the thread has closed, the note's `member` names the mate, and a note
- *  without one returns null so Resume chat resumes it from history. */
-function memberThreadPage(
-  slotKey: string | undefined,
-  openSlot: { agent?: string } | null | undefined,
-  member: { name: string } | null,
-  slots: ReadonlyArray<{ key: string; mode?: string }>,
-): string | null {
-  if (!slotKey || !isMemberThreadSlot(slotKey, slots)) return null
-  const name = openSlot ? openSlot.agent : member?.name
-  if (name) return `/members?member=${encodeURIComponent(name)}`
-  return openSlot ? '/members' : null
+
+/** The session list, equal while every row keeps the fields this panel reads:
+ *  the key and title (the note's own session and the related-chat match), the
+ *  mode and surface (`hiddenChatAppPage`) and the agent (`memberThreadPage`).
+ *  A write to any other field, such as a running flip or a new last message,
+ *  then leaves the panel alone instead of matching the note against every title
+ *  again. A field the panel starts reading off a row must be added here. */
+function sameNoteRows(a: readonly ChatSlot[], b: readonly ChatSlot[]): boolean {
+  return a === b || (a.length === b.length && a.every((r, i) => {
+    const o = b[i]
+    return r === o || (r.key === o.key && r.title === o.title && r.mode === o.mode && r.surface === o.surface && r.agent === o.agent)
+  }))
 }
+
 
 /**
  * Notification detail view. Takes dispatch/navigate from hooks (not props) so it
@@ -65,6 +66,10 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
   const dispatch = useAppDispatch()
   const routerNavigate = useNavigate()
   const navigate = (to: string) => { onLeave?.(); routerNavigate(to) }
+  // A note's own link navigates as written; a local chat link selects its
+  // session first.
+  const openNoteHref = useOpenNoteLink()
+  const openNoteLink = (to: string) => { onLeave?.(); openNoteHref(to) }
   // Every jump below runs inside this gate, and the gate asks BEFORE the
   // handler: the panel is opened over whatever page the user was on — including
   // one holding an unsaved draft — and most of these handlers switch a slot,
@@ -134,16 +139,18 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
   }
   const km = KIND_META[n.kind] || DEFAULT_META
   const member = noteMember(n)
-  const slots = useAppSelector(s => s.dashboard.slots)
+  const slots = useAppSelector(s => s.dashboard.slots, sameNoteRows)
   // "Fix with Crew" stages a NEW chat whose composer is pre-filled with this
   // notification, through the same channel "Ask the agent" uses. Hidden while the
   // gateway is down: the composer it lands in could not send.
   const gatewayConnected = useSyncExternalStore(subscribeGatewayConnected, isGatewayConnected)
   // A cron note whose body the store cut hands over the job's whole result,
-  // read ahead so the click stays synchronous inside the leave guard.
-  const { data: cronJobs } = useQuery({ ...cronJobsQuery, enabled: isCutCronResult(n) })
+  // read ahead so the click stays synchronous inside the leave guard. The job's
+  // own read, since the list carries only a preview of it.
+  const cronJobRead = useQuery({ queryKey: ['crons', 'job', n.job_id], queryFn: () => api.cron(n.job_id!), enabled: isCutCronResult(n) })
+  const cronJob = cronJobRead.data
   const fixWithCrew = () => leave(() => {
-    const whole = wholeCronResult(n, cronJobs?.find(j => j.id === n.job_id))
+    const whole = wholeCronResult(n, cronJob)
     const prompt = buildNotificationPrompt(n, i18nT('components.notifications.notificationDetailPanel.fix_with_crew_ask'), whole)
     // `leaveGranted`: the guard above already asked the host page.
     if (sendErrorToChat(prompt, { leaveGranted: true })) onClose()
@@ -184,6 +191,8 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
   const directSlot = n.slot ? slots.find(s => s.key === n.slot) : null
   const { title, body } = noteText(n)
   const memberPage = memberThreadPage(n.slot, directSlot, member, slots)
+  const installedApps = useLoadedInstalledApps()
+  const appPage = hiddenChatAppPage(directSlot, installedApps)
 
   // Fuzzy match: try to find a related chat slot from the body/title
   const relatedSlot = useMemo(() => {
@@ -215,6 +224,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
       <div className="px-5 py-3 border-b border-border flex items-center gap-3 flex-wrap bg-bg-elevated shrink-0">
         <span className={`px-2 py-[3px] rounded-full text-[12px] font-bold ${km.color} border border-[color-mix(in_srgb,currentColor_20%,transparent)]`}>{km.label}</span>
         {member && <CrewmateNoteName member={member} className="text-[13px] font-semibold text-text" />}
+        {!member && crewApiAppOf(n) && <span className="text-[13px] font-semibold text-text">{i18nT('components.notifications.notificationCard.from_app', { name: crewApiAppOf(n) })}</span>}
         <span className="text-[13px] text-muted font-mono">{fmtFull(n.ts)}</span>
         {n.acked
           ? <Badge variant="ok">{i18nT('components.notifications.notificationDetailPanel.read')}</Badge>
@@ -258,7 +268,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
           {handoffNotice}
         </>)}
         {directSlot && !(n.kind === 'cron' && n.job_id && n.slot) && (
-          <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(() => { if (memberPage) { navigate(memberPage); return } dispatch(switchSlot({ key: directSlot.key, announceOnMissing: true, gesture: true })); navigate('/chat') })}><MessageSquare className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.go_to_chat')}</button>
+          <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(() => { if (memberPage) { navigate(memberPage); return } if (appPage) { navigate(appPage); return } dispatch(switchSlot({ key: directSlot.key, announceOnMissing: true, gesture: true })); navigate('/chat') })}><MessageSquare className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.go_to_chat')}</button>
         )}
         {!directSlot && n.slot && !(n.kind === 'cron' && n.job_id && n.slot) && (
           /* `.unwrap()` is load-bearing for the diagnostic: a thunk dispatch
@@ -268,7 +278,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
              renders, so a resume that failed OR landed on a surface the chat
              page cannot display is EXPLAINED there. Staying put would leave the
              button looking dead, which is the defect this touches (#5925). */
-          <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(async () => { if (memberPage) { navigate(memberPage); return } try { await dispatch(resumeFromHistory({ key: n.history_key ?? n.slot!, title: n.title })).unwrap() } catch (e) { logError('Resume failed', e) } navigate('/chat') })}><MessageSquare className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.resume_chat')}</button>
+          <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(async () => { if (memberPage) { navigate(memberPage); return } try { await dispatch(resumeFromHistory(noteResumeTarget(n.slot!, n))).unwrap() } catch (e) { logError('Resume failed', e) } navigate('/chat') })}><MessageSquare className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.resume_chat')}</button>
         )}
         {!directSlot && !n.slot && relatedSlot && (
           <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(() => { dispatch(switchSlot({ key: relatedSlot.key, announceOnMissing: true, gesture: true })); navigate('/chat') })}><MessageSquare className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.go_to_chat')}</button>
@@ -278,7 +288,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
         )}
         {/* RFC Phase 4: dashboard-internal deep link (validated path-only). */}
         {safeInternalUrl(n.url) && (
-          <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(() => navigate(safeInternalUrl(n.url)!), safeInternalUrl(n.url)!)}><ArrowUpRight className="lucide-inline" /> {noteLinkLabel(n)}</button>
+          <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(() => openNoteLink(safeInternalUrl(n.url)!), safeInternalUrl(n.url)!)}><ArrowUpRight className="lucide-inline" /> {noteLinkLabel(n)}</button>
         )}
       </div>
 
@@ -294,19 +304,40 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
         </div>
 
         {/* Approvals are excluded: Approve / Reject below already are the response. */}
-        {n.kind !== 'approval' && gatewayConnected && (
-          <div className="flex gap-3 mt-4">
-            <button type="button" className="px-4 py-2 rounded-lg border border-accent/40 bg-transparent text-accent text-[13px] font-medium cursor-pointer hover:bg-accent-subtle transition-all font-body" data-testid="notif-fix-with-crew" onClick={fixWithCrew}><Sparkles className="lucide-inline" aria-hidden="true" /> {i18nT('components.notifications.notificationDetailPanel.fix_with_crew')}</button>
-          </div>
+        {/* Nor on a cron refusal note: the job's own dialog is where it is answered. */}
+        {n.kind !== 'approval' && !String(n.i18n?.id ?? '').startsWith('cron_deny_refused') && gatewayConnected && (
+          <>
+            <div className="flex gap-3 mt-4">
+              <button type="button" className="px-4 py-2 rounded-lg border border-accent/40 bg-transparent text-accent text-[13px] font-medium cursor-pointer hover:bg-accent-subtle transition-all font-body" data-testid="notif-fix-with-crew" onClick={fixWithCrew}><Sparkles className="lucide-inline" aria-hidden="true" /> {i18nT('components.notifications.notificationDetailPanel.fix_with_crew')}</button>
+            </div>
+            {/* No hand-off: an OVERLAY that may sit over an unsaved draft (see
+                `handoffNotice`). Only on a cut note whose click sends the cut
+                text: the job's read is cached across notes and pages. */}
+            <ErrorNotice
+              variant="inline"
+              className="mt-2"
+              testId="notif-whole-result-error"
+              message={isCutCronResult(n) && cronJobRead.isError && wholeCronResult(n, cronJob) === undefined
+                ? i18nT('components.notifications.notificationDetailPanel.could_not_load_the_whole_result_button_sends_the_cut_text', {
+                  button: i18nT('components.notifications.notificationDetailPanel.fix_with_crew'),
+                })
+                : null}
+            />
+          </>
         )}
 
         {/* Kind-specific actions. A crew member's approval is decided on its
             conductor's approval card only: "Go to chat" above opens it. */}
-        {n.kind === 'approval' && !n.crew_member && (
+        {n.kind === 'approval' && !n.crew_member && !n.deny_override && (
           <>
+            {/* A spawn's reason, whole: the title above names the task only. */}
+            {!buttonsWithdrawn && typeof n.approval_reason === 'string' && n.approval_reason && (
+              <p data-testid="notif-approval-reason" className="mt-4 text-[13px] text-warn break-words">{n.approval_reason}</p>
+            )}
+            {!buttonsWithdrawn && <SessionRiskLine sessionAllow={n.session_allow} className="mt-4 text-[13px]" />}
             {!buttonsWithdrawn && (
               <div className="flex gap-3 mt-4">
-                <button className="px-4 py-2 rounded-lg bg-ok text-ok-fg text-[13px] font-semibold cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => decide('approve')}><CheckCircle className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.approve')}</button>
+                <button className={`px-4 py-2 rounded-lg text-[13px] font-semibold cursor-pointer transition-all ${coversIrreversible(n.session_allow) ? 'border border-border-strong bg-transparent text-text hover:bg-bg-hover' : 'bg-ok text-ok-fg border-none hover:brightness-110'}`} onClick={() => decide('approve')}><CheckCircle className="lucide-inline" /> {sessionAllowLabel(n.session_allow) || i18nT('components.notifications.notificationDetailPanel.approve')}</button>
                 <button className="px-4 py-2 rounded-lg bg-danger text-danger-fg text-[13px] font-semibold cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => decide('reject')}><Ban className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.reject')}</button>
               </div>
             )}
@@ -365,7 +396,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
           return urlActions.length > 0 && (
             <div className="flex gap-3 mt-4 flex-wrap">
               {urlActions.map(a => (
-                <button key={a.id} className="px-4 py-2 rounded-lg border border-accent/40 bg-transparent text-accent text-[13px] font-medium cursor-pointer hover:bg-accent-subtle transition-all font-body" onClick={() => leave(() => { navigate(safeInternalUrl(a.url)!); onClose() }, safeInternalUrl(a.url)!)}>{a.label}</button>
+                <button key={a.id} className="px-4 py-2 rounded-lg border border-accent/40 bg-transparent text-accent text-[13px] font-medium cursor-pointer hover:bg-accent-subtle transition-all font-body" onClick={() => leave(() => { openNoteLink(safeInternalUrl(a.url)!); onClose() }, safeInternalUrl(a.url)!)}>{noteActionLabel(n, a)}</button>
               ))}
             </div>
           )

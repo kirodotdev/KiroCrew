@@ -8,12 +8,16 @@ instead, and refuse when that count cannot be taken.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from kiro_crew.browser_harness import decide, dom_census, helper_worker, ops
+
+#: The walker as written: its section comments are dropped from ``ops.WALKER_SOURCE``.
+_WALKER_FILE = ops.WALKER_PATH.read_text(encoding="utf-8")
 
 
 class _Frames:
@@ -149,9 +153,12 @@ async def test_a_page_with_only_readable_frames_and_no_inspector_still_gets_its_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("children", [0, 1])
-async def test_the_live_view_does_not_lift_the_frame_rule(tmp_path: Path, children: int) -> None:
-    # The live stream's frame inspector does not prove it checked every frame yet,
-    # so an unreadable frame refuses with the live view open too.
+async def test_an_inspector_that_cannot_prove_coverage_does_not_lift_the_frame_rule(
+    tmp_path: Path, children: int
+) -> None:
+    # This inspector answers counts but has no coverage proof, so an unreadable
+    # frame still refuses with the live view open (test_browser_frame_coverage.py
+    # covers an inspector that proves it).
     ctx, calls = _ctx(tmp_path, main=0, isolated=0, unreadable=1, frames=_Frames(children))
     out = await ops.run_op("screenshot", {}, ctx)
     assert out.get("code") == "unreadable_frame_on_page", out
@@ -240,7 +247,7 @@ def test_the_walker_counts_unreadable_frames() -> None:
     # The page-side half: a frame whose document this world cannot read is counted.
     assert "unreadableFrames: function" in ops.WALKER_SOURCE
     assert "framesSeen: function" in ops.WALKER_SOURCE
-    body = ops.WALKER_SOURCE.split("function scanFrames()", 1)[1].split("var api = {", 1)[0]
+    body = _WALKER_FILE.split("function scanFrames(", 1)[1].split("// -- the `read` op", 1)[0]
     # Every unreadable frame counts, hidden or not: visibility is no proof the
     # page will not show it for the moment the image is taken.
     assert "(!inner || !isFrame(el))" in body and "draws(" not in body and "d >= 8" in body
@@ -470,7 +477,7 @@ def test_the_worker_refuses_a_malformed_document(reply: dict[str, Any]) -> None:
 def test_a_readable_object_document_still_counts_as_unchecked() -> None:
     # The field counts do not walk into an object's document, so a readable HTML
     # object is unchecked: the walker counts it as unreadable.
-    body = ops.WALKER_SOURCE.split("function scanFrames()", 1)[1].split("var api = {", 1)[0]
+    body = _WALKER_FILE.split("function scanFrames(", 1)[1].split("// -- the `read` op", 1)[0]
     assert "(!inner || !isFrame(el))" in body
 
 
@@ -579,6 +586,92 @@ def test_the_census_counts_only_secret_fields_inside_closed_roots() -> None:
     assert tuple(w.strip().strip('"') for w in walker_auto.split(",")) == (
         dom_census.SECRET_AUTOCOMPLETE
     )
+
+
+def _node(name: str, /, *kids: dict[str, Any], **attrs: str) -> dict[str, Any]:
+    return {
+        "nodeName": name,
+        "attributes": [part for pair in attrs.items() for part in pair],
+        "children": list(kids),
+    }
+
+
+def _root(kind: str, *kids: dict[str, Any], **more: Any) -> dict[str, Any]:
+    return {
+        "nodeName": "#document-fragment",
+        "shadowRootType": kind,
+        "children": list(kids),
+        **more,
+    }
+
+
+@pytest.mark.parametrize(
+    ("fields", "count"),
+    [
+        ([_node("INPUT")], 1),
+        ([_node("TEXTAREA")], 1),
+        ([_node("INPUT"), _node("INPUT", type="hidden"), _node("INPUT", type="submit")], 1),
+        ([_node("DIV", _node("INPUT"), role="combobox"), _node("UL", role="listbox")], 1),
+        ([_node("INPUT", maxlength="1", name="a"), _node("INPUT", maxlength="1")], 2),
+        ([_node("INPUT"), _node("INPUT")], 2),
+        ([_node("INPUT"), _node("SELECT"), _node("DIV", contenteditable="")], 1),
+        ([_node("INPUT", name=" ", id="", autocomplete="off")], 1),
+        *(([_node("INPUT", **{key: "town"})], 0) for key in ("name", "id", "autocomplete")),
+        *(([_node("INPUT", **{key: "on"})], 0) for key in ("name", "id")),
+        *(
+            ([_node("INPUT", name="a", maxlength=size)], 1)
+            for size in ("1", "01", " 1", "+1", "1 ", "1px")
+        ),
+        *(
+            ([_node("INPUT", name="a", maxlength=size)], 0)
+            for size in ("", "0", "10", "-1", "x1", "11")
+        ),
+        # A label is no name of its own.
+        ([_node("INPUT", **{"aria-label": "town", "placeholder": "town"})], 1),
+        ([_node("LABEL", _node("INPUT"))], 1),
+        ([_node("BUTTON")], 0),
+        ([], 0),
+    ],
+)
+def test_the_census_counts_a_field_that_has_its_name_from_the_element_around_it(
+    fields: list[dict[str, Any]], count: int
+) -> None:
+    """``test_browser_walker_shells.py`` asks the same of real pages, beside the walker."""
+
+    def counted(*kids: dict[str, Any]) -> int:
+        doc = _node("#document", *kids)
+        out = dom_census.closed_secret_count(doc)
+        fake = _Cdp({"DOM.getDocument": {"root": doc}})
+        assert helper_worker._local_closed_secret_count(fake) == out
+        return out
+
+    for host, name, kind, want in (
+        ("X-OTP", "otp", "closed", count),
+        ("X-OTP", "row", "closed", 0),
+        ("DIV", "otp", "closed", 0),
+        # The walker sees into an open root and counts the field itself.
+        ("X-OTP", "otp", "open", 0),
+    ):
+        shell = {**_node(host, id=name), "shadowRoots": [_root(kind, *fields)]}
+        assert counted(shell) == want, (host, name, kind)
+    # Slotted into an element that stands in a closed root: by the browser's own list.
+    own = [{**field, "backendNodeId": 10 + n} for n, field in enumerate(fields)]
+    slot = {
+        **_node("SLOT"),
+        "distributedNodes": [{"nodeName": "X", "backendNodeId": 10 + n} for n in range(9)],
+    }
+    card = {
+        **_node("X-CARD", *own),
+        "shadowRoots": [_root("closed", _node("X-OTP", slot, id="otp"))],
+    }
+    assert counted(card) == count
+    # What the browser builds inside a field is no field of the page.
+    inner = {
+        **_node("INPUT"),
+        "shadowRoots": [_root("user-agent", _node("DIV", contenteditable=""))],
+    }
+    one = {**_node("X-OTP", id="otp"), "shadowRoots": [_root("closed", inner)]}
+    assert counted(one) == 1
 
 
 def test_an_out_of_process_frame_in_a_closed_root_counts_as_an_unchecked_secret() -> None:
@@ -717,6 +810,20 @@ def test_the_replay_mask_names_secret_fields_by_the_walkers_rule() -> None:
     mask_auto = screencast._MASK_JS.split("const AUTO=[", 1)[1].split("];", 1)[0]
     assert tuple(w.strip("'") for w in mask_auto.split(",")) == dom_census.SECRET_AUTOCOMPLETE
     assert "input,textarea" in screencast._MASK_JS
+    # The desktop annotation overlay names page elements by a copy of the same rule.
+    helpers = Path(__file__).parents[1] / "website" / "electron" / "browser-page-helpers.js"
+    overlay = helpers.read_text(encoding="utf-8").split("var SECRET_NAME_RE = /", 1)[1]
+    assert overlay.split("/i;", 1)[0] == dom_census.SECRET_NAME_RE.pattern
+    # Every copy passes the same inputs that hold no typed value.
+    kinds = dom_census.NO_VALUE_TYPES
+    assert helper_worker._NO_VALUE_TYPES == kinds
+    assert (
+        f"NO_VALUE_TYPES = {json.dumps(list(kinds), separators=(',', ':'))};" in ops.WALKER_SOURCE
+    )
+    assert json.dumps(list(kinds)) in helpers.read_text(encoding="utf-8")
+    assert (
+        f"const NOVAL={list(kinds)};".replace(" '", "'").replace(" [", "[") in screencast._MASK_JS
+    )
 
 
 class _Cdp:

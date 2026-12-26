@@ -1,8 +1,8 @@
 """``kirocrew-core`` tool schemas a turn uses on its own conversation and workspace.
 
-Message edits, the skill catalog, ``kiro_cli_logs``, ``set_project``,
-``reset_conversation``, ``chat_tag``, ``suggest_followup`` with its git branch
-grammar, ``nothing_to_do`` and the ``workflow_*`` tools.
+Message edits, the skill catalog, the App Store search, ``kiro_cli_logs``, ``set_project``,
+``reset_conversation``, ``chat_tag``, ``chat_rename``, ``suggest_followup`` with its git branch
+grammar, ``nothing_to_do``, ``schedule`` and the ``workflow_*`` tools.
 
 Callers import these names from :mod:`kiro_crew.validation`, which serves them; this
 module never imports that facade.
@@ -88,6 +88,14 @@ SKILL_FETCH_SCHEMA = ToolSchema(
     ],
 )
 
+APP_STORE_SEARCH_SCHEMA = ToolSchema(
+    tool_name="app_store_search",
+    fields=[
+        FieldSpec("query", str, required=True, max_len=MAX_SHORT_STRING),
+        FieldSpec("limit", int),
+    ],
+)
+
 # kiro_cli_logs reads kiro-cli's own log files (never the fenced identity
 # stores) and returns a redacted tail. ``tail`` is a line count bounded by the
 # reader's own hard BYTE cap — the schema ceiling only guards against an absurd
@@ -120,6 +128,12 @@ def _validate_set_project(args: dict[str, Any]) -> None:
         raise ValidationError("path", "path must be empty when clear=true")
     if not clear and not path:
         raise ValidationError("path", "required (use clear=true to unset project)")
+    from kiro_crew.hooks import unc_root_refused
+
+    # The regex passes "//host/share" and "/\host\share" (legal POSIX roots);
+    # on Windows they name a share, so they are refused here too.
+    if isinstance(path, str) and unc_root_refused(path):
+        raise ValidationError("path", "must be a local directory, not a network share")
 
 
 SET_PROJECT_SCHEMA = ToolSchema(
@@ -140,6 +154,21 @@ SET_PROJECT_SCHEMA = ToolSchema(
 RESET_CONVERSATION_SCHEMA = ToolSchema(
     tool_name="reset_conversation",
     fields=[],
+)
+
+
+#: ``schedule``. Its texts stay as sent: the gateway compares them with the call that the
+#: running turn has open (``agent_sdk.open_calls``).
+SCHEDULE_SCHEMA = ToolSchema(
+    tool_name="schedule",
+    fields=[
+        FieldSpec("text", str, required=True, max_len=2000, item_no_sanitize=True),
+        FieldSpec("at", str, max_len=40, item_no_sanitize=True),
+        FieldSpec("in_seconds", int, min_val=15, max_val=365 * 86400),
+        FieldSpec("cron", str, max_len=100, item_no_sanitize=True),
+        FieldSpec("timezone", str, max_len=50, item_no_sanitize=True),
+        FieldSpec("to", str, allowed=frozenset({"self"}), item_no_sanitize=True),
+    ],
 )
 
 
@@ -165,15 +194,35 @@ def _validate_chat_tag(cleaned: dict[str, Any]) -> None:
 # a name like "Needs: review" is valid vocabulary — a charset gate here would
 # refuse handles the resolver could match, while admitting nothing an
 # attacker needs (authorization lives in the grants store, not the argv).
-# request_server names a server and where it comes from; the gateway resolves
-# the rest. Bounded here so a malformed call is a clean ValidationError.
+# request_server names a server and where it comes from, or carries a page
+# server's whole entry; the gateway resolves the rest and judges each combination.
+# Bounded here so a malformed call is a clean ValidationError. Declares every
+# property of the advertised inputSchema (``mcp_tools.catalog.server_request``):
+# ``source`` is for action 'add' only, so it is not required.
 REQUEST_SERVER_SCHEMA = ToolSchema(
     tool_name="request_server",
     fields=[
         FieldSpec("server", str, max_len=128),
-        FieldSpec("source", str, required=True, max_len=16),
+        FieldSpec("action", str, allowed=frozenset({"add", "change", "remove"})),
+        FieldSpec("source", str, max_len=16),
+        FieldSpec("entry", dict),
         FieldSpec("registry_id", str, max_len=200),
+        FieldSpec("uses_chat_folder", bool),
+        FieldSpec("target", str, allowed=frozenset({"crew", "kiro-cli", "project"})),
         FieldSpec("reason", str, max_len=500),
+    ],
+)
+
+# propose_hook names the hook; the gateway offers the scope and the card shows it.
+PROPOSE_HOOK_SCHEMA = ToolSchema(
+    tool_name="propose_hook",
+    fields=[
+        FieldSpec("name", str, required=True, max_len=200),
+        FieldSpec("does", str, required=True, max_len=200),
+        FieldSpec("matcher", str, max_len=500),
+        FieldSpec("command", str, required=True, max_len=2000),
+        FieldSpec("block_message", str, required=True, max_len=2000),
+        FieldSpec("reason", str, required=True, max_len=500),
     ],
 )
 
@@ -198,6 +247,77 @@ CHAT_TAG_SCHEMA = ToolSchema(
     ],
     custom_validator=_validate_chat_tag,
 )
+
+# chat_rename renames the calling session's own sidebar title. A transport bound
+# only, as SESSION_RENAME_SCHEMA's: the 200-character title rule is applied by the
+# applier AFTER surrounding whitespace is stripped
+# (``session_control._clean_rename_title``). Every title that rule accepts fits
+# the directive marker, even at six escaped characters per non-ASCII character;
+# a longer one is refused by ``session_directive.encode`` before any marker is made.
+CHAT_RENAME_SCHEMA = ToolSchema(
+    tool_name="chat_rename",
+    fields=[
+        FieldSpec("title", str, required=True, max_len=MAX_SHORT_STRING),
+    ],
+)
+
+# section_marker draws a labelled rule at the seam between two units of work in
+# the calling session's transcript. The label is capped hard at 120 chars: it is
+# a chapter heading, and a structural row must not become a smuggling route for
+# a paragraph of prose. The one field is optional — a caller with nothing
+# meaningful to say still gets a plain break.
+#
+# The ``pattern`` is what keeps a crafted label from breaking the row's own
+# rendering, and it is NOT redundant with the shared hidden-category sweep every
+# string field gets. Measured: that sweep STRIPS hidden-category characters (a
+# zero-width space is silently removed) but passes ``\n``, ``\r`` and ``\t``
+# through verbatim, because they are legitimate whitespace almost everywhere
+# else. Here they are not: the label is drawn as a ONE-LINE rule caption by both
+# renderers and persisted to the session jsonl, so a newline in it splits the
+# caption. Rejected at the schema rather than stripped at the applier, so the
+# caller learns the label was invalid instead of silently getting a different one.
+#
+# No collapse field: Phase 1 is "the event and the rule (no collapse)". A flag
+# recorded on every row with nothing reading it is Phase 2's surface, and Phase 2
+# can add it treating an absent key as true — byte-compatible with every row
+# written here.
+# U+2028/U+2029 are Zl/Zp, so the shared Cc/Cf/Cs sweep leaves them intact, and a
+# browser honours both as forced line breaks.
+_SECTION_LABEL_FORBIDDEN = frozenset("\n\r\t\u2028\u2029")
+
+
+def _validate_section_label(cleaned: dict[str, Any]) -> None:
+    """Reject a label that would break the one-line caption."""
+    label = cleaned.get("label")
+    if isinstance(label, str) and any(ch in _SECTION_LABEL_FORBIDDEN for ch in label):
+        raise ValidationError("label", "a section label must be a single line")
+
+
+SECTION_MARKER_SCHEMA = ToolSchema(
+    tool_name="section_marker",
+    fields=[FieldSpec("label", str, max_len=120)],
+    custom_validator=_validate_section_label,
+)
+
+
+def max_section_label() -> int:
+    """Hard cap on a section label, read off :data:`SECTION_MARKER_SCHEMA`.
+
+    Lives here, beside the schema, because three consumers need it — the applier,
+    the transfer bundle validator and the deferred-hold restore. Each re-checks the
+    cap rather than trusting an upstream validator, and none may re-SPELL the
+    number: a second literal is a second source of truth, and the first time either
+    moved the belt would silently stop matching the schema with no failure at the
+    moment of divergence. Resolved through the module global at CALL time, so a test
+    that patches the schema is observed.
+    """
+    for spec in SECTION_MARKER_SCHEMA.fields:
+        if spec.name == "label":
+            return spec.max_len
+    # Loud rather than a fallback literal: no ``label`` field means the schema and
+    # its readers have diverged, which is the one thing this function prevents.
+    raise AssertionError("SECTION_MARKER_SCHEMA declares no 'label' field")
+
 
 # suggest_followup renders an agent-authored follow-up card in the calling
 # dashboard slot. Every string below is LLM-authored and lands in the DOM and

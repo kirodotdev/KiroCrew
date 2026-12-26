@@ -464,6 +464,47 @@ def test_global_inheritance_preference_is_refreshed(native_tree):
     assert view["resources"] == []
 
 
+def test_a_home_folder_workspace_keeps_inheriting_across_spawns(native_tree, monkeypatch, tmp_path):
+    """The home folder's ``.kiro/settings/cli.json`` IS the global file, so the overlay
+    the first spawn writes there is read by the next one: as Crew's own ``true``, not
+    the user turning inheritance off."""
+    _home, agents, _project = native_tree
+    monkeypatch.setattr(projection, "kiro_home", lambda: tmp_path / ".kiro")
+    (agents / "custom.json").write_text('{"name":"custom"}', encoding="utf-8")
+    for _spawn in range(2):
+        prepared = projection.prepare_native_skill_projection(tmp_path)
+        view = json.loads((agents / f"{prepared.agent('custom')}.json").read_text(encoding="utf-8"))
+        assert "file://AGENTS.md" in view["resources"]
+    settings = json.loads((tmp_path / ".kiro/settings/cli.json").read_text(encoding="utf-8"))
+    assert settings[projection._MANAGED_SETTING] is True
+    assert projection.inherits_default_resources(tmp_path / "elsewhere") is True
+
+
+@pytest.mark.parametrize(
+    ("previous", "inherited"),
+    [
+        ({"present": False, "value": None}, True),
+        ({"present": True, "value": False}, True),
+        ({"present": True, "value": True}, False),
+    ],
+)
+def test_a_global_file_carrying_the_overlay_answers_with_its_recorded_value(previous, inherited):
+    overlaid_global = {
+        projection._PREVIOUS_INHERITANCE: previous,
+        projection._MANAGED_SETTING: inherited,
+        projection._INHERIT_SOURCE: "local" if previous["present"] else "global",
+        projection._INHERIT_SETTING: True,
+    }
+    following = {
+        projection._PREVIOUS_INHERITANCE: {"present": False, "value": None},
+        projection._MANAGED_SETTING: not inherited,
+        projection._INHERIT_SOURCE: "global",
+        projection._INHERIT_SETTING: True,
+    }
+    assert projection._inheritance_preference({}, overlaid_global)[0] is inherited
+    assert projection._inheritance_preference(following, overlaid_global)[0] is inherited
+
+
 def test_projected_search_uses_the_managed_command_and_preserves_approval(native_tree):
     _home, agents, project = native_tree
     (agents / "custom.json").write_text(

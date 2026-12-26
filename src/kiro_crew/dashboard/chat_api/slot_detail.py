@@ -33,7 +33,9 @@ if TYPE_CHECKING:
         _slots_serialization_note,
         carry_provenance,
         chunk_generation,
+        default_row_cls,
         deny_app_slot_access,
+        durable_row_count,
         effective_session_key,
         folder_principal,
         history_corpus_unreadable,
@@ -44,19 +46,24 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
         refused_durable_ids,
         remember_unknown_row_fields,
+        require_owner_for_dashboard_caller,
         slot_history_key,
         slot_not_found,
         stop_declined_armed,
     )
+    from kiro_crew.dashboard.full_chat_waits import waits_on_question_only
 
 
 async def api_chat_slots(request: web.Request) -> web.Response:
     """GET /api/chat/slots — list all chat slots."""
+    # A dashboard session that is neither the owner nor a teammate is refused
+    # here as the WebSocket refuses it, so every dashboard user past this point
+    # gets the check status. App-token callers receive source links but
+    # neither cached status nor provider work.
+    denied = await require_owner_for_dashboard_caller(request, "chat.slots_list")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
-    # Credential-backed check status is owner-only for PRIVATE repos. For a
-    # PUBLIC repo the lifecycle is world-visible, so an authenticated
-    # dashboard-user (non-owner) may see it too. App-token callers receive
-    # source links but neither cached status nor provider work.
     from kiro_crew.dashboard.handlers.source_providers import (
         ensure_gitlab_hosts_loaded,
         is_owner_dashboard_request,
@@ -133,11 +140,10 @@ async def api_chat_slots(request: web.Request) -> web.Response:
         payloads, request.query.get("crew", ""), agent=request.get("internal_auth") is True
     )
     if include_check_status:
-        # Only the OWNER's GET drives provider work. Both the visibility probe
-        # and the status refresh run the operator's `gh`/`glab` credentials, so
-        # a non-owner request must trigger NEITHER — it renders the
-        # owner-populated caches read-only via the fail-closed is_repo_public
-        # gate in _project_source_links. Issue links carry no check status, so
+        # Only the owner's or a teammate's GET drives provider work. Both the
+        # visibility probe and the status refresh run the operator's `gh`/`glab`
+        # credentials, so an app-token or internal caller must trigger NEITHER;
+        # it gets the bare source links. Issue links carry no check status, so
         # skip them (the fetch is pull-request-only).
         urls = [
             link["url"]
@@ -152,6 +158,13 @@ async def api_chat_slots(request: web.Request) -> web.Response:
             schedule_tiered_check_refresh(
                 urls, state.idle_source_link_urls(), state.push_slots_update
             )
+    # Read live per request, never pushed: an open draft lapses with no event, so
+    # a broadcast frame would go stale. The rows may be shared, so each is copied.
+    from kiro_crew.dashboard.draft_hold import owner_drafting
+
+    payloads = [
+        {**p, "owner_drafting": owner_drafting(state, str(p.get("key") or ""))} for p in payloads
+    ]
     # Same offender diagnostic as the slots broadcast, on the same
     # projection: ``web.json_response`` would run this exact dump internally and
     # raise a bare TypeError naming neither slot nor field. Dump here so the
@@ -190,6 +203,9 @@ async def api_chat_slots_unrestored(request: web.Request) -> web.Response:
     them would ship a list of session keys to every caller of this route for no
     purpose, and a field with no consumer is a field nothing keeps honest.
     """
+    denied = await require_owner_for_dashboard_caller(request, "chat.slots_unrestored")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     notice = getattr(state, "unrestored_slot_notice", None)
     if not isinstance(notice, dict):
@@ -633,7 +649,9 @@ def _bounded_slot_page(
     before: int | None,
     snapshot: tuple[int, list[dict]],
     durable_prefix_count: int,
-) -> tuple[list[dict], int, bool, int]:
+    prompt_above: bool = False,
+    rotated: bool = False,
+) -> tuple[list[dict], int, bool, int, Any]:
     """Compose one display page from an indexed durable prefix and live suffix.
 
     The sparse history projection owns durable row ranges. This helper reads at
@@ -641,13 +659,23 @@ def _bounded_slot_page(
     oracle there, and fetches only the older range intersecting the requested
     page. Unlimited callers keep using the complete-reader path.
 
-    The on-disk suffix is always read, a pending rewrite included: the full
+    The suffix is the window's own rows while an unrotated file is the slot's last
+    save and each of those rows has its own id (``slot_saved_suffix``). Else it is
+    the on-disk suffix, a pending rewrite included: the full
     reader keeps the pre-rewind rows until the rewrite flushes, and the same
     reconciliation walk resolves them here, so both paths index one corpus and a
     ``before`` cursor from either response addresses the same rows.
+
+    With *prompt_above*, the fifth value is the scan plan for the newest prompt
+    above the page (``kiro_crew.dashboard.prompt_above.composed_scan_plan``):
+    the window rows are scanned here, the durable rows after the read. Else None.
+    With *rotated* (the transcript has archived rows), the page is composed only
+    when the window starts on disk where its row count says (``archived_prefix``).
     """
     disk_older_count, _window = snapshot
-    if disk_older_count != durable_prefix_count:
+    # The base also counts the rows size rotation moved out of the live files.
+    rotated_rows = int(getattr(slot, "_disk_older_rotated_rows", 0) or 0)
+    if disk_older_count + rotated_rows != durable_prefix_count:
         # Deterministic for this snapshot (both counters are slot state, not file
         # state), so retrying re-reads nothing new: hand over to the full reader.
         raise _DurablePrefixMismatch("raw and durable history prefix counters differ")
@@ -659,17 +687,18 @@ def _bounded_slot_page(
     revision = total_probe.revision
     prefix_total = min(disk_older_count, durable_total)
 
-    suffix_count = durable_total - prefix_total
-    disk_suffix = (
-        conversation_log.read_messages_chained_page(
-            history_key,
-            limit=suffix_count,
-            before=durable_total,
-            expected_revision=revision,
-        ).messages
-        if suffix_count > 0
-        else []
+    # Imported here, not at module scope: this function runs on the handlers
+    # module's globals.
+    from kiro_crew.dashboard.slot_saved_suffix import suffix_rows
+
+    disk_suffix = suffix_rows(
+        conversation_log, slot, history_key, snapshot, total_probe, prefix_total, rotated=rotated
     )
+    if rotated:
+        from kiro_crew.dashboard.archived_prefix import window_starts_on_disk
+
+        if not window_starts_on_disk(_window, disk_suffix, _same_persisted_body):
+            raise _DurablePrefixMismatch("the window does not start where its row count says")
 
     merged_suffix = _append_unflushed_tail_from_offset(
         slot,
@@ -697,7 +726,14 @@ def _bounded_slot_page(
     suffix_end = max(0, end - prefix_total)
     if suffix_start < suffix_end:
         messages.extend(collapsed_suffix[suffix_start:suffix_end])
-    return messages, total, start > 0, start
+    plan = None
+    if prompt_above and start > 0:
+        # Imported here, not at module scope: this function runs on the handlers
+        # module's globals.
+        from kiro_crew.dashboard.prompt_above import composed_scan_plan
+
+        plan = composed_scan_plan(suffix=collapsed_suffix, prefix_total=prefix_total, before=start)
+    return messages, total, start > 0, start, plan
 
 
 #: Largest page, in serialized bytes, one slot-detail read sends (about 400 KB gzipped on
@@ -776,6 +812,8 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         ``cursor.from`` naming the first row sent. Only a reader that pages
         older with ``before=next_before`` sends it (the dashboard store); the
         app-sdk embed does not, so its window is not cut.
+      - ``identity``: 404 unless the slot shows this conversation
+        (``desktop_agent_sessions.slot_identity``), for a link that names one.
 
     Either param being a non-integer is a 400, not an uncaught 500 out of the
     handler.
@@ -791,7 +829,9 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     denied = deny_app_slot_access(request.get("app", ""), slot, name, "slot_detail")
     if denied is not None:
         return denied
-    _note_owner_focus(request, state, name)
+    identity = request.query.get("identity", "")
+    if not identity:
+        _note_owner_focus(request, state, name)
 
     limit_raw = request.query.get("limit")
     before_raw = request.query.get("before")
@@ -830,6 +870,26 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         )
     # The rows composed: the reader's page, reaching back to its cursor's span.
     read_limit = slot_detail_delta.read_limit(limit, delta_cursor)
+    # ``prompt_above=1``: the newest prompt above a paged read's page rides
+    # beside it, for the pinned-prompt banner (``kiro_crew.dashboard.prompt_above``).
+    # Opt-in, so a reader that does not ask (the app-sdk embed) pays nothing.
+    want_prompt_above = request.query.get("prompt_above") == "1"
+    # The scan plan the read leaves (``prompt_above.ScanPlan``), finished below.
+    prompt_plan: Any = None
+    prompt_found: tuple[int, dict] | None = None
+    # Rows at or before the transcript's display floor are not this tab's to show
+    # (``display_floor``); read before the rows, so a floor written meanwhile
+    # applies to the next read instead of to half of this one. Only a ``cron:`` line
+    # carries one. Imported here like ``slot_detail_delta`` above.
+    from kiro_crew.dashboard.display_floor import clip_to_floor, read_display_floor
+    from kiro_crew.dashboard.restored_rows import chained_older, read_noted
+
+    floor_key = slot_history_key(slot)
+    floor = (
+        await asyncio.to_thread(read_display_floor, state.conversation_log, floor_key)
+        if state.conversation_log and floor_key.startswith("cron:")
+        else ""
+    )
 
     # No limit → load ALL messages (chained across gateway restarts).
     # In-memory slot.messages is authoritative for the current session.
@@ -837,27 +897,41 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     # slice boundary (set at restore/resume, never drifts with new messages).
     if limit_raw is None and before_raw is None and not cursor_mode:
         mem_msgs = list(slot.messages)
-        if slot._disk_older_count > 0 and state.conversation_log:
+        # What a rotation moves, noted before the reads below: the older rows it took
+        # off the slot's count, and the file's generation.
+        older_state: tuple[int, int] | None = None
+
+        def rotation_state(of: "_ChatSlot") -> tuple[int, int]:
+            log = state.conversation_log
+            generation = log.rotation_generation(slot_history_key(of)) if log else 0
+            return of._disk_older_rotated_rows, generation
+
+        if chained_older(slot) > 0 and state.conversation_log:
             history_key = slot_history_key(slot)
             try:
+                older_state = await asyncio.to_thread(rotation_state, slot)
                 disk_msgs = await asyncio.to_thread(
                     state.conversation_log.read_messages_chained, history_key
                 )
             except Exception:
                 logger.warning("read_messages_chained failed for %s", history_key, exc_info=True)
                 disk_msgs = []
-            older = disk_msgs[: slot._disk_older_count] if disk_msgs else []
+            older = disk_msgs[: chained_older(slot)] if disk_msgs else []
             # Re-read the tail after the await: that suspension point lets a message
             # land mid-read, and the client replaces its list with this response.
             messages = older + list(slot.messages)
         elif state.conversation_log:
-            # _disk_older_count == 0: the window is supposed to be the whole
+            # No older rows: the window is supposed to be the whole
             # session. But disk can grow beyond the window (a concurrent writer,
             # a foreign append, or a persistence race). Detect and include any
             # rows the in-memory window is missing.
-            # Safety: skip when the slot has unflushed rows or pending rewrites.
+            # Safety: skip while a turn runs, and when the slot has unflushed rows or
+            # pending rewrites. A turn saves its rows before it appends the turn-end
+            # ``done`` row, and no save writes a transient row, so only durable rows
+            # past the saved window count as unsaved.
             _slot_idle = (
-                len(mem_msgs) <= getattr(slot, "_disk_window_len", 0)
+                not durable_row_count(mem_msgs[getattr(slot, "_disk_window_len", 0) :])
+                and not getattr(slot, "turn_running", False)
                 and not getattr(slot, "_pending_rewrite", False)
                 and not getattr(slot, "_dirty_flag", False)
             )
@@ -865,7 +939,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 history_key = slot_history_key(slot)
                 try:
                     disk_msgs = await asyncio.to_thread(
-                        state.conversation_log.read_messages_chained, history_key
+                        read_noted, slot, state.conversation_log, history_key
                     )
                 except Exception:
                     logger.warning(
@@ -876,22 +950,23 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 current_mem = list(slot.messages)
                 # Post-await re-check: slot may have gained unflushed rows.
                 _slot_idle = (
-                    len(current_mem) <= getattr(slot, "_disk_window_len", 0)
+                    not durable_row_count(current_mem[getattr(slot, "_disk_window_len", 0) :])
+                    and not getattr(slot, "turn_running", False)
                     and not getattr(slot, "_pending_rewrite", False)
                     and not getattr(slot, "_dirty_flag", False)
                 )
-                if _slot_idle and len(disk_msgs) > len(current_mem):
+                # The transcript holds the window's durable rows, one line each.
+                durable = [m for m in current_mem if m.get("role") not in _TRANSIENT_ROLES]
+                if _slot_idle and len(disk_msgs) > len(durable):
                     # Validate alignment: if rotation shifted offsets, the disk
                     # prefix does not match memory — skip reconciliation to
                     # avoid appending the wrong slice.
                     _aligned = True
-                    if current_mem and disk_msgs:
-                        # Spot-check last memory row against its expected disk position.
-                        last_mem = current_mem[-1]
+                    if durable and disk_msgs:
+                        # Spot-check the last durable row against its expected disk position.
+                        last_mem = durable[-1]
                         disk_at = (
-                            disk_msgs[len(current_mem) - 1]
-                            if len(current_mem) <= len(disk_msgs)
-                            else None
+                            disk_msgs[len(durable) - 1] if len(durable) <= len(disk_msgs) else None
                         )
                         if disk_at and (
                             last_mem.get("ts", "") != disk_at.get("ts", "")
@@ -903,10 +978,10 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                     else:
                         # Disk has rows the window does not — reconcile by appending
                         # the missing tail to the slot and returning the union.
-                        fresh = disk_msgs[len(current_mem) :]
+                        fresh = disk_msgs[len(durable) :]
                         for msg in fresh:
                             role = msg.get("role", "assistant")
-                            cls = msg.get("cls") or ("msg msg-u" if role == "user" else "msg msg-a")
+                            cls = msg.get("cls") or default_row_cls(role)
                             content = msg.get("content", "")
                             if role != "user":
                                 content, _ = redact_exfiltration_urls(content)
@@ -934,6 +1009,10 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                         slot._resumed_count = len(slot.messages)
                         slot._disk_window_len = len(slot.messages)
                         slot._dirty = False
+                        # The last save may have kept these rows as another writer's
+                        # lines and cached them; drop that cache so the next save
+                        # matches them against the window instead of writing them twice.
+                        slot._frozen_prefix_cache = None
                         # Use the full disk corpus (which includes the prefix
                         # plus the reconciled tail) rather than slot.messages,
                         # because slot.append may have trimmed the head under
@@ -966,7 +1045,9 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         # head count would walk past it forever — those rows would simply be
         # unreachable, and a fork index computed against the true corpus
         # would name a different row than the one rendered. That shape is
-        # served from the true chained corpus below instead.
+        # served from the true chained corpus below instead, and so is a chat
+        # that rotated during the reads above: its rows, their count and the
+        # archive would each describe another state of the file.
         next_before = 0
         if state.conversation_log:
             try:
@@ -992,6 +1073,9 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                             state.conversation_log.chain_mid_rotation,
                             slot_history_key(slot),
                         )
+                        if older_state is not None and not mid_rotation:
+                            now_state = await asyncio.to_thread(rotation_state, slot)
+                            mid_rotation = older_state != now_state
                     except Exception:
                         # A failed probe leaves `mid_rotation` False, which sends
                         # the request down the prefix-cursor path -- correct ONLY
@@ -1016,7 +1100,8 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                         messages = full_msgs
                         total = len(messages)
                     except Exception:
-                        # FAIL CLOSED. This branch runs only when
+                        # FAIL CLOSED. This branch runs when the chat rotated
+                        # during the read, so no cursor is known, or when
                         # `chain_mid_rotation` is true, and that predicate means
                         # a chain member AFTER the first has archive segments --
                         # so the archived block is SANDWICHED, not the corpus's
@@ -1040,18 +1125,28 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                     total += rotated_count
     else:
         history_key = slot_history_key(slot)
-        bounded_page: tuple[list[dict], int, bool, int] | None = None
-        requires_full_reader = False
-        if state.conversation_log:
-            try:
-                rotated = await asyncio.to_thread(
-                    state.conversation_log.read_rotated_messages_chained,
-                    history_key,
-                )
-            except Exception:
-                logger.warning("rotated-archive read failed for %s", history_key, exc_info=True)
-                return history_corpus_unreadable()
-            requires_full_reader = bool(rotated)
+        bounded_page: tuple[list[dict], int, bool, int, Any] | None = None
+        # A page in the live rows needs the COUNT of the archived rows before
+        # them, not the rows (``archived_prefix``); ``None`` means the full reader.
+        from kiro_crew.dashboard import archived_prefix
+
+        try:
+            archived = await asyncio.to_thread(
+                archived_prefix.count, state.conversation_log, history_key
+            )
+        except Exception:
+            logger.warning("rotated-archive read failed for %s", history_key, exc_info=True)
+            return history_corpus_unreadable()
+        # A page wholly in the archived rows reads only its own rows from the archive;
+        # the live chain is then read for its newest row only, to place the total.
+        in_archive = archived_prefix.in_archive(archived, before)
+        page_limit, page_prompt = (1, False) if in_archive else (read_limit, want_prompt_above)
+        requires_full_reader = not in_archive and archived_prefix.reaches(
+            archived, before, read_limit
+        )
+        live_before = (
+            None if in_archive else before - archived if before is not None and archived else before
+        )
 
         # A sidebar row whose window has not loaded holds no rows in memory, so
         # its page is read straight from disk and the window stays unloaded:
@@ -1067,13 +1162,22 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 _window_tail.read_row_page,
                 state.conversation_log,
                 history_key,
-                limit=read_limit,
-                before=before,
+                limit=page_limit,
+                before=live_before,
             )
             # A load that landed during the read may have appended rows the
             # page does not hold; the usual path below reconciles them.
             if row_page is not None and getattr(slot, "window_pending", False) is True:
-                bounded_page = row_page
+                # A raw disk row equals its display row here (read_row_page), so
+                # the durable scan reads the page's own index space.
+                from kiro_crew.dashboard import prompt_above as _prompt_above
+
+                row_plan = (
+                    (None, row_page[3], _prompt_above.PROMPT_ABOVE_SCAN_ROWS)
+                    if page_prompt and row_page[2]
+                    else None
+                )
+                bounded_page = (*row_page, row_plan)
 
         # A memory-only gateway (no conversation log) has no durable rows to
         # index; the fallback below already serves it from the resident window.
@@ -1093,7 +1197,9 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
             # carry the ``if not slot`` narrowing above into a nested function.
             paged_slot = slot
 
-            async def _read_page(view: SlotView) -> tuple[list[dict], int, bool, int]:
+            async def _read_page(
+                view: SlotView,
+            ) -> tuple[list[dict], int, bool, int, Any]:
                 tail_snapshot = _snapshot_slot_window(paged_slot)
                 try:
                     return await asyncio.to_thread(
@@ -1101,12 +1207,14 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                         state.conversation_log,
                         paged_slot,
                         history_key,
-                        limit=read_limit,
-                        before=before,
+                        limit=page_limit,
+                        before=live_before,
                         snapshot=tail_snapshot,
                         # The count the PAGE witness holds, so the read is measured
                         # against the observation it is checked against.
                         durable_prefix_count=view.durable_older,
+                        prompt_above=page_prompt,
+                        rotated=bool(archived),
                     )
                 except (
                     ValueError,
@@ -1182,26 +1290,43 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 logger.debug("bounded slot history prefix counters differ for %s", history_key)
 
         if bounded_page is not None and state.conversation_log:
-            # The bounded reader walks only the live tab chain. A size rotation
-            # landing between the archive probe above and the range reads moves
-            # the head of this transcript into archive/ where the bounded index
-            # cannot see it, so the page would omit those rows and could report
-            # `has_more` false. Re-probe after composing: an archive that
-            # appeared means the archive-including full reader must serve this
-            # request instead.
+            # A size rotation landing between the count above and the range reads
+            # moves rows into archive/ that the page then lacks. ``settle`` counts
+            # again and places a page that still stands after the archived rows;
+            # ``None`` sends the request to the archive-including full reader.
             try:
-                rotated_after = await asyncio.to_thread(
-                    state.conversation_log.read_rotated_messages_chained,
+                bounded_page = await archived_prefix.settle(
+                    state.conversation_log,
                     history_key,
+                    bounded_page,
+                    archived,
+                    total_only=in_archive,
                 )
             except Exception:
                 logger.warning("rotated-archive re-probe failed for %s", history_key, exc_info=True)
                 return history_corpus_unreadable()
-            if rotated_after:
-                bounded_page = None
+            if bounded_page is not None and in_archive and before is not None:
+                # The settled newest page places the total; the page itself is
+                # read by row offset from the archive. ``None`` (the archive
+                # moved, or an index disagrees with its record) is the full reader's.
+                try:
+                    bounded_page = await archived_prefix.archive_page(
+                        state.conversation_log,
+                        history_key,
+                        bounded_page,
+                        archived,
+                        before=before,
+                        limit=read_limit,
+                        with_prompt=want_prompt_above,
+                    )
+                except (OSError, ValueError, RecursionError):
+                    logger.debug("archive page read fell back for %s", history_key, exc_info=True)
+                    bounded_page = None
+            elif bounded_page is not None and archived and before is None:
+                await asyncio.to_thread(archived_prefix.warm, state.conversation_log, history_key)
 
         if bounded_page is not None:
-            messages, total, has_more, next_before = bounded_page
+            messages, total, has_more, next_before, prompt_plan = bounded_page
         else:
             # The full reader reconciles against the resident window, so a row
             # that has not loaded it loads it here, with the read off the loop.
@@ -1241,6 +1366,49 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
             messages = all_msgs[start:end]
             has_more = start > 0
             next_before = start
+            if want_prompt_above and start > 0:
+                from kiro_crew.dashboard import prompt_above as _prompt_above
+
+                lookback = max(0, start - _prompt_above.PROMPT_ABOVE_SCAN_ROWS)
+                found = _prompt_above.newest_prompt_in(
+                    all_msgs[lookback:start],
+                    lookback,
+                    budget=_prompt_above.PROMPT_ABOVE_SCAN_ROWS,
+                )
+                prompt_plan = (found, 0, 0)
+
+    floor_reached = False
+    if floor:
+        messages, next_before, floor_reached = await asyncio.to_thread(
+            clip_to_floor, messages, next_before, floor
+        )
+        if floor_reached:
+            has_more = False
+        # Rows behind a display floor are not this tab's to show, and the scan
+        # does not read timestamps against it: a floored line carries no prompt.
+        prompt_plan = None
+    if prompt_plan is not None:
+        from kiro_crew.dashboard import prompt_above as _prompt_above
+
+        # The durable rows are read after the page's consistent read, off the loop.
+        prompt_found = (
+            await asyncio.to_thread(
+                _prompt_above.finish_scan,
+                state.conversation_log,
+                slot_history_key(slot),
+                prompt_plan,
+            )
+            if state.conversation_log and _prompt_above.needs_disk(prompt_plan)
+            else prompt_plan[0]
+        )
+
+    if slot._queue:
+        # The queue's written marks below (``written_queue_ids``) read the
+        # window's rows, which a bounded page left unloaded on a restored row:
+        # load it here, with its reads off the loop, before the snapshot tick.
+        from kiro_crew.dashboard.state import load_window_off_loop
+
+        await load_window_off_loop(slot)
 
     # Snapshot every slot field the response needs BEFORE leaving the event
     # loop: the render below runs in a worker thread, and it must not read
@@ -1251,11 +1419,16 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     key = slot.key
     workspace = slot.workspace
     turn_running = slot.turn_running
+    # ``turn_running``, not ``running``: a turn still waiting for admission has none.
+    live_thinking = ""
+    if turn_running:
+        live_thinking = slot._live_thinking.text
     verdict_key = slot_history_key(slot)
     running = slot.running
     from kiro_crew.shared_crew.admission_entry import admission_pending
 
     admission_queued = admission_pending(key)
+    background_queued = bool(slot._background_waits)
     # A turn another path runs on this slot's linked session (the Slack thread a
     # channel-born tab is bound to) has no task here but IS in flight: the same
     # read the slots summary makes, so the open pane and the sidebar agree and
@@ -1278,11 +1451,35 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     # press the session reset: the same read the slots frame and the stop route
     # use, so a reader that opens or returns mid-window is warned as well.
     stop_declined = stop_declined_armed(slot)
+    # The slot list's flag, from the same source, so ChatEmbed can say the
+    # session waits on something only the full chat shows.
+    full_chat_waits = slot._full_chat_waits
+    needs_full_chat = full_chat_waits(key) is True if full_chat_waits is not None else False
+    # Whether that wait is only an MCP question, which ChatEmbed draws read-only and
+    # names in its own words.
+    question_only = needs_full_chat and waits_on_question_only(state, slot)
+    # The work the session still owns, the closed list ``session_status`` reports:
+    # a turn can end while its sub-agents run, so ``running`` alone reads idle for
+    # a session that will still report back. An in-memory read, on the loop like
+    # every field above. Imported here: this body runs on the ``chat_handlers``
+    # facade's globals.
+    from kiro_crew.dashboard.session_activity import session_activity
+
+    activity = list(session_activity(state, slot))
     display_title = slot.display_title
     # Shallow copies, so the off-loop render below reads a frozen entry while
     # the loop keeps editing the live one; the view helper does the redaction.
     # The two origin stamps ride along because the view reads them to decide
-    # whether an entry is shown as typed (`queue_entry_is_user_origin`).
+    # whether an entry is shown as typed (`queue_entry_is_user_origin`), and the
+    # three restore marks because it reads them for `restored` and `held`
+    # (`is_held_queue_entry`).
+    from kiro_crew.dashboard.slot_queue_repository import (
+        PUT_BACK_KEY,
+        RESTORED_BOOT_ACCEPTED_KEY,
+        RESTORED_QUEUE_KEY,
+        RESTORED_SEND_CHOSEN_KEY,
+    )
+
     queue_snapshot = [
         {
             "id": q["id"],
@@ -1291,13 +1488,21 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
             "meta": dict(q.get("meta") or {}),
             "_directive_user_origin": q.get("_directive_user_origin", False),
             "_directive_channel_origin": q.get("_directive_channel_origin", False),
+            RESTORED_QUEUE_KEY: q.get(RESTORED_QUEUE_KEY, False),
+            RESTORED_SEND_CHOSEN_KEY: q.get(RESTORED_SEND_CHOSEN_KEY, False),
+            RESTORED_BOOT_ACCEPTED_KEY: q.get(RESTORED_BOOT_ACCEPTED_KEY, False),
+            PUT_BACK_KEY: q.get(PUT_BACK_KEY),
             **({"edit_rev": q["edit_rev"]} if isinstance(q.get("edit_rev"), int) else {}),
         }
         for q in slot._queue
     ]
     # Judged on the live entries, in the same tick as the copy: the copy drops
     # fields the durable writer weighs, so its verdict would differ from the write's.
-    queue_refused = refused_durable_ids(slot._queue)
+    # The held steers the writer saves ahead of the queue count too.
+    queue_refused = refused_durable_ids(slot.durable_source())
+    from kiro_crew.dashboard.responsive_chat import written_queue_ids
+
+    queue_written = written_queue_ids(slot)
     context_fields = await _context_snapshot_fields(state, slot)
     # Imported here, not at module scope: this function runs on the handlers
     # module's globals (``_facade_compose.compose``).
@@ -1313,6 +1518,10 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     cursor_bytes = cursor_mode and request.query.get("page_bytes") == "1"
     paged = not cursor_mode and (limit_raw is not None or before_raw is not None)
     use_memo, fill = wire_render.plan_read(memo_scope)
+    # ``crew_chat_id=1``: the slot's Crew API chat id, for the machine owner alone.
+    from kiro_crew.dashboard.crew_api_slot_chat_id import slot_detail_field
+
+    crew_chat_field = await slot_detail_field(request, state, name)
 
     def _render(live_child: str) -> str:
         # Off-loop on purpose. Rendering applies a regex-heavy redaction
@@ -1330,6 +1539,11 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         # The session's stored display verdicts (display_verdicts) let a cold
         # render skip the scan for every string a save already judged.
         page_has_more, page_next_before = has_more, next_before
+        # Rows this read holds but the page does not send (a byte-budget cut, a
+        # cursor read reaching back to its span): they sit above the page, so
+        # the prompt above it is the newest among them before ``prompt_found``.
+        above_rows: list[dict] = []
+        prompt_field: dict[str, Any] | None = None
         with display_verdicts.session(verdict_key):
             plan: slot_detail_delta.PagePlan | None = None
             if cursor_mode:
@@ -1354,6 +1568,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                     byte_floor=(first + _oldest_over_byte_budget(fragments) if cursor_bytes else 0),
                 )
                 messages_json = "[" + ", ".join(plan.fragments) + "]"
+                above_rows = messages[: max(0, plan.next_before - next_before)]
             elif use_memo or paged:
                 fragments, _identities = wire_render.prepare_message_rows(
                     messages,
@@ -1369,18 +1584,38 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                         fragments = fragments[dropped:]
                         page_next_before += dropped
                         page_has_more = True
+                        above_rows = messages[:dropped]
                 messages_json = "[" + ", ".join(f for f in fragments if f is not None) + "]"
             else:
                 messages_json = json.dumps(
                     _prepare_messages(messages, running, live_child=live_child, workspace=workspace)
                 )
+            if want_prompt_above and (cursor_mode or paged):
+                from kiro_crew.dashboard import prompt_above as _prompt_above
+
+                found = (
+                    _prompt_above.newest_prompt_in(above_rows, next_before, budget=len(above_rows))
+                    if not floor
+                    else None
+                ) or prompt_found
+                prompt_field = _prompt_above.render_prompt_above(
+                    found, running, live_child=live_child, workspace=workspace
+                )
         page_fields: dict[str, Any] = {"has_more": page_has_more, "next_before": page_next_before}
         if plan is not None:
-            page_fields = {"has_more": plan.has_more, "next_before": plan.next_before}
+            # A page that met the display floor offers only the rows between the
+            # floor and the first row it sends (cut by the window or the byte budget).
+            page_fields = {
+                "has_more": plan.next_before > next_before if floor_reached else plan.has_more,
+                "next_before": plan.next_before,
+            }
             if plan.cursor is not None:
                 page_fields["cursor"] = plan.cursor
             if plan.delta is not None:
                 page_fields["delta"] = plan.delta
+        if want_prompt_above and (cursor_mode or paged):
+            # Null when nothing is older than the page or no prompt was found.
+            page_fields["prompt_above"] = prompt_field if page_fields["has_more"] else None
         head = json.dumps(
             {
                 "key": key,
@@ -1395,15 +1630,21 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 # started yet (``shared_crew.admission_entry.admission_pending``).
                 "running": running,
                 "admission_queued": admission_queued,
+                "background_queued": background_queued,
                 **turn_identity,
                 "stopping": stopping,
                 "stop_state": stop_state,
                 "stop_declined": stop_declined,
+                "needs_full_chat": needs_full_chat,
+                **({"full_chat_question_only": True} if question_only else {}),
+                "activity": activity,
+                **({"thinking": _redact_for_display(live_thinking)} if live_thinking else {}),
+                **crew_chat_field,
             }
         )
         tail = json.dumps(
             {
-                "queue": queue_view(queue_snapshot, queue_refused),
+                "queue": queue_view(queue_snapshot, queue_refused, queue_written),
                 "total": total,
                 **page_fields,
                 # Seeds the context meter on open. Turn-scoped WS frames alone
@@ -1425,7 +1666,26 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         # event loop on purpose — the session pool is loop-owned and the probe
         # is two dict lookups plus a returncode read.
         live_child = _live_child_instance(state, slot)
-        body = await asyncio.to_thread(_render, live_child)
+        # The render and its UTF-8 encode fail closed like every read stage
+        # above. Unguarded, a raise here escapes as aiohttp's bare text/plain 500
+        # ("Internal Server Error"), which the client shows as a blank
+        # transcript. Log the traceback under this handler's logger, naming the
+        # slot, and answer the retryable 503 (``history_corpus_unreadable()``)
+        # the read stages answer.
+        try:
+            body = await asyncio.to_thread(_render, live_child)
+            encoded = body.encode()
+        except Exception:
+            logger.warning("slot-detail render/encode failed for %s", slot.key, exc_info=True)
+            return history_corpus_unreadable()
+    if identity:
+        from kiro_crew.dashboard.desktop_agent_sessions import slot_identity
+
+        # Asked once all is read: the session can close, or its key show another
+        # conversation, meanwhile.
+        if state._slots.get(name) is not slot or slot_identity(slot) != identity:
+            return slot_not_found()
+        _note_owner_focus(request, state, name)
     if fill:
         wire_render.schedule_fill(
             memo_scope, messages, running, live_child=live_child, workspace=workspace
@@ -1433,4 +1693,4 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     # Access was decided above, so a 304 here is never an access shortcut.
     from kiro_crew.dashboard.conditional_get import conditional_json_response
 
-    return await conditional_json_response(request, body.encode())
+    return await conditional_json_response(request, encoded)

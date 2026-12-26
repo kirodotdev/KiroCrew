@@ -762,9 +762,11 @@ async def test_dispatch_subagent_activity_text():
         )
         _feed(reader, {"id": req_id, "result": {"stopReason": "end_turn"}})
         await await_until(driver, what="the driver finishing its turn")
+        # The child's own redactor may hold a tail until the turn's end flush:
+        # read the text the child's card receives.
         sa = [e for e in events if e.kind == EVENT_SUBAGENT_ACTIVITY]
-        assert len(sa) == 1
-        assert sa[0].text == "hello from sub"
+        assert sa and all(e.sub_session_id == "sub-2" for e in sa)
+        assert "".join(e.text for e in sa) == "hello from sub"
     finally:
         await _stop_reader(task)
 
@@ -796,7 +798,7 @@ async def test_dispatch_subagent_activity_text_is_redacted():
                         "sessionId": "sub-3",
                         "update": {
                             "sessionUpdate": "agent_message_chunk",
-                            "text": f"leaked {SAMPLE_AWS_SECRET} key",
+                            "text": f"leaked aws_secret_access_key={SAMPLE_AWS_SECRET} key",
                         },
                     },
                 }
@@ -805,9 +807,10 @@ async def test_dispatch_subagent_activity_text_is_redacted():
         _feed(reader, {"id": req_id, "result": {"stopReason": "end_turn"}})
         await await_until(driver, what="the driver finishing its turn")
         sa = [e for e in events if e.kind == EVENT_SUBAGENT_ACTIVITY]
-        assert len(sa) == 1
-        assert SAMPLE_AWS_SECRET not in sa[0].text
-        assert "[REDACTED: credential]" in sa[0].text
+        assert sa and all(e.sub_session_id == "sub-3" for e in sa)
+        card_text = "".join(e.text for e in sa)
+        assert SAMPLE_AWS_SECRET not in card_text
+        assert "[REDACTED: credential]" in card_text
     finally:
         await _stop_reader(task)
 

@@ -35,6 +35,7 @@ from kiro_crew.autonudge_service.gate import (
     _record_delivered_reading,
     _record_delivered_revision,
 )
+from kiro_crew.autonudge_service.memory_hold import holds_for_critical_memory
 from kiro_crew.autonudge_service.model import (
     _CONSECUTIVE_FAILURE_STANDDOWN_AFTER,
     _START_FAILURE_BACKOFF_AFTER,
@@ -56,7 +57,11 @@ from kiro_crew.autonudge_service.model import (
     runtime_budget_exceeded,
     runtime_elapsed,
 )
-from kiro_crew.autonudge_service.subject_reads import hold_tick, sleep_until_cycle
+from kiro_crew.autonudge_service.subject_reads import (
+    hold_tick,
+    settle_conflict_wake,
+    sleep_until_cycle,
+)
 from kiro_crew.autonudge_service.timers import (
     _ACTING_TIMER,
     _REARM_BACKOFF_MAX_SHIFT,
@@ -92,18 +97,77 @@ async def _tick_update(svc: AutoNudgeService, loop_id: str, **changes: Any) -> N
         _ACTING_TIMER.reset(token)
 
 
+async def _stand_down_failed_cycles(svc: AutoNudgeService, loop: NudgeLoop) -> bool:
+    """Stop *loop* on its failed-cycle streak; whether the tick ends here.
+
+    ``_timer`` read the streak without the lock. The stop re-takes the threshold
+    on the live row under the lock ``update`` holds, the same lock
+    ``notify_cycle_failed`` writes its charge under, so only a charge the store
+    took can stop the loop. Three answers:
+
+    * the recheck found the streak below the threshold: ``False``, and the tick
+      goes on toward delivery;
+    * the stop committed (the recheck passed on an active loop, and ``update``
+      left it inactive with ``consecutive_failures``): ``expired`` goes out and
+      the tick ends;
+    * anything else (a maintenance hold refused the mutation, the row is gone, a
+      pause or another bound got there first): the tick ends with no ``expired``,
+      since no stop of this bound was committed for the notice to describe.
+    """
+    below = False
+    was_active = False
+
+    def _still_failing(live: NudgeLoop) -> bool:
+        nonlocal below, was_active
+        below = live.consecutive_failed_cycles < _CONSECUTIVE_FAILURE_STANDDOWN_AFTER
+        was_active = live.active
+        return not below
+
+    stopped = await _tick_update(
+        svc,
+        loop.id,
+        active=False,
+        stopped_reason=CONSECUTIVE_FAILURE_REASON,
+        precondition=_still_failing,
+    )
+    if below:
+        return False
+    committed = (
+        was_active
+        and stopped is not None
+        and not stopped.active
+        and stopped.stopped_reason == CONSECUTIVE_FAILURE_REASON
+    )
+    if not committed:
+        logger.info(
+            "AutoNudge: loop %s failed-cycle stand-down not applied (refused or "
+            "already stopped); ending the tick without an expiry notice",
+            loop.id,
+        )
+        return True
+    logger.warning(
+        "AutoNudge: loop %s stood down — %d consecutive cycles failed with "
+        "nothing landing between them, so cycle %d would spend a turn to fail "
+        "the same way; it stays inspectable and can be resumed once the cause "
+        "clears",
+        loop.id,
+        loop.consecutive_failed_cycles,
+        loop.cycle_count + 1,
+    )
+    svc._emit("expired", loop)
+    return True
+
+
 async def _timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = None) -> None:
     # A re-armed timer may inherit the detached transaction's owner context and
     # its submission token. This task starts a new callback lifetime, so it must
     # not retain that chain or count its writes toward that transaction.
     self._admitted_transaction_owner.set(None)
     self._admitted_transaction_submissions.set(None)
-    # A boot hold is a plain nap ahead of the countdown: the countdown itself can
-    # end early on a subject read, which would undo the boot spacing.
-    hold = self._boot_holds.pop(loop.id, 0.0)
+    # A loop due at boot waits its turn ahead of the countdown: the countdown itself
+    # can end early on a subject read, which would undo the boot pacing.
     try:
-        if hold > 0:
-            await asyncio.sleep(hold)
+        await self._boot_pacer.wait_turn(loop.id)
         await sleep_until_cycle(self, loop, loop.idle_secs if delay is None else delay)
     except asyncio.CancelledError:
         return
@@ -138,6 +202,13 @@ async def _timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = 
 
 async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     """Run one admitted post-sleep callback through durable bookkeeping."""
+    # Reset first: a held tick is never a pushed one (pushes are exempt from the hold),
+    # and a mark left by an earlier tick would make a cancel of this one owe a push.
+    self._pushed_running.discard(loop.id)
+    # Ahead of everything else: a held tick re-arms itself and must leave the push
+    # marks and the owed boot replay below for the tick that does run.
+    if await holds_for_critical_memory(self, loop):
+        return
     # Whether THIS tick is one a worker's push armed. Moved off the armed-timer mark
     # the moment the tick starts, so a push landing from here on is news this tick may
     # not see and is free to arm the next one; and reset on every tick, so a tick that
@@ -145,8 +216,8 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     if loop.id in self._pushed_ticks:
         self._pushed_ticks.discard(loop.id)
         self._pushed_running.add(loop.id)
-    else:
-        self._pushed_running.discard(loop.id)
+    # A tick has started: it settles any boot replay this loop owed.
+    self._boot_replays.discard(loop.id)
     # Reached before either dispatch: a fire settles through the same refused writer,
     # so an unattended turn would go out with no restart able to tell that it had.
     if self._store.load_refused:
@@ -197,10 +268,17 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     # never armed, so the stale file can kill nothing in between. No
     # ``expired`` here: that event says the loop stopped SHORT of its goal, and
     # this stop is the agent reporting the goal reached.
-    if loop.stop_sentinel_path and Path(loop.stop_sentinel_path).exists():
+    sentinel_found = False
+    if loop.stop_sentinel_path:
+        sentinel_found = await asyncio.to_thread(Path(loop.stop_sentinel_path).exists)
+    if sentinel_found:
         logger.info("AutoNudge: stop sentinel found for %s — deactivating loop", loop.id)
         await _tick_update(self, loop.id, active=False, stopped_reason=STOP_SENTINEL_REASON)
         return
+    # Remote dispatch (preview): pull this board's remote worker reports first, so the
+    # hold and the gate below read them on this tick. A board with no remote item, or
+    # a build with no puller, makes no peer call.
+    await self._pull_remote_reports(loop)
     # The person-wait HOLD, ahead of both bounds: a work-ledger watch whose open items
     # all wait on a person, unchanged since its last delivered turn, has nothing to
     # read. Held, it fires no turn, takes no floor turn (the gate below is never
@@ -301,18 +379,10 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     # transient errors through. One landed turn clears the streak; stand-down
     # deactivates and emits ``expired`` like the other bounds.
     if loop.consecutive_failed_cycles >= _CONSECUTIVE_FAILURE_STANDDOWN_AFTER:
-        logger.warning(
-            "AutoNudge: loop %s stood down — %d consecutive cycles failed with "
-            "nothing landing between them, so cycle %d would spend a turn to fail "
-            "the same way; it stays inspectable and can be resumed once the cause "
-            "clears",
-            loop.id,
-            loop.consecutive_failed_cycles,
-            loop.cycle_count + 1,
-        )
-        await _tick_update(self, loop.id, active=False, stopped_reason=CONSECUTIVE_FAILURE_REASON)
-        self._emit("expired", loop)
-        return
+        if await _stand_down_failed_cycles(self, loop):
+            return
+        # The streak fell below the threshold under the lock (a turn landed since
+        # this read), so the cycle goes ahead as if the read had come later.
     # Fire. Update state only if the callback reports actual delivery —
     # otherwise skipped nudges (e.g. slot mid-turn) inflate cycle_count and
     # prematurely trip max_cycles. Missing callback → nothing to deliver.
@@ -353,6 +423,7 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
             monitor_loop_metrics.record_tick(loop, monitor_loop_metrics.OUTCOME_QUIET)
             now = time.time()
             fresh = now + loop.idle_secs
+            previous_due = loop.next_due_ts
             if pushed and loop.next_due_ts > now:
                 # A tick a worker's push brought forward is extra: keep the earlier
                 # deadline so a quiet push never delays the scheduled check.
@@ -361,6 +432,10 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
                 loop.next_due_ts = fresh
             self._persist_soon()
             self._arm_from_deadline(loop)
+            # The dashboard learns a deadline only from a state frame; without one
+            # its countdown reads "due" once the old deadline passes.
+            if loop.next_due_ts != previous_due and self._loops.get(loop.id) is loop:
+                self._emit("updated", loop)
         return
     self._firing.add(loop.id)
     try:
@@ -569,6 +644,8 @@ async def _settle_fire_cycle(
     ``sent_streak`` is the failure streak read before the dispatch, the baseline
     of a delivered work-ledger wake's retry (:func:`gate._note_ledger_wake`).
     """
+    # A refused cycle leaves an ungated loop's conflict wake owed; a delivered one answers it.
+    settle_conflict_wake(loop, delivered)
     claimed_wake = loop.id in self._pending_monitor_wake
     # Taken, not merely tested: the claim carries the wake's own text, and the
     # re-owe below has to put the same text back rather than an empty one.
@@ -783,9 +860,12 @@ async def _finish_fire_cycle(self: AutoNudgeService, loop: NudgeLoop) -> None:
     if loop.id in self._loops:
         self._emit("fired", loop)
     # POST-DELIVERY budget check: the budget gates when turns START, so a
-    # slow in-flight turn can overshoot it (bounded by the transport's
-    # per-turn ceiling, constants.CHAT_TURN_TIMEOUT — this service must
-    # not cancel a running turn; see the mid-fire contracts above). But
+    # slow in-flight turn can overshoot it (bounded by the turn's time
+    # limit, which counts from its background-turn permit, so a fire that
+    # queued for one can run for the queue wait (at most
+    # DashboardState._BACKGROUND_QUEUE_WAIT_SECS) plus that limit — this
+    # service must not cancel a running turn; see the mid-fire contracts
+    # above). But
     # once the turn HAS finished, a spent budget must take effect NOW —
     # deactivating here instead of on the next idle timer closes the
     # window where notify_turn_complete arms another full idle cycle for
@@ -811,7 +891,7 @@ async def _finish_fire_cycle(self: AutoNudgeService, loop: NudgeLoop) -> None:
     # after the previous turn finished; the busy-skip + backoff above
     # handles any overlap.
     if is_channel_key(loop.slot_key) and loop.active and loop.id in self._loops:
-        self._arm_from_deadline(loop)
+        self._arm_from_deadline(loop, after_turn=True)
 
 
 # How much one automatic extension of a work-ledger watch adds: a quarter of the
@@ -821,6 +901,9 @@ async def _finish_fire_cycle(self: AutoNudgeService, loop: NudgeLoop) -> None:
 _LEDGER_EXTEND_SHARE = 4
 _LEDGER_EXTEND_MIN_CYCLES = 10
 _LEDGER_EXTEND_MIN_RUNTIME_SECS = 3600
+#: How far ahead of the clock a ledger event's stamp may be and still count as
+#: activity: room for a small clock step back. A stamp further ahead is not trusted.
+_LEDGER_ACTIVITY_SKEW_SECS = 3600
 
 
 def _ledger_has_open_items(conductor_key: str) -> bool:
@@ -833,6 +916,17 @@ def _ledger_has_open_items(conductor_key: str) -> bool:
     return has_open_items(conductor_key)
 
 
+def _ledger_last_activity(conductor_key: str) -> float | None:
+    """When *conductor_key*'s ledger last moved (epoch seconds), or ``None``. Blocking.
+
+    Stamps further ahead of the clock than the skew are skipped, so the newest
+    trusted event is the answer.
+    """
+    from kiro_crew.probes.work_ledger import last_activity_ts
+
+    return last_activity_ts(conductor_key, not_after=time.time() + _LEDGER_ACTIVITY_SKEW_SECS)
+
+
 def _ledger_person_wait_fp(
     conductor_key: str, worker_closed: Callable[[str], bool] | None = None
 ) -> str | None:
@@ -842,15 +936,62 @@ def _ledger_person_wait_fp(
     return person_wait_fingerprint(conductor_key, worker_closed=worker_closed)
 
 
+def _ledger_person_wait_asked(conductor_key: str) -> bool:
+    """Whether every open item's question carries a current ``ask`` record. Blocking."""
+    from kiro_crew.probes.work_ledger import person_wait_asked
+
+    return person_wait_asked(conductor_key)
+
+
+async def _pull_remote_reports(self: AutoNudgeService, loop: NudgeLoop) -> None:
+    """Pull a work-ledger watch's remote worker reports into its ledger. Never raises.
+
+    The injected puller (``remote_puller.on_patrol_tick``) is bounded per board and
+    decides itself whether the board needs a pull; the probe cannot reach a peer. It
+    also sweeps retired peer slots to close (``remote_puller.sweep_closes``). Its
+    answer, True when the board needed a pull, is kept in ``_remote_patrols`` until the
+    next tick, for the stranded-loop reconciler.
+    """
+    pull = self._remote_report_puller
+    if pull is None or not loop.active or not self._observes_work_ledger(loop):
+        return
+    # The pull files reports, and each filed report pushes a pull-forward
+    # (``conductor_wake`` -> ``fire_now``). Re-arming now would cancel THIS tick, the
+    # one about to read what the pull filed. Held in ``_firing`` for the pull, such a
+    # push is refused (``defer_if_firing``) and its deferral is dropped after: this
+    # tick reads the ledger next. shortcut: a push landing after the pull still re-arms
+    # and costs one extra pull; widen the span if that shows up.
+    held = loop.id not in self._firing
+    if held:
+        self._firing.add(loop.id)
+    try:
+        pulled = await pull(loop.slot_key)
+    except Exception:  # noqa: BLE001 - a failed pull must never fail the tick
+        pulled = False
+        logger.debug("AutoNudge: remote report pull failed for loop %s", loop.id, exc_info=True)
+    finally:
+        if held:
+            self._firing.discard(loop.id)
+            self._pulled_forward.discard(loop.id)
+    # Only a ``True`` answer marks the patrol remote; a loop removed during the pull
+    # is not marked again, since its removal already cleared the mark.
+    if pulled is True and loop.id in self._loops:
+        self._remote_patrols.add(loop.id)
+    else:
+        self._remote_patrols.discard(loop.id)
+
+
 async def _holds_for_person_wait(self: AutoNudgeService, loop: NudgeLoop) -> bool:
     """Whether this tick of a work-ledger watch holds because everyone waits on a person.
 
     Holds when every open item is ``blocked`` / ``question`` with reason ``approval``
-    or ``needs_human`` AND the ledger's fingerprint equals the one recorded at the
-    loop's last delivered turn (``ledger_seen_fp``). The fingerprint covers only
+    or ``needs_human``, or a ``human_approval`` bar awaiting the person's answer
+    (``probes.work_ledger._awaits_approval_answer``), AND the ledger's fingerprint
+    equals the one recorded at the loop's last delivered turn (``ledger_seen_fp``) AND each item carries a current
+    ``ask`` record (``person_wait_asked``, read only once the fingerprint matches). The fingerprint covers only
     worker-owned fields, so a worker's report releases the hold on the next tick with
-    no re-arm (its push also pulls that tick forward); the conductor's own writes
-    leave it held.
+    no re-arm (its push also pulls that tick forward). A conductor ``decide`` or
+    ``close`` clears the ask record and so releases it; its other writes leave it held.
 
     A held tick re-arms at the loop's own interval, the way a quiet tick does, so the
     next check costs one ledger read and no model call. Doubt never holds: an
@@ -866,7 +1007,14 @@ async def _holds_for_person_wait(self: AutoNudgeService, loop: NudgeLoop) -> boo
         None, _ledger_person_wait_fp, loop.slot_key, self._worker_closed
     )
     self._ledger_tick_fp[loop.id] = fp or ""
-    if fp and loop.ledger_seen_fp == fp:
+    # Read only once the fingerprint matches: the ask gate is the conductor's write,
+    # so it stays out of the fingerprint and decides the hold alone.
+    held = bool(fp) and loop.ledger_seen_fp == fp
+    if held:
+        held = await asyncio.get_running_loop().run_in_executor(
+            None, _ledger_person_wait_asked, loop.slot_key
+        )
+    if held:
         if not (loop.active and self._loops.get(loop.id) is loop):
             return True
         if not loop.waiting_on_person:
@@ -882,10 +1030,12 @@ async def _holds_for_person_wait(self: AutoNudgeService, loop: NudgeLoop) -> boo
                 "until the ledger moves",
                 loop.id,
             )
-            self._emit("updated", loop)
         loop.next_due_ts = time.time() + loop.idle_secs
         self._persist_soon()
         self._arm_from_deadline(loop)
+        # Every held tick moves the deadline, so every one announces it: a dashboard
+        # left on an old deadline reads the held loop as due and disables Nudge now.
+        self._emit("updated", loop)
         return True
     if loop.waiting_on_person:
         if not await _commit_person_wait(self, loop, held=False):
@@ -893,6 +1043,7 @@ async def _holds_for_person_wait(self: AutoNudgeService, loop: NudgeLoop) -> boo
             # interval rather than acting on a release nothing recorded.
             loop.next_due_ts = time.time() + loop.idle_secs
             self._arm_from_deadline(loop)
+            self._emit("updated", loop)
             return True
         logger.warning(
             "AutoNudge: loop %s released from its person-wait hold -- the ledger moved",
@@ -991,9 +1142,13 @@ async def _extend_for_open_ledger(self: AutoNudgeService, loop: NudgeLoop, bound
     User or agent stops are untouched.
 
     The runaway backstop is ``monitoring.max_runtime_secs`` (seven days as shipped),
-    against the loop's age from ``created_ts`` (:func:`runtime_elapsed`). Past it
-    nothing is extended; a runtime extension is clamped to it. A loop with no
-    ``created_ts`` is never extended.
+    measured from the ledger's last activity (:func:`_ledger_last_activity`), never
+    longer than the loop's age (:func:`runtime_elapsed`). A ledger nobody has written
+    for that long is a runaway, and nothing is extended; a ledger that moved inside
+    it keeps its patrol. A runtime raise is clamped to the ceiling; a budget already
+    at or above the ceiling is capped there and has its clock (``created_ts``) moved
+    forward to the last activity instead (:func:`_reanchor_budget`), so it runs out
+    one ceiling after the ledger last moved. A loop with no ``created_ts`` is never extended.
 
     True when raised: this tick returns and the next tick runs the whole ladder
     again. False leaves the caller's terminal treatment in charge.
@@ -1005,23 +1160,36 @@ async def _extend_for_open_ledger(self: AutoNudgeService, loop: NudgeLoop, bound
     created = loop.created_ts
     if isinstance(created, bool) or not isinstance(created, (int, float)) or created <= 0:
         return False
+    if not await asyncio.get_running_loop().run_in_executor(
+        None, _ledger_has_open_items, loop.slot_key
+    ):
+        return False
     # The age the budget itself is measured with, so the two cannot disagree after
     # a wall-clock step: a budget spent on that clock is extended past the same age.
     age = runtime_elapsed(loop, created)
     ceiling = _ledger_backstop_secs()
-    if age >= ceiling:
+    last = await asyncio.get_running_loop().run_in_executor(
+        None, _ledger_last_activity, loop.slot_key
+    )
+    # Quiet time: since the ledger last moved, capped at the loop's age, so no loop
+    # ends sooner than its age alone would end it (an unreadable ledger, a wall-clock
+    # step forward, activity older than the loop). A stamp up to the skew ahead of now
+    # reads as 0; one further ahead (a big clock step back, a restored file) is not
+    # trusted and the age is the measure, or it would keep the loop alive until the
+    # clock caught up with it.
+    now = time.time()
+    if last is not None and last > now + _LEDGER_ACTIVITY_SKEW_SECS:
+        last = None
+    idle = age if last is None else min(age, max(0.0, now - last))
+    if idle >= ceiling:
         logger.warning(
-            "AutoNudge: loop %s watches a work ledger but is %.0fs old, past the %ds "
-            "runaway backstop -- not extending %s; the bound stops it",
+            "AutoNudge: loop %s watches a work ledger that has not moved for %.0fs, "
+            "past the %ds runaway backstop -- not extending %s; the bound stops it",
             loop.id,
-            age,
+            idle,
             ceiling,
             bound,
         )
-        return False
-    if not await asyncio.get_running_loop().run_in_executor(
-        None, _ledger_has_open_items, loop.slot_key
-    ):
         return False
     if bound == "max_cycles":
         current = int(loop.max_cycles)
@@ -1032,21 +1200,86 @@ async def _extend_for_open_ledger(self: AutoNudgeService, loop: NudgeLoop, bound
         step = max(_LEDGER_EXTEND_MIN_RUNTIME_SECS, current // _LEDGER_EXTEND_SHARE)
         raised = min(int(age) + step, ceiling)
         if raised <= current:
-            return False
+            # Cap the renewed budget at the current ceiling and hand the time
+            # since the last activity back in the same write.
+            if not await _reanchor_budget(self, loop, age - idle, read_for=created, budget=ceiling):
+                return False
+            logger.warning(
+                "AutoNudge: loop %s spent max_runtime_secs=%d with work-ledger items "
+                "still open and ledger activity %.0fs ago -- moved its budget clock "
+                "forward %.0fs (runaway backstop %ds)",
+                loop.id,
+                current,
+                idle,
+                age - idle,
+                ceiling,
+            )
+            self._emit("updated", loop)
+            self._arm_from_deadline(loop)
+            return True
         updated = await _tick_update(self, loop.id, max_runtime_secs=raised)
     if updated is None or not updated.active:
         return False
     logger.warning(
         "AutoNudge: loop %s reached %s=%d with work-ledger items still open -- "
-        "extended it to %d (runaway backstop %ds, loop age %.0fs)",
+        "extended it to %d (runaway backstop %ds, loop age %.0fs, ledger quiet %.0fs)",
         loop.id,
         bound,
         current,
         raised,
         ceiling,
         age,
+        idle,
     )
     self._arm_from_deadline(updated)
+    return True
+
+
+async def _reanchor_budget(
+    svc: AutoNudgeService, loop: NudgeLoop, shift: float, *, read_for: float, budget: int
+) -> bool:
+    """Move *loop*'s budget clock forward and set its renewed *budget* in one write.
+
+    The same write the person-wait release makes: staged on a copy, stored, and only
+    then applied to the live loop, with the in-process anchor moved by the same
+    *shift* (:func:`credit_held_runtime`) so the budget reads the new spent time on
+    the monotonic clock. A restart reads the stored ``created_ts``. *shift* was
+    measured against ``created_ts`` *read_for*; a loop whose clock another writer
+    moved since (a resume, a hold release) is left alone. True once the write
+    landed; False for no forward shift, a stopped, replaced or moved loop, or a refused
+    write, which leaves every field as it was.
+    """
+    if not shift > 0:
+        return False
+    async with svc._lock:
+        if not (loop.active and svc._loops.get(loop.id) is loop):
+            return False
+        if loop.created_ts != read_for:
+            return False
+        previous = loop.created_ts
+        staged = deepcopy(loop)
+        staged.created_ts = previous + shift
+        staged.max_runtime_secs = budget
+        try:
+            await svc._write_monitor_snapshot_locked(
+                svc._monitor_snapshot_with_replacement(loop, staged)
+            )
+        except asyncio.CancelledError:
+            # Settled before the re-raise: the write is durable, so keep it.
+            loop.created_ts = staged.created_ts
+            loop.max_runtime_secs = staged.max_runtime_secs
+            credit_held_runtime(loop, previous, shift)
+            raise
+        except Exception:
+            logger.warning(
+                "AutoNudge: loop %s budget clock was not moved -- the store refused the write",
+                loop.id,
+                exc_info=True,
+            )
+            return False
+        loop.created_ts = staged.created_ts
+        loop.max_runtime_secs = staged.max_runtime_secs
+        credit_held_runtime(loop, previous, shift)
     return True
 
 
@@ -1166,8 +1399,10 @@ async def fire_now(
         )
         return loop, "", 200
     # A person asked for this turn, so it must not meet the person-wait hold:
-    # forgetting what the last turn saw makes the next tick fire.
+    # forgetting what the last turn saw makes the next tick fire. Nor the memory
+    # hold: the press is the person's own call (``memory_hold``).
     loop.ledger_seen_fp = ""
+    self._manual_ticks.add(loop_id)
     logger.info(
         "AutoNudge: loop %s brought forward by hand — cycle %d armed to run now",
         loop.id,

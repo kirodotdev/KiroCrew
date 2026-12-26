@@ -1,5 +1,5 @@
 """Which of a third-party MCP server's ``env`` literals may cross the KAS wire, and
-how a withheld key is named in a log line or notice.
+how a withheld key or a server is named in a log line or notice.
 
 Split out of :mod:`kiro_crew.acp.kas_agents` for its line cap; the projection's
 credential filter there is the caller. Pure: no I/O.
@@ -62,9 +62,10 @@ def _relayable_literal(key: str, value: Any) -> bool:
     if _credential_shaped_env_key(key):
         return False
     from kiro_crew.external_text import redact_external_text
+    from kiro_crew.security import refuses
 
-    return all(
-        redact_external_text(text) == text for text in (value, f"{key}={value}", f"{key}: {value}")
+    return not any(
+        refuses(text, redact_external_text) for text in (value, f"{key}={value}", f"{key}: {value}")
     )
 
 
@@ -78,3 +79,16 @@ def _loggable_key_names(keys: list[str]) -> str:
     if hidden:
         shown.append(f"{hidden} unnamed")
     return ", ".join(shown)
+
+
+def _printable_server_name(name: str) -> bool:
+    """Whether MCP server *name* may be printed in a notice: one plain word or an
+    app's ``<app>:<server>``, each part and the whole left alone by the redactor."""
+    from kiro_crew.external_text import redact_external_text
+
+    parts = name.split(":")
+    return (
+        len(parts) <= 2
+        and all(_PLAIN_WORD.fullmatch(part) for part in parts)
+        and all(redact_external_text(text) == text for text in (*parts, name))
+    )

@@ -115,6 +115,18 @@ describe('SsmInviteRow', () => {
     expect(screen.getByTestId('invite-revoke').closest('.opacity-60')).toBeNull()
   })
 
+  it('shows a cut-off invite name in the tip on keyboard focus, never in a native title', () => {
+    const alias = 'Dana Example from the platform reliability team, second laptop'
+    render(<QueryClientProvider client={new QueryClient()}><ul><SsmInviteRow invite={ssmInvite({ alias })} /></ul></QueryClientProvider>)
+    const line = screen.getByText(alias)
+    expect(line.getAttribute('title')).toBe('')
+    expect(line.getAttribute('tabindex')).toBe('0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip').textContent).toBe(alias)
+    fireEvent.blur(line)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
   it('removes after a confirmation', async () => {
     ssmRevoke.mockResolvedValue({ revoked: true })
     const qc = new QueryClient()
@@ -194,7 +206,9 @@ describe('the Invite dialog and its transports', () => {
     expect(screen.getByTestId('invite-transport-tailscale')).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByTestId('invite-form')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('invite-transport-ssm'))
-    expect(await screen.findByTestId('ssm-tab', {}, { timeout: CHAIN_TIMEOUT_MS })).toBeVisible()
+    // The dialog fades in from opacity 0, so the tab is visible only once a frame has run.
+    const tab = await screen.findByTestId('ssm-tab', {}, { timeout: CHAIN_TIMEOUT_MS })
+    await waitFor(() => expect(tab).toBeVisible())
     expect(screen.getByTestId('invite-form')).not.toBeVisible()
   })
 

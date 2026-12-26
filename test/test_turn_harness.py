@@ -197,6 +197,35 @@ class TestVirtualTime:
         assert clock.now >= 57.0
         assert clock.elapsed() == clock.now - 50.0
 
+    def test_a_wait_ends_at_its_exact_time_where_the_real_clock_is_coarse(self) -> None:
+        """A timer due 5 ms before a wait's end does not end the wait with it, even
+        on a base loop that takes Windows' clock resolution, as asyncio does there."""
+
+        class _WindowsTick(asyncio.SelectorEventLoop):
+            def __init__(self, selector: Any = None) -> None:
+                super().__init__(selector)
+                self._clock_resolution = 0.015625
+
+        class _OnWindowsTick(_VirtualTimeLoop, _WindowsTick):
+            pass
+
+        clock = VirtualClock(start=0.0)
+        woke: list[float] = []
+
+        async def _main() -> None:
+            loop = asyncio.get_running_loop()
+            loop.call_later(600 - 0.005, lambda: None)
+            # The 600 s wait, armed as asyncio.sleep(600) arms one: a timer that
+            # wakes a future.
+            wake = loop.create_future()
+            loop.call_later(600, wake.set_result, None)
+            await wake
+            woke.append(loop.time())
+
+        with asyncio.Runner(loop_factory=lambda: _OnWindowsTick(clock)) as runner:
+            runner.run(_main())
+        assert woke == [600.0]
+
     def test_executor_work_finishes_before_virtual_time_moves(self) -> None:
         """A timer never fires past work still running on a thread: virtual time
         jumps only when the loop has nothing else it could be doing."""
@@ -368,7 +397,7 @@ class TestVirtualTime:
         assert record.stop_reason == STOP_REASON_END_TURN
         [(prompt,)] = [call.args for call in record.calls("stream")]
         assert "with context" in prompt
-        assert record.elapsed < 60
+        assert record.elapsed < 60  # flake-ok: the harness VirtualClock, not the host clock
 
     def test_a_loop_with_nothing_left_to_run_fails_by_name(self) -> None:
         clock = VirtualClock()
@@ -521,6 +550,18 @@ class TestTheCollaborators:
         record = await run_turn(TurnScript(events=[_REPLY, _DONE]))
         [opened] = record.crew("on_session_opened")
         assert opened.kwargs["previous_sid"] == ""
+
+    @pytest.mark.asyncio
+    async def test_the_opening_states_the_session_key_the_turn_runs_under(self) -> None:
+        # A workflow's fallback tab runs its turns under the gone chat's key, and the slot
+        # carry joins the ledger units headed with that key's spelling.
+        record = await run_turn(
+            TurnScript(events=[_REPLY, _DONE]),
+            slot=SlotSpec(key="workflow-run2", linked_session_key="dashboard:chat-x"),
+        )
+        [opened] = record.crew("on_session_opened")
+        assert opened.kwargs["slot"] == "workflow-run2"
+        assert opened.kwargs["session_key"] == "dashboard:chat-x"
 
     @pytest.mark.asyncio
     async def test_a_session_method_with_no_answer_fails_the_turn_by_name(self) -> None:

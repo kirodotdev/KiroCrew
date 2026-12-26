@@ -1,22 +1,24 @@
-"""File readers for knowledge ingestion. Supports text, PDF, PPTX, DOCX, MSG, HTML."""
+"""File readers for knowledge ingestion. Supports text, PDF, PPTX, XLSX, DOCX, MSG, HTML."""
 
 import codecs
 import html as html_lib
 import os
 import re
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import BinaryIO
 
+from kiro_crew import platform_compat
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.pdf_extract import PDF_MAX_PAGES, extract_pdf_segments, pdfplumber_available
-from kiro_crew.pinned_fs import open_fenced_for_read
+from kiro_crew.pinned_fs import fd_names_path, fd_real_path, open_fenced_for_read
+from kiro_crew.platform_compat_links import strip_extended_length_prefix
 from kiro_crew.security import is_sensitive_path
-
-try:
-    from pptx import Presentation  # type: ignore[import-untyped]
-except ImportError:
-    Presentation = None  # type: ignore[assignment,misc]
+from kiro_crew.workbook_rows import read_workbook_rows
+from kiro_crew.zip_vet import WORKBOOK_MAX_EXPANDED_BYTES, WORKBOOK_MAX_MEMBERS
 
 try:
     import html2text as _html2text_mod
@@ -57,6 +59,35 @@ def _decode_text_bytes(raw: bytes) -> str:
     return text.replace('\r\n', '\n').replace('\r', '\n')
 
 
+def open_shared(path: str | os.PathLike[str]) -> BinaryIO:
+    """*path* opened for reading in a way that shares it with the program holding it.
+
+    Windows CRT opens grant no delete sharing, so a Word or Excel document that
+    is open in its application refuses them; ``open_file_for_shared_read`` does not.
+    """
+    fd = platform_compat.open_file_for_shared_read(path)
+    try:
+        return os.fdopen(fd, 'rb')
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+@contextmanager
+def _source(path: str, fh: BinaryIO | None) -> Iterator[BinaryIO]:
+    """*fh* rewound when given, which stays open for its owner; else *path* opened here.
+
+    ``FileReader.read`` always passes the file it opened and checked, so no
+    reader opens a name a second time; the path form serves direct calls.
+    """
+    if fh is not None:
+        fh.seek(0)
+        yield fh
+        return
+    with open_shared(path) as opened:
+        yield opened
+
+
 def _read_error(exc: Exception) -> tuple[str, dict]:
     """The reader result for a file that could not be read.
 
@@ -76,6 +107,25 @@ _PDF_MAX_CHARS = 4_000_000
 #: Wall-clock ceiling for one PDF's extraction. Generous next to the child's own
 #: 60 CPU-second limit, since a document can also wait on I/O.
 _PDF_WALL_SECS = 120.0
+#: What the source's file list shows for a PDF the extractor child gave up on,
+#: keyed by ``PdfExtraction.failure``. The person reading it chose the file, so
+#: each says what went wrong and what to do, never the child's own reason word.
+_PDF_FAILURE_MESSAGES = {
+    'parse': (
+        'This PDF looks damaged or is not a real PDF. '
+        'Replace it with a working copy of the document.'
+    ),
+    'memory': (
+        'This PDF needs more memory to read than the reader allows. '
+        'Split it into smaller files.'
+    ),
+    'cpu': 'This PDF took too long to read. Split it into smaller files.',
+    'timeout': 'This PDF took too long to read. Split it into smaller files.',
+}
+_PDF_FAILURE_FALLBACK = (
+    'The PDF reader stopped before it finished this file. '
+    'Scan the source again; if it keeps failing, replace the file.'
+)
 
 
 #: AsciiDoc ``include::target[attrs]`` directive, matched the way Asciidoctor's
@@ -96,7 +146,7 @@ _ADOC_MAX_CHARS = 4_000_000
 
 
 class _AdocIncludes:
-    """Expand local ``include::`` directives into one AsciiDoc document's text.
+    r"""Expand local ``include::`` directives into one AsciiDoc document's text.
 
     A target is read only when its ``realpath`` lies inside the top-level
     document's own directory (Asciidoctor's safe-mode jail) AND is a member of
@@ -115,7 +165,13 @@ class _AdocIncludes:
     the same jail, dot-name and membership rules, so a
     directory swapped for a symlink around the open cannot redirect the read;
     a hardlinked file is refused because its path says nothing about what it
-    aliases. A directive that fails any check -- or names a URL, an absolute
+    aliases. Every path the fence compares -- the root, each candidate and each
+    recorded target -- first loses Windows' extended-length prefix, lexically:
+    a root spelled ``\\?\D:\...`` keeps the prefix through ``realpath`` while
+    the kernel's path of the opened file never carries it, and unfolded, every
+    include under such a root was refused at the second judgement with no log
+    line. The path OPENED is never folded, so a long path stays reachable. A
+    directive that fails any check -- or names a URL, an absolute
     path, or an unresolved ``{attribute}`` -- stays in the text as written,
     which is what Asciidoctor itself leaves for an include it cannot resolve.
     Attributes such as ``tag=`` or ``lines=`` are not applied: the whole file
@@ -127,7 +183,7 @@ class _AdocIncludes:
 
     def __init__(self, root: str, include_paths: frozenset[str],
                  included: set[str] | None = None):
-        self.root = root
+        self.root = strip_extended_length_prefix(root)
         self.members = include_paths
         self.included = included
         self.opened: list[str] = []
@@ -169,7 +225,9 @@ class _AdocIncludes:
         self.chars += len(body)
         if self.included is not None:
             # The kernel path the fence accepted, too: that is the file read.
-            self.included.update(os.path.normcase(p) for p in self.opened)
+            # Folded like the members, so the scan's record matches its set.
+            self.included.update(
+                os.path.normcase(strip_extended_length_prefix(p)) for p in self.opened)
         return self.expand(body, real, stack + (real,))
 
     def _allowed(self, real: str) -> bool:
@@ -179,8 +237,11 @@ class _AdocIncludes:
         dot-named directories but still selects a dot-named file such as
         ``.env``, which an include must not pull into another document. Purely
         lexical: no name is resolved, so the verdict is about this exact string
-        and nothing a filesystem change can re-point.
+        and nothing a filesystem change can re-point. The extended-length
+        prefix is folded off first, as it was off the root and the members, so
+        the one spelling that differs is not read as an escape.
         """
+        real = strip_extended_length_prefix(real)
         try:
             if os.path.commonpath([self.root, real]) != self.root:
                 return False
@@ -194,7 +255,8 @@ class _AdocIncludes:
     def _refuse_opened(self, kernel_path: str) -> bool:
         """Fence for the kernel's own path of an opened include.
 
-        That path is already canonical, so it is judged as given, lexically,
+        That path is already canonical, so it is judged as given, lexically
+        (only the extended-length prefix is folded, as off every operand),
         rather than resolved again: a second resolution would answer for
         whatever the name points at by then, not for the descriptor held.
         """
@@ -237,12 +299,22 @@ class _AdocIncludes:
 def _missing_dep(fmt: str, package: str) -> tuple[str, dict]:
     """The reader result when an optional extraction dependency is absent.
 
-    Carries the same ``format: 'error'`` sentinel as :func:`_read_error`. ``.pptx``
-    has no declared dependency, so this is the normal path for that format rather
-    than an anomaly.
+    Carries the same ``format: 'error'`` sentinel as :func:`_read_error`.
     """
     message = f'{fmt} support requires {package}: pip install {package}'
     return message, {'format': 'error', 'error': f'{fmt} support requires {package}'}
+
+
+#: Characters of text one slide deck or workbook may contribute to the index.
+#: Same ceiling as a PDF: the caps are the whole bound on what a document costs.
+_PPTX_MAX_CHARS = 4_000_000
+_XLSX_MAX_CHARS = 4_000_000
+#: Wall-clock ceiling for one workbook, checked every ``_XLSX_DEADLINE_STRIDE``
+#: rows: a sparse sheet is one small member that yields millions of empty rows,
+#: which the character cap cannot see. Its archive ceilings are zip_vet's
+#: ``WORKBOOK_MAX_MEMBERS`` and ``WORKBOOK_MAX_EXPANDED_BYTES``.
+_XLSX_WALL_SECS = 120.0
+_XLSX_DEADLINE_STRIDE = 512
 
 
 #: The MAPI string properties a .msg indexes, each a top-level
@@ -332,10 +404,9 @@ def _msg_text(ole, size: int) -> str:
 
 
 class FileReader:
-    # Binary formats need optional runtime deps: .pdf -> pdfplumber, .docx ->
-    # python-docx and .msg -> olefile (all declared in setup.cfg). .pptx ->
-    # python-pptx is NOT declared, so .pptx is intentionally kept out of
-    # SUPPORTED even though _read_pptx exists.
+    # Binary formats need runtime deps, all declared in setup.cfg: .pdf ->
+    # pdfplumber, .docx -> python-docx, .msg -> olefile, .xlsx -> openpyxl and
+    # .pptx -> the hardened XML parser behind doc_parser (defusedxml).
     # Every source-code extension listed in ingestion.CODE_EXTS must appear here:
     # SUPPORTED is the folder-scan gate (folder_watcher._walk), and a source's
     # include_extensions can only narrow it, so an extension missing here is
@@ -343,7 +414,7 @@ class FileReader:
     # CODE_EXTS as a subset of this set.
     SUPPORTED = {
         '', '.md', '.txt', '.org', '.py', '.java', '.ts', '.js', '.rs', '.go',
-        '.html', '.htm', '.docx', '.pdf', '.msg',
+        '.html', '.htm', '.docx', '.pdf', '.msg', '.pptx', '.xlsx',
         # AsciiDoc reads as text; .asc stays out because it also names PGP armor.
         '.adoc', '.asciidoc',
         '.csv', '.log', '.json', '.jsonl', '.ndjson', '.yaml', '.yml',
@@ -354,6 +425,7 @@ class FileReader:
     _DISPATCH = {
         '.pdf': '_read_pdf',
         '.pptx': '_read_pptx',
+        '.xlsx': '_read_xlsx',
         '.docx': '_read_docx',
         '.msg': '_read_msg',
         '.html': '_read_html',
@@ -364,7 +436,7 @@ class FileReader:
 
     def read(
         self, path: str, *, include_paths: frozenset[str] | None = None,
-        included: set[str] | None = None,
+        included: set[str] | None = None, expected_real: str | None = None,
     ) -> tuple[str, dict]:
         """Read *path*. *include_paths* and *included* reach only the AsciiDoc
         reader and every other reader ignores them; see :meth:`_read_asciidoc`."""
@@ -372,29 +444,69 @@ class FileReader:
             raise PermissionError(f"Refusing to read sensitive path: {path}")
         p = Path(path)
         ext = p.suffix.lower()
-        base_meta = {
+        base_meta: dict = {
             'format': ext.lstrip('.'),
             'title': p.stem,
-            'file_size': os.path.getsize(path),
             'extension': ext,
         }
-        method_name = self._DISPATCH.get(ext)
-        if method_name == '_read_asciidoc':
-            text, meta = self._read_asciidoc(path, include_paths, included)
-        elif method_name:
-            text, meta = getattr(self, method_name)(path)
+        try:
+            fh = open_shared(path)
+        except OSError as e:
+            # A name that does not stat raises here, as it always has; a file
+            # that stats but does not open (no read permission, a directory) is
+            # a read error.
+            base_meta['file_size'] = os.path.getsize(path)
+            text, meta = _read_error(e)
         else:
-            text, meta = self._read_text(path, ext.lstrip('.'))
+            try:
+                base_meta['file_size'], real = self._screen_opened(path, fh, expected_real)
+                text, meta = self._read_opened(path, fh, ext, include_paths, included, real=real)
+            finally:
+                fh.close()
         base_meta.update(meta)
         base_meta['line_count'] = text.count('\n') + 1 if text else 0
         return text, base_meta
 
-    def _read_text(self, path: str, fmt: str) -> tuple[str, dict]:
+    @staticmethod
+    def _screen_opened(
+        path: str, fh: BinaryIO, expected_real: str | None = None,
+    ) -> tuple[int, str]:
+        """The size and descriptor path of *fh*, once it passes the floor.
+
+        The name check in :meth:`read` judges a string; the open follows whatever
+        link sits at that name a moment later. So the floor is checked again on
+        the path the kernel reports for the open descriptor, which no later swap
+        can change.
+        """
+        refusal = f"Refusing to read sensitive path: {path}"
+        real = fd_real_path(fh.fileno())
+        opened = os.fstat(fh.fileno())
+        if opened.st_nlink == 0 or real is None or is_sensitive_path(real):
+            raise PermissionError(refusal)
+        # Linux marks the lost name as deleted even when another hard link survives.
+        if real.endswith(' (deleted)') and is_sensitive_path(real.removesuffix(' (deleted)')):
+            raise PermissionError(refusal)
+        if expected_real is not None and not fd_names_path(fh.fileno(), expected_real, real=real):
+            raise PermissionError(refusal)
+        return opened.st_size, real
+
+    def _read_opened(
+        self, path: str, fh: BinaryIO, ext: str,
+        include_paths: frozenset[str] | None, included: set[str] | None, *, real: str,
+    ) -> tuple[str, dict]:
+        method_name = self._DISPATCH.get(ext)
+        if method_name == '_read_asciidoc':
+            return self._read_asciidoc(path, include_paths, included, fh=fh, real=real)
+        if method_name:
+            return getattr(self, method_name)(path, fh=fh)
+        return self._read_text(path, ext.lstrip('.'), fh=fh)
+
+    def _read_text(self, path: str, fmt: str, fh: BinaryIO | None = None) -> tuple[str, dict]:
         try:
-            # One open, one read: decoding the buffer (rather than reopening
-            # the path per encoding attempt) means the file that was
+            # One read: decoding the buffer (rather than reopening the path
+            # per encoding attempt) means the file that was
             # sensitive-path-checked is the file that gets indexed.
-            with open(path, 'rb') as f:
+            with _source(path, fh) as f:
                 raw = f.read()
             return _decode_text_bytes(raw), {'format': fmt}
         except Exception as e:
@@ -402,7 +514,7 @@ class FileReader:
 
     def _read_asciidoc(
         self, path: str, include_paths: frozenset[str] | None = None,
-        included: set[str] | None = None,
+        included: set[str] | None = None, fh: BinaryIO | None = None, *, real: str | None = None,
     ) -> tuple[str, dict]:
         """Read AsciiDoc as text, with local ``include::`` directives expanded.
 
@@ -417,16 +529,16 @@ class FileReader:
         inlined, so the scan can tell when one leaves the walk.
         """
         fmt = Path(path).suffix.lower().lstrip('.')
-        text, meta = self._read_text(path, fmt)
+        text, meta = self._read_text(path, fmt, fh=fh)
         if (meta.get('format') == 'error' or include_paths is None
                 or 'include::' not in text):
             return text, meta
-        real = os.path.realpath(path)
+        real = os.path.realpath(path) if real is None else real.removesuffix(' (deleted)')
         includes = _AdocIncludes(os.path.dirname(real), include_paths, included)
         includes.chars = len(text)
         return includes.expand(text, real, (real,)), meta
 
-    def _read_pdf(self, path: str) -> tuple[str, dict]:
+    def _read_pdf(self, path: str, fh: BinaryIO | None = None) -> tuple[str, dict]:
         """Extract a PDF through the memory-bounded child (``kiro_crew.pdf_extract``).
 
         The file handle is the child's stdin, so the bytes that were
@@ -440,7 +552,7 @@ class FileReader:
         if not pdfplumber_available():
             return _missing_dep('PDF', 'pdfplumber')
         try:
-            with open(path, 'rb') as fh:
+            with _source(path, fh) as fh:
                 outcome = extract_pdf_segments(
                     fh,
                     max_chars=_PDF_MAX_CHARS,
@@ -450,40 +562,92 @@ class FileReader:
         except OSError as e:
             return _read_error(e)
         if outcome.failure is not None:
-            return _read_error(RuntimeError(f'PDF extraction failed: {outcome.failure}'))
+            message = _PDF_FAILURE_MESSAGES.get(outcome.failure, _PDF_FAILURE_FALLBACK)
+            return _read_error(RuntimeError(message))
         meta: dict = {'format': 'pdf', 'page_count': outcome.pages}
         if outcome.truncated:
             meta['truncated'] = True
         return '\n'.join(text for _label, text in outcome.segments), meta
 
-    def _read_pptx(self, path: str) -> tuple[str, dict]:
-        if Presentation is None:
-            return _missing_dep('PPTX', 'python-pptx')
+    def _read_pptx(self, path: str, fh: BinaryIO | None = None) -> tuple[str, dict]:
+        """A slide deck, one ``## Slide N`` section per slide that carries text.
+
+        The slide walk is ``doc_parser``'s: stdlib ``zipfile`` and the hardened XML
+        parser, with the archive-inventory vet and per-entry size cap every OOXML
+        read shares. Its strict mode raises, so a file that is not a readable deck
+        is the same ``format: 'error'`` result a bad ``.docx`` is. Strict mode
+        also bounds the slide parts it inflates, together, and the walk's wall
+        time. A deck with no slide text (pictures only) reads as empty text.
+        """
+        # Imported here, not at module scope: this module is on the gateway's
+        # boot import chain and only a deck read needs the XML parser.
         try:
-            prs = Presentation(path)
-            parts = []
-            for i, slide in enumerate(prs.slides, 1):
-                title = ''
-                body_parts = []
-                for shape in slide.shapes:
-                    if shape.has_text_frame:
-                        text = shape.text_frame.text.strip()
-                        if shape == slide.shapes.title:
-                            title = text
-                        else:
-                            body_parts.append(text)
-                notes = ''
-                if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
-                    notes = slide.notes_slide.notes_text_frame.text.strip()
-                section = f'## Slide {i}: {title}\n{chr(10).join(body_parts)}'
-                if notes:
-                    section += f'\n{notes}'
-                parts.append(section)
-            return '\n\n'.join(parts), {'format': 'pptx', 'slide_count': len(prs.slides)}
+            import defusedxml  # noqa: F401
+        except ImportError:
+            return _missing_dep('PPTX', 'defusedxml')
+        from kiro_crew.doc_parser import extract_slides
+        try:
+            with _source(path, fh) as fh:
+                slides = extract_slides(
+                    path, max_chars=_PPTX_MAX_CHARS, fileobj=fh, strict=True,
+                    filename='deck.pptx',
+                )
         except Exception as e:
             return _read_error(e)
+        # The walk stops after the slide that meets the budget, so that slide
+        # can carry the deck past it (one slide part may inflate to the per-entry
+        # cap). Spend the budget across the slides in order: the slide that does
+        # not fit is cut to what is left, and none after it is kept.
+        total = sum(len(body) for _number, body in slides)
+        budget = _PPTX_MAX_CHARS
+        kept: list[tuple[int, str]] = []
+        for number, body in slides:
+            if budget <= 0:
+                break
+            body = body[:budget]
+            budget -= len(body)
+            kept.append((number, body))
+        text = '\n\n'.join(f'## Slide {number}\n{body}' for number, body in kept)
+        meta: dict = {'format': 'pptx', 'slide_count': len(kept)}
+        if total >= _PPTX_MAX_CHARS:
+            meta['truncated'] = True
+        return text, meta
 
-    def _read_docx(self, path: str) -> tuple[str, dict]:
+    def _read_xlsx(self, path: str, fh: BinaryIO | None = None) -> tuple[str, dict]:
+        """A workbook as one line per non-empty row, ``<sheet> · row <n>: a | b | c``.
+
+        Every line names its sheet and row, so a chunk cut from the middle of a
+        sheet still says where it came from. Cells are the values the writing
+        application cached (a formula reads as its last result); newlines inside
+        a cell become spaces. The rows come from the walk file grep reads workbooks
+        with (:func:`kiro_crew.workbook_rows.read_workbook_rows`), which vets the
+        archive before openpyxl inflates it. The text stops at ``_XLSX_MAX_CHARS``
+        and the read at ``_XLSX_WALL_SECS``, and either stop marks the result
+        ``truncated``. A file that is refused, cannot be parsed or breaks mid-read
+        is the same ``format: 'error'`` result a bad ``.docx`` is.
+        """
+        try:
+            import openpyxl  # type: ignore[import-untyped]  # noqa: F401
+        except ImportError:
+            return _missing_dep('XLSX', 'openpyxl')
+        try:
+            with _source(path, fh) as fh:
+                walk = read_workbook_rows(
+                    fh, deadline=time.monotonic() + _XLSX_WALL_SECS, max_chars=_XLSX_MAX_CHARS,
+                    separator=' | ', stride=_XLSX_DEADLINE_STRIDE, labels_count=True,
+                    collapse_whitespace=True, max_members=WORKBOOK_MAX_MEMBERS,
+                    max_expanded_bytes=WORKBOOK_MAX_EXPANDED_BYTES,
+                )
+        except Exception as e:
+            return _read_error(e)
+        if walk.failure is not None:
+            return _read_error(walk.failure)
+        meta: dict = {'format': 'xlsx', 'sheet_count': walk.sheets}
+        if walk.cut:
+            meta['truncated'] = True
+        return '\n'.join(f'{label}: {cells}' for label, cells in walk.rows), meta
+
+    def _read_docx(self, path: str, fh: BinaryIO | None = None) -> tuple[str, dict]:
         # Imported here, not at module scope: this module is on the gateway's
         # boot import chain and python-docx (+ lxml) costs ~75 ms to import,
         # which only a .docx read needs.
@@ -494,7 +658,8 @@ class FileReader:
         except ImportError:
             return _missing_dep('DOCX', 'python-docx')
         try:
-            doc = Document(path)
+            with _source(path, fh) as fh:
+                doc = Document(fh)
             lines = []
             # Walk physical paragraphs in body order, including nested tables
             # and content-control (w:sdt / w:customXml) wrappers, whose subtree
@@ -531,7 +696,7 @@ class FileReader:
         except Exception as e:
             return _read_error(e)
 
-    def _read_msg(self, path: str) -> tuple[str, dict]:
+    def _read_msg(self, path: str, fh: BinaryIO | None = None) -> tuple[str, dict]:
         """An Outlook .msg, an OLE compound file, parsed in this process by olefile.
 
         A .msg without the OLE signature is text (ROS message definitions, Tcl
@@ -546,7 +711,7 @@ class FileReader:
         except ImportError:
             return _missing_dep('MSG', 'olefile')
         try:
-            with open(path, 'rb') as fh:
+            with _source(path, fh) as fh:
                 size = os.fstat(fh.fileno()).st_size
                 header = fh.read(512)
                 if not header.startswith(_OLE_MAGIC):
@@ -562,11 +727,11 @@ class FileReader:
         except Exception as e:
             return _read_error(e)
 
-    def _read_html(self, path: str) -> tuple[str, dict]:
+    def _read_html(self, path: str, fh: BinaryIO | None = None) -> tuple[str, dict]:
         try:
             # Same single-open buffer decode as _read_text: HTML saved by
             # Windows tooling can arrive as BOM'd UTF-16 too.
-            with open(path, 'rb') as f:
+            with _source(path, fh) as f:
                 html = _decode_text_bytes(f.read())
         except Exception as e:
             return _read_error(e)

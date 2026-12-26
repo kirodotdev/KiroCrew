@@ -1,20 +1,22 @@
+import { passExternalPrefillReview } from '../../../utils/externalPrefill'
 import { useCallback, useMemo, type MutableRefObject, type RefObject } from 'react'
 
 import type { ComposerHandle } from '../../../chat-core/composer/Composer'
 import type { ComposerDraftStore } from '../../../chat-core/composer/draftStore'
 import type { MessageQuote } from '../../../chat-core/composer/messageQuote'
 import { buildOutgoingTurn, isEmptyTurn } from '../../../chat-core/composer/outgoingTurn'
-import { takeDictated, wantsDictationNote } from '../../../chat-core/composer/dictationProvenance'
-import { mintSendId } from '../../../chat-core/transport/sendTurn'
+import { noteDictatedSend, takeDictated, wantsDictationNote } from '../../../chat-core/composer/dictationProvenance'
+import { mintSendId, type SendReceipt } from '../../../chat-core/transport/sendTurn'
 import type { UseMessageQuote } from '../../../chat-core/composer/useMessageQuote'
 import { isNonInteractiveQueued, isSystemDelivery } from '../../../components/QueueStack'
 import { useQueuedMessageActions } from '../../../hooks/useQueuedMessageActions'
 import { useSteerRetract } from '../../../hooks/useSteerRetract'
 import { drainPendingChunks } from '../../../lib/pendingChunkDrain'
 import { store, type AppDispatch } from '../../../store'
-import { appendMessage, appendSlotMessage, capturePendingAskId, requestStop, selectComposerBusy, type pendingQuestionFor } from '../../../store/chatSlice'
+import { appendMessage, appendSlotMessage, capturePendingAskId, requestStop, selectComposerBusy, selectSendConfirmed, type pendingQuestionFor } from '../../../store/chatSlice'
 import type { ChatMessage, ChatSlot } from '../../../types'
-import { mergeIntoDraft, mergeRecoveredDraft, setDraft } from '../../../utils/chatDrafts'
+import { mergeIntoDraft, mergeRecoveredDraft, setDraft, takeDraftApplied } from '../../../utils/chatDrafts'
+import { forgetSendRecovery, markSendRecoveryResent } from '../../../utils/sendRecoveryStore'
 import { setFileDraft } from '../../../utils/chatFileDrafts'
 import { restoreToComposer } from '../../../utils/composerRestore'
 import { expandAll as expandPasteTokens } from '../../../utils/pasteTokens'
@@ -29,6 +31,7 @@ import type { SteerVars } from './turnActions'
 import type { ComposerDraftStores } from './composerDrafts'
 import type { ComposerStaging } from './composerStaging'
 
+
 interface BusyTurnControlsOptions {
   activeSlot: string | null
   currentSlot: ChatSlot | undefined
@@ -38,9 +41,14 @@ interface BusyTurnControlsOptions {
   messages: ChatMessage[]
   transcriptAuthoritative: boolean
   /** The page's send, for the busy-but-not-running case and a `/fork` prompt. */
-  send: (optionText?: string, targetSlot?: string, steerNow?: boolean, isolated?: boolean) => Promise<boolean>
+  send: (optionText?: string, targetSlot?: string, steerNow?: boolean, isolated?: boolean, sendNow?: boolean, onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void, reportConfirmed?: (confirmed: boolean) => void) => Promise<boolean>
   /** The receipt-aware steer POST (turnActions.ts's `applySteerReceipt` adapter). */
-  steerMutation: { mutate: (vars: SteerVars) => void }
+  steerMutation: {
+    mutate: (vars: SteerVars) => void
+    /** Same POST. Settles for every call, where `mutate`'s per-call callbacks
+     *  fire only for the latest one, so the composer steer reads its verdict here. */
+    mutateAsync: (vars: SteerVars) => Promise<SendReceipt>
+  }
   /** The whole-message quote stage (`useMessageQuote`): a steer consumes it
    *  like a send does, and a cancelled queued send hands its quote back here. */
   messageQuote: UseMessageQuote
@@ -66,6 +74,8 @@ interface BusyTurnControlsOptions {
   /** Reports a Stop the server refused (a cron run this caller may not cancel)
    *  or could not reach, on the page's action-error notice. */
   showActionError?: (message: string, title?: string) => void
+  /** Speak a steered message through the transcript's live region, as a plain send is. */
+  announceSent?: (markdown: string) => void
 }
 
 /**
@@ -99,6 +109,7 @@ export function useBusyTurnControls({
   dispatch,
   onSlashRefused,
   showActionError,
+  announceSent,
 }: BusyTurnControlsOptions) {
   const { drafts, fileDrafts, pasteDrafts, sessionRefDrafts, saveDrafts } = stores
   const { pendingFilesRef, pasteBlocksRef, setPasteBlocks, setPendingFiles, pendingSessionsRef, setPendingSessions, pickedFileTokens, mergeSlotTokens } = staging
@@ -131,8 +142,9 @@ export function useBusyTurnControls({
     const steerSendId = mintSendId()
     drainPendingChunks()
     dispatch(appendMessage({ role: 'user', content: text, cls: 'msg msg-u', ts: new Date().toISOString(), meta: { steer: true, optimistic: true, sendId: steerSendId } }))
+    announceSent?.(text)
     steerMutation.mutate({ text, sendId: steerSendId, slot, auto, baseAtPress: baseRevisionFor(slot) })
-  }, [steerMutation, dispatch])
+  }, [steerMutation, dispatch, announceSent])
 
   // Mid-turn steer: inject the composer content into the RUNNING turn instead
   // of queueing for the next one. Mirrors send()'s payload prep so pending
@@ -146,11 +158,22 @@ export function useBusyTurnControls({
   // the text inline via the 'steer_push' WS event. Composer, pending files,
   // paste blocks, and the per-slot drafts are all cleared HERE (not in
   // ChatInput) so text and attachments clear atomically.
-  const steer = useCallback((opts?: { auto?: boolean; text?: string }) => {
-    if (!activeSlot) return
+  //
+  // Resolves true only when the server provably holds the composer's text (a
+  // `dispatched` or `queued` receipt, or a correlated echo), the verdict
+  // `composerSend` gives a send. The composer's prompt stash deletes a
+  // restored draft's stored copy on it, so every other path resolves false.
+  const steer = useCallback(async (opts?: { auto?: boolean; text?: string }): Promise<boolean> => {
+    if (!activeSlot) return false
     // A follow-up chip's own text, steered as-is: like an option send, it
     // leaves the composer draft, attachments and staged quote alone.
     const optionText = opts?.text
+    // Text an external link put in the composer goes out only through the review dialog.
+    if (!optionText && !passExternalPrefillReview([activeSlot], () => steer(opts), inputRef.current)) {
+      // As in send(): dictation stops, so the held text stays the text the dialog shows.
+      composerRef.current?.voice()?.disarmForSend()
+      return false
+    }
     // Nothing to inject into: the composer is busy purely because background
     // sub-agents are still running for this slot (spawn_run is fire-and-forget,
     // so the parent turn already ended). The intent is the same — act on this
@@ -159,13 +182,17 @@ export function useBusyTurnControls({
     // server-side hold that keeps a user message behind running sub-agents.
     // Delegating here, BEFORE the composer is read and cleared below, leaves
     // send() owning the draft, attachment and optimistic-bubble bookkeeping.
-    if (!slotRunning) { void send(optionText, undefined, true); return }
+    if (!slotRunning) {
+      let confirmed = false
+      const delivered = await send(optionText, undefined, true, false, false, undefined, (ok) => { confirmed = ok })
+      return delivered && confirmed
+    }
     if (optionText) {
       // Offline, a chip send is a no-op, as send() makes it: the chip stays.
-      if (!connected) return
+      if (!connected) return false
       composerRef.current?.voice()?.disarmForSend()
       steerText(optionText, activeSlot, opts?.auto === true)
-      return
+      return false
     }
     const askAtSteer = capturePendingAskId(store.getState().chat.pendingQuestions, activeSlot)
     const raw = inputRef.current.trim()
@@ -178,7 +205,7 @@ export function useBusyTurnControls({
     // A staged quote alone is a payload; a slash command is not a send, so the
     // quote stays staged through it.
     const steerQuote = isInterceptedSlashCommand(raw) ? null : messageQuote.consume('').quote
-    if (isEmptyTurn({ text: raw, files, quote: steerQuote })) return
+    if (isEmptyTurn({ text: raw, files, quote: steerQuote })) return false
     // Same rule as send(): a steer while STREAMING dictation is live ends the
     // dictation before the composer is cleared below. AFTER the empty-payload
     // check, like send(): an Enter on an empty composer before the first
@@ -236,7 +263,7 @@ export function useBusyTurnControls({
       // The composer's draft is consumed, so its typing lease ends now.
       noteComposerSent(originSlot)
       setInput(''); setPasteBlocks([])
-      return
+      return false
     }
     // The text-only steer turn (`buildOutgoingTurn`): files inlined, folder
     // tokens kept in their `@rel/` form (a marker with no `meta.dirs` to
@@ -270,17 +297,31 @@ export function useBusyTurnControls({
     // races chat_done falls onto — so the bubble is resolvable by id identity
     // whichever path the server took (#6075).
     const steerSendId = mintSendId()
+    if (wasDictated) noteDictatedSend(steerSendId)
     // Drain the per-frame chunk buffer first: a pre-steer chunk still pending
     // in useWebSocket's buffer means appendMessage's finalize-on-steer finds
     // no streaming row to freeze, so that text would flush BELOW this card
     // and post-steer chunks would append to it (see lib/pendingChunkDrain.ts).
     drainPendingChunks()
     dispatch(appendMessage({ role: 'user', content: llmTxt, cls: 'msg msg-u', ts: new Date().toISOString(), meta: { steer: true, optimistic: true, sendId: steerSendId, ...(steerFiles ? { files: steerFiles } : {}), ...(steerQuote ? { quote: steerQuote } : {}) } }))
+    announceSent?.(llmTxt)
     // The optimistic bubble above stays a STEER bubble for an `auto` send: steer
     // is the answer every refusal keeps, so it is the honest guess while the POST
     // is in flight, and a queue answer replaces this row through the same
     // `queue_push` reconcile a manual queue uses.
-    steerMutation.mutate({ text: llmTxt, sendId: steerSendId, slot: activeSlot, auto: opts?.auto === true, quote: steerQuote, askId: askAtSteer, files: steerFiles, baseAtPress: baseRevisionFor(activeSlot), typedText: typedTxt, dictated: wasDictated })
+    const steerSlot = activeSlot
+    const recovered = takeDraftApplied(steerSlot, drafts.current[steerSlot] ?? '')
+    markSendRecoveryResent(steerSlot, recovered, steerSendId)
+    const verdict = steerMutation.mutateAsync({ text: llmTxt, sendId: steerSendId, slot: steerSlot, auto: opts?.auto === true, quote: steerQuote, askId: askAtSteer, files: steerFiles, baseAtPress: baseRevisionFor(steerSlot), typedText: typedTxt, dictated: wasDictated, recovered })
+      .then(
+        receipt => {
+          const landed = receipt.status === 'dispatched' || receipt.status === 'queued' || selectSendConfirmed(store.getState(), steerSlot, steerSendId)
+          // An `unknown` answer accepted the steer and restores nothing, so it retires the records too.
+          if (landed || receipt.status === 'unknown') for (const id of recovered) forgetSendRecovery(steerSlot, id)
+          return landed
+        },
+        () => false,
+      )
     // Staged session references were appended to `llmTxt` as links, so they
     // are consumed with the rest of the composer. Nothing is lost on a
     // refused, failed or unconfirmed steer: steerMutation hands the whole
@@ -292,7 +333,8 @@ export function useBusyTurnControls({
     setInput(''); setPendingFiles([]); delete pickedFileTokens.current[activeSlot]; setPasteBlocks([]); setPendingSessions([])
     delete drafts.current[activeSlot]; delete fileDrafts.current[activeSlot]; delete pasteDrafts.current[activeSlot]; delete sessionRefDrafts.current[activeSlot]
     saveDrafts()
-  }, [activeSlot, slotRunning, connected, forkUnavailable, send, steerText, steerMutation, messageQuote, saveDrafts, dispatch, setInput, onSlashRefused,
+    return verdict
+  }, [activeSlot, slotRunning, connected, forkUnavailable, send, steerText, steerMutation, messageQuote, saveDrafts, dispatch, setInput, onSlashRefused, announceSent,
     // Refs and state setters: stable, so none of these re-creates the callback.
     activeSlotRef, composerRef, composerSlotRef, composerMountedRef, inputRef, drafts, fileDrafts, pasteDrafts, sessionRefDrafts,
     pendingFilesRef, pasteBlocksRef, pendingSessionsRef, setPasteBlocks, setPendingFiles, setPendingSessions, pickedFileTokens])
@@ -349,6 +391,7 @@ export function useBusyTurnControls({
   )
   const {
     onCancel: handleCancelQueued,
+    onCancelAll: handleCancelAllQueued,
     onInterrupt: handleInterruptQueued,
     onEdit: handleEditQueued,
     onEditOpen: handleEditOpenQueued,
@@ -427,7 +470,12 @@ export function useBusyTurnControls({
     // a live WS, /api/chat can resolve with an HTTP error (for
     // example Kiro becoming unavailable), which would otherwise
     // leave the answer only in a non-persisted optimistic bubble.
-    setInput((prev) => (prev.trim() ? `${prev}\n${text}` : text))
+    //
+    // This runs when the POST settles, from the render the card was answered
+    // in: when another chat's composer is on screen by then, the answer goes
+    // to the draft of the chat it was given in, as a retired card's does.
+    if (activeSlot && composerSlotRef.current !== activeSlot) restoreToComposer(activeSlot, text)
+    else setInput((prev) => (prev.trim() ? `${prev}\n${text}` : text))
     // The submit was rejected, so this is an error row (ErrorNotice), not a warn notice.
     if (activeSlot) dispatch(appendSlotMessage({ slot: activeSlot, message: answerRejectedMessage(questions) }))
   }
@@ -479,7 +527,7 @@ export function useBusyTurnControls({
   }
   return {
     queuedMessages, systemDeliveryCount, steer, stopTurn, keepQuestionAnswer, answerQuestionCard,
-    handleCancelQueued, handleInterruptQueued, handleEditQueued, handleEditOpenQueued, handleReorderQueued, queuePendingIds,
+    handleCancelQueued, handleCancelAllQueued, handleInterruptQueued, handleEditQueued, handleEditOpenQueued, handleReorderQueued, queuePendingIds,
     handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures,
   }
 }

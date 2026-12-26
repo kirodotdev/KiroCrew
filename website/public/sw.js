@@ -177,6 +177,9 @@ self.addEventListener('push', e => {
         badge: '/icon-192.png',
       }
       if (renotify) options.renotify = true
+      // A note its producer marked no_sound arrives with `silent`: its banner
+      // shows without a sound.
+      if (n.silent === true) options.silent = true
       return self.registration.showNotification(n.title, options)
     })
   )
@@ -224,6 +227,9 @@ self.addEventListener('fetch', e => {
   if (url.searchParams.has('token')) return
   // Core API
   if (url.pathname.startsWith('/api')) return
+  // The Crew API and the OpenAI-compatible API: data routes like /api, which the
+  // gateway never answers with the shell.
+  if (url.pathname.startsWith('/v1/')) return
   // Single-use sandboxed documents for artifact/widget iframes. Two reasons this
   // must never reach the handler below: the URL carries a one-shot credential the
   // gateway spends on first GET, so any SW-mediated re-fetch resolves to a 404
@@ -231,12 +237,20 @@ self.addEventListener('fetch', e => {
   // mode === 'navigate', so the offline fallback would serve the SPA shell
   // (/index.html) INTO the widget frame instead of the document.
   if (url.pathname.startsWith('/sandbox-doc/')) return
+  // A relayed remote pane and its documents. Each response carries its own
+  // opaque CSP sandbox; the cached hub shell served as a navigation fallback
+  // would carry none and run on the hub's own origin under a pane URL.
+  if (url.pathname.startsWith('/instance-pane/') || url.pathname.startsWith('/instance-doc/')) return
   // Standalone app-window documents. These are full top-level applications,
   // not SPA routes: serving the cached dashboard shell into a frameless overlay
   // can create an always-on-top, full-display dashboard with no close controls.
   // Leave navigation and failures to the browser. Electron app-window hosts
   // already fail closed on 4xx/5xx and transport errors.
   if (url.pathname.startsWith('/app-windows/')) return
+  // A guide link opened as an address. The gateway starts its guide only for a
+  // navigation the browser marks as the person's own (`Sec-Fetch-User: ?1`),
+  // and a worker's re-fetch carries no such mark, so the browser fetches it.
+  if (url.pathname.startsWith('/go/')) return
   // App backends (e.g. /apps/dev-fleet/api/*)
   if (url.pathname.startsWith('/apps/')) return
   // Vite content-hashed assets — the immutable HTTP cache still owns them, so
@@ -292,7 +306,7 @@ self.addEventListener('fetch', e => {
   }
 
   // ── Shell navigation: network-first, fall back to cached shell ──────
-  e.respondWith(
+  const networkFirstShell = () => (
     fetch(e.request).then(resp => {
       // Refresh the cached shell on every successful navigation TO THE SHELL.
       // The shell cache was previously written only at install time, so the
@@ -315,6 +329,13 @@ self.addEventListener('fetch', e => {
           c.put('/', copy.clone()), c.put('/index.html', copy),
         ])).catch(() => {}))
       }
+      // The Kiro relay answers a navigation to a Crew whose host is gone with an
+      // error body (JSON) and its typed reason header. Rendered as is, the window
+      // shows that body with no way back; the cached shell boots the SPA, whose
+      // offline view retries until the host returns.
+      if (e.request.mode === 'navigate' && !resp.ok && resp.headers && resp.headers.get('x-kiro-relay-error')) {
+        return caches.match('/index.html').then(r => r || resp)
+      }
       return resp
     }).catch(() => {
       // Network failed — serve cached shell for navigation requests so
@@ -328,4 +349,14 @@ self.addEventListener('fetch', e => {
       return caches.match(e.request).then(r => r || Response.error())
     })
   )
+  // The installed app's share target opens `/share?title=&text=&url=`, and the
+  // page reads that query itself (ShareTargetRedirect). A long share makes a
+  // request line the gateway refuses with a bare 400 page, so the worker answers
+  // this one navigation from the cached shell with no network hop. The exact
+  // path is the whole rule; with no shell cached it is network-first like any page.
+  if (url.pathname === '/share' && e.request.mode === 'navigate') {
+    e.respondWith(caches.match('/index.html').then(shell => shell || networkFirstShell()))
+  } else {
+    e.respondWith(networkFirstShell())
+  }
 })

@@ -2,12 +2,17 @@
 
 Spawned as::
 
-    <sys.executable> -I -S -c <this file's source> [--rlimits=SPEC] [--oom-bias]
-        [--chdir-fd=N] [--ctty-fd=N] -- argv...
+    <interpreter> -I -S -c <this file's source> [--rlimits=SPEC] [--oom-bias]
+        [--nice=N] [--chdir-fd=N] [--ctty-fd=N] [--group-anchor-fd=N] -- argv...
 
 and replaces itself with ``argv`` via ``execv``, so the PID, process group,
 session, inherited fds, and exit status the caller observes are all the child's
-own -- this is a shim, not a supervisor: it never forks and never waits.
+own -- this is a shim, not a supervisor: it never waits on the command, and the
+one process it may leave running (``--group-anchor-fd``) holds the group's id and
+kills the group if the caller dies without releasing it.
+The interpreter is ``supervised_tree.supervisor_interpreter_prefix()``: on Linux the
+program the gateway runs, never a virtual environment's ``bin/python``, and under a
+dynamic loader that loader with its library options.
 
 Why this exists
 ---------------
@@ -52,8 +57,23 @@ except ImportError:  # pragma: no cover - Windows has no POSIX rlimits
 
 _RLIMIT_FLAG = "--rlimits="
 _OOM_BIAS_FLAG = "--oom-bias"
+_NICE_FLAG = "--nice="
 _CHDIR_FD_FLAG = "--chdir-fd="
 _CTTY_FD_FLAG = "--ctty-fd="
+_GROUP_ANCHOR_FD_FLAG = "--group-anchor-fd="
+# The anchor's reader. The caller writes lines on the anchor's pipe: a probe is an
+# empty line, which the loop skips, and the line ``release``, written once the run
+# sends no more signals, makes it leave quietly. End of file with no release line
+# means every holder of the write end is gone, the caller included (SIGKILL,
+# ``os._exit``, an OOM kill), so nothing will enforce the command's deadline: the
+# anchor then kills the process group it shares with the command, itself included.
+_GROUP_ANCHOR_SCRIPT = 'while IFS= read -r line; do [ "$line" = release ] && exit 0; done'
+# The three jobs ``Popen`` does in a forked child, done here instead when the
+# parent started this shim with ``posix_spawn`` (no fork, so no copy of the
+# gateway's memory): ``start_new_session``, ``cwd`` and ``close_fds``.
+_SETSID_FLAG = "--setsid"
+_CHDIR_FLAG = "--chdir="
+_CLOSE_FDS_FLAG = "--close-fds"
 _ARGV_SEPARATOR = "--"
 # Shell convention for "command found but could not be executed", so a caller
 # that only sees the exit status can still tell an exec failure from the
@@ -154,6 +174,23 @@ def _bias_oom_score() -> None:
         pass
 
 
+def _lower_cpu_priority(increment: int) -> None:
+    """Raise this process's nice value by *increment* (``os.nice``).
+
+    So a busy agent tree yields CPU to the gateway under contention when no
+    cgroup ``CPUWeight`` covers it. Inherited across ``exec`` and by
+    descendants. Unprivileged (only lowering priority), best-effort -- never
+    raises.
+    """
+    lower = getattr(os, "nice", None)
+    if lower is None or increment <= 0:
+        return
+    try:
+        lower(increment)
+    except OSError:
+        pass
+
+
 def _enter_bound_directory(fd: int) -> bool:
     """``fchdir`` into an inherited directory descriptor, then close it.
 
@@ -223,6 +260,107 @@ def _acquire_controlling_tty(fd: int) -> bool:
     return True
 
 
+def _close_inherited_fds() -> None:
+    """Close every descriptor above stderr, as ``Popen(close_fds=True)`` would.
+
+    A ``posix_spawn`` start cannot close them on macOS, so the child arrives
+    holding every INHERITABLE descriptor of the parent (Python opens its own as
+    non-inheritable, so these are few). Listing ``/dev/fd`` (``/proc/self/fd`` on
+    Linux) visits only the open ones; ``closerange`` up to the soft limit is the
+    fallback.
+    """
+    for fd_dir in ("/proc/self/fd", "/dev/fd"):
+        try:
+            names = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for name in names:
+            try:
+                fd = int(name)
+            except ValueError:
+                continue
+            if fd > 2:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        return
+    limit = 65536
+    if _resource is not None:
+        soft = _resource.getrlimit(_resource.RLIMIT_NOFILE)[0]
+        if soft != _resource.RLIM_INFINITY:
+            limit = soft
+    os.closerange(3, limit)
+
+
+def _start_group_anchor(fd: int) -> None:
+    """Leave a process in this process group until the pipe on *fd* reads EOF.
+
+    The caller keeps the pipe's write end and may signal the group by its id
+    after the command, its leader, has exited and been reaped. A member that
+    stays keeps the kernel from handing that id to another group until the
+    caller closes its end. It is forked twice, so it is no child of the
+    command; it holds none of the command's descriptors or arguments, ignores
+    the signals a command sends its own group, and is ``/bin/sh`` reading the
+    pipe line by line.
+
+    It also ties the group to the caller's life. The release line
+    (``release``) makes it exit and leave the group alone. End of
+    file without that line means the caller died abruptly, so it SIGKILLs the
+    group, itself included: a hook cannot outlive a dead gateway, which cannot
+    enforce its timeout. Only when this process leads its own group (a new
+    session or group was made for the command): the group of a command that
+    shares its caller's group is the caller's own, and is not this anchor's to
+    kill.
+
+    Best effort: when it cannot be forked, or ``/bin/sh`` cannot run, the
+    command still runs, and the caller can tell because nothing reads the pipe.
+    This process's copy of *fd* is closed either way, so the command never
+    inherits it.
+    """
+    import signal
+
+    fork = getattr(os, "fork", None)  # looked up like ``os.setsid`` in main()
+    if fork is None:  # pragma: no cover - POSIX-only flag, POSIX-only callers
+        os.close(fd)
+        return
+    script = _GROUP_ANCHOR_SCRIPT
+    if os.getpgrp() == os.getpid():
+        script += "; kill -9 0"
+    try:
+        child = fork()
+    except OSError:
+        child = -1
+    if child == 0:
+        try:
+            for name in ("SIGHUP", "SIGINT", "SIGQUIT", "SIGTERM"):
+                signal.signal(getattr(signal, name), signal.SIG_IGN)
+            os.dup2(fd, 0)
+            null = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(null, 1)
+            os.dup2(null, 2)
+            # Ahead of main()'s --close-fds and --chdir-fd= steps, so the anchor
+            # closes what it inherited itself, *fd* and the null device's own
+            # descriptor included.
+            _close_inherited_fds()
+            if fork() == 0:
+                # The reader is a fixed ``sh`` script: a copy of this process
+                # would carry the command's argv, which process sweeps match on.
+                # An ignored signal stays ignored across the exec.
+                os.execv("/bin/sh", ["sh", "-c", script])
+        finally:
+            os._exit(0)
+    if child > 0:
+        try:
+            os.waitpid(child, 0)
+        except OSError:
+            pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
 def _default_ignored_signals() -> list[int]:
     """Give the terminal session the default dispositions a login would.
 
@@ -256,8 +394,23 @@ def _default_ignored_signals() -> list[int]:
     return changed
 
 
+def _default_startup_ignores() -> list[int]:
+    """Set SIGPIPE and SIGXFSZ to the default, as ``subprocess`` does in a child it starts.
+
+    This interpreter ignored both at startup, and an ignore survives ``exec``. Read through
+    ``_signal``, the builtin ``signal`` wraps: importing ``signal`` loads ``enum`` on every
+    spawn. Returns the two for :func:`_reignore_signals`.
+    """
+    import _signal
+
+    startup_ignores = [_signal.SIGPIPE, _signal.SIGXFSZ]
+    for signum in startup_ignores:
+        _signal.signal(signum, _signal.SIG_DFL)
+    return startup_ignores
+
+
 def _reignore_signals(signums: list[int]) -> None:
-    """Undo :func:`_default_ignored_signals` on the path where ``exec`` did not happen."""
+    """Undo a reset to the default dispositions on the path where ``exec`` did not happen."""
     import signal
 
     for signum in signums:
@@ -276,14 +429,36 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     spec = ""
     want_oom_bias = False
+    nice_increment = 0
     chdir_fd: int | None = None
     ctty_fd: int | None = None
+    anchor_fd: int | None = None
+    want_setsid = False
+    chdir_path: str | None = None
+    want_close_fds = False
     while args and args[0] != _ARGV_SEPARATOR:
         item = args.pop(0)
         if item.startswith(_RLIMIT_FLAG):
             spec = item[len(_RLIMIT_FLAG) :]
         elif item == _OOM_BIAS_FLAG:
             want_oom_bias = True
+        elif item.startswith(_NICE_FLAG):
+            raw_nice = item[len(_NICE_FLAG) :]
+            try:
+                nice_increment = int(raw_nice)
+            except ValueError:
+                nice_increment = -1
+            if nice_increment < 0:
+                # Fail closed like the other valued flags: a malformed value
+                # means the caller and this shim disagree about the contract.
+                sys.stderr.write(f"spawn shim: bad {_NICE_FLAG}{raw_nice!r}\n")
+                return _EXEC_FAILED
+        elif item == _SETSID_FLAG:
+            want_setsid = True
+        elif item == _CLOSE_FDS_FLAG:
+            want_close_fds = True
+        elif item.startswith(_CHDIR_FLAG):
+            chdir_path = item[len(_CHDIR_FLAG) :]
         elif item.startswith(_CTTY_FD_FLAG):
             raw_fd = item[len(_CTTY_FD_FLAG) :]
             try:
@@ -295,6 +470,15 @@ def main(argv: list[str] | None = None) -> int:
                 # with no controlling terminal yields a terminal whose Ctrl+C is
                 # silently dead, which is worse than not opening one.
                 sys.stderr.write(f"spawn shim: bad {_CTTY_FD_FLAG}{raw_fd!r}\n")
+                return _EXEC_FAILED
+        elif item.startswith(_GROUP_ANCHOR_FD_FLAG):
+            raw_fd = item[len(_GROUP_ANCHOR_FD_FLAG) :]
+            try:
+                anchor_fd = int(raw_fd)
+            except ValueError:
+                anchor_fd = -1
+            if anchor_fd < 0:
+                sys.stderr.write(f"spawn shim: bad {_GROUP_ANCHOR_FD_FLAG}{raw_fd!r}\n")
                 return _EXEC_FAILED
         elif item.startswith(_CHDIR_FD_FLAG):
             raw_fd = item[len(_CHDIR_FD_FLAG) :]
@@ -332,6 +516,28 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write("spawn shim: command argv is not encodable\n")
         return _EXEC_FAILED
 
+    # The posix_spawn start's stand-ins for Popen's child-side setup, in Popen's
+    # order: new session, then the working directory, then the descriptors.
+    # Looked up like ``os.login_tty`` above: the shim only ever runs on POSIX.
+    new_session = getattr(os, "setsid", None)
+    if want_setsid and new_session is not None:
+        try:
+            new_session()
+        except OSError:
+            pass  # already a session leader: what was asked for already holds
+    # After the session step, so the anchor joins the group this process leads.
+    if anchor_fd is not None:
+        _start_group_anchor(anchor_fd)
+    if chdir_path is not None:
+        try:
+            os.chdir(chdir_path)
+        except OSError as exc:
+            # Fail closed: Popen's own cwd failure fails the spawn too.
+            sys.stderr.write(f"spawn shim: cannot enter {chdir_path!r}: {exc.strerror}\n")
+            return _EXEC_FAILED
+    if want_close_fds:
+        _close_inherited_fds()
+
     # Ahead of the limits, like every other allocating step: the failure path
     # here writes to stderr, and a tight RLIMIT_AS must not be what breaks it.
     if chdir_fd is not None and not _enter_bound_directory(chdir_fd):
@@ -342,6 +548,8 @@ def main(argv: list[str] | None = None) -> int:
     _apply_rlimits(pairs)
     if want_oom_bias:
         _bias_oom_score()
+    if nice_increment:
+        _lower_cpu_priority(nice_increment)
     # execv, not execve: the environment this process was given IS the
     # environment the caller built for the command, and passing it through
     # untouched avoids rebuilding the whole mapping under the new limits.
@@ -352,9 +560,12 @@ def main(argv: list[str] | None = None) -> int:
     # missing must fail fast instead of stalling the shell for the budget.
     attempts = 1 if ctty_fd is not None else _EXECV_RETRY_ATTEMPTS
     # A terminal session starts from default signal dispositions, as it would
-    # from login. Done last, so the shim's own failure reports above still run
-    # under the dispositions it was given, and undone if exec does not happen.
-    reset_signals = _default_ignored_signals() if ctty_fd is not None else []
+    # from login; any other command gets back the two this interpreter ignored.
+    # Done last, so the shim's own failure reports above still run under the
+    # dispositions it was given, and undone if exec does not happen.
+    reset_signals = (
+        _default_ignored_signals() if ctty_fd is not None else _default_startup_ignores()
+    )
     try:
         for attempt in range(attempts):
             try:

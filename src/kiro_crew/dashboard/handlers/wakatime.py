@@ -23,12 +23,13 @@ import io
 import json
 import logging
 import secrets
-import time
 import urllib.parse
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
+
+from kiro_crew import platform_compat
 
 if TYPE_CHECKING:
     from kiro_crew.wakatime.client import WakaTimeClient
@@ -111,9 +112,43 @@ def _rejected_read_error(client: Any) -> web.Response:
 # so the exchange stores it with the tokens and refresh reuses the stored one.
 _OAUTH_CALLBACK_PATH = "/api/wakatime/oauth/callback"
 
-# The dashboard route that mounts the WakaTime panel (Settings > Overview,
+# The dashboard route that mounts the WakaTime panel (Settings > Usage,
 # ``?view=wakatime``). The callback returns here so the result is shown.
-_WAKATIME_PANEL_PATH = "/settings/overview"
+_WAKATIME_PANEL_PATH = "/settings/usage"
+
+
+def _forwarded_host(request: web.Request) -> str:
+    """The ``host[:port]`` the browser used: ``X-Forwarded-Host`` when allowed.
+
+    ``check_host`` validates ``Host`` only, so a forwarded host is honored only
+    when its host is on the same allowlist (tailnet, tunnel, managed proxy,
+    ``dashboard.url``, ``KIROCREW_CORS_ORIGINS``). The port is kept as written.
+    Anything else -- absent, malformed, or not allowed -- falls back to
+    ``request.host``, which the barrier already checked.
+    """
+    from kiro_crew.dashboard.origin import _canonical_host, _split_authority
+    from kiro_crew.dashboard.urls import build_allowed_hosts
+
+    forwarded = (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip()
+    if not forwarded:
+        return request.host
+    # Deny-by-default like check_host: no allowlist means no forwarded host.
+    allowed_origins = request.app.get("allowed_origins")
+    if not allowed_origins:
+        return request.host
+    parts = _split_authority(forwarded)
+    host = _canonical_host(parts[0]) if parts is not None else ""
+    # This runs in a worker thread while the tunnel and tailnet add to or
+    # discard from the live set on the loop: iterate a snapshot (set() copies
+    # in one step under the GIL), never the live set.
+    allowed = build_allowed_hosts(set(allowed_origins))
+    if host and host in {_canonical_host(h) for h in allowed}:
+        return forwarded
+    logger.warning(
+        "WakaTime: ignoring an X-Forwarded-Host that is not an allowed dashboard host;"
+        " set dashboard.url to the public address if a proxy serves the dashboard"
+    )
+    return request.host
 
 
 def _oauth_redirect_uri(request: web.Request) -> str:
@@ -127,11 +162,11 @@ def _oauth_redirect_uri(request: web.Request) -> str:
     a callback inside that sub-path; the proxy strips it before forwarding.
 
     When ``dashboard.url`` is unset (the common local case), fall back to the
-    request's own origin. The ``Host`` header is already validated against the
-    dashboard allowlist by the DNS-rebinding barrier middleware before any
-    handler runs, so it is not attacker-controlled here; the origin is assembled
-    through ``urlunparse`` rather than string interpolation so the shape is
-    explicit and the parts cannot smuggle extra URL structure.
+    request's own origin: the host from :func:`_forwarded_host` (an allowed
+    host only) and ``https`` only when :func:`is_https_request` says so (it
+    trusts ``X-Forwarded-Proto`` from a loopback peer only). The origin is
+    assembled through ``urlunparse`` rather than string interpolation so the
+    shape is explicit and the parts cannot smuggle extra URL structure.
     """
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.dashboard.urls import _ensure_scheme, dashboard_origin
@@ -143,8 +178,10 @@ def _oauth_redirect_uri(request: web.Request) -> str:
         base_path = urllib.parse.urlsplit(_ensure_scheme(dashboard_url)).path.rstrip("/")
         return configured.rstrip("/") + base_path + _OAUTH_CALLBACK_PATH
 
-    proto = (request.headers.get("X-Forwarded-Proto") or request.scheme).split(",")[0].strip()
-    host = request.headers.get("X-Forwarded-Host") or request.host
+    from kiro_crew.dashboard.origin import is_https_request
+
+    proto = "https" if is_https_request(request) else request.scheme
+    host = _forwarded_host(request)
     return urllib.parse.urlunparse((proto, host, _OAUTH_CALLBACK_PATH, "", "", ""))
 
 
@@ -178,7 +215,7 @@ _OAUTH_STATE_TTL_SECS = 600
 _OAUTH_STATE_MAX = 16
 
 # States this gateway issued at authorize and not yet used, keyed by value and
-# mapped to their monotonic expiry. The callback accepts only a state found
+# mapped to their deadline-clock expiry. The callback accepts only a state found
 # here, and removes it on first use, so a state planted in the browser by
 # anything other than this gateway's authorize step never completes, and a
 # used state cannot be replayed. One process holds them: the gateway is one
@@ -187,7 +224,7 @@ _pending_oauth_states: dict[str, float] = {}
 
 
 def _remember_oauth_state(state: str) -> None:
-    now = time.monotonic()
+    now = platform_compat.deadline_now()
     for key, expiry in list(_pending_oauth_states.items()):
         if expiry <= now:
             del _pending_oauth_states[key]
@@ -200,7 +237,7 @@ def _remember_oauth_state(state: str) -> None:
 def _consume_oauth_state(state: str) -> bool:
     """Remove ``state`` and return True if this gateway issued it and it is live."""
     expiry = _pending_oauth_states.pop(state, None)
-    return expiry is not None and expiry > time.monotonic()
+    return expiry is not None and expiry > platform_compat.deadline_now()
 
 
 async def api_wakatime_oauth_authorize(request: web.Request) -> web.Response:
@@ -211,9 +248,9 @@ async def api_wakatime_oauth_authorize(request: web.Request) -> web.Response:
     cookie. The callback checks the value WakaTime echoes back against both,
     so a forged callback cannot complete.
     """
-    from kiro_crew.dashboard.handlers_system import _require_owner
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 
-    denied = await _require_owner(request, "wakatime.oauth.authorize")
+    denied = await require_owner_dashboard_request(request, "wakatime.oauth.authorize")
     if denied is not None:
         return denied
 
@@ -230,8 +267,7 @@ async def api_wakatime_oauth_authorize(request: web.Request) -> web.Response:
     # the session cookie is named per browser port (``mc_token_<port>``), so the
     # callback on the other port would be refused after the owner consents.
     callback = urllib.parse.urlparse(redirect_uri)
-    request_host = request.headers.get("X-Forwarded-Host") or request.host
-    requested = urllib.parse.urlsplit("//" + request_host.split(",")[0].strip())
+    requested = urllib.parse.urlsplit("//" + _forwarded_host(request))
     try:
         ports = {requested.port, callback.port} - {None}
     except ValueError:  # a port that is not a number: compare hostnames only
@@ -292,9 +328,9 @@ async def api_wakatime_oauth_callback(request: web.Request) -> web.Response:
     with an error marker on failure, so the browser lands on a real page rather
     than a JSON blob.
     """
-    from kiro_crew.dashboard.handlers_system import _require_owner
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 
-    denied = await _require_owner(request, "wakatime.oauth.callback")
+    denied = await require_owner_dashboard_request(request, "wakatime.oauth.callback")
     if denied is not None:
         return denied
 
@@ -308,10 +344,19 @@ async def api_wakatime_oauth_callback(request: web.Request) -> web.Response:
     # enough: a page on another port of the same host can plant one. Constant-
     # time compare on the cookie: the state is a CSRF token, so a timing side
     # channel on the check is the kind of leak this parameter exists to prevent.
+    # Compared as bytes: ``compare_digest`` raises on a non-ASCII str, and a bad
+    # cookie byte arrives as a lone surrogate, so both map through surrogatepass.
     issued = bool(state) and _consume_oauth_state(state)
     # _oauth_redirect_uri loads config from disk; keep it off the event loop.
     redirect_uri = await asyncio.to_thread(_oauth_redirect_uri, request)
-    if not code or not issued or not expected or not secrets.compare_digest(state, expected):
+    if (
+        not code
+        or not issued
+        or not expected
+        or not secrets.compare_digest(
+            state.encode("utf-8", "surrogatepass"), expected.encode("utf-8", "surrogatepass")
+        )
+    ):
         raise _oauth_redirect_back(redirect_uri, ok=False, code="state_mismatch")
 
     # Hold the token-mutation lock across exchange+store so a refresh running
@@ -335,9 +380,9 @@ async def api_wakatime_oauth_disconnect(request: web.Request) -> web.Response:
     tokens, so the integration falls back to the API key.
     The local clear happens even if the provider revoke fails.
     """
-    from kiro_crew.dashboard.handlers_system import _require_owner
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 
-    denied = await _require_owner(request, "wakatime.oauth.disconnect")
+    denied = await require_owner_dashboard_request(request, "wakatime.oauth.disconnect")
     if denied is not None:
         return denied
 
@@ -362,9 +407,9 @@ async def api_wakatime_oauth_status(request: web.Request) -> web.Response:
     an OAuth client id and secret are set, so the UI can prompt for app setup
     before offering Connect. Reports no token material, only these two booleans.
     """
-    from kiro_crew.dashboard.handlers_system import _require_owner
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 
-    denied = await _require_owner(request, "wakatime.oauth.status")
+    denied = await require_owner_dashboard_request(request, "wakatime.oauth.status")
     if denied is not None:
         return denied
 

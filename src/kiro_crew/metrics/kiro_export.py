@@ -7,18 +7,13 @@ in Settings > Privacy and in ``kirocrew telemetry status`` as included by the bu
 
 When it exports (:func:`exported`, called by the recorder build):
 
-* local recording is on, by default or by choice. It is the one destination that
-  exports under the recording default: an operator's own entries still need
-  ``telemetry.enabled: true`` written or ``KIROCREW_TELEMETRY=1``
-  (``consent_pins.outbound_consented``);
-* AND the person has been shown the privacy notice that names it
-  (:func:`notice_shown`): the dashboard's Privacy chapter at
-  :data:`NOTICE_VERSION` naming it (Keep on writes
-  ``dashboard.kiro_telemetry_ack_version``, as does ``kirocrew telemetry
-  enable``), or, on a start with no dashboard, the one-line notice naming it
-  printed on a terminal (``metrics/notice.py`` stamps that separately). A
-  ``telemetry.enabled: true`` written under an older notice, which said metrics
-  stay on this machine, does not count.
+whenever local recording is on, by default or by choice. It is the one
+destination that exports under the recording default: an operator's own entries
+still need ``telemetry.enabled: true`` written or ``KIROCREW_TELEMETRY=1``
+(``consent_pins.outbound_consented``). No acknowledgement is waited for: the data
+points carry a hash of the install id and nothing that names a person (see
+"Identity" below). Settings > Privacy and the start-up line in
+``metrics/notice.py`` say it is on and how to turn it off.
 
 Every switch that stops recording stops it: ``telemetry.enabled: false`` or any
 non-bool, ``kirocrew telemetry disable``, ``KIROCREW_TELEMETRY=0``,
@@ -26,19 +21,23 @@ non-bool, ``kirocrew telemetry disable``, ``KIROCREW_TELEMETRY=0``,
 ``capabilities.telemetry`` ``otlp_hosts`` list can refuse its host.
 
 It is not returned at all in an LTS build (the admin's policy decides where
-metrics go, with or without a collector of its own), on a CI runner, or under a
-non-default ``KIROCREW_HOME`` (a dev home, a pod, a worktree preview): the same
-hosts the daily heartbeat does not count.
+metrics go, with or without a collector of its own) or on a CI runner. A
+non-default ``KIROCREW_HOME`` (a dev home, a pod, a worktree preview) gets it
+like any other home; the daily heartbeat keeps its own default-home rule.
 
-Turning recording ON never needs a config-file edit because of it: the notice
-already discloses it, so the dashboard and ``kirocrew telemetry enable`` refuse
-only for the operator's own destinations (:func:`egress_needs_written_opt_in`).
+Turning recording ON never needs a config-file edit because of it: the dashboard
+and ``kirocrew telemetry enable`` refuse only for the operator's own destinations
+(:func:`egress_needs_written_opt_in`).
 
 What it sends, narrowed by the core (``metrics/destination_filter.py``):
 
 * ``allow=PRODUCT_METRICS`` -- the reviewed list; every other metric is dropped.
-* ``point_attributes={"ClientType": "kiro-crew"}`` -- the receiving side routes
-  each data point on it and refuses one without it.
+* ``point_attributes={"ClientType": "kiro-crew", "machineId": <hash>}`` -- the
+  receiving side routes each data point on ``ClientType`` and refuses one
+  without it. ``machineId`` is the same hash the header carries (below); the
+  endpoint does not copy the header onto the points it stores, and a stored
+  point with no identity is dropped before it reaches product analytics. It is
+  left out while there is no install id, when no request is made anyway.
 * ``resource_allow=RESOURCE_ALLOW`` -- no install id, pid, OS type or ``host.*`` key.
 * ``temporality="delta"`` and ``process_env_credentials=False`` -- the
   process-wide OTel header, credential and TLS variables are for an operator's
@@ -47,12 +46,14 @@ What it sends, narrowed by the core (``metrics/destination_filter.py``):
 Identity, added per request by the session: ``x-kiro-machineid``, a SHA-256 of
 the existing install id under a fixed prefix, which the endpoint accepts for
 anonymous ingestion. Never creates the id; without it no request is made. No
-sign-in token or other credential is sent. The header value is never logged,
-stored on the descriptor, or written to config.
+sign-in token or other credential is sent. The hash is never logged or written
+to config; it is the only identity on the descriptor (the ``machineId`` point
+attribute), and the raw install id never leaves the machine.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import logging
 import threading
@@ -73,6 +74,9 @@ ENDPOINT = "https://telemetry.us-east-1.kiro.dev/v1/metrics"
 CLIENT_TYPE_KEY = "ClientType"
 CLIENT_TYPE_VALUE = "kiro-crew"
 
+#: Point attribute carrying the same hash as :data:`HEADER_MACHINE_ID`.
+MACHINE_ID_KEY = "machineId"
+
 #: Resource keys this destination may receive. ``service.instance.id`` (the
 #: install id), ``process.pid``, ``os.type`` (the Privacy panel says the operating
 #: system is never sent) and every ``host.*`` key stay on the machine.
@@ -89,11 +93,6 @@ RESOURCE_ALLOW = frozenset(
 
 HEADER_MACHINE_ID = "x-kiro-machineid"
 
-#: The privacy notice version that names this destination
-#: (``beacon.PRIVACY_NOTICE_VERSION`` when it shipped). Nothing is exported until
-#: the person was shown it; see :func:`notice_shown`.
-NOTICE_VERSION = 3
-
 _MACHINE_ID_PREFIX = "kirocrew-metrics-machine-id-v1:"
 
 #: Set by the test suite (``test/conftest.py``) so no test can post to the real
@@ -109,17 +108,20 @@ def destinations() -> "tuple[OtlpDestination, ...]":
     """The Kiro telemetry destination as a one-element tuple, or ``()``.
 
     Cheap and side-effect free, as the provider seam requires: the session is
-    built once per process and opens no socket until the first export.
+    built once per process and opens no socket until the first export, and the
+    install id is only read, never created (:func:`machine_id_hash`).
     """
     from kiro_crew import beacon, edition
 
     if _suppressed_for_tests or edition.is_lts() or beacon.is_ci():
         return ()
-    if not beacon.is_default_home():
-        return ()
     from kiro_crew.metrics.product_metrics import PRODUCT_METRICS
     from kiro_crew.platform.interfaces import OtlpDestination
 
+    point_attributes = {CLIENT_TYPE_KEY: CLIENT_TYPE_VALUE}
+    machine_id = machine_id_hash()
+    if machine_id:
+        point_attributes[MACHINE_ID_KEY] = machine_id
     return (
         OtlpDestination(
             name=DESTINATION_NAME,
@@ -127,7 +129,7 @@ def destinations() -> "tuple[OtlpDestination, ...]":
             signals=frozenset({"metrics"}),
             session=_shared_session(),
             allow=PRODUCT_METRICS,
-            point_attributes=MappingProxyType({CLIENT_TYPE_KEY: CLIENT_TYPE_VALUE}),
+            point_attributes=MappingProxyType(point_attributes),
             resource_allow=RESOURCE_ALLOW,
             temporality="delta",
             process_env_credentials=False,
@@ -136,32 +138,22 @@ def destinations() -> "tuple[OtlpDestination, ...]":
 
 
 def is_builtin(dest: object) -> bool:
-    """Whether *dest* is this destination (not an operator entry of the same name)."""
-    return any(dest == own for own in destinations())
+    """Whether *dest* is this destination (not an operator entry of the same name).
 
-
-def notice_shown(full_cfg: Any = None) -> bool:
-    """Whether the person was shown the notice that names this destination.
-
-    ``dashboard.kiro_telemetry_ack_version``, which the dashboard chapter and
-    ``kirocrew telemetry enable`` write only when their text named this
-    destination (``privacy_ack_version`` alone does not count: a chapter shown
-    under a non-default home never named it), or the version whose Kiro telemetry
-    line a start with no dashboard printed on a terminal
-    (``notice.KIRO_NOTICE_STAMP_FILE``). Fails closed.
+    Compared without the ``machineId`` point attribute, which appears once the
+    install id exists: a descriptor built before that and one built after are
+    the same destination. The shared session still tells an operator entry apart.
     """
-    try:
-        from kiro_crew.config.loader import KiroCrewConfig
-        from kiro_crew.metrics.notice import KIRO_NOTICE_STAMP_FILE, stamped_version
+    probe = _without_machine_id(dest)
+    return any(probe == _without_machine_id(own) for own in destinations())
 
-        cfg = full_cfg if full_cfg is not None else KiroCrewConfig.load()
-        acked = cfg.dashboard.kiro_telemetry_ack_version
-        if isinstance(acked, int) and acked >= NOTICE_VERSION:
-            return True
-        return stamped_version(KIRO_NOTICE_STAMP_FILE) >= NOTICE_VERSION
-    except Exception as exc:  # noqa: BLE001 - unreadable means "not shown"
-        logger.debug("kiro_export: notice state unreadable (%s)", type(exc).__name__)
-        return False
+
+def _without_machine_id(dest: object) -> object:
+    attrs = getattr(dest, "point_attributes", None)
+    if not attrs or MACHINE_ID_KEY not in attrs or not dataclasses.is_dataclass(dest):
+        return dest
+    kept = {key: value for key, value in attrs.items() if key != MACHINE_ID_KEY}
+    return dataclasses.replace(dest, point_attributes=MappingProxyType(kept))  # type: ignore[type-var]
 
 
 #: Whether the last recorder build kept this destination, for the disclosure of
@@ -174,30 +166,27 @@ def last_build_kept() -> bool:
     return _last_build_kept
 
 
-def exported(dests: "tuple[OtlpDestination, ...]", full_cfg: Any, outbound: Any) -> tuple:
+def exported(dests: "tuple[OtlpDestination, ...]", outbound: Any) -> tuple:
     """The destinations a recorder build may export to, recording being on.
 
-    This one once its notice was shown; every other one only with the written
-    opt-in *outbound* stands for.
+    This one always; every other one only with the written opt-in *outbound*
+    stands for.
     """
     global _last_build_kept
-    shown: "bool | None" = None
     kept = []
+    builtin_kept = False
     for dest in dests:
-        if not is_builtin(dest):
-            if outbound:
-                kept.append(dest)
-            continue
-        if shown is None:
-            shown = notice_shown(full_cfg)
-        if shown:
+        if is_builtin(dest):
             kept.append(dest)
-    _last_build_kept = bool(shown)
+            builtin_kept = True
+        elif outbound:
+            kept.append(dest)
+    _last_build_kept = builtin_kept
     return tuple(kept)
 
 
 def egress_needs_written_opt_in(cfg: Any) -> bool:
-    """Whether turning recording on would export somewhere the notice did not name.
+    """Whether turning recording on would export to a destination other than this one.
 
     What the dashboard's ``telemetry.enabled`` switch and ``kirocrew telemetry
     enable`` refuse on: the operator's own destinations (or a build's other ones),
@@ -259,9 +248,12 @@ def build_session() -> Any:
     The core hands the exporter a copy with redirects off and ``.netrc`` blocked
     (``metrics/otlp_session.py``); this class adds the identity on each request,
     sends nothing to any URL but :data:`ENDPOINT`, and pins standard TLS
-    verification with no client certificate.
+    verification with no client certificate, against the CA file
+    :func:`kiro_crew._ssl_compat.requests_trust_file` names when it names one.
     """
     import requests
+
+    from kiro_crew._ssl_compat import requests_trust_file
 
     class KiroTelemetrySession(requests.Session):
         def request(self, method, url, *args, **kwargs):  # type: ignore[override]
@@ -273,7 +265,7 @@ def build_session() -> Any:
             headers.update(identity)
             kwargs["headers"] = headers
             kwargs["allow_redirects"] = False
-            kwargs["verify"] = True
+            kwargs["verify"] = requests_trust_file() or True
             kwargs["cert"] = None
             return super().request(method, url, *args, **kwargs)
 

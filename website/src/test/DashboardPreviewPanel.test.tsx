@@ -134,6 +134,30 @@ describe('DashboardPreviewPanel', () => {
     expect(screen.queryByTestId('dashboard-preview-badge')).toBeNull()
   })
 
+  it.each([
+    ['says so when its refresh jobs were not cleaned up', { error: 'the cron store is busy' }],
+    ['says nothing more when they were', {}],
+  ])('a Keep %s', async (_name, refresh) => {
+    roster([{ name: 'Atlas', slug: 'atlas' }])
+    let kept = false
+    vi.spyOn(api, 'memberDashboard').mockImplementation(async (_s, _m, _l, preview) => {
+      if (preview && kept) throw new ApiError(404, 'gone', JSON.stringify({ error: 'gone', code: 'no_preview' }))
+      return preview ? { ...staged(), preview: true, staged_ms: 42 } : staged()
+    })
+    vi.spyOn(api, 'memberDashboardPreviewApply').mockImplementation(async () => {
+      kept = true
+      return { ok: true, instance_version: 4, template_id: 'project-report', refresh }
+    })
+    renderWithProviders(<DashboardPreviewPanel target={{ kind: 'member', slug: 'atlas' }} />)
+    const keep = await screen.findByTestId('dashboard-preview-keep', undefined, LAZY)
+    await waitFor(async () => { await drawFrame(); expect(keep).not.toBeDisabled() }, LAZY)
+    fireEvent.click(keep)
+    expect(await screen.findByTestId('dashboard-preview-outcome', undefined, LAZY)).toHaveAttribute('data-outcome', 'kept')
+    const warning = screen.queryByTestId('dashboard-preview-refresh-failed')
+    if ('error' in refresh) expect(warning).toHaveTextContent('Restart Kiro Crew to finish cleaning up')
+    else expect(warning).toBeNull()
+  })
+
   it("a session's staged page has no Keep: that one is answered in chat", async () => {
     vi.spyOn(api, 'sessionDashboard').mockResolvedValue({ ...staged(), preview: true, staged_ms: 42 })
     renderWithProviders(<DashboardPreviewPanel target={{ kind: 'session', slot: 'chat-7' }} />)
@@ -168,6 +192,29 @@ describe('DashboardPreviewPanel', () => {
     expect(read).not.toHaveBeenCalled()
     // No agent hand-off: it navigates away from unsaved side-panel edits.
     expect(screen.queryByRole('button', { name: /agent/i })).toBeNull()
+  })
+
+  // A re-read of a roster that never loaded clears `error` and returns to
+  // pending while it runs (a failed read re-reads every 30s): the notice holds
+  // through it, and goes only once a read succeeds.
+  it('keeps the roster failure notice up while the failed roster re-reads', async () => {
+    const members = vi.spyOn(api, 'members').mockRejectedValue(new Error('gateway restarting'))
+    vi.spyOn(api, 'memberDashboard').mockResolvedValue(staged())
+    const { queryClient } = renderWithProviders(<DashboardPreviewPanel target={{ kind: 'member', slug: 'atlas' }} />)
+    const text = (await screen.findByTestId('dashboard-preview-roster-error', undefined, LAZY)).textContent
+    type Reply = Awaited<ReturnType<typeof api.members>>
+    let answer!: (reply: Reply) => void
+    members.mockReturnValue(new Promise<Reply>(done => { answer = done }))
+    const calls = members.mock.calls.length
+    await act(async () => {
+      void queryClient.refetchQueries({ queryKey: ['kirocrew-agents', 'members-roster'] })
+      await new Promise(done => setTimeout(done, 0))
+    })
+    expect(members).toHaveBeenCalledTimes(calls + 1)
+    expect(queryClient.getQueryState(['kirocrew-agents', 'members-roster'])?.fetchStatus).toBe('fetching')
+    expect(screen.getByTestId('dashboard-preview-roster-error').textContent).toBe(text)
+    await act(async () => { answer({ members: [{ name: 'Atlas', slug: 'atlas' }] as MemberRosterRow[] }) })
+    await waitFor(() => expect(screen.queryByTestId('dashboard-preview-roster-error')).toBeNull(), LAZY)
   })
 
   it('hands an applied or expired preview over to the live page, with one line and no Retry', async () => {

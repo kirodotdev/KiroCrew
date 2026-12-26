@@ -26,6 +26,7 @@
  */
 import { withBase } from '../lib/basePath'
 import { APP_FRAME_TAG } from './frameProtocol'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Methods `/app-frame-fetch/` accepts (`_FETCH_METHODS` in `apps/app_frame.py`). */
 export const RELAY_FETCH_METHODS: ReadonlySet<string> = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
@@ -265,3 +266,4 @@ export function resetFrameRelaysForTest(): void {
   if (sweeper !== null) window.clearInterval(sweeper)
   sweeper = null
 }
+registerModuleStateReset(resetFrameRelaysForTest)

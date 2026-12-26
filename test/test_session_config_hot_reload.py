@@ -108,11 +108,12 @@ class TestSubscription:
             "default_workspace",
             "aws",
             "apps",
+            "templates",
         )
         assert mgr._config_sub is subs[0]
 
     def test_factory_paths_are_under_the_subscribed_prefixes(self) -> None:
-        prefixes = ("agent.", "session.", "workspaces", "default_workspace")
+        prefixes = ("agent.", "session.", "workspaces", "default_workspace", "templates")
         for path in SessionManager._FACTORY_CONFIG_PATHS:
             assert path.startswith(prefixes)
 
@@ -162,6 +163,8 @@ class TestAdoptOnChange:
         await mgr._on_config_change(_change(new_cfg, "session.timeout_secs"))
         assert mgr._cfg is new_cfg
         mgr.refresh_defaults.assert_not_awaited()
+        # The factory still runs the config it was built from.
+        assert mgr._factory_cfg is not new_cfg
 
     def test_the_warm_pool_agent_source_is_a_factory_path(self) -> None:
         """``WarmPoolState.agent`` is ``session.pool_agent or agent.default_agent``,
@@ -199,6 +202,54 @@ class TestAdoptOnChange:
         assert mgr._provider_factory is not old_factory, "the factory was rebuilt"
 
     @pytest.mark.asyncio
+    async def test_no_old_provider_is_claimable_once_the_new_config_is_in_force(self) -> None:
+        """The drain empties the queue in the same step that installs the new
+        config, so a claim made while an old provider shuts down finds nothing
+        launched under the previous config."""
+        mgr, _ = _make_manager()
+        for _ in range(2):
+            mgr._warm_pool.put_nowait((MagicMock(), 0.0))
+        claimed_mid_drain: list[object] = []
+
+        async def _discard(provider, context):
+            claimed_mid_drain.append(mgr._claim_from_pool(mgr._pool_agent or None))
+
+        with (
+            patch.object(mgr, "_discard_pool_provider", side_effect=_discard),
+            patch("kiro_crew.session.default_project_dir", return_value="/ws"),
+            patch("kiro_crew.session.build_provider_factory", side_effect=_factory_for),
+            patch.object(mgr, "start_pool", AsyncMock()),
+            patch.object(mgr, "_retire_stale_backend_bg_runtime", AsyncMock()),
+        ):
+            await mgr.refresh_defaults(cfg=_make_cfg())
+        assert claimed_mid_drain == [None, None]
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_drain_still_ends_every_provider_it_took(self) -> None:
+        """A drain interrupted mid-discard hard-kills the providers it had not
+        reached yet: they have left the queue, so nothing else would end them."""
+        mgr, _ = _make_manager()
+        first, rest = MagicMock(), MagicMock()
+        mgr._warm_pool.put_nowait((first, 0.0))
+        mgr._warm_pool.put_nowait((rest, 0.0))
+
+        async def _discard(provider, context):
+            raise asyncio.CancelledError
+
+        with (
+            patch.object(mgr, "_discard_pool_provider", side_effect=_discard),
+            patch.object(mgr, "_dispatch_hard_kill") as hard_kill,
+            patch("kiro_crew.session.default_project_dir", return_value="/ws"),
+            patch("kiro_crew.session.build_provider_factory", side_effect=_factory_for),
+            patch.object(mgr, "start_pool", AsyncMock()),
+            patch.object(mgr, "_retire_stale_backend_bg_runtime", AsyncMock()),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await mgr.refresh_defaults(cfg=_make_cfg())
+        hard_kill.assert_called_once_with(rest)
+        assert mgr._warm_pool.empty()
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "path",
         [
@@ -208,6 +259,7 @@ class TestAdoptOnChange:
             "agent.tool_search",
             "agent.sandbox",
             "agent.env.HTTPS_PROXY",
+            "agent.codex_external_sandbox",
             "session.pool_size",
             "session.pool_agent",
             "session.pool_ttl_secs",
@@ -245,6 +297,7 @@ class TestRefreshDefaultsRederivesThePool:
         # The factory is rebuilt from the handed-in config, not from a re-read.
         build.assert_called_once_with(new_cfg)
         assert mgr._cfg is new_cfg
+        assert mgr._factory_cfg is new_cfg
         assert mgr._provider_factory is not old_factory
         assert mgr._pool_size == 3
         assert mgr._pool_agent == "reviewer"
@@ -267,6 +320,7 @@ class TestRefreshDefaultsRederivesThePool:
         ):
             await mgr.reload_provider_factory(cfg=new_cfg)
         load.assert_not_called()
+        assert mgr._factory_cfg is new_cfg
         assert mgr._provider_factory is not old_factory
         assert (mgr._pool_size, mgr._pool_agent, mgr._pool_ttl_secs, mgr._pool_cwd) == (
             3,
@@ -646,6 +700,38 @@ class TestWatchdogFanOut:
             await mgr._on_config_change(_change(_make_cfg(), "agent.chat_turn_timeout_secs"))
             await mgr._on_config_change(_change(_make_cfg(), "agents.reviewer.model"))
         assert len(h.rebinds) == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("before", "after"), [("cancel", "wait"), ("wait", "cancel")])
+    async def test_interactive_policy_edit_reaches_every_live_handle(
+        self, before: str, after: str
+    ) -> None:
+        mgr, _ = _make_manager()
+        handles = [_FakeHandle(crew) for crew in ("", "reviewer", "builder")]
+        for i, h in enumerate(handles):
+            mgr._sessions[f"dashboard:{i}"] = SimpleNamespace(provider=SimpleNamespace(_handle=h))
+        old_cfg, new_cfg = KiroCrewConfig(), KiroCrewConfig()
+        old_cfg.agent.interactive_command_policy = before
+        new_cfg.agent.interactive_command_policy = after
+
+        await mgr._on_config_change(
+            _change(new_cfg, "agent.interactive_command_policy", old=old_cfg)
+        )
+
+        # The real loader, so each handle gets the snapshot its next tick reads.
+        assert [len(h.rebinds) for h in handles] == [1, 1, 1]
+        assert [h.rebinds[0][1].interactive_command_policy for h in handles] == [after] * 3
+
+    @pytest.mark.asyncio
+    async def test_an_agent_edit_with_no_watchdog_input_rebinds_nothing(self) -> None:
+        mgr, _ = _make_manager()
+        h = _FakeHandle("")
+        mgr._sessions["k"] = SimpleNamespace(provider=SimpleNamespace(_handle=h))
+        with patch("kiro_crew.session._load_allocation_watchdog_settings", return_value="s"):
+            await mgr._on_config_change(_change(_make_cfg(), "agent.subagent_timeout_secs"))
+            assert h.rebinds == []
+            await mgr._on_config_change(_change(_make_cfg(), "watchdog.stale_window_secs"))
+        assert h.rebinds == [("", "s")]
 
     @pytest.mark.asyncio
     async def test_real_settings_loader_reclamps_from_the_given_config(self) -> None:

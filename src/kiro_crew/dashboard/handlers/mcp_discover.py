@@ -14,21 +14,26 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from kiro_crew import edition
 from kiro_crew.agent import SharedAgentHomeRefused
+from kiro_crew.dashboard import agent_folders
 from kiro_crew.dashboard.handlers._shared import rebuild_agent_spec
 from kiro_crew.dashboard.handlers.mcp import (
+    _builtin_server_refusal,
     _find_server_spec_anywhere,
     _get_mcp_lock,
     _is_valid_mcp_name,
     _mcp_config_corrupt,
+    _mcp_config_unreadable,
     _offload_config_write,
     _set_kirocrew_entry,
 )
 from kiro_crew.discovery_featured import featured_entries
+from kiro_crew.extension_governance import extension_install_denied
 from kiro_crew.external_text import redact_external_text as _redact_external
 from kiro_crew.mcp_cleanup import mcp_entry_is_muted
 from kiro_crew.mcp_providers.base import (
@@ -43,6 +48,9 @@ from kiro_crew.mcp_providers.official import OfficialRegistryProvider
 from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.sel import sel
 
+if TYPE_CHECKING:
+    from kiro_crew.mcp_discovery_server_info import McpServerInfo
+
 logger = logging.getLogger(__name__)
 
 # Queries shorter than this return the cheap provider-availability probe
@@ -53,15 +61,22 @@ _MIN_QUERY_LEN = 2
 # upstream document fetch, but still bounded).
 _DETAIL_TIMEOUT_SECS = 15.0
 
+# Cap on a provider's reason before it reaches the dashboard: provider-authored
+# text, scrubbed and bounded like the skill discover endpoint's.
+_MAX_REASON_CHARS = 300
+
 
 def _build_registry() -> ProviderRegistry:
-    """Build the provider registry with all available providers.
+    """Build the provider registry: every provider this build can search.
 
     The official registry is registered unless the composed ``discovery`` policy
     refuses it — the seam a managed deployment uses to restrict installable
-    servers to its own registry. The edition capability provider is registered
-    only when the CPP capability manager reports available — external installs
-    never see it.
+    servers to its own registry. The edition capability provider is always
+    registered: whether it is searched is asked on every request
+    (``ProviderRegistry.available_providers``), so an edition whose package
+    manager appears after this first build (its CLI installed later) is searched
+    without a gateway restart, and the public Default, which never reports
+    available, is never searched.
     """
     registry = ProviderRegistry()
 
@@ -71,22 +86,20 @@ def _build_registry() -> ProviderRegistry:
     if admits_registry("mcp", official.name, official.api_base):
         registry.register(official)
 
-    # The edition capability manager (CPP seam) registers as a second
-    # provider only when this edition actually installs one — the public
-    # Default reports unavailable, so external builds only see 'official'.
+    # The edition capability manager (CPP seam) is the second provider.
     # Imported lazily from the shared handler layer (downward import, same
     # pattern as agents.py) and injected as a factory so mcp_providers
     # stays dashboard-free.
     from kiro_crew.dashboard.handlers._shared import _capability_manager
 
-    provider = CapabilityProvider(_capability_manager)
-    if provider.is_available():
-        registry.register(provider)
+    registry.register(CapabilityProvider(_capability_manager))
 
     return registry
 
 
-# Module-level singleton — cheap to build, providers are stateless.
+# Module-level singleton — cheap to build, providers are stateless and each one
+# is asked whether it is available on every request, so nothing here is frozen
+# at the first build.
 _registry: ProviderRegistry | None = None
 
 
@@ -115,8 +128,8 @@ def _derive_install_name(server_id: str) -> str:
     return re.sub(r"[^@a-zA-Z0-9_.-]+", "-", short).strip("-.")
 
 
-def _configured_server_names() -> set[str]:
-    """Names of all MCP servers KiroCrew currently knows about.
+def _configured_servers() -> dict[str, McpServerInfo]:
+    """All MCP servers Kiro Crew currently knows about, by name.
 
     Same source as the ``/api/mcp`` list endpoint so the ``installed``
     cross-ref matches what the config table shows.
@@ -126,10 +139,49 @@ def _configured_server_names() -> set[str]:
     from kiro_crew.mcp_discovery import list_servers
 
     try:
-        return {s.name for s in list_servers()}
+        return {s.name: s for s in list_servers()}
     except Exception:
         logger.debug("list_servers failed during discover cross-ref", exc_info=True)
-        return set()
+        return {}
+
+
+def _runs_a_launch(server: McpServerInfo, launches: tuple[str, ...]) -> bool:
+    """True when *server* connects to one of *launches* or starts one at any version.
+
+    A version follows a package or image name after ``@`` (npm, an image digest),
+    ``==`` (PyPI) or ``:`` (an image tag).
+    """
+    if server.url and server.url in launches:
+        return True
+    args = server.args if isinstance(server.args, list) else []
+    return any(
+        arg == launch or (arg.startswith(launch) and arg[len(launch)] in "@=:")
+        for arg in args
+        if isinstance(arg, str)
+        for launch in launches
+    )
+
+
+def _is_installed(row: McpSearchResult, configured: dict[str, McpServerInfo]) -> bool:
+    """Whether *row* is a server this gateway configures.
+
+    A discovered server lands in config under its sanitized short name (or, for
+    legacy slashed ids, its kiro-safe alias); the raw provider id covers edition
+    registry ids. The id and the alias name one registry server, but owners share
+    a short name (``.../github``), so the server under it counts only when it runs
+    one of the row's launches. A row that names no launch keeps the name match. A
+    URL with a ``{placeholder}`` is filled in after install, so it cannot be
+    compared: it is checked after the concrete launches and counts only for a
+    server that connects by URL, never against a package the server runs.
+    """
+    if row.installed or row.id in configured or mcp_server_alias(row.id) in configured:
+        return True
+    server = configured.get(_derive_install_name(row.id))
+    if server is None:
+        return False
+    if not row.launches or _runs_a_launch(server, row.launches):
+        return True
+    return bool(server.url) and any("{" in launch for launch in row.launches)
 
 
 def _same_core_spec(a: dict, b: dict) -> bool:
@@ -185,7 +237,7 @@ async def _edition_featured(
         return []
     edition = registry.get("capability")
     read = getattr(edition, "featured", None)
-    if edition is None or read is None or not edition.is_available():
+    if edition is None or read is None or not await asyncio.to_thread(edition.is_available):
         return []
     try:
         rows = await asyncio.wait_for(read(limit), timeout=_DETAIL_TIMEOUT_SECS)
@@ -208,7 +260,7 @@ async def edition_package_detail(server_id: str) -> McpServerDetail | None:
     """
     registry = await asyncio.to_thread(_get_registry)
     provider = registry.get("capability")
-    if provider is None or not provider.is_available():
+    if provider is None or not await asyncio.to_thread(provider.is_available):
         return None
     try:
         return await asyncio.wait_for(
@@ -238,7 +290,7 @@ async def search_registry(
     so the two answer alike.
     """
     registry = await asyncio.to_thread(_get_registry)
-    provider_names = [p.name for p in registry.available_providers]
+    provider_names = [p.name for p in await asyncio.to_thread(lambda: registry.available_providers)]
     if featured and not query:
         rows = _featured_results(provider_names, provider, limit)
         rows += await _edition_featured(registry, provider, limit - len(rows))
@@ -251,15 +303,11 @@ async def search_registry(
     # Cross-ref against KiroCrew's configured servers so the UI can badge
     # already-installed entries. list_servers() reads config files
     # synchronously — offload it.
-    configured = await asyncio.to_thread(_configured_server_names)
+    configured = await asyncio.to_thread(_configured_servers)
 
     items = []
     for r in search_response.results:
-        # A discovered server lands in config under its sanitized short name
-        # (or, for legacy slashed ids, its kiro-safe alias) — check all
-        # plausible keys plus the raw provider id (edition registry ids).
-        candidates = {r.id, _derive_install_name(r.id), mcp_server_alias(r.id)}
-        installed = r.installed or bool(candidates & configured)
+        installed = _is_installed(r, configured)
         # All provider-sourced fields are attacker-controllable — redact
         # before surfacing (same posture as the skills discover endpoint).
         items.append(
@@ -278,10 +326,19 @@ async def search_registry(
             }
         )
 
-    provider_outcomes = [
-        {"name": _redact_external(outcome.name), "status": outcome.status}
-        for outcome in search_response.provider_outcomes
-    ]
+    provider_outcomes = []
+    for outcome in search_response.provider_outcomes:
+        entry = {
+            "name": _redact_external(outcome.name),
+            "display_name": _redact_external(_display_name(registry, outcome.name)),
+            "status": outcome.status,
+        }
+        # Capped AFTER the scrub: cutting first can split a credential into
+        # fragments no redaction pattern matches.
+        reason = _redact_external(outcome.message)[:_MAX_REASON_CHARS] if outcome.message else ""
+        if reason:
+            entry["message"] = reason
+        provider_outcomes.append(entry)
     return {
         "results": items,
         "providers": provider_names,
@@ -295,8 +352,11 @@ async def api_mcp_discover(request: web.Request) -> web.Response:
     Multi-provider MCP server search. A query shorter than 2 chars returns
     ``{"results": [], "providers": [...], "provider_outcomes": []}``
     WITHOUT calling any provider — the cheap availability probe the frontend
-    gates its UI on. Completed searches add one ``provider_outcomes`` row per
-    attempted provider while preserving the legacy ``providers`` name list.
+    gates its UI on. Completed searches add one ``provider_outcomes`` row
+    (``name``, ``display_name``, ``status``) per attempted provider while
+    preserving the legacy ``providers`` name list, plus an ``unavailable`` row
+    with a scrubbed ``message`` for a registered provider that was not ready and
+    said why.
     An empty query with ``featured=1`` returns the bundled featured servers
     (``discovery_featured``) without searching, plus the edition package
     registry's own featured rows.
@@ -347,7 +407,7 @@ async def api_mcp_discover_detail(request: web.Request) -> web.Response:
     provider = registry.get(provider_name)
     if provider is None:
         return web.json_response({"error": f"Unknown provider '{provider_name}'"}, status=400)
-    if not provider.is_available():
+    if not await asyncio.to_thread(provider.is_available):
         return web.json_response(
             {"error": f"Provider '{provider_name}' is not available"}, status=503
         )
@@ -447,16 +507,28 @@ async def official_install_plan(server_id: str) -> tuple[str, dict[str, Any], st
     route answers. Also read by a crewmate's capability request, which writes the same
     spec into the crewmate's own file instead of the global config.
     """
+    if edition.is_lts():
+        # RFC D13: the ``mcp`` term says which servers may be installed, asked by
+        # registry id before the entry is fetched or anything is written.
+        denied = await asyncio.to_thread(extension_install_denied, "mcp", server_id)
+        if denied:
+            raise OfficialPlanError(
+                403,
+                "blocked_by_policy",
+                _redact_external(f"Blocked by governance policy: {denied}"),
+            )
     registry = await asyncio.to_thread(_get_registry)
     provider = registry.get("official")
-    if provider is None or not provider.is_available():
+    if provider is None or not await asyncio.to_thread(provider.is_available):
         raise OfficialPlanError(503, "provider_unavailable", "Provider 'official' is not available")
     try:
         detail = await asyncio.wait_for(
             provider.fetch_detail(server_id), timeout=_DETAIL_TIMEOUT_SECS
         )
     except (ProviderUnavailableError, asyncio.TimeoutError) as exc:
-        logger.warning("MCP install fetch failed for %s: %s", server_id, exc)
+        # The id and the error can carry a caller's credential, so only the kind
+        # of failure is logged.
+        logger.warning("MCP install fetch failed (%s)", type(exc).__name__)
         raise OfficialPlanError(
             503, "provider_unavailable", "Provider 'official' is not available"
         ) from None
@@ -487,6 +559,11 @@ async def _install_from_official(request: web.Request, server_id: str) -> web.Re
     # written spec (and filling any env vars) — is the consent step before
     # the process can ever spawn. Install never flips anything on.
     enable_now = False
+    # An install lands disabled, so one under a Kiro Crew server's own name
+    # would mute that server through the store.
+    builtin = await _builtin_server_refusal(name)
+    if builtin is not None:
+        return builtin
 
     async with _get_mcp_lock():
         existing = await asyncio.to_thread(_find_server_spec_anywhere, name)
@@ -508,9 +585,9 @@ async def _install_from_official(request: web.Request, server_id: str) -> web.Re
             action = await _offload_config_write(
                 _set_kirocrew_entry, name, enabled=enable_now, spec=spec
             )
-            if action == "corrupt":
+            if action in ("corrupt", "unreadable"):
                 # The store exists but is not a readable MCP config, so nothing
-                # was written: report that, not an install.
+                # was written: report that, not an install, and say which.
                 sel().log_api_access(
                     caller="dashboard",
                     operation="mcp_discover_install",
@@ -518,6 +595,8 @@ async def _install_from_official(request: web.Request, server_id: str) -> web.Re
                     source="dashboard",
                     resources=f"official:{name} store unreadable",
                 )
+                if action == "unreadable":
+                    return _mcp_config_unreadable("the Kiro Crew mcp.json")
                 return _mcp_config_corrupt("the Kiro Crew mcp.json")
             if action == "ambiguous":
                 # Two store keys alias to this name and nothing was written:
@@ -592,15 +671,17 @@ async def _install_via_capability(request: web.Request, server_id: str) -> web.R
 
     registry = await asyncio.to_thread(_get_registry)
     provider = registry.get("capability")
-    if provider is None or not provider.is_available():
+    if provider is None or not await asyncio.to_thread(provider.is_available):
         return web.json_response({"error": "Provider 'capability' is not available"}, status=503)
 
     # circular import: agents/mcp import sibling handler modules at call time.
+    from kiro_crew.apps.dependencies import install_for_person
     from kiro_crew.dashboard.handlers._shared import _capability_manager
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
     from kiro_crew.dashboard.handlers.mcp import (
         _agent_home_not_owned,
         _agent_home_not_owned_response,
+        _mark_live_sessions,
         _mcp_config_busy,
         _mcp_write_failed,
         _sync_mcp_to_agent,
@@ -613,7 +694,7 @@ async def _install_via_capability(request: web.Request, server_id: str) -> web.R
     if not_owned is not None:
         return not_owned
 
-    res = await _capability_manager().install_mcp(server_id)
+    res = await install_for_person(_capability_manager(), "mcp", server_id)
     if not res.ok:
         sel().log_api_access(
             caller="dashboard",
@@ -640,8 +721,9 @@ async def _install_via_capability(request: web.Request, server_id: str) -> web.R
             return _mcp_config_busy("mcp discover install")
         except OSError:
             return _mcp_write_failed("mcp discover install", "kirocrew.json")
+    _mark_live_sessions(request)
     state = request.app["state"]
-    state.push_refresh("agents")
+    await agent_folders.announce_written(state)
 
     sel().log_api_access(
         caller="dashboard",

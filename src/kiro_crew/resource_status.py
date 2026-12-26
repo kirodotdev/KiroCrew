@@ -15,20 +15,31 @@ The advisory surfaces carry no enforcement, no lease, no cross-session
 coordination. Two sessions can both read "ample" and both launch heavy work —
 the tradeoff of a cheap, zero-tuning guard. One narrow enforcement point sits
 on top: :func:`admission_check` gates *background* work admission (scheduled
-cron firings, task-runner steps, background helper turns) while posture is CRITICAL,
-so the scheduler stops piling work onto a host about to freeze. Subagent spawns are not
-gated here: they admit on their own memory floor (``agent.spawn_min_memory_gb``),
-which the pull tool reports on the gate's own figure (:func:`spawn_floor_reading`)
-because the posture can read AMPLE while that floor holds every start. Direct user chat turns
-and the gateway's own operation are never gated, and the gate fails open on an
-unknown posture. (A hard, cross-session admission lease is a separate, heavier
-design.)
+cron firings, task-runner steps, background helper turns) while the decision
+posture is CRITICAL, so the scheduler stops piling work onto a host about to
+freeze. When a container limit sits above the visible cgroup, an ample host
+reading reports an UNKNOWN posture while real tight and critical host readings
+stay visible; ``decision_posture`` keeps admission on that same host figure.
+Subagent spawns are not gated here: they admit on their own memory floor
+(``agent.spawn_min_memory_gb``), which the pull tool reports on the gate's own
+figure (:func:`spawn_floor_reading`) because the posture can read AMPLE while
+that floor holds every start. Direct user chat turns and the gateway's own
+operation are never gated, and a genuinely unreadable decision posture fails
+open. (A hard, cross-session admission lease is a separate, heavier design.)
 
 The memory figure reuses :func:`kiro_crew.subagent._available_memory_gb`, the
 same cgroup-clamped, container-aware probe behind the sub-agent cap's
 memory-readability check and the TaskRunner's memory-sized auto value, so the
 two never disagree. It is imported lazily to keep this module import-cheap
-and free of any import cycle (``context`` imports this; ``subagent`` is heavy).
+and free of any import cycle (``context`` imports this; ``subagent`` is heavy),
+and every sub-agent name here is read through :mod:`kiro_crew.subagent_standalone`,
+so a tool server that answers ``resource_status`` never loads the manager.
+
+The tight and critical lines that figure is held against scale with the
+machine (:func:`resolve_memory_lines`): at their shipped defaults the GB
+settings are floors under ``agent.resource_pressure_pct`` /
+``agent.resource_critical_pct`` percent of the memory agents can use, the total
+behind that same free figure. Every reader takes its lines from there.
 
 Alongside memory the probe reads one more ceiling: the agent slice's TASK count
 against its ``pids.max`` (see :func:`_read_agent_slice_tasks`). The slice's
@@ -50,6 +61,7 @@ reader (``docs/system-specs/modules/subagent.md``).
 from __future__ import annotations
 
 import logging
+import math
 import os
 import shutil
 import sys
@@ -65,6 +77,8 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.cpu_affinity import affinity_cpu_count
 from kiro_crew.resource_status_agent_ceiling import AgentCeiling, gb_text
 from kiro_crew.resource_status_agent_ceiling import read_agent_ceiling as _read_agent_ceiling
+from kiro_crew.resource_status_gateway_cap import GatewayCap
+from kiro_crew.resource_status_gateway_cap import read_gateway_cap as _read_gateway_cap
 from kiro_crew.subagent_wait_reasons import MEMORY_PRESSURE_PHRASE
 
 logger = logging.getLogger(__name__)
@@ -75,10 +89,29 @@ POSTURE_TIGHT = "tight"
 POSTURE_CRITICAL = "critical"
 POSTURE_UNKNOWN = "unknown"
 
-# Fallback thresholds (GB) when config is unavailable. Mirror the AgentConfig
-# defaults (``resource_pressure_gb`` / ``resource_critical_gb``).
+# Shipped thresholds. Mirror the AgentConfig defaults (``resource_pressure_gb`` /
+# ``resource_critical_gb`` and their ``_pct`` pair). A GB value equal to its
+# shipped default is the floor of the percentage line; see resolve_memory_lines.
 _DEFAULT_PRESSURE_GB = 4.0
 _DEFAULT_CRITICAL_GB = 2.0
+_DEFAULT_PRESSURE_PCT = 15
+_DEFAULT_CRITICAL_PCT = 5
+_MAX_PCT = 50
+
+
+def _read_agent_total_gb() -> float:
+    """The memory agents can use in total (GB), or ``-1.0`` when unreadable.
+
+    The total behind :func:`_read_available_gb`'s free figure
+    (``subagent_parts.host_memory.agent_memory_total_gb``). Never raises.
+    """
+    try:
+        from kiro_crew.subagent_standalone import agent_memory_total_gb
+
+        return agent_memory_total_gb()
+    except Exception:  # pragma: no cover - defensive; probe must never raise
+        logger.debug("agent memory total probe failed", exc_info=True)
+        return -1.0
 
 
 def _read_available_gb() -> float:
@@ -90,12 +123,23 @@ def _read_available_gb() -> float:
     ``unknown`` → the caller stays silent (fail-open, never a false alarm).
     """
     try:
-        from kiro_crew.subagent import _available_memory_gb
+        from kiro_crew.subagent_standalone import _available_memory_gb
 
         return _available_memory_gb()
     except Exception:  # pragma: no cover - defensive; probe must never raise
         logger.debug("available-memory probe failed", exc_info=True)
         return -1.0
+
+
+def _memory_limit_out_of_view() -> bool:
+    """Whether a container memory limit can sit above the visible cgroup mount."""
+    try:
+        from kiro_crew.subagent_standalone import out_of_view_memory_pressure_file
+
+        return out_of_view_memory_pressure_file() is not None
+    except Exception:  # pragma: no cover - defensive; probe must never raise
+        logger.debug("memory-cgroup visibility probe failed", exc_info=True)
+        return False
 
 
 def _read_measured_available_gb() -> float:
@@ -106,7 +150,7 @@ def _read_measured_available_gb() -> float:
     readable ancestor and agents-slice figures remain.
     """
     try:
-        from kiro_crew.subagent import _available_memory_gb
+        from kiro_crew.subagent_standalone import _available_memory_gb
 
         return _available_memory_gb(measured_only=True)
     except Exception:  # pragma: no cover - defensive; probe must never raise
@@ -125,11 +169,14 @@ def _read_posture_available_gb(pressure_gb: float, critical_gb: float) -> float:
     critical under *pressure_gb* and *critical_gb* that figure stands,
     otherwise the posture is ``unknown``.
     """
-    from kiro_crew.subagent import MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE, pop_memory_check_cause
+    from kiro_crew.subagent_standalone import (
+        memory_cause_cgroup_usage_unreadable,
+        pop_memory_check_cause,
+    )
 
     pop_memory_check_cause()  # drop a cause left by any earlier reading
     available_gb = _read_available_gb()
-    if pop_memory_check_cause() != MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE:
+    if pop_memory_check_cause() != memory_cause_cgroup_usage_unreadable():
         return available_gb
     measured_gb = _read_measured_available_gb()
     pop_memory_check_cause()  # the second read records the same cause again
@@ -428,7 +475,7 @@ class ResourceStatus:
     cpu_count: int
     load_per_cpu: float | None  # 1-min loadavg / cpu_count, None if unavailable
     posture: str  # one of the POSTURE_* constants
-    pressure_gb: float  # tight threshold in effect
+    pressure_gb: float  # resolved tight threshold for agent posture
     critical_gb: float  # critical threshold in effect
     # Agent-slice task ceiling (see _read_agent_slice_tasks). Defaulted so every
     # existing construction stays valid and a caller that cannot measure tasks
@@ -444,6 +491,40 @@ class ResourceStatus:
     # host's (see AgentCeiling). Read only under pressure, so None on an ample
     # reading whatever binds.
     agent_ceiling: AgentCeiling | None = None
+    # True when this process sees a child cgroup without the memory controller:
+    # ``available_gb`` is then the host figure, not the container's headroom.
+    memory_limit_out_of_view: bool = False
+    # A limit on this gateway process alone (resource_status_gateway_cap): it is
+    # reported and alerted on, never part of ``available_gb``.
+    gateway_cap: GatewayCap | None = None
+    # The configured GB line for limits outside the agent memory pool.
+    configured_pressure_gb: float | None = None
+
+    @property
+    def _unscaled_pressure_gb(self) -> float:
+        if self.configured_pressure_gb is None:
+            return self.pressure_gb
+        return self.configured_pressure_gb
+
+    @property
+    def gateway_cap_low(self) -> bool:
+        """Whether the gateway's own cap is low under the configured GB line."""
+        return self.gateway_cap is not None and self.gateway_cap.low(self._unscaled_pressure_gb)
+
+    def _gateway_clause(self) -> str:
+        return self.gateway_cap.clause() if self.gateway_cap and self.gateway_cap_low else ""
+
+    @property
+    def decision_posture(self) -> str:
+        """The visible-memory classification used by existing admission decisions.
+
+        Reporting turns an ample reading unknown when a container limit is out
+        of view. Decisions keep classifying the host figure, so visibility adds
+        no hold.
+        """
+        if self.memory_limit_out_of_view:
+            return _classify(self.available_gb, self.pressure_gb, self.critical_gb)
+        return self.posture
 
     @property
     def memory_subject(self) -> str:
@@ -559,10 +640,15 @@ class ResourceStatus:
             return self._remote_line(workspace_memory)
         if not self.under_pressure:
             if self.memory_pressure_held:
-                return self._kernel_pressure_line()
-            return self._tasks_only_line()
+                line = self._kernel_pressure_line()
+            else:
+                line = self._tasks_only_line()
+            gateway = self._gateway_clause()
+            if gateway and not line:
+                return "[RESOURCES]" + gateway
+            return line + gateway
         reading = f"{self.memory_reading()}{self._load_suffix()}"
-        suffix = self._pressure_clause() + self._tasks_clause()
+        suffix = self._pressure_clause() + self._tasks_clause() + self._gateway_clause()
         if self.posture == POSTURE_CRITICAL:
             return (
                 f"[RESOURCES] {self.memory_subject} is CRITICALLY low ({reading}). "
@@ -609,20 +695,21 @@ class ResourceStatus:
         if workspace_memory is not None:
             available, total = workspace_memory
             ws_gb = available / 1024**3
-            # Judged on the workspace's own size: the gateway's floor alone would
-            # call an idle 4 GB workspace tight on every turn.
-            ws_tight = ws_gb <= min(self.pressure_gb, total / 1024**3 / 4)
             ws_total_gb = total / 1024**3
+            # Bound the configured GB line by the workspace's own size so a
+            # small idle workspace does not read as tight.
+            ws_tight = ws_gb <= min(self._unscaled_pressure_gb, ws_total_gb / 4)
             # One decimal below 10 GB, so a 512 MiB container is not "of 0 GB".
             total_text = f"{ws_total_gb:.0f}" if ws_total_gb >= 10 else f"{ws_total_gb:.1f}"
             ws_text = f"~{ws_gb:.1f} of {total_text} GB free"
         # The macOS kernel pressure level describes the gateway, like the figure.
         gateway_pressed = self.under_pressure or self.memory_pressure_held
         if not gateway_pressed and not ws_tight:
+            gateway = self._gateway_clause()
             if self.slice_tasks_tight:
                 tasks_line = self._tasks_only_line().removeprefix("[RESOURCES] ")
-                return "[RESOURCES] (gateway machine) " + tasks_line
-            return ""
+                return "[RESOURCES] (gateway machine) " + tasks_line + gateway
+            return "[RESOURCES]" + gateway if gateway else ""
         parts = []
         if self.under_pressure:
             level = "CRITICALLY low" if self.posture == POSTURE_CRITICAL else "tight"
@@ -652,7 +739,12 @@ class ResourceStatus:
                 "Your workspace is a separate remote machine this does not measure, so "
                 "do not narrow builds, tests or shells there for it."
             )
-        return "[RESOURCES] " + " ".join(parts) + self._tasks_clause(name_gateway=True)
+        return (
+            "[RESOURCES] "
+            + " ".join(parts)
+            + self._tasks_clause(name_gateway=True)
+            + self._gateway_clause()
+        )
 
     def _tasks_clause(self, *, name_gateway: bool = False) -> str:
         """Sentence appended to a memory advisory when tasks are ALSO near the cap.
@@ -673,14 +765,16 @@ class ResourceStatus:
     def _tasks_only_line(self) -> str:
         """The advisory for a slice tight on tasks while memory is not the constraint.
 
-        The memory half is stated from the posture rather than assumed: a host
-        whose memory probe is unreadable classifies as ``unknown``, which is not
-        under pressure, so this line would otherwise report memory as fine on a
-        reading it never obtained.
+        The memory half distinguishes a truly unreadable host figure from an
+        ample host figure whose container limit is out of view. Neither is under
+        pressure, but calling the measured host figure unreadable would hide the
+        actual blind spot.
         """
         if not self.slice_tasks_tight:
             return ""
-        if self.posture == POSTURE_UNKNOWN:
+        if self.memory_limit_out_of_view:
+            memory = "The container's memory limit cannot be read from this cgroup view"
+        elif self.posture == POSTURE_UNKNOWN:
             memory = "Host memory is unreadable here"
         else:
             memory = "Host memory is fine"
@@ -694,7 +788,15 @@ class ResourceStatus:
     def summary_lines(self) -> list[str]:
         """Human/agent-readable multi-line report for the pull tool."""
         lines = ["Host resources (advisory — not an enforced limit):"]
-        if self.available_gb < 0:
+        if self.memory_limit_out_of_view:
+            figure = (
+                f"{self.available_gb:.1f} GB on the host" if self.available_gb >= 0 else "unknown"
+            )
+            lines.append(
+                f"  Available memory: {figure}; the container's memory limit cannot be read "
+                "from this cgroup view"
+            )
+        elif self.available_gb < 0:
             lines.append("  Available memory: unknown (probe unavailable on this host)")
         else:
             lines.append(
@@ -709,6 +811,8 @@ class ResourceStatus:
             )
             if ceiling.shmem_notable:
                 lines.append(f"  {ceiling.shmem_sentence()}")
+        if self.gateway_cap is not None:
+            lines.append(self.gateway_cap.summary_line(self._unscaled_pressure_gb))
         load = f"{self.load_per_cpu}/core" if self.load_per_cpu is not None else "unknown"
         lines.append(f"  CPU cores: {self.cpu_count}   1-min load: {load}")
         lines.append(f"  Posture: {self.posture.upper()}")
@@ -838,7 +942,11 @@ def temp_headroom(root: str) -> TempHeadroom | None:
         st = statvfs(root)
     except OSError:
         return None
-    free_space_pct = 100.0 * st.f_bavail / st.f_blocks if st.f_blocks else 100.0
+    free_blocks = st.f_bavail
+    volume_free = platform_compat.macos_volume_available_bytes(root)
+    if volume_free and st.f_frsize:
+        free_blocks = min(st.f_blocks, max(free_blocks, volume_free // st.f_frsize))
+    free_space_pct = 100.0 * free_blocks / st.f_blocks if st.f_blocks else 100.0
     if st.f_files:
         return TempHeadroom(
             root, free_space_pct, 100.0 * st.f_favail / st.f_files, int(st.f_favail)
@@ -1056,16 +1164,64 @@ def _health_lines(health: object, last_sample: object) -> list[str]:
     ]
 
 
-def _resolve_thresholds(cfg: object | None) -> tuple[float, float]:
-    """Return (pressure_gb, critical_gb) from config, falling back to defaults."""
-    agent = getattr(cfg, "agent", None)
-    pressure = getattr(agent, "resource_pressure_gb", _DEFAULT_PRESSURE_GB)
-    critical = getattr(agent, "resource_critical_gb", _DEFAULT_CRITICAL_GB)
+def _gb_setting(agent: object, name: str, default: float) -> float:
     try:
-        pressure = float(pressure)
-        critical = float(critical)
+        value = float(getattr(agent, name, default))
     except (TypeError, ValueError):
-        pressure, critical = _DEFAULT_PRESSURE_GB, _DEFAULT_CRITICAL_GB
+        return default
+    return value if math.isfinite(value) else default
+
+
+def _pct_setting(agent: object, name: str, default: int) -> int:
+    try:
+        return min(_MAX_PCT, max(0, int(getattr(agent, name, default))))
+    except (TypeError, ValueError):
+        return default
+
+
+def _memory_line(gb: float, default_gb: float, pct: int, total_gb: float) -> float:
+    """One memory line: *gb* exactly, unless it is the shipped default and a percentage applies."""
+    if gb <= 0 or gb != default_gb or pct <= 0 or total_gb <= 0:
+        return gb
+    return max(gb, pct / 100 * total_gb)
+
+
+def resolve_memory_lines(cfg: object | None, total_gb: float | None = None) -> tuple[float, float]:
+    """Return the (tight, critical) memory lines in GB, critical NOT clamped to tight.
+
+    Per line: ``0`` stays off; a GB value other than its shipped default
+    (4.0 / 2.0) is a hand-set figure, used exactly; the shipped default is a
+    floor, raised to ``*_pct`` percent of the memory agents can use
+    (*total_gb*, read with :func:`_read_agent_total_gb` when omitted) when that
+    is higher. ``*_pct: 0`` or an unreadable total (``<= 0``) leaves the floor.
+
+    Equality with the default stands for "not set by hand" because the config
+    file is written as a full copy of every setting: key presence cannot tell
+    the two apart. A user who means exactly the default pins it with
+    ``*_pct: 0``.
+
+    The adaptive spawn gate and the container-limit warning read this raw form;
+    :func:`_resolve_thresholds` adds the clamp the posture needs.
+    """
+    agent = getattr(cfg, "agent", None)
+    pressure = _gb_setting(agent, "resource_pressure_gb", _DEFAULT_PRESSURE_GB)
+    critical = _gb_setting(agent, "resource_critical_gb", _DEFAULT_CRITICAL_GB)
+    pressure_pct = _pct_setting(agent, "resource_pressure_pct", _DEFAULT_PRESSURE_PCT)
+    critical_pct = _pct_setting(agent, "resource_critical_pct", _DEFAULT_CRITICAL_PCT)
+    scales = (pressure == _DEFAULT_PRESSURE_GB and pressure_pct > 0) or (
+        critical == _DEFAULT_CRITICAL_GB and critical_pct > 0
+    )
+    if total_gb is None:
+        total_gb = _read_agent_total_gb() if scales else -1.0
+    return (
+        _memory_line(pressure, _DEFAULT_PRESSURE_GB, pressure_pct, total_gb),
+        _memory_line(critical, _DEFAULT_CRITICAL_GB, critical_pct, total_gb),
+    )
+
+
+def _resolve_thresholds(cfg: object | None, total_gb: float | None = None) -> tuple[float, float]:
+    """Return (pressure_gb, critical_gb): :func:`resolve_memory_lines`, critical clamped."""
+    pressure, critical = resolve_memory_lines(cfg, total_gb)
     # Invariant: critical must not exceed pressure. `_classify` tests critical
     # first, so an inverted config (e.g. critical=8, pressure=4) would make the
     # `tight` tier unreachable and report CRITICAL at high free memory. Clamp
@@ -1120,6 +1276,8 @@ class SpawnFloorReading:
     min_start_gb: float  # floor plus the lowest price a top-level start can carry
     unknown_note: str = ""  # set when the gate defers on a figure it cannot read
     remote: bool = False  # the caller's workspace is remote: its children owe no floor
+    # The gate keeps using the host figure, but the report names the unreadable limit.
+    memory_limit_out_of_view: bool = False
 
     @property
     def enabled(self) -> bool:
@@ -1147,12 +1305,25 @@ class SpawnFloorReading:
         if self.unknown_note:
             return f"{head}; {self.unknown_note} — BLOCKED: {_BLOCKED_NOTE}"
         if self.available_gb < 0:
+            if self.memory_limit_out_of_view:
+                return (
+                    f"{head}; the container's memory limit cannot be read from this cgroup "
+                    "view, and host memory is unreadable, so starts are not held"
+                )
             return f"{head}; the gate's memory figure is unreadable here, so starts are not held"
-        line = (
-            f"{head}; the gate reads {self.available_gb:.1f} GB, a top-level start needs at least "
-            f"{self.min_start_gb:.2f} GB (more for a dedicated one or while other "
-            "starts are warming)"
-        )
+        figure, bar = self._figure_and_bar_text()
+        if self.memory_limit_out_of_view:
+            line = (
+                f"{head}; the container's memory limit cannot be read from this cgroup view; "
+                f"the gate uses {figure} GB of host memory, and a top-level start needs at least "
+                f"{bar} GB (more for a dedicated one or while other starts are warming)"
+            )
+        else:
+            line = (
+                f"{head}; the gate reads {figure} GB, a top-level start needs at least "
+                f"{bar} GB (more for a dedicated one or while other "
+                "starts are warming)"
+            )
         if self.blocked:
             return line + f" — BLOCKED: {_BLOCKED_NOTE}"
         return line
@@ -1166,16 +1337,31 @@ class SpawnFloorReading:
                 f"new top-level subagents cannot start now ({self.unknown_note}); "
                 "they wait in the queue"
             )
+        figure, bar = self._figure_and_bar_text()
         return (
             f"new top-level subagents cannot start now — the gate reads "
-            f"{self.available_gb:.1f} GB and one needs at least {self.min_start_gb:.2f} GB; "
+            f"{figure} GB and one needs at least {bar} GB; "
             "they wait in the queue until memory frees"
         )
+
+    def _figure_and_bar_text(self) -> tuple[str, str]:
+        """The gate figure and the start bar at two decimals, ordered as the gate compares them.
+
+        Rounding both to nearest can print a held figure equal to or above its bar,
+        so a blocked reading rounds the figure down and the bar up.
+        """
+        if not self.blocked:
+            return f"{self.available_gb:.2f}", f"{self.min_start_gb:.2f}"
+        cents_figure = math.floor(round(self.available_gb * 100, 6))
+        cents_bar = math.ceil(round(self.min_start_gb * 100, 6))
+        if cents_figure >= cents_bar:
+            cents_figure = cents_bar - 1
+        return f"{cents_figure / 100:.2f}", f"{cents_bar / 100:.2f}"
 
 
 def _read_spawn_floor_figure(min_gb: float) -> tuple[float, str]:
     """The spawn gate's own memory figure (GB, -1 unmeasurable) and its cause."""
-    from kiro_crew.subagent import check_memory_available, pop_memory_check_cause
+    from kiro_crew.subagent_standalone import check_memory_available, pop_memory_check_cause
 
     pop_memory_check_cause()  # drop a cause left by any earlier reading
     _ok, avail = check_memory_available(min_gb=min_gb)
@@ -1210,12 +1396,13 @@ def _cheapest_dedicated_price_gb(cost_gb: float) -> float:
     at least; a learned one at its figure. When the figures cannot be read, the
     bare ``cost_gb`` is the only bound known, so it is used.
     """
-    from kiro_crew.subagent import REMOTE_COST_BUCKET_SUFFIX, _dedicated_start_price_gb
+    from kiro_crew.subagent_standalone import _dedicated_start_price_gb, remote_cost_bucket_suffix
 
     settled = _read_learned_settled()
     if settled is None:
         return cost_gb
-    local = [b for b in settled if not b.endswith(REMOTE_COST_BUCKET_SUFFIX)]
+    remote = remote_cost_bucket_suffix()
+    local = [b for b in settled if not b.endswith(remote)]
     # The empty-string key is never written (it normalizes to the default
     # agent), so it stands for a bucket with nothing learned.
     unlearned = _dedicated_start_price_gb(cost_gb, {}, "")
@@ -1233,10 +1420,10 @@ def spawn_floor_reading(cfg: object | None = None, *, remote: bool = False) -> S
     disabled floor, so the tool says nothing it did not measure.
     """
     try:
-        from kiro_crew.subagent import (
-            MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE,
+        from kiro_crew.subagent_standalone import (
             _shared_start_price_gb,
             _spawn_memory_floor_and_cost,
+            memory_cause_cgroup_usage_unreadable,
         )
 
         agent_cfg = getattr(cfg if cfg is not None else _load_config(), "agent", None)
@@ -1247,10 +1434,16 @@ def spawn_floor_reading(cfg: object | None = None, *, remote: bool = False) -> S
         avail, cause = _read_spawn_floor_figure(min_start)
         note = (
             "memory headroom unknown: a cgroup memory limit is set but its usage is unreadable"
-            if cause == MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE
+            if cause == memory_cause_cgroup_usage_unreadable()
             else ""
         )
-        return SpawnFloorReading(floor_gb, avail, min_start, note)
+        return SpawnFloorReading(
+            floor_gb,
+            avail,
+            min_start,
+            note,
+            memory_limit_out_of_view=_memory_limit_out_of_view(),
+        )
     except Exception:  # pragma: no cover - defensive; the probe must never raise
         logger.debug("spawn floor reading failed", exc_info=True)
         return SpawnFloorReading(0.0, -1.0, 0.0)
@@ -1259,11 +1452,14 @@ def spawn_floor_reading(cfg: object | None = None, *, remote: bool = False) -> S
 def _load_config() -> object | None:
     """The ``KiroCrewConfig`` every threshold reader here resolves against.
 
-    Fingerprint-cached by the loader, so calling it per probe is cheap. Returns
+    Every turn probes, so the object comes from ``config.load_memo`` while the
+    config files are unchanged; it is shared across calls and only read. Returns
     ``None`` on any failure so the caller falls back to the shipped defaults.
     """
     try:
-        return KiroCrewConfig.load()
+        from kiro_crew.config import load_memo
+
+        return load_memo.memoized("resource_status.config", KiroCrewConfig.load, lambda c: c)
     except Exception:  # pragma: no cover - defensive
         return None
 
@@ -1272,16 +1468,26 @@ def probe(cfg: object | None = None) -> ResourceStatus:
     """Take an advisory resource snapshot.
 
     *cfg* is an optional pre-loaded ``KiroCrewConfig``; when omitted it is
-    loaded (the loader is fingerprint-cached, so this is cheap). Never raises —
-    on any failure it returns an ``unknown`` posture so callers stay silent.
+    loaded (the loader is fingerprint-cached, so this is cheap). An ample host
+    reading becomes ``unknown`` when a container limit sits above the visible
+    cgroup; tight and critical readings stay visible, and the host figure remains
+    available to existing decisions. Never raises — on any failure it returns an
+    ``unknown`` posture so callers stay silent.
     """
     if cfg is None:
         cfg = _load_config()
     pressure_gb, critical_gb = _resolve_thresholds(cfg)
+    configured_pressure_gb, _ = resolve_memory_lines(cfg, -1.0)
     available_gb = _read_posture_available_gb(pressure_gb, critical_gb)
     cpu_count = os.cpu_count() or 1
     load_per_cpu = _read_load_per_cpu(cpu_count)
-    posture = _classify(available_gb, pressure_gb, critical_gb)
+    decision_posture = _classify(available_gb, pressure_gb, critical_gb)
+    memory_limit_out_of_view = _memory_limit_out_of_view()
+    posture = (
+        POSTURE_UNKNOWN
+        if memory_limit_out_of_view and decision_posture == POSTURE_AMPLE
+        else decision_posture
+    )
     slice_tasks, slice_tasks_limit, slice_tasks_own = _read_agent_slice_tasks()
     # Only a pressured reading is worded, so only a pressured probe pays for the
     # attribution reads.
@@ -1298,6 +1504,9 @@ def probe(cfg: object | None = None) -> ResourceStatus:
         slice_tasks_own=slice_tasks_own,
         memory_pressure_level=read_memory_pressure_level(),
         agent_ceiling=agent_ceiling,
+        memory_limit_out_of_view=memory_limit_out_of_view,
+        gateway_cap=_read_gateway_cap(configured_pressure_gb),
+        configured_pressure_gb=configured_pressure_gb,
     )
 
 
@@ -1379,9 +1588,17 @@ def _xdist_cap_config() -> int:
     the config loader.
     """
     try:
-        from kiro_crew.config.loader import ResourceLimitsConfig, _raw_config
+        from kiro_crew.config.loader import (
+            ResourceLimitsConfig,
+            _raw_config,
+            config_local_path,
+            read_merged_config_files,
+        )
+        from kiro_crew.config.resolution import _deep_merge
 
-        rl = ResourceLimitsConfig.from_raw(_raw_config().get("resource_limits"))
+        # config.local.json merged over config.json, as the loader reads them.
+        merged = _deep_merge(_raw_config(), read_merged_config_files(config_local_path()))
+        rl = ResourceLimitsConfig.from_raw(merged.get("resource_limits"))
         if rl.xdist_auto_cap is not None:
             return rl.xdist_auto_cap
     except Exception:  # pragma: no cover - defensive; config must never break a spawn
@@ -1409,7 +1626,19 @@ def inject_xdist_auto_cap(env: MutableMapping[str, str]) -> None:
     available_gb = _read_available_gb()
     if available_gb < 0:
         return  # probe unavailable — fail open to xdist's default
-    env[XDIST_AUTO_ENV] = str(compute_xdist_auto_workers(available_gb, affinity_cpu_count() or 1))
+    env[XDIST_AUTO_ENV] = str(compute_xdist_auto_workers(available_gb, _agent_cpus()))
+
+
+def _agent_cpus() -> int:
+    """CPUs an agent child may use: the affinity count capped by a container's quota.
+
+    Only the quota on the cgroup namespace root counts: a container's limit binds
+    every process in it, while a quota on the gateway's own unit does not reach a
+    child the agents slice holds.
+    """
+    from kiro_crew.session_start_sizing import quota_capped_cpus
+
+    return quota_capped_cpus(affinity_cpu_count(), namespace_root=True) or 1
 
 
 @dataclass(frozen=True)
@@ -1438,16 +1667,18 @@ def admission_check(cfg: object | None = None) -> AdmissionDecision:
     """Decide whether new *background* work may start right now.
 
     The single enforcement point layered on the advisory posture tier: a
-    CRITICAL posture refuses; every other posture — ample, tight, and unknown —
-    admits. Callers on the gated paths (scheduled cron firings, task-runner
-    steps, background helper turns) consult this once per admission decision; it reuses the
-    same cheap :func:`probe` the advisory surfaces use (fingerprint-cached
-    config, one memory read, and a handful of single-value cgroup reads for the
-    slice's task figure) and never scans processes. The task figure is reported,
-    not gated: the verdict below turns on the memory posture alone, so no task
-    count can refuse work here.
+    CRITICAL decision posture refuses; every other posture admits. When a
+    container limit is out of view, an ample reading reports ``unknown`` while
+    the decision posture still classifies the visible host figure, so reporting
+    visibility neither adds nor removes a hold. Callers on the gated paths
+    (scheduled cron firings, task-runner steps, background helper turns) consult
+    this once per admission decision; it reuses the same cheap :func:`probe` the
+    advisory surfaces use (fingerprint-cached config, one memory read, and a
+    handful of single-value cgroup reads for the slice's task figure) and never
+    scans processes. The task figure is reported, not gated: no task count can
+    refuse work here.
 
-    Fail-open by construction: an unreadable memory probe classifies as
+    Fail-open by construction: an unreadable memory figure classifies as
     ``unknown`` (admitted), a disabled gate (``agent.admission_gate: false``)
     always admits, and any unexpected error admits — the gate must never be
     the thing that strands the scheduler. *cfg* is an optional pre-loaded
@@ -1464,14 +1695,15 @@ def admission_check(cfg: object | None = None) -> AdmissionDecision:
                 # only a genuine critical posture refuses.
                 return AdmissionDecision(admitted=True, posture=POSTURE_UNKNOWN, available_gb=-1.0)
         status = probe(cfg)
+        decision_posture = status.decision_posture
         if not _gate_enabled(cfg):
             return AdmissionDecision(
-                admitted=True, posture=status.posture, available_gb=status.available_gb
+                admitted=True, posture=decision_posture, available_gb=status.available_gb
             )
-        if status.posture == POSTURE_CRITICAL:
+        if decision_posture == POSTURE_CRITICAL:
             return AdmissionDecision(
                 admitted=False,
-                posture=status.posture,
+                posture=decision_posture,
                 available_gb=status.available_gb,
                 reason=(
                     f"{status.memory_subject.lower()} is critical ({status.memory_reading()}, "
@@ -1479,7 +1711,7 @@ def admission_check(cfg: object | None = None) -> AdmissionDecision:
                 ),
             )
         return AdmissionDecision(
-            admitted=True, posture=status.posture, available_gb=status.available_gb
+            admitted=True, posture=decision_posture, available_gb=status.available_gb
         )
     except Exception:
         logger.debug("admission check failed — admitting (fail-open)", exc_info=True)
@@ -1513,7 +1745,7 @@ def admission_check(cfg: object | None = None) -> AdmissionDecision:
 #
 # The macOS kernel memory-pressure hold is NOT applied here: it is the subagent
 # gate's rule, and the eager-spawn ADMISSION reads it from the manager
-# (``chat_runner._admit_prefetch``'s caller), never the re-probe after a
+# (``chat_turn.eager_spawn._admit_prefetch``'s caller), never the re-probe after a
 # pre-warm registered.
 PREWARM_MAX_LIVE = 3
 _PREWARM_BY_POSTURE: dict[str, int] = {
@@ -1524,7 +1756,24 @@ _PREWARM_BY_POSTURE: dict[str, int] = {
 }
 
 
-def prewarm_allowance(available_gb: float | None = None, cfg: object | None = None) -> int:
+#: Memory one pre-warmed session takes once it is up, in GB: the agent runtime
+#: and the MCP servers it starts, before any turn. Measured at about 0.39 GiB
+#: PSS on Linux (runtime about 0.18, four Kiro Crew servers about 0.2); rounded
+#: up because a Windows process keeps more of its memory private.
+PREWARM_START_COST_GB = 0.5
+
+
+def prewarm_allowance_for_posture(posture: str) -> int:
+    """The pre-warm allowance of one posture bucket (``unknown`` keeps the fixed cap)."""
+    return _PREWARM_BY_POSTURE.get(posture, PREWARM_MAX_LIVE)
+
+
+def prewarm_allowance(
+    available_gb: float | None = None,
+    cfg: object | None = None,
+    *,
+    start_cost_gb: float = 0.0,
+) -> int:
     """How many pre-warmed agent sessions the host can afford to hold idle.
 
     *available_gb* is the cgroup-clamped available memory; when omitted it is
@@ -1533,16 +1782,19 @@ def prewarm_allowance(available_gb: float | None = None, cfg: object | None = No
     :func:`probe` loads it, so the bands follow the configured thresholds. An
     unreadable probe (``< 0``) returns :data:`PREWARM_MAX_LIVE` — the pre-fix
     behaviour, so a host the probe cannot measure is never made worse by it.
-    Never raises.
+    *start_cost_gb* is taken off a real reading first: the allowance the host
+    would have once a session that size has started. Never raises.
     """
     try:
         if available_gb is None:
             available_gb = _read_available_gb()
+        if available_gb >= 0 and start_cost_gb > 0:
+            available_gb = max(0.0, available_gb - start_cost_gb)
         if cfg is None:
             cfg = _load_config()
         pressure_gb, critical_gb = _resolve_thresholds(cfg)
         posture = _classify(available_gb, pressure_gb, critical_gb)
-        return _PREWARM_BY_POSTURE.get(posture, PREWARM_MAX_LIVE)
+        return prewarm_allowance_for_posture(posture)
     except Exception:  # pragma: no cover - defensive; must never raise
         logger.debug("prewarm allowance probe failed — using the fixed cap", exc_info=True)
         return PREWARM_MAX_LIVE

@@ -13,6 +13,11 @@ validates the reply with the SAME two checks before storing it:
 - :func:`looks_like_prose` -- the reply is a sentence about the task rather
   than a name, so it is discarded and the caller keeps its fallback.
 
+Both session-naming paths also read the person's own text before they ask:
+
+- :func:`is_small_talk` -- the text only greets, thanks or says goodbye, so it
+  names no topic and the model could only answer ``SKIP``.
+
 The disposition is the same everywhere: never persist the refusal, keep the
 prior/fallback value. The checks were written for the dashboard title and
 lived only there, so each new label path started from zero and stored the
@@ -23,11 +28,22 @@ because the prompts differ (a title is 3-6 words, a summary is up to 18).
 
 from __future__ import annotations
 
+import re
+import unicodedata
+
 #: The fixed opening sentence of every session-naming prompt (the dashboard
 #: title, its refresh, and the Slack/Telegram conversation name). The offline
 #: fake backend (``kiro_crew.testing.fake_acp_backend``) recognises a naming
 #: turn by this sentence and keeps a pinned copy of it.
 NAMING_PROMPT_OPENING = "You are a session naming agent."
+
+#: Punctuation an LLM wraps a title in, or ends it with, trimmed by both
+#: session-title cleaners (the dashboard title and the channel conversation
+#: name). The full-width and CJK quote forms matter because titles are
+#: generated in the UI language: a zh/ja reply wraps in 「」 or “” and ends
+#: with 。, none of which an ASCII-only strip removes, so the title would be
+#: stored still quoted and a quoted SKIP would not read as the verdict.
+TITLE_WRAP_CHARS = "\"'“”‘’「」『』《》.。．"
 
 #: Ceiling on whitespace-separated words for a 3-6 word title. Anything
 #: materially longer is the model answering instead of naming, so the ceiling
@@ -87,9 +103,10 @@ _CLOSERS = "\"'\u201d\u2019\u300d\u300f\u300b\u00bb)\uff09"
 #: a name; four or more words closed by a terminator is a sentence.
 SENTENCE_MIN_WORDS = 4
 
-# Openers that mark the reply as prose about the model rather than a name, such
-# as "I cannot access external URLs..." in answer to a pasted link.
-PROSE_OPENERS = (
+#: Openers that state a refusal in the first person ("I cannot access external
+#: URLs"). A reply may open with one, or put one after an apology (see
+#: ``_APOLOGY_OPENERS``).
+_REFUSAL_OPENERS = (
     "i cannot",
     "i can not",
     "i can't",
@@ -104,6 +121,11 @@ PROSE_OPENERS = (
     "i was unable",
     "i will not",
     "i won't",
+)
+
+# Openers that mark the reply as prose about the model rather than a name, such
+# as "I cannot access external URLs..." in answer to a pasted link.
+PROSE_OPENERS = _REFUSAL_OPENERS + (
     "i need ",
     "i would need",
     "unable to",
@@ -125,6 +147,26 @@ PROSE_OPENERS = (
     "the conversation",
     "this conversation",
     "note:",
+)
+
+#: The first-person apology a refusal opens with ("I'm sorry, but I can't open
+#: that link"). Unlike a ``PROSE_OPENERS`` prefix it marks a refusal only when
+#: one of ``_REFUSAL_OPENERS`` follows it, past any commas, sentence
+#: terminators, dashes and spaces and a "but" ("I'm sorry I can't open links",
+#: "My apologies, I cannot open that URL"). So a name that quotes the phrase is
+#: left to the other signals, as on main ("I'm Sorry", "I'm Sorry I Haven't a
+#: Clue", "I'm Sorry - Here's Why"), unless a refusal follows it that way ("I'm
+#: Sorry But I Can't Help You"), which is refused, as a name that opens with
+#: the refusal is. The typographic apostrophe reads as "'". Every path runs
+#: the check, whatever ``openers`` it passes, since each path's openers already
+#: refuse a reply that opens with one of ``_REFUSAL_OPENERS``.
+_APOLOGY_OPENERS = (
+    "i'm sorry",
+    "im sorry",
+    "i am sorry",
+    "my apologies",
+    "i apologize",
+    "i apologise",
 )
 
 #: Korean refusal/prose shape. Hangul spaces its words, so the word ceiling
@@ -155,6 +197,20 @@ KO_SENTENCE_ENDINGS = (
 def unspaced_script_chars(s: str) -> int:
     """Count characters belonging to a script written without word spaces."""
     return sum(1 for ch in s if any(lo <= ord(ch) <= hi for lo, hi in _UNSPACED_SCRIPT_RANGES))
+
+
+def _opens_with_apology(lowered: str) -> bool:
+    """True when *lowered* opens with an apology that a refusal follows."""
+    lowered = lowered.replace("\u2019", "'")
+    for apology in _APOLOGY_OPENERS:
+        if lowered.startswith(apology):
+            rest = lowered[len(apology) :].lstrip(
+                _COMMAS + _SENTENCE_TERMINATORS + "-\u2013\u2014 "
+            )
+            if rest.startswith("but "):
+                rest = rest[len("but ") :]
+            return rest.startswith(_REFUSAL_OPENERS)
+    return False
 
 
 def ends_like_sentence(text: str) -> bool:
@@ -201,7 +257,8 @@ def looks_like_prose(
 
     Five signals, each independently sufficient:
 
-    - a refusal/narration opener (see ``PROSE_OPENERS``);
+    - a refusal/narration opener (see ``PROSE_OPENERS``), or an apology that
+      a refusal follows (see ``_APOLOGY_OPENERS``);
     - more words than the path's contract carries (``max_words``);
     - more unspaced-script characters than the contract carries
       (``max_unspaced_chars``). Chinese, Japanese and Thai put no spaces
@@ -240,7 +297,7 @@ def looks_like_prose(
     if not stripped:
         return False
     lowered = stripped.lower()
-    if lowered.startswith(openers):
+    if lowered.startswith(openers) or _opens_with_apology(lowered):
         return True
     if stripped.startswith(KO_PROSE_OPENERS):
         return True
@@ -267,8 +324,21 @@ def looks_like_prose(
 #: non-alphanumeric: "-" and "." separate only when spaced away from the next
 #: word, so identifier labels the prompt tells the model to keep verbatim
 #: ("KEEP-ALIVE header bug", "SKIP.md parser fix") survive, and "_" never
-#: separates ("SKIP_TESTS env var flag").
-_VERDICT_TRAILERS = ":,;!?("
+#: separates ("SKIP_TESTS env var flag"). The full-width forms of these marks
+#: and of ".", and the ideographic comma and full stop, separate with no space
+#: after them ("SKIP：仅为问候"): the title prompts ask for the UI language, and
+#: zh/ja text does not space after punctuation.
+_VERDICT_TRAILERS = ":,;!?(\uff1a\uff0c\uff1b\uff01\uff1f\uff08\uff0e\u3001\u3002"
+
+#: Dashes that separate like "-": when a space comes before or after the dash,
+#: or nothing follows it ("SKIP — too vague"), while "SKIP—ALIVE flag" stays a
+#: label. The en and em dash are what a model writes a reason after; the
+#: horizontal bar is the form Japanese text often gives the em dash.
+_VERDICT_DASHES = "-\u2013\u2014\u2015"
+
+#: The zh/ja dash is two em dashes or horizontal bars with no space on either
+#: side ("SKIP——仅为问候"), so a doubled one separates on its own.
+_WIDE_DASHES = "\u2014\u2015"
 
 
 def is_verdict_reply(text: str, control_words: tuple[str, ...]) -> bool:
@@ -278,10 +348,11 @@ def is_verdict_reply(text: str, control_words: tuple[str, ...]) -> bool:
     taught as literal ASCII, but a lowercased echo is still a verdict, with
     or without a reason attached ("skip", "Skip: greetings only", "keep - the
     title still fits"). What separates a verdict-plus-reason from a real
-    label OPENING with the word is the separator: punctuation (or a spaced
-    dash / spaced period) means verdict, while a plain following word or an
-    identifier joiner means label ("SKIP and KEEP handling", "Keep alive
-    timer bug", "SKIPPED frames in reveal", "KEEP-ALIVE header bug").
+    label OPENING with the word is the separator: punctuation (or a spaced or
+    doubled dash / spaced period) means verdict, while a plain following
+    word or an identifier joiner means label ("SKIP and KEEP handling",
+    "Keep alive timer bug", "SKIPPED frames in reveal", "KEEP-ALIVE header
+    bug").
     """
     upper = text.upper()
     if upper in control_words:
@@ -297,8 +368,101 @@ def is_verdict_reply(text: str, control_words: tuple[str, ...]) -> bool:
         char = head[0]
         if char in _VERDICT_TRAILERS:
             return True
-        if char == "-" and (spaced or len(head) < 2 or head[1].isspace()):
+        if char in _VERDICT_DASHES and (spaced or len(head) < 2 or head[1].isspace()):
+            return True
+        if char in _WIDE_DASHES and len(head) > 1 and head[1] in _WIDE_DASHES:
             return True
         if char == "." and (len(head) < 2 or head[1].isspace()):
             return True
     return False
+
+
+#: What a text may carry beside small talk and still be small talk: a Slack mention, which
+#: leads a channel message to the bot (``<@U0123>``), and an emoji code (``:wave:``).
+_SMALL_TALK_NOISE_RE = re.compile(r"<[@!][^<>]{1,100}>|:[a-z0-9_+-]{1,50}:")
+
+#: Dropped inside a word, so "how's" and "how\u2019s" both read "hows". The variation
+#: selector after an emoji is a mark, so left in it would read as a word of its own.
+#: ``casefold`` leaves the dot of a Turkish capital I (\u0130yi) as a mark behind the i.
+_SMALL_TALK_DROPPED = str.maketrans("", "", "'\u2019\ufe0f\u0307")
+
+
+def _small_talk_words(text: str) -> list[str]:
+    """The words of *text*, casefolded, split on everything but letters, marks and digits."""
+    plain = _SMALL_TALK_NOISE_RE.sub(" ", unicodedata.normalize("NFC", text).casefold())
+    kept = plain.translate(_SMALL_TALK_DROPPED)
+    return "".join(ch if unicodedata.category(ch)[0] in "LMN" else " " for ch in kept).split()
+
+
+#: Phrases that greet, thank, check that someone is there, ask to wait or say goodbye,
+#: one entry per shipped UI language. A phrase missing here costs one naming call. A
+#: phrase that can ask for work would cost the chat its name, so "yes", "ok", "help" and
+#: "continue" stay out: the reply to one of them may be what the chat is about.
+_SMALL_TALK = frozenset(
+    " ".join(_small_talk_words(phrase))
+    for language in (
+        "hi|hello|hey|hiya|howdy|yo|sup|greetings|morning|good morning|good afternoon"
+        "|good evening|good day|good night|how are you|how are you doing|how is it going"
+        "|how's it going|what's up|are you there|you there|anyone there|still there"
+        "|are you around|thanks|thank you|thanks a lot|many thanks|thx|ty|cheers|one sec"
+        "|one second|one moment|just a sec|just a second|just a moment|hold on|brb|bye"
+        "|goodbye|see you|see you later|talk later|lol|haha|hmm",
+        "你好|您好|你好啊|你好吗|大家好|嗨|哈喽|早|早安|早上好|上午好|中午好|下午好|晚上好|晚安|在吗"
+        "|在么|在不在|你在吗|有人吗|谢谢|谢谢你|谢谢您|多谢|感谢|稍等|等一下|再见|拜拜|哈哈|謝謝|在嗎",
+        "नमस्ते|नमस्कार|हैलो|सुप्रभात|कैसे हो|आप कैसे हैं|धन्यवाद|शुक्रिया|अलविदा",
+        "hola|buenas|buenos días|buenos dias|buenas tardes|buenas noches|qué tal|que tal"
+        "|cómo estás|como estas|gracias|muchas gracias|adiós|adios|hasta luego",
+        "bonjour|bonsoir|salut|coucou|ça va|comment ça va|merci|merci beaucoup|bonne nuit"
+        "|au revoir",
+        "নমস্কার|হ্যালো|সুপ্রভাত|কেমন আছেন|আপনি কেমন আছেন|কেমন আছো|ধন্যবাদ",
+        "olá|ola|oi|bom dia|boa tarde|boa noite|tudo bem|obrigado|obrigada|muito obrigado"
+        "|muito obrigada|tchau",
+        "привет|здравствуйте|здравствуй|доброе утро|добрый день|добрый вечер|как дела"
+        "|спасибо|большое спасибо|пока|до свидания",
+        "hallo|moin|servus|guten morgen|guten tag|guten abend|gute nacht|wie geht's|danke"
+        "|danke schön|vielen dank|tschüss",
+        "こんにちは|こんばんは|おはよう|おはようございます|もしもし|やあ|どうも|ありがとう|ありがとうございます"
+        "|お疲れ様です|おやすみ|さようなら|またね",
+        "merhaba|selam|günaydın|iyi günler|iyi akşamlar|iyi geceler|nasılsın|teşekkürler"
+        "|teşekkür ederim|sağ ol|sağol|görüşürüz",
+        "안녕|안녕하세요|여보세요|고마워|고마워요|고맙습니다|감사합니다|잠시만요",
+        "ciao|salve|buongiorno|buonasera|buonanotte|come stai|come va|grazie|grazie mille"
+        "|arrivederci",
+    )
+    for phrase in language.split("|")
+)
+_SMALL_TALK_PHRASE_WORDS = max(len(phrase.split()) for phrase in _SMALL_TALK)
+
+#: Words that may stand beside small talk ("ok thanks", "hi team"). Alone they are not
+#: small talk: "ok" and "great" also accept an offer, and the reply then does the work.
+_SMALL_TALK_FILLERS = frozenset(
+    "ok okay cool great nice good perfect awesome well oh so and very much again there all"
+    " everyone team guys folks today bot crew kiro".split()  # wokeignore:rule=guys
+)
+
+#: Longest text read as small talk. A longer one says something, whatever its words.
+_SMALL_TALK_MAX_CHARS = 200
+
+
+def is_small_talk(text: str) -> bool:
+    """Whether *text* only greets, thanks, checks that someone is there or says goodbye.
+
+    Every word must belong to a phrase of ``_SMALL_TALK`` or be a filler beside one. A
+    path, a link, a slash command, an error name, a number or a word in no list
+    therefore answers False, and the caller asks the model. The list decides and not
+    the length: two Chinese characters are a greeting (你好) or a topic (登录, "sign in").
+    """
+    if len(text) > _SMALL_TALK_MAX_CHARS or "/" in text:
+        return False
+    words = _small_talk_words(text)
+    found = False
+    while words:
+        for size in range(_SMALL_TALK_PHRASE_WORDS, 0, -1):
+            if " ".join(words[:size]) in _SMALL_TALK:
+                found, words = True, words[size:]
+                break
+        else:
+            if words[0] not in _SMALL_TALK_FILLERS:
+                return False
+            words = words[1:]
+    return found

@@ -14,12 +14,15 @@ import asyncio
 from aiohttp import web
 
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.config.memory_sections import memory_writes_off_key
 from kiro_crew.dashboard.handlers.prompts_caller_gates import _deny_non_owner_skill_operation, _sel
 from kiro_crew.dashboard.handlers.prompts_paths import _plain_stem_ok
 from kiro_crew.dashboard.handlers.prompts_skill_edits import _SKILL_WRITE_LOCK
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.skills import PendingApprovalRefused, PendingDismissRefused
+from kiro_crew.skills_drafting import drafting_state, last_check
+from kiro_crew.skills_pending_busy import PendingCandidateBusy
 
 from ._shared import _get_skills
 
@@ -33,6 +36,10 @@ _CODE_PENDING_SKILL_NOT_FOUND = "pending_skill_not_found"
 # elsewhere while it sits in front of them, and leaves the one action that does apply
 # (dismiss it) looking like the wrong one.
 _CODE_PENDING_SKILL_UNREADABLE = "pending_skill_unreadable"
+# The detail read found a candidate file held open by another program. The tree is
+# plain and the read works once the hold ends, so it answers retryably, never as the
+# structural refusal above.
+_CODE_PENDING_SKILL_BUSY = "pending_skill_busy"
 _CODE_LIVE_SKILL_EXISTS = "live_skill_exists"
 _CODE_SCRIPT_VALIDATION_FAILED = "script_validation_failed"
 _CODE_PENDING_APPROVAL_REFUSED = "pending_approval_refused"
@@ -45,27 +52,42 @@ _CODE_PENDING_DISMISS_REFUSED = "pending_dismiss_refused"
 # ── Auto-skill pending-approval queue (v2) ──
 
 
-async def api_skills_pending(request: web.Request) -> web.Response:
-    """GET /api/skills/-/pending — list staged auto-skill candidates."""
+async def api_skills_pending(request: web.Request, rereads: int = 2) -> web.Response:
+    """GET /api/skills/-/pending — staged candidates, whether more are being drafted, the last check.
+
+    ``check_hours``: the idle hours after which a session that did not time out before is
+    checked, null while no check can run.
+    """
     state: DashboardState = request.app["state"]
     skills = _get_skills(state)
 
-    def _prune_and_list() -> list:
+    def _prune_and_list() -> tuple[list, float | None]:
         # Opportunistic TTL cleanup on read — gives prune_pending a real caller
-        # so stale candidates don't accumulate unbounded.
+        # so stale candidates don't accumulate unbounded while the config parses.
         try:
-            ttl = KiroCrewConfig.load().skills.pending_ttl_days
-            skills.prune_pending(ttl)
-        except Exception:
-            pass
-        return skills.list_pending_skills()
+            from kiro_crew.skills import prune_pending_by_ttl
 
+            prune_pending_by_ttl(skills)
+        except Exception:
+            # Pruning is housekeeping; a failed prune still lists what is pending.
+            pass
+        cfg = KiroCrewConfig.load()
+        checks = cfg.skills.auto_create_from_sessions and not memory_writes_off_key(cfg.memory)
+        hours = cfg.memory.history_idle_hours if checks else None
+        try:
+            return skills.list_pending_skills(), hours
+        except Exception:
+            return [], hours  # checks still run while the queue cannot be read
+
+    drafting = drafting_state()  # before the list: a False means the last candidate is in it
     try:
-        items = await asyncio.get_running_loop().run_in_executor(
+        items, hours = await asyncio.get_running_loop().run_in_executor(
             discovery_executor(), _prune_and_list
         )
     except Exception:
-        items = []
+        items, hours = [], None
+    if (now := drafting_state()) != drafting and rereads:  # its frame may be spent: re-read
+        return await api_skills_pending(request, rereads - 1)
     _sel().log_tool_invocation(
         session_key="",
         agent="api",
@@ -75,7 +97,14 @@ async def api_skills_pending(request: web.Request) -> web.Response:
         outcome="ok",
         metadata={"count": len(items)},
     )
-    return web.json_response({"pending": items})
+    return web.json_response(
+        {
+            "pending": items,
+            "drafting": now[0],
+            "last_check": last_check(),
+            "check_hours": hours,
+        }
+    )
 
 
 async def api_skill_pending_detail(request: web.Request) -> web.Response:
@@ -97,6 +126,27 @@ async def api_skill_pending_detail(request: web.Request) -> web.Response:
     try:
         detail = await asyncio.get_running_loop().run_in_executor(
             discovery_executor(), skills.get_pending_skill, slug
+        )
+    except PendingCandidateBusy:
+        _sel().log_tool_invocation(
+            session_key="",
+            agent="api",
+            source="dashboard",
+            tool_name="api_skill_pending_detail",
+            tool_kind="skill",
+            outcome="error",
+            metadata={"slug": slug, "reason": "busy"},
+        )
+        return web.json_response(
+            {
+                "error": (
+                    "this candidate could not be read right now because another program "
+                    "has one of its files open; try again in a moment"
+                ),
+                "code": _CODE_PENDING_SKILL_BUSY,
+            },
+            status=503,
+            headers={"Retry-After": "1"},
         )
     except Exception:
         _sel().log_tool_invocation(

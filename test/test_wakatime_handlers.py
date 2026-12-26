@@ -19,7 +19,9 @@ from aiohttp.test_utils import TestClient, TestServer
 
 import kiro_crew.dashboard.handlers.wakatime as wt
 import kiro_crew.wakatime.service as wt_service
+from kiro_crew.config import live
 from kiro_crew.dashboard.handlers.wakatime import _csv_safe, _rows_by_project
+from kiro_crew.secrets import read_audit
 
 
 class _StubClient:
@@ -308,7 +310,7 @@ def test_csv_safe_neutralizes_leading_formula_triggers() -> None:
 
 from unittest.mock import AsyncMock  # noqa: E402
 
-import kiro_crew.dashboard.handlers_system as _hsys  # noqa: E402
+import kiro_crew.dashboard.handlers._shared as _shared  # noqa: E402
 import kiro_crew.wakatime.oauth as wt_oauth  # noqa: E402
 
 
@@ -322,7 +324,7 @@ def _oauth_app() -> web.Application:
 
 
 def _allow_owner(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_hsys, "_require_owner", AsyncMock(return_value=None))
+    monkeypatch.setattr(_shared, "require_owner_dashboard_request", AsyncMock(return_value=None))
 
 
 @pytest.mark.asyncio
@@ -385,7 +387,7 @@ async def test_authorize_409_when_started_off_the_configured_host(
         assert resp.status == 409
         body = await resp.json()
         assert body["code"] == "wrong_host"
-        assert body["dashboard_url"] == "https://kiro.example.com/settings/overview?view=wakatime"
+        assert body["dashboard_url"] == "https://kiro.example.com/settings/usage?view=wakatime"
         assert "wakatime_oauth_state" not in resp.cookies
     assert built == []
     assert wt._pending_oauth_states == {}
@@ -496,11 +498,18 @@ async def test_status_loads_config_off_the_event_loop(
         return _Cfg()
 
     monkeypatch.setattr("kiro_crew.config.loader.KiroCrewConfig.load", classmethod(_load))
+    # The secret read beside the client-id read asks the vault's read audit
+    # whether it is on; with no live snapshot that loads config.json once per
+    # TTL and caches the answer process-wide. Start both cold so the count does
+    # not depend on which test ran first: one load for the client id, one for
+    # the audit switch.
+    monkeypatch.setattr(live, "snapshot", lambda: None)
+    monkeypatch.setattr(read_audit, "_loaded", None)
     async with TestClient(TestServer(_oauth_app())) as client:
         resp = await client.get("/api/wakatime/oauth/status")
         assert resp.status == 200
         assert (await resp.json())["client_configured"] is True
-    assert on_loop == [False]
+    assert on_loop == [False, False]
 
 
 @pytest.mark.asyncio
@@ -532,7 +541,7 @@ async def test_callback_redirects_error_on_state_mismatch(monkeypatch: pytest.Mo
             "/api/wakatime/oauth/callback?code=abc&state=forged", allow_redirects=False
         )
         assert resp.status == 302
-        assert resp.headers["Location"].startswith("/settings/overview?view=wakatime&")
+        assert resp.headers["Location"].startswith("/settings/usage?view=wakatime&")
         assert "wakatime_oauth=error" in resp.headers["Location"]
         assert "state_mismatch" in resp.headers["Location"]
 
@@ -556,9 +565,7 @@ async def test_callback_exchanges_and_redirects_connected(monkeypatch: pytest.Mo
             "/api/wakatime/oauth/callback?code=abc&state=good", allow_redirects=False
         )
         assert resp.status == 302
-        assert (
-            resp.headers["Location"] == "/settings/overview?view=wakatime&wakatime_oauth=connected"
-        )
+        assert resp.headers["Location"] == "/settings/usage?view=wakatime&wakatime_oauth=connected"
         # The state is single-use: replaying the same callback is refused.
         replay = await client.get(
             "/api/wakatime/oauth/callback?code=abc&state=good", allow_redirects=False
@@ -583,6 +590,25 @@ async def test_callback_refuses_a_planted_cookie_state_the_gateway_never_issued(
         )
         assert resp.status == 302
         assert "state_mismatch" in resp.headers["Location"]
+    exchange.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_callback_refuses_a_non_ascii_state_cookie_as_a_mismatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _allow_owner(monkeypatch)
+    exchange = AsyncMock()
+    monkeypatch.setattr(wt_oauth, "exchange_code", exchange)
+    monkeypatch.setattr(wt, "_pending_oauth_states", {})
+    wt._remember_oauth_state("good")
+    async with TestClient(TestServer(_oauth_app())) as client:
+        resp = await client.get(
+            "/api/wakatime/oauth/callback?code=abc&state=good",
+            headers={"Cookie": "wakatime_oauth_state=g\u00f6od"},
+            allow_redirects=False,
+        )
+        assert (resp.status, "state_mismatch" in resp.headers.get("Location", "")) == (302, True)
     exchange.assert_not_awaited()
 
 
@@ -733,7 +759,7 @@ async def test_sub_path_dashboard_scopes_the_state_cookie_and_start_link(
     resp = await wt.api_wakatime_oauth_authorize(request)
     assert resp.status == 409
     assert json.loads(resp.body)["dashboard_url"] == (
-        "https://gateway.example.com/proxy/kirocrew/settings/overview?view=wakatime"
+        "https://gateway.example.com/proxy/kirocrew/settings/usage?view=wakatime"
     )
 
     # A finished callback clears the cookie on the same external path.
@@ -752,7 +778,7 @@ async def test_sub_path_dashboard_scopes_the_state_cookie_and_start_link(
         await wt.api_wakatime_oauth_callback(request)
     assert done.value.cookies["wakatime_oauth_state"]["path"] == external_path
     # The return lands inside the sub-path, on success and on failure.
-    panel = "https://gateway.example.com/proxy/kirocrew/settings/overview?view=wakatime"
+    panel = "https://gateway.example.com/proxy/kirocrew/settings/usage?view=wakatime"
     assert done.value.location == panel + "&wakatime_oauth=connected"
     request = make_mocked_request(
         "GET",
@@ -775,3 +801,118 @@ def test_oauth_redirect_uri_falls_back_to_request_origin_when_unconfigured(
     )
     uri = wt._oauth_redirect_uri(request)
     assert uri == "http://localhost:5476/api/wakatime/oauth/callback"
+
+
+def _forwarded_request(forwarded_host: str, *, allowed: set[str], host: str = "127.0.0.1:5476"):
+    from aiohttp.test_utils import make_mocked_request
+
+    app = web.Application()
+    app["allowed_origins"] = allowed
+    return make_mocked_request(
+        "GET",
+        "/api/wakatime/oauth/authorize",
+        headers={"Host": host, "X-Forwarded-Host": forwarded_host},
+        app=app,
+    )
+
+
+_LOOPBACK_ORIGINS = {"http://127.0.0.1:5476", "http://localhost:5476"}
+
+
+@pytest.mark.parametrize(
+    ("origin", "forwarded", "expected"),
+    [
+        # tailscale serve fronts the dashboard on 443 with its MagicDNS name.
+        ("https://box.tail1234.ts.net", "box.tail1234.ts.net", "box.tail1234.ts.net"),
+        # The built-in tunnel adds its public origin at connect.
+        (
+            "https://abc123.tunnel.example.net",
+            "abc123.tunnel.example.net",
+            "abc123.tunnel.example.net",
+        ),
+        # A managed proxy or KIROCREW_CORS_ORIGINS entry with an explicit port.
+        ("https://kiro.example.com:8443", "kiro.example.com:8443", "kiro.example.com:8443"),
+        # A proxy chain: only the first, client-facing, value counts.
+        (
+            "https://kiro.example.com:8443",
+            "kiro.example.com:8443, 10.0.0.2",
+            "kiro.example.com:8443",
+        ),
+    ],
+)
+def test_oauth_redirect_uri_honors_an_allowed_forwarded_host_and_keeps_its_port(
+    monkeypatch: pytest.MonkeyPatch, origin: str, forwarded: str, expected: str
+) -> None:
+    _mock_config(monkeypatch, "")
+    request = _forwarded_request(forwarded, allowed=_LOOPBACK_ORIGINS | {origin})
+    assert wt._forwarded_host(request) == expected
+    assert wt._oauth_redirect_uri(request) == f"http://{expected}/api/wakatime/oauth/callback"
+
+
+@pytest.mark.parametrize(
+    "forwarded",
+    [
+        "evil.example",
+        "evil.example:8443",
+        "evil.example, box.tail1234.ts.net",  # the allowed host is not first
+        "box.tail1234.ts.net:abc",  # malformed port
+        "[box.tail1234.ts.net]",  # bracketed non-IPv6
+        "box.tail1234.ts.net/@evil.example",
+    ],
+)
+def test_oauth_redirect_uri_ignores_a_forwarded_host_that_is_not_allowed(
+    monkeypatch: pytest.MonkeyPatch, forwarded: str
+) -> None:
+    _mock_config(monkeypatch, "")
+    request = _forwarded_request(
+        forwarded, allowed=_LOOPBACK_ORIGINS | {"https://box.tail1234.ts.net"}
+    )
+    assert wt._oauth_redirect_uri(request) == "http://127.0.0.1:5476/api/wakatime/oauth/callback"
+
+
+def test_oauth_redirect_uri_ignores_a_forwarded_host_without_an_allowlist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mock_config(monkeypatch, "")
+    request = _forwarded_request("localhost:9999", allowed=set())
+    assert wt._oauth_redirect_uri(request) == "http://127.0.0.1:5476/api/wakatime/oauth/callback"
+
+
+def test_forwarded_proto_comes_from_is_https_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.dashboard import origin as origin_mod
+
+    _mock_config(monkeypatch, "")
+    request = _forwarded_request("box.tail1234.ts.net", allowed={"https://box.tail1234.ts.net"})
+    monkeypatch.setattr(origin_mod, "is_https_request", lambda _r: True)
+    assert (
+        wt._oauth_redirect_uri(request) == "https://box.tail1234.ts.net/api/wakatime/oauth/callback"
+    )
+    monkeypatch.setattr(origin_mod, "is_https_request", lambda _r: False)
+    assert (
+        wt._oauth_redirect_uri(request) == "http://box.tail1234.ts.net/api/wakatime/oauth/callback"
+    )
+
+
+@pytest.mark.asyncio
+async def test_authorize_host_check_uses_the_same_forwarded_host_as_the_callback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A forged X-Forwarded-Host must not be the "start here" host either.
+    _allow_owner(monkeypatch)
+    monkeypatch.setattr(wt, "_pending_oauth_states", {})
+    _mock_config(monkeypatch, "")
+    built: list[str] = []
+    monkeypatch.setattr(
+        wt_oauth, "build_authorize_url", lambda redirect: built.append(redirect) or ("u", "s")
+    )
+    allowed = _LOOPBACK_ORIGINS | {"https://kiro.example.com:8443"}
+    honored = _forwarded_request("kiro.example.com:8443", allowed=allowed)
+    forged = _forwarded_request("evil.example", allowed=allowed)
+    assert (await wt.api_wakatime_oauth_authorize(honored)).status == 200
+    assert (await wt.api_wakatime_oauth_authorize(forged)).status == 200
+    assert built == [
+        "http://kiro.example.com:8443/api/wakatime/oauth/callback",
+        "http://127.0.0.1:5476/api/wakatime/oauth/callback",
+    ]

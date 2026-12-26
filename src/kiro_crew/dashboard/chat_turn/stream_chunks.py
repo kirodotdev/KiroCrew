@@ -1,13 +1,17 @@
 """The dashboard turn's stream of text and thinking chunks: each chunk's live redaction (the
 live-stream and thinking-stream sinks' redactors) and the segment a text chunk extends
-(``_on_text_chunk``, ``_on_thinking_chunk``, ``_release_held_text``)."""
+(``_on_text_chunk``, ``_on_thinking_chunk``, ``_release_held_text``), and the hold that keeps the
+backend's alternation placeholder out of the reply (``_settle_echo_hold``)."""
 
 from __future__ import annotations
 
 import time
+from dataclasses import replace as _event_with_text
 from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.chat_utils import chunk_generation, open_construct_at_end
+from kiro_crew.dashboard.live_thinking import note_live_thinking
+from kiro_crew.messaging.alternation_echo import could_be_echo, echo_prefix_len, is_echo
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -18,13 +22,20 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.segment_flush import _accumulate_segment_raw, _redact_delta
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _report_consumed
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
-    from kiro_crew.dashboard.chat_turn.turn_reply_seams import _cut_segment, _settle_held
+    from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
+        _cut_segment,
+        _notice_segment_cut,
+        _settle_held,
+    )
 
 
-async def _on_text_chunk(turn: _ChatTurn, event, *, released: bool = False) -> None:
+async def _on_text_chunk(
+    turn: _ChatTurn, event, *, released: bool = False, echo_checked: bool = False
+) -> None:
     """A chunk of the reply's text: its live redaction and the segment it extends.
 
     ``released``: a chunk ``_release_held_text`` replays, past the post-terminal drop.
+    ``echo_checked``: a chunk ``_settle_echo_hold`` replays, past the placeholder hold.
     """
     _activity_after_terminal = turn._activity_after_terminal
     _compaction_notice_chunks = turn._compaction_notice_chunks
@@ -46,8 +57,7 @@ async def _on_text_chunk(turn: _ChatTurn, event, *, released: bool = False) -> N
     if in_tool_group:
         _open_construct = open_construct_at_end(turn.assistant_text)
         if turn.assistant_text and _open_construct:
-            _deferred_cut_text = turn.assistant_text
-            turn._deferred_cut_text = _deferred_cut_text
+            turn._deferred_cut_text = turn.assistant_text
             logger.debug(
                 "segment cut deferred on %s — %s still open",
                 slot.key,
@@ -129,6 +139,48 @@ async def _on_text_chunk(turn: _ChatTurn, event, *, released: bool = False) -> N
             # May answer a pending steer: _release_held_text streams it.
             turn._held_after_terminal.append(event)
         return None
+    _live = not (released or echo_checked or event.control_notice)
+    if _live and turn._steer_break_owed is not None:
+        # The first text after the turn took a steer in: what the segment holds
+        # answers the message before the steer, so it becomes a row of its own.
+        # Held text goes out first (its own part of the answer makes the cut),
+        # unless this text continues the placeholder: then the cut stays owed.
+        _joined = "".join(e.text or "" for e, _ in turn._echo_held) + (event.text or "")
+        if not turn._echo_held or not (could_be_echo(_joined) or echo_prefix_len(_joined)):
+            await _settle_echo_hold(turn)
+            _old = turn.assistant_text if turn._steer_break_owed is not None else ""
+            turn._steer_break_owed = None
+            if _old.strip() and not open_construct_at_end(_old):
+                _notice_segment_cut(turn)
+    if not echo_checked and not event.control_notice and not turn.has_assistant_text:
+        # A segment that opens like the backend's alternation placeholder
+        # (``alternation_echo``) is held off the wire and the window until it
+        # either is that text, and is dropped, or stops matching it.
+        _echo_held = turn._echo_held
+        _echo_text = "".join(e.text or "" for e, _ in _echo_held) + (event.text or "")
+        if could_be_echo(_echo_text):
+            _echo_held.append((event, released))
+            return None
+        _echo_replay = [*_echo_held, (event, released)]
+        _echo_held.clear()
+        _echo_end = echo_prefix_len(_echo_text)
+        if _echo_end:
+            # The placeholder, then the rest of the segment. The rest can open with
+            # the placeholder too (a filler held for a person's steer, then the reply
+            # to that steer): every whole one goes, and what is left goes through
+            # this hold again, as it can still open like one.
+            await _drop_echo(turn)
+            _echo_rest = _echo_text[_echo_end:].lstrip()
+            while _echo_end := echo_prefix_len(_echo_rest):
+                _echo_rest = _echo_rest[_echo_end:].lstrip()
+            if _echo_rest:
+                await _on_text_chunk(
+                    turn, _event_with_text(event, text=_echo_rest), released=released
+                )
+            return None
+        for _echo_ev, _echo_rel in _echo_replay:
+            await _on_text_chunk(turn, _echo_ev, released=_echo_rel, echo_checked=True)
+        return None
     # The streamed delta is NOT written to the ledger. Redacting each
     # delta on its own cannot see a credential split across two of
     # them, and token-by-token streaming makes that split the common
@@ -153,6 +205,8 @@ async def _on_text_chunk(turn: _ChatTurn, event, *, released: bool = False) -> N
         turn._compaction_text_offset = _compaction_text_offset
     if not event.control_notice and safe_chunk.strip():
         slot._turn_wrote_text = True
+        # A model answered after a refusal hop: its dropped text is not put back.
+        turn._refused_segment = None
     turn.append_assistant_text(safe_chunk)
     if event.control_notice:
         # A backend control notice that arrived as assistant text
@@ -169,8 +223,9 @@ async def _on_text_chunk(turn: _ChatTurn, event, *, released: bool = False) -> N
         # notice-only row must not replace the previous reply.
         note_regenerate_notice(slot, safe_chunk)
     # Set BEFORE the `_turn_emitted` flip: the consumption report
-    # below must stay adjacent to that flip (pinned by
-    # test_subagent_delivery_ttl_anchor), so a diagnostic flag goes
+    # below must stay adjacent to that flip
+    # (test_subagent_delivery_ttl_anchor pins that consumption is reported at the
+    # first text or tool event), so a diagnostic flag goes
     # above it rather than between the two.
     _saw_text_chunk = True
     turn._saw_text_chunk = _saw_text_chunk
@@ -200,6 +255,10 @@ async def _on_text_chunk(turn: _ChatTurn, event, *, released: bool = False) -> N
         row = slot.append("chunk", wire, "chunk")
         row["seq"] = turn.chunk_seq
         row["gen"] = chunk_generation()
+        # Imported here: this function runs on chat_runner's globals.
+        from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+        _live_stream.note_text(state, slot.key, wire)
         # Push chunk to WS clients (HTTP SSE reader drains from slot._pending)
         state.broadcast_ws(
             "chat_chunk",
@@ -242,6 +301,39 @@ async def _release_held_text(turn: _ChatTurn, *, before_tool: bool = False) -> N
     return None
 
 
+async def _drop_echo(turn: _ChatTurn) -> None:
+    """Drop the held alternation placeholder: no chunk, no row, one log line.
+
+    The turn is then judged as if the placeholder never came: one with no other
+    text takes the usual empty-reply handling.
+    """
+    # The model did read the prompt and answer it, with the placeholder.
+    await _report_consumed(turn, irreversible=True)
+    logger.info("dropped the backend's alternation placeholder echoed on %s", turn.slot.key)
+
+
+async def _settle_echo_hold(turn: _ChatTurn) -> None:
+    """End the placeholder hold at a segment's end (a tool call, the turn's end).
+
+    A held segment that is the whole placeholder is dropped; any other is replayed
+    in order, so the transcript keeps the model's own words.
+    """
+    _echo_held = turn._echo_held
+    if not _echo_held:
+        return None
+    _echo_replay = list(_echo_held)
+    _echo_held.clear()
+    if is_echo("".join(e.text or "" for e, _ in _echo_replay)):
+        await _drop_echo(turn)
+        return None
+    # Text from after a steer is new text: it goes through the cut still owed.
+    _owed = turn._steer_break_owed
+    for _i, (_echo_ev, _echo_rel) in enumerate(_echo_replay):
+        _is_old = _owed is None or _i < _owed
+        await _on_text_chunk(turn, _echo_ev, released=_echo_rel, echo_checked=_is_old)
+    return None
+
+
 async def _on_thinking_chunk(turn: _ChatTurn, event) -> None:
     """A chunk of the model's thinking: its live redaction."""
     _thinkred = turn._thinkred
@@ -261,14 +353,15 @@ async def _on_thinking_chunk(turn: _ChatTurn, event) -> None:
             "chat_thinking",
             {"slot": slot.key, "content": wire},
         )
+        note_live_thinking(slot, wire)
     # Deliberately NOT a turn-emit: do not flip _turn_emitted here.
-    # Thinking is ephemeral, broadcast-only (never persisted to
+    # Thinking is ephemeral, kept only for this turn (never persisted to
     # slot.messages and never an irreversible side effect), so a
     # thinking-only turn that then hits a transient backend 5xx is
     # still safe — and worth — retrying. The only cost of a retry is
     # a cosmetic re-stream of reasoning the user already saw; no
     # answer text is doubled and no tool re-runs. If thinking ever
-    # starts being persisted/accumulated, this must become a
+    # starts being persisted, this must become a
     # turn-emit (set _turn_emitted = True) to avoid a double-emit —
     # pinned by TestRunChatTransientRetry.test_transient_after_thinking_only_retries.
     # It IS model activity though: the backend demonstrably serves

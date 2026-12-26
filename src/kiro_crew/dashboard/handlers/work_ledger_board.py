@@ -32,6 +32,7 @@ The conductor's route is not touched, so nothing reading it today can break.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from collections.abc import Callable, Mapping
 from datetime import datetime
@@ -40,6 +41,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import session_ledger, work_ledger
+from kiro_crew.crew_log.errors import CrewLogError
 from kiro_crew.dashboard.conditional_get import conditional_json_response
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.crew_board_flight import BoardAnswer, shared_board
@@ -49,17 +51,23 @@ from kiro_crew.dashboard.handlers.work_ledger import (
     _board_lock,
     _find_slot,
     _own_ledger,
+    _refuse_409,
+    _refuse_503,
     _refuse_if_dirty,
+    _refuse_store_error,
     _slot_closed,
     _slot_loop_held,
     _slot_looping,
     _slot_open,
+    _slot_pending,
     _slot_running,
+    _slot_turn_running,
     _tail_events,
 )
+from kiro_crew.dashboard.session_activity import session_activity, session_execution_active
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.platform.context import redact_via_context
-from kiro_crew.work_vocab import WORK_BLOCKED_REASONS
+from kiro_crew.work_vocab import ask_is_current, waits_on_person
 
 logger = logging.getLogger(__name__)
 
@@ -370,58 +378,102 @@ def answered_since_report(item: work_ledger.WorkItem, events: list[dict[str, Any
     return False
 
 
-def awaits_person(
+def names_person(
     item: work_ledger.WorkItem, events: list[dict[str, Any]], *, running: bool = False
 ) -> bool:
-    """Whether *item* waits on the PERSON: its last report is ``blocked`` / ``question``
-    naming one (:data:`~kiro_crew.work_vocab.WORK_BLOCKED_REASONS`), nobody has
-    answered it since (:func:`answered_since_report`), and its worker's turn is not
-    *running*. The one test behind the sidebar's crew count and the conductor mode Board's
-    Needs your input, so they agree.
+    """Whether *item*'s worker says it waits on a person: its last report is
+    ``blocked`` / ``question`` naming one (:data:`~kiro_crew.work_vocab.WORK_BLOCKED_REASONS`),
+    nobody has answered it since (:func:`answered_since_report`), and its worker's
+    turn is not *running*. The worker's claim, before the conductor vets it: see
+    :func:`awaits_person` for whether the person owns it.
 
     A running turn means the worker moved on: the conductor messaged it or a loop
     woke it, and neither writes a ledger answer. A tool approval it waits on mid-turn
     has its own approval card, so it is not lost here."""
-    return (
-        not running
-        and item.status in work_ledger.WAITING_STATUSES
-        and item.reason in WORK_BLOCKED_REASONS
-        and not answered_since_report(item, events)
+    return waits_on_person(
+        item.status, item.reason, answered=answered_since_report(item, events), running=running
     )
 
 
-def item_awaits_person(slot_key: str, item: Mapping[str, Any], *, running: bool = False) -> bool:
-    """:func:`awaits_person` for one work-item payload on *slot_key*'s ledger, over
-    its own event tail: the warm welcome's reader, so it and this board agree. A
-    tail that cannot be read leaves the item's stamps to decide; a closed item
-    waits on nobody, as on the board. *running* is :func:`item_running`, read on
-    the loop beforehand; a remote item reads its stored record here. FILE I/O."""
-    if work_item_is_terminal(item.get("state")):
+def ask_stands(item: work_ledger.WorkItem, events: list[dict[str, Any]]) -> bool:
+    """Whether the conductor's ``ask`` record on *item* still waits for its answer:
+    the item carries one, and neither a ``report`` (the record then explains an
+    earlier question, :func:`~kiro_crew.work_vocab.ask_is_current`) nor a person's
+    ``steer`` (their answer, typed into the worker) follows the newest ``ask`` event
+    in *events*. The order decides, as there: stamps have whole-second resolution. A
+    ``decide`` or ``close`` clears the record itself.
+
+    A tail without the ``ask`` event (cut short of it, or not sent) leaves the
+    stamps to decide what the order cannot: a ``steer`` answers the record only
+    when stamped at or after its ``written_at``, and with no ``report`` in the tail
+    the record stands unless the item's last report is newer than it. A ``report``
+    in such a tail supersedes the record, as in
+    :func:`~kiro_crew.work_vocab.ask_is_current`."""
+    if not item.ask:
         return False
-    try:
-        tail = _tail_events(slot_key, str(item.get("item_id")), _MAX_EVENT_TAIL)
-    except Exception:
-        logger.debug("no event tail for a warm welcome item", exc_info=True)
-        tail = []
-    stored = work_ledger.WorkItem.from_dict(dict(item))
-    remote = work_ledger.remote_liveness(slot_key, stored)
-    running = remote[0] if remote is not None else running
-    return awaits_person(stored, [event.to_dict() for event in tail], running=running)
-
-
-def ask_is_current(events: list[dict[str, Any]]) -> bool:
-    """Whether the item's ``ask`` record explains the question waiting now, by the
-    ledger's own event order (*events*, oldest first): no ``report`` was appended
-    after the newest ``ask`` event. Stamps have whole-second resolution and would
-    tie, so the order decides. A tail cut short of the ``ask`` event counts as
-    current only when it holds no report either."""
+    in_tail = any(event.get("kind") == "ask" for event in events)
+    written = work_ledger.parse_stamp(str(item.ask.get("written_at") or ""))
     for event in reversed(events):
         kind = event.get("kind")
         if kind == "ask":
             return True
-        if kind == "report":
+        if kind == "report" or (kind == "steer" and in_tail):
             return False
-    return True
+        if kind == "steer":
+            raw = event.get("ts")
+            stamp = work_ledger.parse_stamp(raw) if isinstance(raw, str) and raw else None
+            if stamp is not None and (written is None or stamp >= written):
+                return False
+    reported = work_ledger.parse_stamp(item.last_report_at or "")
+    if reported is None:
+        return True
+    return written is not None and written >= reported
+
+
+def awaits_person(
+    item: work_ledger.WorkItem, events: list[dict[str, Any]], *, running: bool = False
+) -> bool:
+    """Whether *item* waits on the PERSON: the conductor relayed a question about it
+    and recorded that with an ``ask`` nobody has answered since (:func:`ask_stands`),
+    and its worker's turn is not *running* (a running turn means the worker moved on).
+
+    The conductor's record alone decides. A worker's report that names a person
+    (:func:`names_person`) is its claim, still the conductor's to vet until the
+    record is written; and the record stands whatever the worker last said, so a task
+    the conductor asked the person about reads "needs you" when its worker reported
+    ``progress``, or a ``blocked`` the conductor already answered. The one test
+    behind every "needs you" reader -- the Board's Needs your input, the sidebar's
+    crew count, the goal-board facts, the headless run and the warm welcome -- so
+    they agree (rfc-delayed-task-brief, section 3.11). The Slack work board reads
+    the same record beside its own rule (a worker's person-naming report
+    alone waits there too)."""
+    return not running and ask_stands(item, events)
+
+
+def item_person_state(slot_key: str, item: Mapping[str, Any], *, running: bool = False) -> str:
+    """One work-item payload on *slot_key*'s ledger, over its own event tail, as the
+    warm welcome reads it: ``"waits"`` when it :func:`awaits_person` (so the welcome
+    and this board agree), ``"checking"`` when its worker names a person but the
+    conductor has not relayed it with a current ``ask`` yet, else ``""``. A tail that
+    cannot be read leaves the item's stamps to decide its answer and counts its
+    record as not current (``"checking"``), so an old one never reads as waiting; a
+    closed item is neither, as on the board. *running* is :func:`item_running`,
+    read on the loop beforehand; a remote item reads its stored record here. FILE I/O."""
+    if work_item_is_terminal(item.get("state")):
+        return ""
+    readable = True
+    try:
+        tail = _tail_events(slot_key, str(item.get("item_id")), _MAX_EVENT_TAIL)
+    except Exception:
+        logger.debug("no event tail for a warm welcome item", exc_info=True)
+        tail, readable = [], False
+    stored = work_ledger.WorkItem.from_dict(dict(item))
+    remote = work_ledger.remote_liveness(slot_key, stored)
+    running = remote[0] if remote is not None else running
+    events = [event.to_dict() for event in tail]
+    if readable and awaits_person(stored, events, running=running):
+        return "waits"
+    return "checking" if names_person(stored, events, running=running) else ""
 
 
 def item_ask_is_current(slot_key: str, item: Mapping[str, Any]) -> bool:
@@ -436,9 +488,16 @@ def item_ask_is_current(slot_key: str, item: Mapping[str, Any]) -> bool:
     return ask_is_current([event.to_dict() for event in tail])
 
 
+def item_answered(item: Mapping[str, Any], events: list[dict[str, Any]]) -> bool:
+    """:func:`answered_since_report` over one work-item payload (a fold's item) and
+    *events*, its event tail: whether its last report has been answered, so the move
+    is the worker's. For readers that hold the payload, not the ledger's record."""
+    return answered_since_report(work_ledger.WorkItem.from_dict(dict(item)), events)
+
+
 def item_running(state: DashboardState, item: Mapping[str, Any]) -> bool:
-    """Whether *item*'s local worker has a turn in flight, as the board reads it.
-    A remote item answers False here: :func:`item_awaits_person` reads its record
+    """Whether *item*'s local worker has a model turn in flight.
+    A remote item answers False here: :func:`item_person_state` reads its record
     off the loop. Memory reads."""
     stored = work_ledger.WorkItem.from_dict(dict(item))
     if stored.worker_instance_id:
@@ -446,7 +505,7 @@ def item_running(state: DashboardState, item: Mapping[str, Any]) -> bool:
     running, _closed, _looping, _held = work_ledger.item_liveness(
         "",
         stored,
-        running=lambda k: _slot_running(state, k),
+        running=lambda k: _slot_turn_running(state, k),
         closed=lambda k: _slot_closed(state, k),
         looping=_slot_looping,
         held=_slot_loop_held,
@@ -510,6 +569,83 @@ def pr_facts(slot: str, items: list[work_ledger.WorkItem]) -> dict[str, dict[str
     return out
 
 
+async def own_worker_records(
+    slot_key: str,
+) -> tuple[work_ledger.ConductorRecord | None, list[work_ledger.WorkItem]]:
+    """*slot_key*'s conductor and items, each worker key kept only when it binds BACK.
+
+    The gateway-owned reader behind a code channel's work board, which publishes a
+    conductor's own workers into its channel. The slot comes from the channel's
+    stored binding, never from a request. The read is one snapshot under the
+    board's own lock, like this module's page read, and a board whose cache is
+    flagged dirty reads as no board: what it holds may be a mutation the record
+    rolled back, and the board's alerts cannot be taken back once posted.
+
+    An item's ``worker_session_key`` is a conductor-written field, so it alone does
+    not make a session that conductor's worker: the worker's own binding file must
+    name this conductor and this item too. Where it does not, the key is blanked
+    and the row reads as not dispatched, so no other session's liveness or deep
+    link can reach the board.
+    """
+    async with _board_lock(slot_key):
+        return await asyncio.to_thread(_own_worker_records_locked, slot_key)
+
+
+def _binds_back(slot_key: str, item: work_ledger.WorkItem) -> bool:
+    """Whether *item*'s worker is bound to *item* now: its one binding file names it.
+
+    A worker holds one binding, replaced on each bind, so an older item that still
+    names the worker is not what the worker is working on. FILE I/O.
+    """
+    worker = item.worker_session_key or ""
+    return bool(worker) and any(
+        work_ledger.read_binding(candidate) == (slot_key, item.item_id)
+        for candidate in dict.fromkeys((worker, session_ledger.ledger_key(worker)))
+    )
+
+
+def _own_worker_records_locked(
+    slot_key: str,
+) -> tuple[work_ledger.ConductorRecord | None, list[work_ledger.WorkItem]]:
+    if work_ledger.cache_dirty(slot_key) is not None:
+        return None, []
+    record = work_ledger.read_conductor(slot_key)
+    if record is None:
+        return None, []
+    items = work_ledger.list_work_items(slot_key)
+    for item in items:
+        if item.worker_session_key and not _binds_back(slot_key, item):
+            item.worker_session_key = None
+    for item in items:
+        # A person's steer answers a worker's question as a decide does
+        # (:func:`answered_since_report`, the Crew page's rule): the board's row
+        # reads it from the same snapshot, so the two never disagree on who must
+        # act. A read-only mark on this snapshot's copy; the ledger is untouched.
+        # It is computed for EVERY asking item and is authoritative, False
+        # included: a decide in the same second as a newer question has a stamp
+        # equal to the report's, and only the event tail's order tells them apart.
+        # ``asks_person`` is the events half of :func:`awaits_person` (the conductor's
+        # ``ask`` record still stands), read from the same tail, so a reader of this
+        # snapshot calls "needs you" what the Board does.
+        answered = asked = False
+        if item.status in {"blocked", "question"} or item.ask:
+            events = [
+                dataclasses.asdict(e)
+                for e in work_ledger.read_events(slot_key, item.item_id, limit=_BOARD_EVENT_TAIL)
+            ]
+            answered = item.status in {"blocked", "question"} and answered_since_report(
+                item, events
+            )
+            asked = not item.is_terminal and ask_stands(item, events)
+        setattr(item, "answered_by_event", answered)  # noqa: B010 - a snapshot mark, not a field
+        setattr(item, "asks_person", asked)  # noqa: B010 - a snapshot mark, not a field
+    return record, items
+
+
+#: Events per item the work board reads to see whether a report was answered.
+_BOARD_EVENT_TAIL = 20
+
+
 def closed_items(slot_key: str) -> list[dict[str, Any]]:
     """The closed items on thread *slot_key*'s own ledger, as this board reads them.
 
@@ -540,15 +676,32 @@ def closed_items(slot_key: str) -> list[dict[str, Any]]:
     return rows
 
 
-def _alive_of(state: DashboardState, worker_key: str) -> str:
+def open_item_count(slot_key: str) -> int | None:
+    """How many items on thread *slot_key*'s own ledger are still open.
+
+    The gateway-side reader behind a crewmate's daily goal reminder, keyed like
+    :func:`closed_items` by the crewmate's own goal binding, never by a request. A
+    thread that owns no ledger has none open, and the store skips an item file it
+    cannot read. ``None`` only when the store itself raises. Blocking file IO.
+    """
+    try:
+        items = work_ledger.list_work_items(session_ledger.ledger_key(slot_key))
+    except (work_ledger.WorkLedgerError, OSError):
+        return None
+    return sum(1 for item in items if not item.is_terminal)
+
+
+def _alive_of(state: DashboardState, worker_key: str, *, current: bool = True) -> str:
     """``running`` / ``idle`` / ``closed`` for a worker session key.
 
     Computed here and the key discarded, because the page may not have the key.
     An item never bound to a session is ``closed``: nothing is running for it.
+    An item that is not the worker's *current* one is at most ``idle``: the
+    worker's turn is for another item.
     """
     if not worker_key:
         return "closed"
-    if _slot_running(state, worker_key):
+    if current and _slot_running(state, worker_key):
         return "running"
     if _slot_open(state, worker_key) or _find_slot(state, worker_key) is not None:
         return "idle"
@@ -605,9 +758,11 @@ def with_worker_facts(value: Any, state: Any, conductor: str = "") -> Any:
             looping=_slot_looping,
             held=_slot_loop_held,
         )
+        worker_key = item.worker_session_key or ""
+        pending = _slot_pending(state, worker_key)
         facts["stale"] = work_ledger.is_stale(
             item,
-            worker_running=running,
+            worker_running=running or pending,
             worker_closed=closed,
             worker_looping=looping,
             worker_loop_held=held,
@@ -615,12 +770,12 @@ def with_worker_facts(value: Any, state: Any, conductor: str = "") -> Any:
         # Idle, and its worker's own loop will wake it (waiting on CI): the page reads
         # it as working, not waiting. A running turn keeps its own live reading.
         facts["looping"] = looping and not running
-        facts["worker"] = _alive_of(state, item.worker_session_key or "")
+        facts["worker"] = _alive_of(state, worker_key)
         events = raw.get("events")
         facts["awaits_person"] = not item.is_terminal and awaits_person(
             item,
             [e for e in events if isinstance(e, dict)] if isinstance(events, list) else [],
-            running=running,
+            running=_slot_turn_running(state, worker_key),
         )
         out.append({**raw, **facts})
     return out
@@ -674,9 +829,31 @@ async def api_work_ledger_board(request: web.Request) -> web.Response:
     # Single flight (see crew_board_flight): concurrent reads share one build that
     # started after each of them arrived; nothing is kept afterwards. The owner gate and
     # the request's own validation ran above, so only an admitted caller joins a build.
-    answer = await shared_board(
-        key, requested, lambda: _build_board(request.app["state"], requested, key, caller)
-    )
+    #
+    # A build that raises is answered here with a code, the way the sibling ledger routes
+    # answer the same faults. Left to aiohttp it is a bare 500 that says neither what
+    # failed nor whether the Board's next poll can clear it.
+    try:
+        answer = await shared_board(
+            key, requested, lambda: _build_board(request.app["state"], requested, key, caller)
+        )
+    except work_ledger.WorkLedgerError as exc:
+        logger.warning("crew board: the store refused the read of %s", key, exc_info=True)
+        return _refuse_store_error(exc)
+    except CrewLogError as exc:
+        logger.warning("crew board: the crew log fold refused the read of %s", key, exc_info=True)
+        return _refuse_409("crew_log_unreadable", f"the crew log could not be read ({exc.code})")
+    except OSError:
+        logger.warning("crew board: the work ledger of %s could not be read", key, exc_info=True)
+        return _refuse_503(
+            "ledger_unreadable",
+            "the work ledger could not be read right now (a transient I/O error); try again",
+        )
+    except Exception:  # noqa: BLE001 - any other failure still answers with a code
+        logger.exception("crew board: the read of %s failed", key)
+        return web.json_response(
+            {"error": "the board could not be read", "code": "read_failed"}, status=500
+        )
     if answer.status != 200:
         return web.Response(body=answer.body, status=answer.status, content_type="application/json")
     # Record the ALLOWED read, not only denials: an owner gate that logs a grant
@@ -714,11 +891,13 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
             if dirty is not None:
                 return _answer_of(dirty)
             items = await asyncio.to_thread(work_ledger.list_work_items, key)
-            event_tails: dict[str, list[work_ledger.WorkEvent]] = {}
-            for item in items:
-                event_tails[item.item_id] = await asyncio.to_thread(
-                    _tail_events, key, item.item_id, _MAX_EVENT_TAIL
-                )
+            # Every item's tail in one executor hop: each hop queues behind the
+            # shared pool, so the hop count must not grow with the board.
+            event_tails = await asyncio.to_thread(
+                lambda: {
+                    item.item_id: _tail_events(key, item.item_id, _MAX_EVENT_TAIL) for item in items
+                }
+            )
     except work_ledger.WorkLedgerError as exc:
         if exc.code != work_ledger.CODE_INVALID_VALUE:
             raise
@@ -731,6 +910,10 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
     assert record is not None
 
     conductor_alive = _slot_open(state, key)
+    conductor_slot = _find_slot(state, key)
+    conductor_activity = (
+        session_activity(state, conductor_slot) if conductor_slot is not None else ()
+    )
     # The worker's transport, not the ledger: a report the harness never delivered.
     # Read outside the board hold because it is not part of the ledger snapshot.
     undelivered = await asyncio.to_thread(
@@ -738,6 +921,23 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
     )
 
     remote_live = await asyncio.to_thread(work_ledger.remote_liveness_map, key, items)
+    # A closed item keeps its worker's key after the worker is bound to a newer
+    # item, so the worker's busy turn says nothing about it unless the worker is
+    # still bound to it (a closed item asked to work again). ``_alive_of`` asks
+    # that only of a running worker, so only a running worker's binding is read;
+    # any other closed item counts as not current, which reads idle anyway.
+    closed_local = [
+        item
+        for item in items
+        if item.is_terminal and item.worker_session_key and not item.worker_instance_id
+    ]
+    running_closed = [
+        item for item in closed_local if _slot_running(state, item.worker_session_key or "")
+    ]
+    bound_now = await asyncio.to_thread(
+        lambda: {item.item_id for item in running_closed if _binds_back(key, item)}
+    )
+    not_current = {item.item_id for item in closed_local} - bound_now
     rows: list[dict[str, Any]] = []
     for item in items:
         row = item.to_dict()
@@ -751,9 +951,12 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
             held=_slot_loop_held,
             remote=remote_live.get(item.item_id) or (False, False),
         )
+        worker_key = item.worker_session_key or ""
+        pending = False if item.worker_instance_id else _slot_pending(state, worker_key)
+        turn_running = running if item.worker_instance_id else _slot_turn_running(state, worker_key)
         row["stale"] = work_ledger.is_stale(
             item,
-            worker_running=running,
+            worker_running=running or pending,
             worker_closed=closed,
             worker_looping=looping,
             worker_loop_held=held,
@@ -764,8 +967,15 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
         row["acceptance_concrete"] = work_ledger.is_acceptance_concrete(item.acceptance)
         row["report_undelivered"] = undelivered.get(item.item_id)
         events = [event.to_dict() for event in event_tails[item.item_id]]
+        # The conductor's ask record only while it explains the question waiting now:
+        # a newer report is a new question it has not vetted, so the card must not
+        # show the old what/why/options beside it.
+        if row.get("ask") and not ask_is_current(events):
+            row.pop("ask")
         # Waits on the PERSON: the one test the sidebar's crew_work count uses too.
-        row["awaits_person"] = not item.is_terminal and awaits_person(item, events, running=running)
+        row["awaits_person"] = not item.is_terminal and awaits_person(
+            item, events, running=turn_running
+        )
         row["events"] = _mask_events(events)
         rows.append(
             _project_item(
@@ -773,7 +983,7 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
                 alive=(
                     _remote_alive(running, closed)
                     if item.worker_instance_id
-                    else _alive_of(state, item.worker_session_key or "")
+                    else _alive_of(state, worker_key, current=item.item_id not in not_current)
                 ),
                 outstanding=_is_outstanding(item, row["events"]),
                 terminal=item.is_terminal,
@@ -811,6 +1021,7 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
     payload = {
         "conductor": record.to_dict(),
         "conductor_alive": "idle" if conductor_alive else "closed",
+        "conductor_working": session_execution_active(conductor_activity),
         "items": rows,
         "asks": asks,
         "pr_facts": facts_by_item,
@@ -848,11 +1059,13 @@ async def _dismiss(
     NEWER report brings it back. Nothing reaches the worker. Only while the item still
     waits on the person AND *report_id* (the ask the page showed) is still its newest
     report, judged under the board lock; otherwise ``409 not_waiting``, so a newer ask
-    filed after the page's last poll is never dismissed unseen.
+    filed after the page's last poll is never dismissed unseen. A store that could not
+    be read answers ``503 ledger_unreadable`` and leaves the ask as it was.
     """
     # Through the facade, as every caller outside the family is; deferred because the
     # steer owner reads this module lazily and a module-scope import would close it.
     from kiro_crew.dashboard.handlers.work_ledger import (
+        STEER_STORE_UNREADABLE,
         _last_report_id,
         record_person_steer_result,
     )
@@ -870,6 +1083,10 @@ async def _dismiss(
             "denied",
             resources=f"conductor={key} item={item_id}:dismiss:{why}",
         )
+        if why == STEER_STORE_UNREADABLE:
+            return _refuse_503(
+                why, "Nothing was skipped: the work ledger could not be read right now; try again."
+            )
         return _refuse(
             why or "not_recorded",
             "Nothing was skipped: this ask changed or was answered since the page loaded.",

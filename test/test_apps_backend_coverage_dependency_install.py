@@ -29,6 +29,22 @@ from kiro_crew.testing.wait import default_timeout
 # Spawn body: dependency installation
 
 
+class _ExitedChild:
+    """A spawned child that has already exited, standing in for ``Popen``.
+
+    A real class rather than a ``SimpleNamespace``: the spawn records its child in a
+    weak-keyed map, which needs an object that can be weakly referenced and hashed.
+    A pid no platform allocates (the ``_UNALLOCATABLE_PID`` spelling in
+    test/test_update_provider.py): the crash branch may signal it.
+    """
+
+    pid = 99_999_999_999
+    returncode = 1
+
+    def poll(self) -> int:
+        return 1
+
+
 class TestDependencyInstall:
     def test_requirements_txt_provisions_the_deps_dir_without_a_venv(
         self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch
@@ -1534,7 +1550,7 @@ class TestDependencyInstall:
                 raw.write(b"Error: address already in use \xff\xfe on bind\n")
             # A pid no platform allocates (the ``_UNALLOCATABLE_PID`` spelling in
             # test/test_update_provider.py): the crash branch may signal it.
-            return SimpleNamespace(pid=99_999_999_999, returncode=1, poll=lambda: 1)
+            return _ExitedChild()
 
         monkeypatch.setattr(bmod, "popen_limited", _popen)
         monkeypatch.setattr(bmod, "_survived_spawn", lambda _proc, _port=None: False)
@@ -1567,7 +1583,7 @@ class TestDependencyInstall:
 
         def _popen(*_a: Any, **_kwargs: Any) -> Any:
             # The child writes nothing to the log before it exits.
-            return SimpleNamespace(pid=99_999_999_999, returncode=1, poll=lambda: 1)
+            return _ExitedChild()
 
         monkeypatch.setattr(bmod, "popen_limited", _popen)
         monkeypatch.setattr(bmod, "_survived_spawn", lambda _proc, _port=None: False)
@@ -1616,7 +1632,8 @@ class TestDependencyInstall:
         redactor matches on, letting the secret's tail reach the logs."""
         (spawn_root / "server.py").write_text("x = 1\n")
         (spawn_root / "requirements.txt").write_bytes(b"requests\n")
-        secret = "AKIA" + "X" * 16
+        # An opaque userinfo password: a run of one letter reads as a placeholder.
+        secret = "Q7mVx9pLw2Kd8Rt4Ny6s"
         # Position the credential so a truncate-first implementation would
         # cut through it: padding pushes all but the secret's tail out of the
         # final 400 characters.

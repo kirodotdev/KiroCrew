@@ -198,6 +198,17 @@ function isRendererGone(win) {
   }
 }
 
+// Compared as parsed origins: a string prefix lets `${baseUrl}@evil.example`
+// or another port through. An opaque ("null") origin matches nothing.
+function sameOrigin(url, baseUrl) {
+  try {
+    const origin = new URL(baseUrl).origin;
+    return origin !== "null" && new URL(url).origin === origin;
+  } catch {
+    return false;
+  }
+}
+
 function createPanelWindow(baseUrl, token = "") {
   const wa = screen.getPrimaryDisplay().workArea;
   const win = new BrowserWindow({
@@ -250,7 +261,10 @@ function createPanelWindow(baseUrl, token = "") {
   // at capture time rather than assumed.
   registerCaptureSurface(win.webContents, baseUrl);
   win.loadURL(mochiPageUrl(baseUrl, "panel.html", token));
-  win.setVisibleOnAllWorkspaces(true);
+  // On every Space. Without `skipTransformProcessType`, Electron on macOS shows the
+  // app in the Dock again here, and while the app is active that hands activation to
+  // the Dock and takes it back a moment later. The app is already Regular.
+  win.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true });
   // "floating" (not "screen-saver"): the panel should sit above ordinary
   // windows but BELOW the pet, so the pet is never hidden behind its own panel.
   win.setAlwaysOnTop(true, "floating");
@@ -262,7 +276,7 @@ function createPanelWindow(baseUrl, token = "") {
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event, url) => {
-    if (!url.startsWith(baseUrl)) {
+    if (!sameOrigin(url, baseUrl)) {
       event.preventDefault();
       if (/^https?:/.test(url)) shell.openExternal(url);
     }

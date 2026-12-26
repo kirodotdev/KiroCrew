@@ -33,7 +33,9 @@ A file is removed only when all of these hold:
 
 Deletion goes through :meth:`ConversationLog.delete_session`, which takes the
 transcript lock, drops the attachments and invalidates the caches; the staging
-sweep then reclaims the orphaned ``.lock``.
+sweep then reclaims the orphaned ``.lock``. On KAS the run's engine-side session
+record is deleted with it: :func:`kiro_crew.kas_record_retirement.expedite_run_records`
+makes the delete the run registered when it claimed its session due now.
 """
 
 from __future__ import annotations
@@ -95,6 +97,7 @@ def prune_stale_run_transcripts(
                 by_job.setdefault(job_id, []).append((mtime, run_id))
     except OSError:
         return 0
+    pruned: list[str] = []
     for job_id, runs in by_job.items():
         runs.sort(reverse=True)
         for rank, (mtime, run_id) in enumerate(runs):
@@ -105,9 +108,21 @@ def prune_stale_run_transcripts(
             key = f"cron:{job_id}:{run_id}"
             if key in active_keys:
                 continue
-            removed += _remove_if_finished_run(log, key, active_keys)
-    if removed:
-        logger.info("Pruned %d finished cron run transcript(s)", removed)
+            if _remove_if_finished_run(log, key, active_keys):
+                removed += 1
+                pruned.append(key)
+    # Every pass is logged, an empty one too, so an operator can see it ran.
+    logger.info(
+        "Cron run transcript prune: removed %d of %d run transcript(s) in %s",
+        removed,
+        sum(len(runs) for runs in by_job.values()),
+        os.fspath(log._dir),
+    )
+    if pruned:
+        # The KAS session each run used goes with its transcript.
+        from kiro_crew.kas_record_retirement import expedite_run_records
+
+        expedite_run_records(pruned, now=now)
     return removed
 
 
@@ -116,8 +131,8 @@ def _remove_if_finished_run(log: ConversationLog, key: str, active_keys: Contain
 
     The verdict and the delete share one hold of the transcript lock, so a row
     written between them cannot be deleted with the file. *active_keys* is asked
-    again inside that hold: a sequence step can register its stable key while the
-    pass runs, and it writes its execution record under the same lock.
+    again inside that hold: a sequence step can register its key while the pass
+    runs, and it writes its execution record under the same lock.
     """
     try:
         with log._locked(key):

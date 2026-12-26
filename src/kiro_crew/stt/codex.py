@@ -10,6 +10,7 @@ import logging
 from typing import TYPE_CHECKING, Any, AsyncIterator
 
 from kiro_crew import sandbox
+from kiro_crew.agent_sdk.backends import CODEX_ACP_TESTED_INSTALL
 from kiro_crew.stt import codex_media, codex_rpc
 from kiro_crew.stt.codex_rpc import (
     CODE_FAILED,
@@ -29,7 +30,7 @@ PROVIDER = "codex"
 CODE_MISSING = "stt_codex_missing"
 CODE_EXTRA = "stt_codex_extra_missing"
 _MISSING_DETAIL = (
-    "Install the Codex adapter with npm i -g @agentclientprotocol/codex-acp, "
+    f"Install the Codex adapter with {CODEX_ACP_TESTED_INSTALL}, "
     "or set CODEX_PATH, then sign in with codex login."
 )
 #: The adapter IS installed, but its bundled Codex CLI could not be located from it
@@ -284,13 +285,15 @@ class StreamingSession:
             await self.close()
             raise
         except Exception as exc:
-            error = (
-                exc
-                if isinstance(exc, CodexError)
-                else CodexError(
-                    CODE_UNAVAILABLE, "This Codex build or account cannot start voice dictation."
-                )
-            )
+            if isinstance(exc, CodexError):
+                error = exc
+            else:
+                # Not a Codex answer: a local fault (the media stack, the peer, a
+                # malformed reply) that a retry can clear. The type is logged, and the
+                # detail goes to debug only, because it can carry the reply's text.
+                logger.warning("codex dictation did not start: %s", type(exc).__name__)
+                logger.debug("codex dictation start failure detail", exc_info=True)
+                error = CodexError(CODE_FAILED, "The Codex dictation connection failed.")
             self.failure = error
             await self.close()
             return str(error)
@@ -430,7 +433,7 @@ class StreamingSession:
 
 async def transcribe_file(audio_path: str) -> str | None:
     """Use the same voice session for a bounded recording, with no local-model load."""
-    from kiro_crew.transcribe_local import _pcm_from_wav, _pcm_via_ffmpeg
+    from kiro_crew.transcribe import _pcm_from_wav, _pcm_via_ffmpeg
 
     session = StreamingSession()
     collector: asyncio.Task[None] | None = None

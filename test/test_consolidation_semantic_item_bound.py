@@ -6,7 +6,7 @@ ceiling owner edits and imports share. That block holds ``caps.semantic`` charac
 for ALL facts together, so a value over the bound can never be shown there whole. The
 bound is inclusive, counted in characters rather than bytes, and applied in each write
 path on the answer kind routing returned, to the window of items its writer reads and
-no further, so routing counts and samples every item as it would without the bound and
+no further, so routing counts every item as it would without the bound and
 a ``state`` item ``enforce`` keeps out keeps ``work_state``. A value is refused for
 size only when every check its writer applies to the item alone would let it through:
 an item ``validate_semantic``, the writer's confidence or metadata check, or one of its
@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from consolidation_lease_helpers import lease_aware_log
+from kind_label_helpers import label_answer
 
 from kiro_crew import history_consolidation, memory_stores
 from kiro_crew.context_assembly import budget
@@ -156,11 +157,14 @@ async def _run(
     async def fake_llm(prompt: str, *, memory_store: str = "", session_key: str = "") -> dict:
         prompts.append(prompt)
         if prompt.startswith("Label stored memory items."):
-            # Kind routing's shadow label call: each item's own tag, by its index.
-            from kiro_crew.memory_kind_routing import route_semantic_by_kind
+            # Kind routing's label call (enforce): each item's own tag, by
+            # its index. Read without route_semantic_by_kind, which a test may spy on.
+            from kiro_crew.memory_kind_routing import is_routed, item_kind
+            from kiro_crew.vector_memory_constants import _MAX_SEMANTIC_PER_CONSOLIDATION
 
-            routed = route_semantic_by_kind({"semantic": list(items)}, "shadow").decisions
-            return {"kinds": {str(n): d.kind for n, d in enumerate(routed)}}
+            window = list(items)[:_MAX_SEMANTIC_PER_CONSOLIDATION]
+            routed = [item for item in window if is_routed(item)]
+            return {"kinds": {str(n): item_kind(item) for n, item in enumerate(routed)}}
         if while_thinking is not None:
             while_thinking()
         return {"semantic": list(items)}
@@ -250,6 +254,11 @@ async def test_member_store_is_never_handed_the_item_over_the_bound(
 
     vector_store.apply_consolidation.assert_called_once()
     handed = vector_store.apply_consolidation.call_args.kwargs["result"]["semantic"]
+    # Default kind routing stamps each routed item's label; it is not what this pins.
+    handed = [
+        {k: v for k, v in item.items() if k != "kind"} if isinstance(item, dict) else item
+        for item in handed
+    ]
     # The refused item keeps its place as None, which the store skips like any item
     # that is not an object.
     assert handed == [_item(_SMALL_KEY, _SMALL), None], (
@@ -412,7 +421,7 @@ def test_deletes_lessons_and_missing_values_are_not_screened(
     assert screened is result
     assert screened["semantic"] == items
     assert refused == ()
-    assert caplog.records == []
+    assert [r for r in caplog.records if r.name == _LOGGER] == []
 
 
 @pytest.mark.asyncio
@@ -451,8 +460,10 @@ _SKIP_RULES = [
     pytest.param(["project.listed", _LARGE], "untouched", id="a-list-item"),
     pytest.param({"key": 7, "value": _LARGE, "confidence": 0.9}, "untouched", id="key-not-text"),
     pytest.param({**_item(_SEEDED_KEY, _LARGE), "delete": True}, "deleted", id="a-delete"),
-    # Any true value is a delete to both writers, to the fence and to the screen.
-    pytest.param({**_item(_SEEDED_KEY, _LARGE), "delete": "yes"}, "deleted", id="a-delete-yes"),
+    # The text "true" is a delete to both writers, to the fence and to the screen; a delete
+    # that names no boolean takes its item out of the answer before any of them.
+    pytest.param({**_item(_SEEDED_KEY, _LARGE), "delete": "true"}, "deleted", id="a-delete-text"),
+    pytest.param({**_item(_SEEDED_KEY, _LARGE), "delete": "yes"}, "untouched", id="a-delete-yes"),
     pytest.param({"key": "project.no_value", "confidence": 0.9}, "no-value", id="no-value"),
     pytest.param(_item("project.no_value", None), "no-value", id="a-null-value"),
     pytest.param(_item("lesson.misfiled", _LARGE), "a-lesson", id="a-lesson-key"),
@@ -537,14 +548,13 @@ async def test_an_item_a_skip_rule_covers_reaches_its_writer_unscreened(
     assert [line for line in left["lines"] if _CODE in line[2]] == []
 
     # And the writer handles it under its own rule, so the screen's copy still matches
-    # it: no row holds the value over the bound but a lesson the reroute made of it.
+    # it: no row holds the value over the bound. A lesson the reroute made of it
+    # meets the lesson writer's own length cap, which refuses it whole.
     rows = {key: (value, deleted) for key, value, deleted in left["rows"]}
     holding = [key for key, (value, _) in rows.items() if _LARGE in value]
     if handled == "a-lesson":
         assert "lesson.misfiled" not in rows
-        assert [key[:7] for key in holding] == ["lesson."]
-    else:
-        assert holding == []
+    assert holding == []
     deleted = path == "v1" and handled == "deleted"
     assert rows[_SEEDED_KEY] == (json.dumps(_SEEDED), int(deleted))
     lines = [message for name, _, message in left["lines"] if name == _LOGGER]
@@ -631,6 +641,18 @@ async def test_prompt_states_the_bound(monkeypatch: pytest.MonkeyPatch, path: st
     ) in prompts[0]
 
 
+@pytest.mark.asyncio
+async def test_prompt_states_the_lesson_field_cap() -> None:
+    from kiro_crew.constants import MAX_SHORT_STRING
+
+    _, prompts = await _run(_consolidator(_v1_double()), include_history=True)
+
+    assert (
+        f'"rule" and "negative" are each at most {MAX_SHORT_STRING} characters: a longer '
+        "lesson is refused whole, never shortened, so state it briefly."
+    ) in prompts[0]
+
+
 def test_bound_fits_the_per_turn_facts_block() -> None:
     # A facts-block line is ``<key>: <value>``; one at the bound with the longest key
     # must fit the block on its own, or a fact the bound admits can never be shown.
@@ -673,7 +695,9 @@ def _import(store: VectorMemoryStore) -> str | None:
 
 
 def _lesson(store: VectorMemoryStore) -> str | None:
-    result = store.write_lesson(rule=_OUTSIDE_VALUE, category="knowledge")
+    # A NEW lesson is capped at MAX_SHORT_STRING; the legacy import is the lesson
+    # writer that still meets only the store's ceiling.
+    result = store.write_lesson(rule=_OUTSIDE_VALUE, category="knowledge", source="migration")
     assert result.wrote, result
     return None
 
@@ -946,6 +970,8 @@ async def test_a_refused_value_takes_its_writes_turn(
 
         async def fake_llm(prompt: str, *, memory_store: str = "", session_key: str = "") -> dict:
             nonlocal disabled
+            if (labels := label_answer(prompt)) is not None:
+                return labels
             if change == "writes-off-before-its-turn":
                 disabled = True
             return {"semantic": list(answer)}
@@ -1084,6 +1110,8 @@ async def test_a_history_pass_that_fails_after_a_refusal_is_retried_as_without_t
         abandon = MagicMock(wraps=c._advance_history_marker_now)
 
         async def fake_llm(prompt: str, *, memory_store: str = "", session_key: str = "") -> dict:
+            if (labels := label_answer(prompt)) is not None:
+                return labels
             return {"semantic": list(answer), "lessons": [{"rule": "keep facts short"}]}
 
         with monkeypatch.context() as patched:
@@ -1154,11 +1182,11 @@ def _route_as(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
 
 
 def _kind_log(store: VectorMemoryStore) -> dict:
-    """The routing log the pass wrote: its day's counters and, under shadow, samples."""
+    """The routing log the pass wrote: its day's counters."""
     with store._db_lock:
         rows = store.db.execute(
-            "SELECT key, value FROM memory_meta WHERE key IN (?, ?)",
-            ("memory_kind_log:counts:2026-10-01", "memory_kind_log:samples:2026-10-01"),
+            "SELECT key, value FROM memory_meta WHERE key = ?",
+            ("memory_kind_log:counts:2026-10-01",),
         ).fetchall()
     return {str(key).rsplit(":", 2)[1]: json.loads(value) for key, value in rows}
 
@@ -1205,17 +1233,16 @@ async def test_enforce_refuses_a_state_item_over_the_bound_as_work_state(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["v1", "member"])
-@pytest.mark.parametrize("mode", ["shadow", "enforce"])
-async def test_routing_counts_and_samples_every_item_the_bound_refuses(
+async def test_routing_counts_every_item_the_bound_refuses(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
     opened,
     caplog: pytest.LogCaptureFixture,
     path: str,
-    mode: str,
 ) -> None:
     from kiro_crew.memory_kind_routing import route_semantic_by_kind
 
+    mode = "enforce"
     _route_as(monkeypatch, mode)
     store, c = _store_for(path, tmp_path, monkeypatch, opened)
     answer = [
@@ -1238,16 +1265,9 @@ async def test_routing_counts_and_samples_every_item_the_bound_refuses(
 
     assert outcome is None
     log = _kind_log(store)
-    assert log["counts"] == {mode: counts}
-    if mode == "shadow":
-        # Every decision is sampled in answer order, the refused values among them.
-        assert [(s["key"], s["kind"], s["value"]) for s in log["samples"]] == [
-            (d.key, d.kind, d.value[:200]) for d in decided
-        ]
-    else:
-        assert "samples" not in log, "enforce keeps no samples"
+    assert log == {"counts": {mode: counts}}
     over = [item["key"] for item in answer if len(item["value"]) > _BOUND]
-    kept_out = [_STATE_KEY, "project.short_state"] if mode == "enforce" else []
+    kept_out = [_STATE_KEY, "project.short_state"]
     # Nothing over the bound is written, and each value is refused under one code.
     written = [k for k in ("project.short_state", _SMALL_KEY) if k not in kept_out]
     assert _stored(store, answer) == written
@@ -1265,7 +1285,7 @@ async def test_the_bound_screens_the_answer_routing_returned(
     from kiro_crew import memory_kind_routing
 
     # Enforce: the mode whose routing hands the writers an answer of its own; under
-    # shadow they get the model's answer itself, as under off.
+    # off they get the model's answer itself.
     _route_as(monkeypatch, "enforce")
     store, c = _store_for(path, tmp_path, monkeypatch, opened)
     route = memory_kind_routing.route_semantic_by_kind
@@ -1504,7 +1524,7 @@ def _v1_summary(*, written: int = 0, deleted: int = 0, skipped: int = 0, refused
     return (
         f"Semantic consolidation: {written} written, {deleted} deleted, {skipped} skipped "
         "(no value), "
-        f"{refused} refused, 0 protected (standing rule), 0 absent, 0 unreadable, "
+        f"{refused} refused, 0 protected (standing or person-saved), 0 absent, 0 unreadable, "
         "0 stale-skipped (compare-and-delete no-op), "
         "0 withheld (delete of a key not in the rendered table)"
     )
@@ -1568,6 +1588,8 @@ def test_each_writer_logs_and_counts_a_confidence_by_its_own_rule(
     v1: object,
     member: object,
 ) -> None:
+    # Only the writers' own lines are pinned here, so routing's DEBUG line is kept out.
+    _route_as(monkeypatch, "off")
     store, c = _store_for(path, tmp_path, monkeypatch, opened)
     item = _with_confidence(_item("project.fact", "a short fact"), confidence)
     reads = v1 if path == "v1" else member
@@ -1580,7 +1602,11 @@ def test_each_writer_logs_and_counts_a_confidence_by_its_own_rule(
         else:
             _write(path, store, c, item)
 
-    logged = [(r.name, r.levelname, r.getMessage()) for r in caplog.records]
+    logged = [
+        (r.name, r.levelname, r.getMessage())
+        for r in caplog.records
+        if r.name in (_LOGGER, _VM_LOGGER)
+    ]
     if path == "member":
         # The member writer logs only the bound's clamp, and never the value it read.
         number = isinstance(confidence, (int, float)) and not isinstance(confidence, bool)
@@ -1843,7 +1869,7 @@ def test_a_v1_pass_whose_only_routed_item_is_over_the_bound_is_committed_as_with
 ) -> None:
     from kiro_crew.history_consolidation import _RunCommitState
 
-    # Enforce: the mode whose log the V1 writer itself writes; a shadow log is the pass's.
+    # Enforce: the mode whose log the V1 writer itself writes.
     _route_as(monkeypatch, "enforce")
     store, c = _store_for("v1", tmp_path, monkeypatch, opened)
     commit_state = _RunCommitState()

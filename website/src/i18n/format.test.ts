@@ -56,6 +56,7 @@ import {
   fmtList,
   fmtNumber,
   fmtPercent,
+  fmtPercentFloor,
   fmtRelative,
   fmtTime,
   fmtUnit,
@@ -144,6 +145,21 @@ describe('fmtPercent', () => {
   })
 })
 
+describe('fmtPercentFloor', () => {
+  it('cuts down to a tenth without float noise pulling an exact tenth under', () => {
+    expect(fmtPercentFloor(0.9996)).toBe('99.9%')
+    expect(fmtPercentFloor(0.8996)).toBe('89.9%')
+    // 167 / 1000 is 0.16699999… as a double; a bare trunc prints 16.6%.
+    expect(fmtPercentFloor(167 / 1000 * 100 / 100)).toBe('16.7%')
+    for (let used = 0; used <= 10_000; used++) {
+      const exact = new Intl.NumberFormat('en', { style: 'percent', maximumFractionDigits: 1 })
+        .format(Math.floor(used * 1000 / 10_000) / 1000)
+      expect(fmtPercentFloor(used / 10_000 * 100 / 100)).toBe(exact)
+    }
+    expect(fmtPercentFloor(NaN)).toBe('—')
+  })
+})
+
 describe('fmtCurrency', () => {
   it('places the symbol per locale', async () => {
     expect(fmtCurrency(12.5)).toBe('$12.50') // golden (en)
@@ -177,6 +193,42 @@ describe('fmtUnit', () => {
           .format(90).replace(/ /g, '\u00A0'),
       )
     })
+  })
+
+  it('spaces a zh-CN digit from its Han unit in the sentence forms (#52750)', async () => {
+    // Golden (zh-CN): CLDR writes `6小时`; the zh-CN style guide wants one space
+    // between a digit and a Chinese character, as zh-TW and ja already have.
+    await withLanguage('zh-CN', () => {
+      expect(fmtUnit(6, 'hour', { unitDisplay: 'short' })).toBe('6\u00A0小时')
+      expect(fmtUnit(30, 'minute', { unitDisplay: 'long' })).toBe('30\u00A0分钟')
+      expect(fmtUnit(1280, 'day', { unitDisplay: 'short' })).toBe('1,280\u00A0天')
+      // The narrow form is CLDR's own: fmtDuration's compound `6分钟38秒` rests on it.
+      expect(fmtUnit(6, 'hour')).toBe(
+        new Intl.NumberFormat('zh-CN', { style: 'unit', unit: 'hour', unitDisplay: 'narrow' }).format(6),
+      )
+    })
+  })
+
+  it('keeps the zh-CN catalog line that takes a sentence-width duration spaced on the left', async () => {
+    // The one zh-CN line that welded a Chinese character to the duration it is
+    // filled with (`超过{{duration}}`) would read `超过15 秒钟` once the quantity
+    // is spaced inside, so the line itself carries the space.
+    await withLanguage('zh-CN', () => {
+      expect(i18next.t('pages.settings.notificationsPanel.notify_min_turn_longer_than', {
+        duration: fmtUnit(15, 'second', { unitDisplay: 'long' }),
+      })).toBe('超过 15\u00A0秒钟')
+    })
+  })
+
+  it('leaves locales whose sentence forms are already spaced unchanged', async () => {
+    for (const lng of ['ja', 'ko', 'de']) {
+      await withLanguage(lng, () => {
+        expect(fmtUnit(6, 'hour', { unitDisplay: 'short' })).toBe(
+          new Intl.NumberFormat(lng, { style: 'unit', unit: 'hour', unitDisplay: 'short' })
+            .format(6).replace(/ /g, '\u00A0'),
+        )
+      })
+    }
   })
 })
 
@@ -392,6 +444,28 @@ describe('fmtDuration', () => {
         ]),
       )
       expect(fmtDuration([[6, 'minute'], [38, 'second']])).not.toContain(' ')
+    })
+  })
+
+  it('spaces the joint of a zh-CN sentence-width compound like its parts (#52750)', async () => {
+    // Golden (zh-CN): ListFormat joins zh parts with nothing, so after fmtUnit
+    // spaced each part the next digit sat welded to the previous unit
+    // (`6 小时15 分钟`). The joint is a plain space; the inner gap stays U+00A0.
+    await withLanguage('zh-CN', () => {
+      expect(fmtDuration([[6, 'hour'], [15, 'minute']], { unitDisplay: 'short' })).toBe('6\u00A0小时 15\u00A0分钟')
+      expect(fmtDuration([[1, 'hour'], [30, 'minute']], { unitDisplay: 'long' })).toBe('1\u00A0小时 30\u00A0分钟')
+      expect(fmtDuration([[0, 'hour'], [30, 'minute']], { unitDisplay: 'short', dropZero: true })).toBe('30\u00A0分钟')
+    })
+  })
+
+  it('leaves a ja sentence-width compound as CLDR joins it', async () => {
+    // ja's style guide has no digit-to-kanji spacing rule, so its joint is not touched.
+    await withLanguage('ja', () => {
+      const part = (value: number, unit: 'hour' | 'minute') =>
+        new Intl.NumberFormat('ja', { style: 'unit', unit, unitDisplay: 'short' }).format(value).replace(/ /g, '\u00A0')
+      expect(fmtDuration([[6, 'hour'], [15, 'minute']], { unitDisplay: 'short' })).toBe(
+        new Intl.ListFormat('ja', { type: 'unit', style: 'narrow' }).format([part(6, 'hour'), part(15, 'minute')]),
+      )
     })
   })
 

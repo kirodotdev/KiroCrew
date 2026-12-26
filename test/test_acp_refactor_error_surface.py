@@ -14,6 +14,7 @@ tests hold unchanged before and after the definitions move to their owner module
 from __future__ import annotations
 
 import pytest
+from default_data_home_helpers import default_data_home  # noqa: F401
 from redaction_structured_cases import github_classic
 
 from kiro_crew.acp import client as acp_client
@@ -245,8 +246,8 @@ _ERROR_ROWS = [
         _frame("Improperly formed request"),
         None,
         "The request was rejected as malformed. This is a structural problem with the "
-        "request, so retrying it as-is will not help. Try `/compact` to shrink and repair "
-        "the conversation, or start a new conversation.",
+        "request, so retrying it as-is will not help, and neither will `/compact`: it sends "
+        "the same conversation to be summarized. Start a new conversation.",
         _tags(structural=True),
         id="malformed-request",
     ),
@@ -315,11 +316,13 @@ _ERROR_ROWS = [
 ]
 
 
+@pytest.mark.usefixtures("default_data_home")
 @pytest.mark.parametrize("error, available, expected_text, _expected_tags", _ERROR_ROWS)
 def test_format_acp_error_text(error, available, expected_text, _expected_tags):
     assert acp_client._format_acp_error(error, available) == expected_text
 
 
+@pytest.mark.usefixtures("default_data_home")
 @pytest.mark.parametrize("error, available, expected_text, expected_tags", _ERROR_ROWS)
 def test_raise_acp_error_type_and_tags(error, available, expected_text, expected_tags):
     with pytest.raises(acp_client.AcpError) as caught:
@@ -344,8 +347,8 @@ def test_raise_acp_error_type_and_tags(error, available, expected_text, expected
         pytest.param(
             "kas",
             True,
-            "Not signed in to Kiro. Sign in from Settings → Agent Harness → Kiro "
-            "Agent → Kiro sign-in, then send your message again.",
+            "Not signed in to Kiro. Sign in from Settings → Kiro account, then send your "
+            "message again.",
             id="host-auth-backend-tags-sign-in",
         ),
         pytest.param(
@@ -366,6 +369,20 @@ def test_session_expired_sign_in_tag_follows_the_backend(backend, auth_required,
         f"{sign_in_text} Switching models will not help — this "
         "is a sign-in issue, not a backend error."
     )
+
+
+def test_kas_sign_in_required_frame_is_tagged_for_the_sign_in_card():
+    """KAS 3.4's first prompt with no sign-in: its own errorType, no expiry wording."""
+    frame = {
+        "code": -32000,
+        "message": "Sign in to Kiro to send a prompt.",
+        "data": {"errorType": "SignInRequiredError", "retryErrorType": "CLIENT_ERROR"},
+    }
+    with pytest.raises(acp_client.AcpError) as caught:
+        acp_client._raise_acp_error(frame, None, backend="kas")
+    assert caught.value.auth_required is True
+    assert caught.value.transient is False
+    assert str(caught.value).startswith("Not signed in to Kiro. Sign in from Settings")
 
 
 # What an access refusal looks like from each side: the bare Bedrock-shaped
@@ -412,6 +429,7 @@ def test_aws_signed_backend_keeps_the_aws_credential_remedy(data):
         (["x"], "or (2) "),
     ],
 )
+@pytest.mark.usefixtures("default_data_home")
 def test_auto_remedy(available, expected):
     assert acp_client._auto_remedy(available) == expected
 

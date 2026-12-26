@@ -84,7 +84,7 @@ PARTS: tuple[ModuleType, ...] = (
 
 #: The backend's module-level surface: every name the one-module ``backend.py`` bound,
 #: dunders excluded. A name leaves this list only when the symbol it names is
-#: deliberately deleted.
+#: deliberately deleted; a name added since needs no line here.
 FROZEN_NAMES: tuple[str, ...] = (
     "ActivationVerdict",
     "Any",
@@ -97,7 +97,6 @@ FROZEN_NAMES: tuple[str, ...] = (
     "KIROCREW_SPAWNED_VALUE",
     "KIROCREW_SPAWN_INSTANCE_ENV",
     "Literal",
-    "MD_NOTEBOOK_APP_NAME",
     "Path",
     "PlatformCompositionError",
     "PortUnavailableError",
@@ -177,13 +176,16 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_health_probe_url",
     "_health_reconcile_lock",
     "_health_warn_lock",
+    "_in_motion",
     "_is_asgi_entry",
     "_is_shell_entry",
     "_keep_down",
     "_lifecycle_generation",
     "_listening_pids",
     "_lock",
+    "_moving_backend",
     "_open_contained_nofollow",
+    "_own_spawned_tree",
     "_pid_alive",
     "_pid_is_self_or_descendant_of",
     "_pidfile_lock",
@@ -214,6 +216,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_revoke_if_ceiling_closed",
     "_set_backend_health",
     "_settle_superseding_start",
+    "_settles_backend",
     "_shebang_argv",
     "_signal_backend_tree",
     "_spawn_owns_listener",
@@ -238,6 +241,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "annotations",
     "app_admission_denied",
     "app_backend_lifecycle_flock",
+    "app_backend_secret_mask_targets",
     "app_backend_visible_targets",
     "app_declared_mask_targets",
     "app_declared_readonly_targets",
@@ -246,6 +250,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "app_enabled_state",
     "app_execution_denied",
     "atomic_write",
+    "boot_refusal",
     "carveout_shadowed_by_foreign_mask",
     "cgroup_scope_argv",
     "concurrent",
@@ -253,6 +258,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "contextlib",
     "dataclass",
     "exec_backend_platform_refusal",
+    "exempt_from_admission",
     "field",
     "file_entry_point_refusal",
     "get_app_backend_port",
@@ -266,6 +272,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "is_builtin_app",
     "is_module_style_entry_point",
     "json",
+    "known_backend_owner",
     "list_app_processes",
     "list_apps",
     "logger",
@@ -347,8 +354,10 @@ FACADE_RESIDENTS: frozenset[str] = frozenset(
         "_clear_failed_spawn_state",
         "_start_app_backend_body",
         "_resolve_nvm_path",
+        "_find_node_tool",
         "_find_node_binary",
         "_find_npm_binary",
+        "_npm_child_path",
         "_is_asgi_entry",
         "_is_shell_entry",
         "_exec_backend_windows_refusal_text",
@@ -371,8 +380,7 @@ FACADE_MACHINERY: frozenset[str] = frozenset(
 GUARDED_FACADE_TEXT: tuple[tuple[str, str], ...] = (
     ("test_frontend_edition_build.py", '_platform_extra["KIROCREW_EDITION_DIR"]'),
     ("test_dev_fleet_app.py", "KIROCREW_HOME=str(config_dir())"),
-    ("test_dev_fleet_app.py", '"KIROCREW_PROJECT_DIR"'),
-    ("test_sandbox_dev_fleet_live_target.py", "_shipped_md_notebook"),
+    ("test_dev_fleet_app.py", "backend_settings_env()"),
     ("test_app_bridges.py", "resolve_app_python("),
     ("test_app_backend_spawn_env.py", "_host_grants.backend_env_names()"),
 )
@@ -551,15 +559,23 @@ class TestTheSurfaceSurvivesTheSplit(composition_contract_checks.TheFrozenInvent
     def test_dir_lists_the_exported_names(self) -> None:
         assert set(FROZEN_NAMES) <= set(dir(backend))
 
-    def test_a_star_import_carries_exactly_the_public_names_of_the_inventory(
+    def test_a_star_import_carries_exactly_the_public_names_of_the_family(
         self, tmp_path: Path
     ) -> None:
         # ``__all__`` is derived, and a star import consults it and never the module
         # ``__getattr__``. The machinery binds only private names, so nothing it needs
         # leaks into a star importer's namespace and nothing public goes missing. The
-        # star import runs in a real module loaded from ``tmp_path``, the one place a
-        # star import is legal.
-        public = {name for name in FROZEN_NAMES if not name.startswith("_")}
+        # public names are read from the facade's and the owners' own namespaces, so a
+        # new public name needs no edit here, and every public name of the inventory is
+        # among them. The star import runs in a real module loaded from ``tmp_path``,
+        # the one place a star import is legal.
+        public = {
+            name
+            for module in (backend, *PARTS)
+            for name in vars(module)
+            if not name.startswith("_")
+        }
+        assert {name for name in FROZEN_NAMES if not name.startswith("_")} <= public
         assert set(backend.__all__) == public
         probe_path = tmp_path / "backend_star_probe.py"
         probe_path.write_text("from kiro_crew.apps.backend import *\n", encoding="utf-8")

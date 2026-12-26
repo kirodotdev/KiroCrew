@@ -96,9 +96,33 @@ _FEATURES = frozenset(
         "kirocrew.memory.recalled",
         "kirocrew.lesson.injected",
         "kirocrew.skill.lazy_load.count",
-        "kirocrew.app.task.completed",
+        # Entity is app_public_id: a built-in or store name, else `private`;
+        # entity_version is app_public_version.
+        "kirocrew.app.installed",
+        "kirocrew.app.updated",
+        "kirocrew.app.uninstalled",
+        # Entity / entity_version as above; kind is the session_kind.
+        "kirocrew.app.session_started",
+        # Adds a turn's seconds; duration is app_duration_bucket.
+        "kirocrew.app.run_time",
+        # Adds a turn's credits when the backend billed any.
+        "kirocrew.app.credits",
+        "kirocrew.app.present",
+        # Owner views only: sent through the owner-gated /api/telemetry/app-view.
+        "kirocrew.app.opened",
+        "kirocrew.app.foreground_time",
         "kirocrew.channel.message.received",
+        # One per admitted dashboard chat turn; `mode` is a tuple-backed enum
+        # of the approval-mode ids with `other` as the remainder.
+        "kirocrew.approval_mode.turns",
         "kirocrew.ui.control.clicked",
+        # First run, one count per finished step (metrics/feature_usage.py):
+        # `step` and `action` are tuple-backed enums with `other` as the remainder.
+        "kirocrew.onboarding.step",
+        # Feature days (feature_days.py): at most one point per home, per feature,
+        # per local day of use. `feature`, `use`, `age` and `days_28` are closed
+        # lists with `other` as the remainder (feature_days.closed_point_attrs).
+        "kirocrew.feature.used",
     }
 )
 
@@ -145,6 +169,8 @@ _VOICE = frozenset(
 _RECOMMENDATIONS = frozenset(
     {
         "kirocrew.tips.feedback",
+        "kirocrew.tips.context_pick",
+        "kirocrew.tips.arm",
         "kirocrew.feature_video.status",
         "kirocrew.milestone.panel_opened",
         "kirocrew.milestone.starter_clicked",
@@ -177,6 +203,18 @@ _CHAT_RUNTIME_SHARE = frozenset(
     }
 )
 
+# Decision calls (metrics/decision_calls.py): the sustained rate and the
+# one-second bursts a hosted decision provider sizes per-user capacity from.
+# `point` is a shipped decision point, `lane`, `provider_kind`, `outcome` and
+# `at_least` are tuple-backed enums, each with `other` as the remainder. No
+# session key, model id, endpoint, refusal reason or text is an attribute.
+_DECISIONS = frozenset(
+    {
+        "kirocrew.decisions.calls",
+        "kirocrew.decisions.burst",
+    }
+)
+
 #: The v1 export allowlist: every metric a product destination may receive.
 PRODUCT_METRICS: "frozenset[str]" = (
     _SESSIONS
@@ -187,7 +225,21 @@ PRODUCT_METRICS: "frozenset[str]" = (
     | _VOICE
     | _RECOMMENDATIONS
     | _CHAT_RUNTIME_SHARE
+    | _DECISIONS
 )
+
+#: Names held back from EVERY network destination until a privacy sign-off
+#: clears what their points add up to. A PENDING name below only stays out of the
+#: product allowlist, so a destination with no ``allow`` would still send it; a
+#: held name is dropped for each destination ``provider._build_otlp_reader``
+#: builds, whatever its ``allow`` says (none, a preset, or a list that names it),
+#: by ``destination_filter.hold_back``. Only the local sink records it. Lifting a
+#: hold is removing the name here, in the pull request that records the sign-off:
+#: a maintainer's decision on that pull request (and adding it to
+#: PRODUCT_METRICS, if it is to reach product destinations at all).
+#:
+#: Empty today: with nothing held, ``hold_back`` returns each exporter unwrapped.
+HELD_FROM_EXPORT: "frozenset[str]" = frozenset()
 
 # PENDING -- reviewed for export but NOT exportable yet. Each one joins
 # PRODUCT_METRICS in the change that clears its reason, not before.
@@ -208,10 +260,14 @@ PRODUCT_METRICS: "frozenset[str]" = (
 #     histogram, and this allowlist takes counters and gauges only. It joins
 #     when the export path carries native histograms; until then the outcome
 #     mix is read from kirocrew.turn.completed.
+#   kirocrew.decisions.latency -- the same: closed attributes, histogram kind.
+#     The call rate and outcome mix are read from kirocrew.decisions.calls.
 #
 # Held on a missing instrument -- a name here with no instrument would export
 # nothing while reading as if it did:
 #   kirocrew.knowledge.searched
+#
+# Held on a privacy sign-off, from every destination: HELD_FROM_EXPORT above.
 #
 # Held on the kind oracle:
 #   kirocrew.crew.session.tree.roots -- an observable gauge declared outside

@@ -22,13 +22,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import served_dist
+
 #: The committed index (generated + curated tiers). This and
 #: :data:`AUTO_INDEX_PATH` are the only files read; nothing a tool caller
 #: passes becomes a path.
 INDEX_PATH = Path(__file__).resolve().parent / "docs" / "ui-index.generated.json"
 #: The build-time auto tier, shipped inside the dashboard bundle (never
 #: committed). Optional: absent in a source checkout with no frontend build.
-AUTO_INDEX_PATH = Path(__file__).resolve().parent / "static" / "dist" / "ui-index.auto.json"
+AUTO_INDEX_PATH = served_dist.dist_dir() / "ui-index.auto.json"
 _AUTO_ARTIFACT = "auto"
 _AUTO_AVAILABLE = "available"
 _AUTO_UNAVAILABLE = "unavailable"
@@ -114,6 +116,8 @@ _LOCALE_STOPWORDS: dict[str, frozenset[str]] = {
         "em posso ver encontrar mudar fica ficam",
         "it": "dove è sono come miei mie mio mia il lo la i gli le un una di del della in "
         "posso trovare vedere cambiare trovo",
+        "tr": "nerede nerde nasıl benim bu bir ne hangi mı mi mu mü var bulabilirim bulurum "
+        "bulmak görebilirim değiştirebilirim",
         "ru": "где мои мой моя мое моё находится находятся как найти посмотреть изменить можно "
         "я в на",
         "hi": "कहाँ कहां है हैं मेरी मेरा मेरे कैसे मैं को की का के में",
@@ -287,7 +291,7 @@ def _is_cjk(ch: str) -> bool:
 
 def normalize(text: str) -> str:
     """NFKC + casefold, every non letter/mark/number run collapsed to one space."""
-    folded = unicodedata.normalize("NFKC", text).casefold()
+    folded = unicodedata.normalize("NFKC", text).casefold().replace("i\u0307", "i")
     kept = "".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in folded)
     return _SPACE_RE.sub(" ", kept).strip()
 
@@ -329,8 +333,9 @@ def _bare_verb(q: _Text, locale: str) -> str | None:
     """The verb when the question is only action verbs (no object), else None."""
     if q.cjk:
         return q.core if q.core in _BARE_CJK_VERBS else None
-    if q.content and q.content <= _BARE_VERBS:
-        return " ".join(tok for tok in q.tokens if tok in q.content)
+    words = frozenset(q.content)
+    if words and words <= _BARE_VERBS:
+        return " ".join(tok for tok in q.tokens if tok in words)
     return None
 
 
@@ -345,7 +350,7 @@ def _noun_verb(q: _Text) -> str | None:
             if q.core.endswith(noun) and q.core[: -len(noun)] in _BARE_CJK_VERBS:
                 return q.core[: -len(noun)]
         return None
-    rest = q.content - _UI_NOUNS
+    rest = frozenset(q.content) - _UI_NOUNS
     if len(rest) == 1 and rest <= _BARE_VERBS and _UI_NOUNS & set(q.tokens):
         return next(iter(rest))
     return None
@@ -394,20 +399,24 @@ def _one_word(t: _Text) -> bool:
     return len(t.tokens) <= 1
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _Text:
     """One searchable form (a label or a curated search term) in one locale.
 
     ``content`` is the token set minus that locale's question words and
     ``core`` the CJK compact form minus question phrases: what coverage is
-    measured on.
+    measured on. The index holds about 12,000 of them for its whole life, so
+    they keep no ``__dict__``, and the index's forms share equal tokens, token
+    tuples and content tuples (*shared* in :meth:`of`).
     """
 
     norm: str
     compact: str
     cjk: bool
     tokens: tuple[str, ...]
-    content: frozenset[str]
+    #: A question's content words as a set; an index form's as a sorted tuple (it holds
+    #: about 10,000), so readers that need set operations take ``frozenset(t.content)``.
+    content: frozenset[str] | tuple[str, ...]
     core: str
     term: bool = False
     #: The catalog key a label form came from (None for a search term).
@@ -415,14 +424,33 @@ class _Text:
 
     @classmethod
     def of(
-        cls, raw: str, locale: str = DEFAULT_LOCALE, *, term: bool = False, key: str | None = None
+        cls,
+        raw: str,
+        locale: str = DEFAULT_LOCALE,
+        *,
+        term: bool = False,
+        key: str | None = None,
+        shared: dict[object, Any] | None = None,
     ) -> _Text:
+        """The form of *raw*. *shared*, when given, maps each token, token tuple and
+        content set already made to itself, so equal ones are one object; the index
+        passes one while it parses and drops it after. A question passes none."""
         norm = normalize(raw)
         compact = norm.replace(" ", "")
         cjk = any(_is_cjk(c) for c in compact)
         tokens = tuple(_stem(t) for t in norm.split(" ") if t)
+        if shared is not None:
+            tokens = tuple(shared.setdefault(t, t) for t in tokens)
+            tokens = shared.setdefault(tokens, tokens)
         stop = _stopwords(locale)
-        content = frozenset(t for t in tokens if t not in stop)
+        words = frozenset(t for t in tokens if t not in stop)
+        content: frozenset[str] | tuple[str, ...] = words
+        if shared is not None:
+            # An index form keeps its content words as a sorted tuple: a frozenset
+            # costs 216+ bytes and the index holds about 10,000 of them. Matching
+            # reads it through frozenset(), which returns a frozenset as it is.
+            kept = tuple(sorted(words))
+            content = shared.setdefault(kept, kept)
         core = _strip_cjk(compact)
         return cls(norm, compact, cjk, tokens, content, core, term, key)
 
@@ -497,36 +525,33 @@ def _score(
     # Words an ancestor's label explains leave the question before coverage is
     # measured; every other question word must still be explained by the form.
     ancestors: frozenset[str] = frozenset().union(*(c.content for c in context))
-    coverage = _jaccard(q.content - (ancestors - t.content), t.content)
+    tc = frozenset(t.content)  # an index form stores a tuple
+    qc = frozenset(q.content)
+    coverage = _jaccard(qc - (ancestors - tc), tc)
     # When the form and its path together explain EVERY question word ("import
     # an artifact": Import from a file, under Artifacts), the path's words also
     # count on the form's side, so a form's own extra word ("file") does not
     # sink it. A question word nobody explains ("dinner") keeps the strict share.
-    by_path = (ancestors & q.content) - t.content
-    if by_path and q.content <= t.content | by_path:
-        coverage = max(coverage, _jaccard(q.content, t.content | by_path))
-    q_content = tuple(tok for tok in q.tokens if tok in q.content)
+    by_path = (ancestors & qc) - tc
+    if by_path and qc <= tc | by_path:
+        coverage = max(coverage, _jaccard(qc, tc | by_path))
+    q_content = tuple(tok for tok in q.tokens if tok in qc)
     if len(t.norm) >= 3 and _contains_run(q.tokens, t.tokens):
         return _SCORE_LABEL_IN_QUERY + min(len(t.norm), 50), "label_phrase", coverage
     if q_content and len(" ".join(q_content)) >= 3 and _contains_run(t.tokens, q_content):
         return _SCORE_QUERY_IN_LABEL, "query_phrase", coverage
-    if phrase_only or not t.content:
+    if phrase_only or not tc:
         return 0, "", 0.0
-    matched = len(t.content & q.content)
-    if matched == len(t.content):
+    matched = len(tc & qc)
+    if matched == len(tc):
         return _SCORE_ALL_TOKENS + 10 * matched, "tokens", coverage
-    if matched >= 2 and matched / len(t.content) >= 0.6:
+    if matched >= 2 and matched / len(tc) >= 0.6:
         return _SCORE_MOST_TOKENS + 10 * matched, "tokens", coverage
     # The form matches part of the question and the path the rest ("Import from
     # a file" under Artifacts for "import an artifact"). The form must still
     # carry a question word and at least half of its own words: the path only
     # completes a match, it never makes one.
-    if (
-        matched >= 1
-        and by_path
-        and q.content <= t.content | by_path
-        and matched / len(t.content) >= 0.5
-    ):
+    if matched >= 1 and by_path and qc <= tc | by_path and matched / len(tc) >= 0.5:
         return _SCORE_MOST_TOKENS + 10 * matched, _PATH_BASIS, coverage
     return 0, "", 0.0
 
@@ -539,7 +564,7 @@ class _Index:
     surfaces: frozenset[str]
     labels: dict[str, dict[str, str]]
     #: location id -> locale -> searchable forms (label, aliases, then search terms).
-    texts: dict[str, dict[str, list[_Text]]] = field(default_factory=dict)
+    texts: dict[str, dict[str, tuple[_Text, ...]]] = field(default_factory=dict)
     conditions: dict[str, str] = field(default_factory=dict)
     reveal_states: dict[str, str] = field(default_factory=dict)
     #: (location id, locale) -> its ancestors' label forms, built on first use.

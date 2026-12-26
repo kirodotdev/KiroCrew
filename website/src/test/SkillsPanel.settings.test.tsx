@@ -98,13 +98,12 @@ describe('SkillsPanel – extra skill paths', () => {
     expect(field).toHaveValue('')
   })
 
-  it('connects the label, the description and the settings row to the field', async () => {
+  it('connects the label, the tip and the settings row to the field', async () => {
     wrap(<SkillsPanel />)
     const field = await loadedField('/opt/a\n~/b')
     const row = field.closest(`[data-setting-key="${EXTRA_PATH}"]`)
     expect(row).not.toBeNull()
-    expect(row).toHaveTextContent(/one folder path per line/i)
-    expect(within(row as HTMLElement).getByTitle(/blank lines are ignored/i)).toBeInTheDocument()
+    expect(within(row as HTMLElement).getByTitle(/one path per line/i)).toBeInTheDocument()
     expect(field).toHaveAttribute('placeholder', 'One folder per line')
   })
 

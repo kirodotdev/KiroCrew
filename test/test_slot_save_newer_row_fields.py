@@ -9,6 +9,7 @@ transcript, restores the slot, flushes and reads the file back.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from unittest.mock import AsyncMock, MagicMock
@@ -154,7 +155,7 @@ def test_the_websocket_chat_message_frame_never_carries_the_private_key(tmp_path
 
     _state, restored = _restored_with_newer_field(tmp_path, monkeypatch)
     row = next(m for m in restored.messages if UNKNOWN_ROW_FIELDS_KEY in m)
-    frame = chat_message_note("s1", row, workspace=None)
+    frame = chat_message_note("s1", row)
     assert UNKNOWN_ROW_FIELDS_KEY not in json.dumps(frame, default=str)
     assert "thumbs_up" not in json.dumps(frame, default=str)
 
@@ -311,7 +312,7 @@ async def _reconciled_after_a_late_writer(tmp_path, monkeypatch):
     from kiro_crew.dashboard.chat_utils import UNKNOWN_ROW_FIELDS_KEY
 
     pairs = [p for i in range(50) for p in (("user", f"q{i}"), ("assistant", f"a{i}"))]
-    state, path = _saved_slot(tmp_path, monkeypatch, *pairs)
+    state, path = await asyncio.to_thread(_saved_slot, tmp_path, monkeypatch, *pairs)
     _edit_rows(path, lambda rows: [row.update(blob="x" * 8000) for row in rows])
     restored = _restore(state)
     before = list(restored.messages)

@@ -32,10 +32,10 @@ from pathlib import Path
 from types import ModuleType as _ModuleType
 from typing import Any
 
-from kiro_crew import md_notebook_state as _md_notebook_state
 from kiro_crew import platform_compat
 from kiro_crew.apps import builtin_host_grants as _host_grants
 from kiro_crew.apps import deps_boot as _deps_boot_module
+from kiro_crew.apps import legacy_state_moves as _legacy_state_moves
 from kiro_crew.apps.execution import (
     app_execution_denied,
     is_builtin_app,
@@ -46,8 +46,10 @@ from kiro_crew.apps.interpreter import app_deps_dir, path_command_is_abi_matched
 from kiro_crew.apps.manager import app_dir, get_app_manifest
 from kiro_crew.apps.manifest import file_entry_point_refusal, is_module_style_entry_point
 from kiro_crew.apps.registry import minimal_env
+from kiro_crew.apps.setup_mask import app_setup_mask_targets, sel_key_locations
 from kiro_crew.config.loader import config_dir
 from kiro_crew.constants import (
+    KIROCREW_SEL_ROUTE_ENV,
     KIROCREW_SPAWN_INSTANCE_ENV,
     KIROCREW_SPAWNED_ENV,
     KIROCREW_SPAWNED_VALUE,
@@ -58,11 +60,10 @@ from kiro_crew.owner_only_files import ensure_directory as _ensure_directory
 from kiro_crew.owner_only_files import (
     open_log_for_append_owner_only as _open_log_for_append_owner_only,
 )
-from kiro_crew.sandbox import (
-    MD_NOTEBOOK_APP_NAME,
+from kiro_crew.sandbox import (  # noqa: F401 -- app_backend_secret_mask_targets stays in the surface
     RLIMIT_PROFILE_BUILD,
     RLIMIT_PROFILE_TOOL,
-    _md_notebook_degraded_mask_dirs,
+    app_backend_secret_mask_targets,
     app_backend_visible_targets,
     app_declared_mask_targets,
     app_declared_readonly_targets,
@@ -72,7 +73,9 @@ from kiro_crew.sandbox import (
     run_limited,
     wrap_argv,
 )
+from kiro_crew.sel import _TRUST_SUBDIR as _SEL_TRUST_SUBDIR
 from kiro_crew.sel import sel
+from kiro_crew.sel import sel_hmac_key_path as _sel_hmac_key_path
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 # ``importlib.reload`` of this module re-executes it in its existing namespace, and the
@@ -85,12 +88,17 @@ if "_PART_MODULES" in globals():
         _importlib.reload(_sys.modules[_reloaded])
     del _reloaded
 
-from kiro_crew.apps.backend_runtime.pidfile import _proc_start_time, _record_app_pid  # noqa: E402
+from kiro_crew.apps.backend_runtime.pidfile import (  # noqa: E402
+    _proc_start_time,
+    _record_app_pid,
+)
 from kiro_crew.apps.backend_runtime.ports import (  # noqa: E402
     _MAX_PORT,
     _MIN_PORT,
     PortUnavailableError,
+    _adoption_allowed,
     _allocated_ports,
+    _attributed_spawn,
     _capture_adopted_owners,
     _claim_port,
     _probe_adoption_health,
@@ -109,6 +117,7 @@ from kiro_crew.apps.backend_runtime.supervision import (  # noqa: E402
 )
 from kiro_crew.apps.backend_runtime.termination import (  # noqa: E402
     _drain_exited_root_tree,
+    _own_spawned_tree,
     _terminate_retired_spawn,
 )
 from kiro_crew.apps.backend_runtime.tracking import (  # noqa: E402
@@ -209,25 +218,53 @@ def _resolve_nvm_path(binary_name: str) -> str | None:
         return None
 
 
-def _find_node_binary() -> str | None:
-    """Find a usable node binary.
+def _find_node_tool(name: str) -> str | None:
+    """Find *name* (``node`` or ``npm``) for an app backend.
 
     Search order:
     1. nvm-managed node (via nvm.sh, :func:`_resolve_nvm_path`)
     2. System PATH
+    3. The Node.js install directories the MCP and build lookups already search
+       (:func:`kiro_crew.env.augmented_path`: Homebrew, ``/usr/local/bin``, mise,
+       asdf, fnm, Volta, n, nvm-windows, the nodejs.org installer's
+       ``%ProgramFiles%\\nodejs``), which a gateway opened from the macOS
+       Dock lacks: it inherits launchd's ``/usr/bin:/bin:/usr/sbin:/sbin``. Last,
+       so a node that steps 1 and 2 find keeps winning. Each directory is probed
+       with ``which_within``, so on Windows a file in the working directory
+       cannot answer for it.
     """
-    nvm_path = _resolve_nvm_path("node")
+    nvm_path = _resolve_nvm_path(name)
     if nvm_path:
         return nvm_path
-    return shutil.which("node")
+    found = shutil.which(name)
+    if found:
+        return found
+    from kiro_crew import env, soffice_discovery
+
+    for directory in env.augmented_path("").split(os.pathsep):
+        if directory and os.path.isabs(directory):
+            hit = soffice_discovery.which_within(os.path.join(directory, name), directory)
+            if hit:
+                return hit
+    return None
+
+
+def _find_node_binary() -> str | None:
+    """Find a usable node binary; the search order is :func:`_find_node_tool`'s."""
+    return _find_node_tool("node")
 
 
 def _find_npm_binary() -> str | None:
     """Find npm binary, same search order as node."""
-    nvm_path = _resolve_nvm_path("npm")
-    if nvm_path:
-        return nvm_path
-    return shutil.which("npm")
+    return _find_node_tool("npm")
+
+
+def _npm_child_path(node: str, path: str) -> str:
+    """*path* with *node*'s directory appended, for npm's ``#!/usr/bin/env node``.
+
+    Appended, so a node *path* already holds keeps winning.
+    """
+    return os.pathsep.join(p for p in (path, os.path.dirname(node)) if p)
 
 
 def _is_asgi_entry(entry: Any) -> bool:
@@ -242,19 +279,19 @@ def _is_asgi_entry(entry: Any) -> bool:
 def _is_shell_entry(entry: Path) -> bool:
     """Heuristic: is this entry point a shell launcher script?
 
-    True for a ``.sh`` file, or an extensionless executable whose first line
+    True for a ``.sh`` file, or an extensionless file whose first line
     is a non-Python shebang (e.g. ``bin/<name>`` with
     ``#!/usr/bin/env bash``). Files with any other extension (``.py``,
     ``.js``, ...) and python-shebang launchers are NOT shell entries — they
-    keep their existing interpreter branches.
+    keep their existing interpreter branches. The execute bit does not count:
+    a launcher without it (lost in transit, or a noexec mount) is still a shell
+    script, and the exec branch runs it through its shebang interpreter.
     """
     name = entry.name
     if name.endswith(".sh"):
         return True
     if "." in name:
         return False  # some other extension — not a bare launcher
-    if not os.access(entry, os.X_OK):
-        return False
     try:
         with open(entry, "rb") as fh:
             first_line = fh.readline(256)
@@ -372,6 +409,7 @@ def _start_app_backend(
 
     await_inflight = False
     spawn_placeholder: AppProcess | None = None
+    exited: AppProcess | None = None
     with _lock:
         if _untracked_at is not None and (
             app_name in _processes
@@ -398,6 +436,8 @@ def _start_app_backend(
             # self-deadlock the non-reentrant lock), then return the in-flight result.
             if getattr(existing, "starting", False):
                 await_inflight = True
+            elif platform_compat.IS_WINDOWS and existing.proc is not None:
+                exited = existing
         if not await_inflight:
             # Reserve a STARTING placeholder so a concurrent call sees this spawn in flight.
             spawn_placeholder = _starting_reservation(app_name)
@@ -426,6 +466,11 @@ def _start_app_backend(
     try:
         with app_backend_lifecycle_flock(app_name):
             flock_entered = True
+            if exited is not None and exited.proc is not None:
+                # Owed even if a stop retires this call: that stop never sees the replaced record.
+                _drain_exited_root_tree(
+                    app_name, exited.proc, exited.pid_start_time, exited.spawn_instance
+                )
             with _lock:
                 still_owner = _processes.get(app_name) is spawn_placeholder
             if not still_owner:
@@ -525,16 +570,6 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     # the record so a later ceiling re-check never re-resolves a path the app owns.
     _admitted_builtin = is_builtin_app(app_name=app_name, app_root=execution_path)
 
-    # Whether this spawn executes the SHIPPED md-notebook backend — provenance on the
-    # executed path the admission gate above vetted. Only the isolated-startup branch
-    # below reads it: that is the one spawn whose namespace holds an unmasked PAT, so
-    # interpreter startup hooks must not ride along. The state-file carve-out further
-    # down is keyed off the GENERIC ``is_builtin_app`` check instead, because it applies
-    # to every app that owns hidden leaves.
-    _shipped_md_notebook = app_name == MD_NOTEBOOK_APP_NAME and is_builtin_app(
-        app_name=app_name, app_root=execution_path
-    )
-
     if is_module_entry:
         entry = None  # sentinel; no file path for module-style entries
     else:
@@ -601,13 +636,25 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
             healthy = _probe_adoption_health(port, manifest.backend.healthCheck)
 
             if healthy:
+                # With apps_never_adopt_backend_listener on, a listener this run did not
+                # start is never adopted.
+                allowed = _adoption_allowed()
                 try:
                     sel().log_api_access(
                         caller="gateway", operation="app_backend_adopt",
-                        outcome="adopted", resources=f"{app_name} port={port}",
+                        outcome="adopted" if allowed else "refused_not_spawned_this_run",
+                        resources=f"{app_name} port={port}",
                     )
                 except Exception as exc:
                     logger.debug("SEL audit failed for app %s backend adopt: %s", app_name, exc)
+                if not allowed:
+                    logger.warning(
+                        "App %s: not adopting the instance on port %d: "
+                        "apps_never_adopt_backend_listener is on, so a listener this run did "
+                        "not start is not adopted. Stop that process, or free the port.",
+                        app_name, port,
+                    )
+                    return None
                 # Record owning PIDs at adoption time, scoped to the listener
                 # the health probe actually reached. The probe above only ever
                 # talks to 127.0.0.1:<port>; loopback_owner_pids mirrors the
@@ -704,11 +751,6 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     # KIROCREW_HOME override, the backend must read the SAME apps dir the
     # gateway minted the app secret into — minimal_env() strips the var.
     _platform_extra: dict[str, str] = {}
-    if os.environ.get("KIROCREW_PROJECT_DIR"):
-        # Platform var (same class as KIROCREW_HOME): the resolved project
-        # checkout. minimal_env() strips it; backends need it to locate the
-        # gateway's source checkout (e.g. to discover its worktrees).
-        _platform_extra["KIROCREW_PROJECT_DIR"] = os.environ["KIROCREW_PROJECT_DIR"]
     if os.environ.get("KIROCREW_EDITION_DIR"):
         # Platform var, same class as the above: whether this gateway is an
         # EDITION composition root. A backend that stages frontend build output
@@ -733,6 +775,13 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         # keeps the child on the SAME profile the gateway resolved. A profile
         # name, not a secret.
         _platform_extra["KIROCREW_PROFILE"] = os.environ["KIROCREW_PROFILE"]
+    # The settings the backend SDK's controls read, which minimal_env() strips: without
+    # them a spawned backend would accept an executable, or read a relocated credential
+    # home, that the gateway refuses. KIROCREW_PROJECT_DIR, the gateway's source checkout
+    # a backend also locates worktrees by, is among them.
+    from kiro_crew.apps.backend_settings_env import backend_settings_env
+
+    _platform_extra.update(backend_settings_env())
     for _policy_env in ("KIROCREW_SECURITY_POLICY", "KIROCREW_ADMISSION_POLICY"):
         # Forward the governance trust-root path overrides alongside the profile.
         # These are the operator's local policy sources
@@ -808,6 +857,9 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
             _platform_extra[_k] = _v
     env = minimal_env(
         PORT=str(port),
+        # A backend that listens on PORT alone (Node's ``listen(port)``) binds the
+        # wildcard address; frameworks that read HOST bind loopback instead.
+        HOST="127.0.0.1",
         KIROCREW_APP_NAME=app_name,
         KIROCREW_HOME=str(config_dir()),
         **_platform_extra,
@@ -844,6 +896,19 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     # only; no app-specific env is set here. The host rules are
     # ``gateway_origin.loopback_gateway_origin``'s, shared with ``AppContext``.
     gateway_origin = _loopback_gateway_origin()
+    # The origin and its proof go to every app, marker or not, as on main: a client outside
+    # this repository finds the gateway with them and needs no app token. The audit route
+    # does need it (minted only with the marker), so it has its own signal below.
+    # circular import: host_exec_grants -> manager -> backend
+    from kiro_crew.apps.host_exec_grants import host_exec_granted
+
+    _has_marker = host_exec_granted(app_name)
+    if gateway_origin and not _has_marker:
+        logger.warning(
+            "App %s has no owner-enable marker: it gets the gateway origin, but no audit "
+            "route, so its audit rows are written in-process and its SEL key stays readable",
+            app_name,
+        )
     if gateway_origin:
         env["KIROCREW_GATEWAY_ORIGIN"] = gateway_origin
     else:
@@ -872,6 +937,10 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                 else ""
             ),
         )
+    # The npm install below runs third-party lifecycle scripts, so it takes the env as it
+    # is HERE: before the per-app proxy secret and its origin proof, which are meant for
+    # the backend process alone, are added.
+    install_env = dict(env)
     # Inject the per-app proxy secret so the backend can verify the
     # X-KiroCrew-Proxy HMAC the gateway signs on every forwarded request
     # (CWE-306). Without it the loopback backend would trust any local caller.
@@ -898,6 +967,43 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                 gateway_origin.encode("utf-8"),
                 hashlib.sha256,
             ).hexdigest()
+    # The audit route and the key mask rest on this one signal: marker (app token), origin
+    # (where to post) and secret (who posts). ``sel_client``, ``sel_trust_root`` and the
+    # mask below read it and nothing else. The token mint refuses the local owner's own
+    # subjects (``validate_app_secret``), and the scope check refuses an app that is named
+    # like a shared route (``RESERVED_APP_PATH_SEGMENTS``) its own ``_sel`` path, so an app
+    # that carries one of those names keeps the old writer.
+    from kiro_crew.dashboard.token_auth_app_scope import RESERVED_APP_PATH_SEGMENTS
+    from kiro_crew.shared_crew.owner import LOCAL_BOOTSTRAP_SUBJECTS
+
+    # The mask names the key's path as it is NOW. The log's init runs the migration of a
+    # legacy key into ``trust/``; where it failed, the key stays at the legacy path and a
+    # sibling that finishes the move later would put it where this spawn's mask does not
+    # reach. So the route and the mask need the key already at its ``trust/`` path.
+    _key_migrated = False
+    if _has_marker and gateway_origin and _proxy_secret:
+        try:
+            sel()  # constructing the log runs the migration
+            _key_migrated = _sel_hmac_key_path().parent.name == _SEL_TRUST_SUBDIR
+        except Exception:  # noqa: BLE001 - the old writer and the readable key stay
+            logger.warning("App %s: the SEL key could not be located", app_name, exc_info=True)
+        if not _key_migrated:
+            logger.warning(
+                "App %s: the SEL key is not at its trust path (a legacy key that did not "
+                "migrate), so no audit route and no key mask for this spawn",
+                app_name,
+            )
+    if (
+        _has_marker
+        and app_name not in LOCAL_BOOTSTRAP_SUBJECTS
+        and app_name not in RESERVED_APP_PATH_SEGMENTS
+        and gateway_origin
+        and _proxy_secret
+        and _key_migrated
+    ):
+        env[KIROCREW_SEL_ROUTE_ENV] = "1"
+    else:
+        env.pop(KIROCREW_SEL_ROUTE_ENV, None)
     # Expose the provisioned deps dir (pip --target, above) to the child.
     # PYTHONPATH rather than an interpreter switch: it is honored identically
     # by the app's own venv interpreter and the gateway fallback, on every
@@ -934,7 +1040,7 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         if not node_bin:
             logger.error(
                 "App %s declares a Node.js backend but no node binary found. "
-                "Searched: nvm, PATH.",
+                "Searched: nvm, PATH, the Node.js install directories.",
                 app_name,
             )
             return None
@@ -970,11 +1076,18 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                 sandboxed_npm, _ = wrap_argv(
                     [npm_bin, "install", "--production", "--no-audit", "--no-fund"],
                     mode="standard",
+                    # Lifecycle scripts (postinstall) are third-party code: no gateway
+                    # secret file and no audit signing key.
+                    extra_hidden_dirs=app_setup_mask_targets(),
                 )
                 sandboxed_npm = cgroup_scope_argv(sandboxed_npm)  # cgroup DoS ceiling
+                npm_path = _npm_child_path(node_bin, install_env.get("PATH", ""))
                 npm_run = run_limited(
                     sandboxed_npm,
-                    cwd=str(pkg_dir), env=env, capture_output=True, timeout=120,
+                    cwd=str(pkg_dir),
+                    env={**install_env, "NODE_ENV": "production", "PATH": npm_path},
+                    capture_output=True,
+                    timeout=120,
                 )
             except Exception as exc:
                 logger.warning(
@@ -996,40 +1109,21 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     # Bundled app backends start with the user site disabled through the shared
     # helper. A non-bundled module-style child keeps its parent's policy because
     # Kiro Crew may itself be installed in the user site, and this ``-m`` launch
-    # supplies no independent import path. md-notebook keeps its stronger ``-I``
-    # contract because it re-admits the exact package root in its script body.
-    #
-    # ``-I`` drops cwd-on-sys.path and ``PYTHONPATH`` (it implies ``-E``), so the
-    # import universe md-notebook needs is restated EXPLICITLY: ``runpy`` (the
-    # machinery behind ``-m``) runs the module after inserting the root Kiro Crew
-    # itself was imported from. Correct across a venv install, a --user install,
-    # and a source tree; ``repr`` keeps both injected strings inert literals.
+    # supplies no independent import path.
     elif entry is None:
         python_bin = sys.executable
         _import_root = str(Path(__file__).resolve().parent.parent.parent)
         cwd = _import_root
-        if _shipped_md_notebook:
-            cmd = platform_compat.isolated_python_argv(
-                "-I",
-                "-c",
-                (
-                    "import runpy, sys; "
-                    f"sys.path.insert(0, {_import_root!r}); "
-                    f"runpy.run_module({entry_point!r}, run_name='__main__', alter_sys=True)"
-                ),
-                executable=python_bin,
-            )
-        else:
-            cmd = platform_compat.isolated_python_argv(
-                "-m",
-                entry_point,
-                executable=python_bin,
-            )
+        cmd = platform_compat.isolated_python_argv(
+            "-m",
+            entry_point,
+            executable=python_bin,
+        )
 
     # --- Exec (shell-launcher) backend ---
     # Explicit `backend.type: "exec"` (exec the entry point file as-is — also
     # the escape hatch for compiled/binary launchers the auto-detect can't
-    # identify), a `.sh` entry point, or an extensionless executable with a
+    # identify), a `.sh` entry point, or an extensionless file with a
     # non-Python shebang (e.g. `bin/<name>` with `#!/usr/bin/env bash` — the
     # common launcher-script pattern) is executed directly rather than
     # falling through to the Python branch (which would run bash source under
@@ -1220,38 +1314,16 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     # other spawn; its backend is their writer, so their exact spellings lift those seals
     # for this spawn only, on the same provenance.
     _visible = _visible + app_declared_readonly_targets(app_name, builtin=_admitted_builtin)
-    if _shipped_md_notebook:
-        # Move the Notes state into the app's data directory before the backend reads it.
-        # Spawn prep runs only the first move; this call runs both, the second only while
-        # no sandbox of an earlier build is alive. Marker-gated, so a second call is a stat
-        # and one directory sync. Until it is sealed, and the seal synced, the backend does
-        # not start, so no backend write can race the move.
-        if not _md_notebook_state.sealed_default_legacy_state():
-            logger.error(
-                "App %s: not starting until its one-time state move finishes (see the "
-                "warning above); the next start retries it",
-                app_name,
-            )
-            return None
-        _active_home = str(config_dir())
-
-        def _under_active_home(path: str) -> bool:
-            try:
-                return os.path.commonpath([_active_home, path]) == _active_home
-            except ValueError:  # another drive on Windows: not under this home
-                return False
-
-        if any(_under_active_home(d) for d in _md_notebook_degraded_mask_dirs()):
-            # A link under ``workspace/md-notebook`` makes every spawn mask that whole
-            # directory with a writable, namespace-only stand-in, and without its carve-out
-            # the state directory is one too. Any attach, clone or PAT save would then
-            # succeed and vanish on restart, so the backend does not start at all.
-            logger.error(
-                "App %s: not starting: workspace/md-notebook is reached through a link, so "
-                "its writes would be lost on restart; replace the link with a real directory",
-                app_name,
-            )
-            return None
+    # A former built-in whose state core still moves out of a layout core owned (a row
+    # in ``legacy_state_moves``) does not start until that move has sealed, nor while its
+    # legacy layout would swallow its writes. Asked for the shipped built-in (the
+    # provenance the carve-outs above use) and for a record adopted from the wheel's pin;
+    # every other app starts as before. Marker-gated, so once sealed it is a stat and one
+    # directory sync.
+    _legacy_refusal = _legacy_state_moves.backend_start_refusal(app_name, builtin=_admitted_builtin)
+    if _legacy_refusal is not None:
+        logger.error("App %s: %s", app_name, _legacy_refusal)
+        return None
     if _cache_visible:
         # SECURITY: refuse rather than carve when the cache sits beneath an
         # independently masked directory (a data home relocated under a credential
@@ -1263,7 +1335,47 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         _cache_target = str(policy_cache_dir())
         if not carveout_shadowed_by_foreign_mask(_cache_target):
             _visible = _visible + (_cache_target,)
-    sandboxed_cmd, cleanup_path = wrap_argv(cmd, mode="standard", extra_visible_dirs=_visible)
+    # The gateway's secret files stay readable by a running backend (an app such as Crew
+    # Tunnel mints its owner token from them; see the dashboard-token-auth spec, "App
+    # backends mint through the local secret").
+    # The SEL MAC key is hidden from every app backend that can reach the gateway's
+    # ``_sel`` route, builtin or not: the tier leaves ``trust/`` readable for in-sandbox
+    # tools, and such a backend writes its audit rows through the route
+    # (``apps/sel_client.py``) instead. An OS mask, so a backend that clears its own spawn
+    # marker still cannot read the key. The condition is ``sel_client.from_env``'s, the one
+    # signal set above: a backend with no marker, no origin (no valid bound port, or a
+    # gateway bound to a specific interface) or no secret has no route, so it keeps the
+    # real writer and the key rather than losing every audit row.
+    _sel_route = bool(env.get(KIROCREW_SEL_ROUTE_ENV))
+    if not _sel_route:
+        logger.warning(
+            "App %s: no gateway route for audit rows (no marker, origin or secret); "
+            "its SEL key stays readable",
+            app_name,
+        )
+    spawn_argv = cmd
+    if _cache_visible:
+        # A sandbox.min_level floor can raise this spawn to a tier whose launcher scrubs
+        # the cache-only markers from env; as trusted ``env`` assignments on the argv they
+        # are applied after that scrub, and ``env`` execs the backend in place.
+        from kiro_crew.mcp_discovery_probe import _with_post_scrub_markers
+
+        _markers = {
+            k: _platform_extra[k]
+            for k in (POLICY_CACHE_ONLY_ENV, POLICY_MAX_AGE_ENV)
+            if k in _platform_extra
+        }
+        spawn_argv = _with_post_scrub_markers(cmd, _markers)
+    sandboxed_cmd, cleanup_path = wrap_argv(
+        spawn_argv,
+        mode="standard",
+        extra_hidden_dirs=sel_key_locations() if _sel_route else (),
+        extra_visible_dirs=_visible,
+    )
+    _unconfined = list(sandboxed_cmd) == list(spawn_argv)
+    if _unconfined:
+        # No wrap was applied, so nothing scrubs the env: spawn the backend's own argv.
+        sandboxed_cmd = cmd
     # On Linux a non-null cleanup path is the namespace launcher script this process
     # generated, whose main() forks once: the Popen root waits for the server child.
     # IS_LINUX excludes the macOS seatbelt profile. A no-op wrap returns None, so an
@@ -1271,7 +1383,7 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     # execs without adding a fork. A future Linux tier writing a cleanup artifact
     # without forking must revisit this predicate.
     _forking_sandbox_launcher = platform_compat.IS_LINUX and cleanup_path is not None
-    if _cache_visible and list(sandboxed_cmd) == list(cmd):
+    if _cache_visible and _unconfined:
         # The wrap was a no-op, so this host has no OS confinement at all: no sandbox backend,
         # or agent.sandbox='off' with the sandbox_allow_no_isolation opt-in. Said once,
         # because the combination is worth naming — a centrally governed host running app code
@@ -1339,24 +1451,35 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         # both flags explicitly (NOT via **dict unpack — that breaks mypy's Popen
         # overload resolution on the build fleet): start_new_session=True is a
         # no-op on Windows, creationflags resolves to 0 (no-op) on POSIX.
+        # Imported here, as the gateway's MCP backend start does, so this module binds no new name.
+        from kiro_crew.deploy.engine import aws_spawn_command
+
         try:
-            proc = popen_limited(
-                sandboxed_cmd,
-                stdout=log_fh,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                cwd=cwd,
-                env=env,
-                start_new_session=platform_compat.IS_POSIX,
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-                # An app whose host grants ask for it (``build_rlimit``) gets the
-                # elevated-but-finite NOFILE ceiling: the backend is the ANCESTOR
-                # of its build workloads (vite/pip) and a 1024 hard cap starves
-                # every descendant. All other apps keep the standard policy.
-                profile=(
-                    RLIMIT_PROFILE_BUILD
-                    if app_name in _host_grants.build_rlimit_apps()
-                    else RLIMIT_PROFILE_TOOL
+            # Spawned and recorded for attribution in one step: a call the child
+            # makes while it starts is already its app's.
+            proc = _attributed_spawn(
+                app_name,
+                lambda: popen_limited(
+                    # A .cmd or .bat starts as one cmd.exe line, so each argument arrives as given.
+                    aws_spawn_command(sandboxed_cmd),
+                    stdout=log_fh,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    cwd=cwd,
+                    env=env,
+                    start_new_session=platform_compat.IS_POSIX,
+                    # Suspended on Windows until _own_spawned_tree has given it a tree Job.
+                    creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
+                    | platform_compat.CREATE_SUSPENDED,
+                    # An app whose host grants ask for it (``build_rlimit``) gets the
+                    # elevated-but-finite NOFILE ceiling: the backend is the ANCESTOR
+                    # of its build workloads (vite/pip) and a 1024 hard cap starves
+                    # every descendant. All other apps keep the standard policy.
+                    profile=(
+                        RLIMIT_PROFILE_BUILD
+                        if app_name in _host_grants.build_rlimit_apps()
+                        else RLIMIT_PROFILE_TOOL
+                    ),
                 ),
             )
         except OSError:
@@ -1373,6 +1496,9 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     # the process open. POSIX does not need it: the group id IS the leader's pid,
     # and its single identity probe stays in _record_app_pid on the success path.
     root_start_time = _proc_start_time(proc.pid) if platform_compat.IS_WINDOWS else None
+    if not _own_spawned_tree(app_name, proc, root_start_time):
+        log_fh.close()
+        return None
 
     # Verify the child SURVIVED its initial bind. A port collision (e.g. another
     # process grabbed the assigned port between our free-port probe and the child's
@@ -1420,6 +1546,8 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         port=port,
         pid=proc.pid,
         proc=proc,
+        # Set before publication: a stop that pops this record drains the tree pinned above.
+        pid_start_time=root_start_time,
         log_fh=log_fh,
         healthy=False,
         started_at=time.time(),
@@ -1450,7 +1578,9 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     logger.info("Started app %s backend on port %d (pid %d)", app_name, port, proc.pid)
 
     # Persist identity for the startup stale-reap (see _reap_stale_app_backends).
-    ap.pid_start_time = _record_app_pid(app_name, proc.pid, port, spawn_instance)
+    recorded_start_time = _record_app_pid(app_name, proc.pid, port, spawn_instance)
+    if recorded_start_time is not None:
+        ap.pid_start_time = recorded_start_time
 
     # Health check in background, then a standing liveness watch for as long as the
     # backend is tracked — see _supervise_backend_health.
@@ -1631,15 +1761,27 @@ if _typing.TYPE_CHECKING:
         _PORT_PROBE_TIMEOUT,
         _SPAWN_SURVIVAL_CHECKS,
         _SPAWN_SURVIVAL_INTERVAL,
+        _exited_root_left_workers,
         _find_free_port,
+        _leads_recorded_session,
         _listening_pids,
         _pid_is_self_or_descendant_of,
         _port_is_listening,
+        _prune_exited_children_locked,
+        _spawn_attribution_lock,
         _spawn_owns_listener,
+        _spawned_children,
+        _spawned_job_members,
+        _spawned_job_roots,
+        _spawned_sessions,
+        known_backend_owner,
+        process_ancestry,
         recorded_backend_port,
         spawned_backend_owner,
         spawned_backend_owns_pid,
+        spawned_child_app,
         unstopped_backend_port,
+        weakref,
     )
     from kiro_crew.apps.backend_runtime.probe import (  # noqa: F401
         _HEALTH_CHECK_TIMEOUT,
@@ -1719,6 +1861,8 @@ if _typing.TYPE_CHECKING:
         _restart_exited_backend,
         _settle_superseding_start,
         app_admission_denied,
+        boot_refusal,
+        exempt_from_admission,
         revive_lost_app_backends,
         shipped_builtin_app_root,
         shutdown_event,
@@ -1730,6 +1874,7 @@ if _typing.TYPE_CHECKING:
     from kiro_crew.apps.backend_runtime.startup import (  # noqa: F401
         _BOOT_SPAWN_MAX_WORKERS,
         _preclaim_fixed_ports,
+        _rederive_stale_worker_spec,
         _start_backends_concurrently,
         concurrent,
         list_apps,
@@ -1762,12 +1907,17 @@ if _typing.TYPE_CHECKING:
     from kiro_crew.apps.backend_runtime.tracking import (  # noqa: F401
         _FACADE,
         _LIFECYCLE_STOP,
+        Callable,
         ContextVar,
         Iterator,
+        _in_motion,
+        _moving_backend,
         _restart_attempts,
+        _settles_backend,
         contextlib,
         dataclass,
         field,
+        functools,
         get_app_backend_port,
         get_app_process,
         health_reconcile_lock,

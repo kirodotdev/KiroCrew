@@ -1,0 +1,124 @@
+"""A gateway inside WSL names the Linux spelling of a Windows-spelled project folder.
+
+A person who runs the gateway in WSL picks folders in the Windows browser and pastes
+``\\\\wsl.localhost\\<distro>\\...``, ``\\\\wsl$\\<distro>\\...`` or ``D:\\...``.
+The text is still refused (nothing new is accepted), and the refusal now names the
+spelling that works. WSL is stood in by replacing the module's ``is_wsl``.
+"""
+
+from __future__ import annotations
+
+import os
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from kiro_crew.dashboard import chat_folders_paths
+from kiro_crew.dashboard.chat import api_chat_slot_project
+from kiro_crew.dashboard.chat_folders_paths import _validate_project_dir
+from kiro_crew.dashboard.state import DashboardState, _ChatSlot
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="the gateway under test runs on Linux")
+
+_PROJ = "/home/me/proj"
+
+
+def wsl_spelling_hint(raw: str) -> str:
+    return chat_folders_paths.wsl_spelling_hint(raw)
+
+
+@pytest.fixture
+def wsl(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(chat_folders_paths, "is_wsl", lambda: True, raising=False)
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+
+
+@pytest.mark.parametrize(
+    ("raw", "linux"),
+    [
+        ("\\\\wsl.localhost\\Ubuntu\\home\\me\\proj", _PROJ),
+        ("\\\\wsl$\\ubuntu\\home\\me\\proj\\", _PROJ),
+        ("//wsl.localhost/Ubuntu/home/me/proj", _PROJ),
+        ("\\\\wsl.localhost\\Ubuntu", "/"),
+        ("D:\\work\\proj", "/mnt/d/work/proj"),
+        ("c:/Users/me", "/mnt/c/Users/me"),
+        ("D:\\", "/mnt/d"),
+    ],
+)
+def test_a_windows_spelling_names_its_linux_spelling(wsl: None, raw: str, linux: str) -> None:
+    assert wsl_spelling_hint(raw).endswith(f"Linux spelling: {linux}")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "\\\\wsl.localhost\\Debian\\home\\me\\proj",  # another distro: not visible here
+        "\\\\host.invalid\\share\\proj",
+        "D:work",
+        "proj",
+        _PROJ,
+        "",
+    ],
+)
+def test_other_text_gets_no_hint(wsl: None, raw: str) -> None:
+    assert wsl_spelling_hint(raw) == ""
+
+
+def test_no_hint_outside_wsl(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(chat_folders_paths, "is_wsl", lambda: False, raising=False)
+    assert wsl_spelling_hint("D:\\work\\proj") == ""
+
+
+@pytest.mark.parametrize(
+    ("raw", "first"),
+    [
+        ("\\\\wsl.localhost\\Ubuntu\\home\\me\\proj", "must be an absolute path"),
+        ("D:\\work\\proj", "must be an absolute path"),
+        ("//wsl.localhost/Ubuntu/home/me/proj", "must be an existing directory"),
+    ],
+)
+def test_the_folder_refusal_names_the_spelling_and_still_refuses(
+    wsl: None, raw: str, first: str
+) -> None:
+    resolved, err = _validate_project_dir(raw)
+    assert resolved == ""
+    assert err is not None and first in err
+    assert "Linux spelling" in err
+
+
+def test_a_linux_refusal_reads_as_before(wsl: None, tmp_path) -> None:
+    assert _validate_project_dir("proj") == ("", "Project directory must be an absolute path")
+    missing = str(tmp_path / "missing")
+    assert _validate_project_dir(missing) == ("", "Project directory must be an existing directory")
+
+
+def _state(slot: _ChatSlot) -> DashboardState:
+    state = MagicMock(spec=DashboardState)
+    state._slots = {slot.key: slot}
+    state.push_slots_update = MagicMock()
+    state.sessions = MagicMock()
+    state.sessions.reset = AsyncMock()
+    state.sessions.get_provider = MagicMock(return_value=None)
+    state.sessions.session_keys = MagicMock(return_value=frozenset())
+    return state
+
+
+@pytest.mark.asyncio
+async def test_the_chat_project_pick_names_the_spelling(wsl: None) -> None:
+    slot = _ChatSlot("test")
+    app = web.Application()
+    app["state"] = _state(slot)
+    app.router.add_post("/api/chat/slots/{slot}/project", api_chat_slot_project)
+    with patch("kiro_crew.dashboard.chat_handlers._save_recent_project"):
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post(
+                "/api/chat/slots/test/project",
+                json={"project": "\\\\wsl.localhost\\Ubuntu\\home\\me\\proj"},
+            )
+            assert resp.status == 400
+            error = (await resp.json())["error"]
+    assert error.startswith("Not a directory. ")
+    assert error.endswith(f"Linux spelling: {_PROJ}")
+    assert not slot.project

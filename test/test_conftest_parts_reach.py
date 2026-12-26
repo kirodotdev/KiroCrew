@@ -46,6 +46,13 @@ pytestmark = pytest.mark.xdist_group(name="tree_scan_conftest_parts_reach")
 _CONFTESTS = ("conftest.py", "test/conftest.py")
 
 _LOOP_JOIN = "test/conftest_floor_restores.py::_join_test_loop_executor"
+_MIRROR_PRUNE = "test/conftest_floor_configure.py::_prune_bytecode_mirror_of_gone_checkouts"
+_MIRROR_PRUNE_PATH = "test/conftest_floor_configure.py::_mirror_path"
+#: Why a patch of the protocol's clock never reaches the session-end mirror prune.
+_PROTOCOL_ONLY = (
+    "the patch drives pytest_runtest_protocol alone and never ends a session, so the "
+    "session-end bytecode mirror prune does not run under it"
+)
 
 #: Patches whose test exercises only the conftest's own reader of the patched name, as
 #: (patching file, patching function, conftest, name) -> {moved reader: why it is not run}.
@@ -76,11 +83,18 @@ _MOVED_READERS_THE_PATCH_SKIPS: dict[tuple[str, str, str, str], dict[str, str]] 
         for reader in (
             "home.py::_agent_spec_seam_modules",
             "home.py::_isolate_kiro_sessions_dir",
+            "home.py::_isolate_shared_kiro_paths",
             "seams.py::_isolate_launchd_paths",
             "seams.py::_isolate_sandbox_mount_source_roots",
             "seams.py::_pin_agent_state_sidecar",
             "seams.py::_pin_kill_and_reap_group_probe",
         )
+    }
+    | {
+        _MIRROR_PRUNE_PATH: (
+            "the test swaps importlib only while its body runs; this reader runs from "
+            "pytest_sessionfinish, after every test body has restored the binding"
+        ),
     },
     (
         "test/test_xdist_escaped_failure_guard.py",
@@ -93,6 +107,7 @@ _MOVED_READERS_THE_PATCH_SKIPS: dict[tuple[str, str, str, str], dict[str, str]] 
             "pytest_runtest_protocol, which stays in conftest.py; it never runs the "
             "per-test event-loop join"
         ),
+        _MIRROR_PRUNE: _PROTOCOL_ONLY,
     },
     (
         "test/test_xdist_escaped_failure_guard.py",
@@ -105,6 +120,34 @@ _MOVED_READERS_THE_PATCH_SKIPS: dict[tuple[str, str, str, str], dict[str, str]] 
             "pytest_runtest_protocol, which stays in conftest.py; it never runs the "
             "per-test event-loop join"
         ),
+        _MIRROR_PRUNE: _PROTOCOL_ONLY,
+    },
+    (
+        "test/test_host_service_guard.py",
+        "TestRepositoryRootResidueGuard.test_an_ignored_name_round_trips_whatever_its_spelling",
+        "conftest.py",
+        "_REPO_ROOT",
+    ): {
+        "test/conftest_floor_reporting.py::_list_entries": (
+            "the test points the residue guard's root at a temporary repository on a "
+            "private by-path copy to drive _not_ignored, which stays in conftest.py; "
+            "this reader's _REPO_ROOT is the part's own same-named binding, which "
+            "locates the repository's node-id lists and is never read by the guard"
+        )
+    },
+    (
+        "test/test_host_service_guard.py",
+        "TestRepositoryRootResidueGuard._started_on",
+        "conftest.py",
+        "_REPO_ROOT",
+    ): {
+        "test/conftest_floor_reporting.py::_list_entries": (
+            "the helper points the checkout guard's root at a temporary repository on a "
+            "private by-path copy to drive pytest_sessionstart and pytest_sessionfinish, "
+            "which stay in conftest.py and hand that root to the checkout helpers; this "
+            "reader's _REPO_ROOT is the part's own same-named binding, which locates the "
+            "repository's node-id lists and is never read by the guard"
+        )
     },
 }
 
@@ -117,6 +160,10 @@ _STRING_PLUGIN_PATCHES: dict[tuple[str, str, str, str], dict[str, str]] = {
             "the inner session (-p conftest, the rootdir file) runs tests that request no "
             "event_loop fixture, so the per-test event-loop join returns before it reads "
             "the clock"
+        ),
+        _MIRROR_PRUNE: (
+            "the inner session's mirror prune reads the clock only to age bytecode "
+            "mirrors; nothing the inner session asserts depends on that age"
         ),
     },
 }
@@ -1066,6 +1113,34 @@ def test_each_part_belongs_to_the_conftest_its_name_says() -> None:
     assert root_parts and suite_parts
     assert root_parts == floor
     assert suite_parts == on_disk - floor
+
+
+def test_every_fixture_a_part_defines_is_bound_by_its_conftest() -> None:
+    """Pytest collects a fixture from the conftest's namespace, never from a part's.
+
+    So a part's fixture that the conftest's ``from conftest_* import`` block leaves out
+    never runs, autouse or not, and nothing at runtime says so.
+    """
+    unbound = []
+    for conftest in _CONFTESTS:
+        bound = {
+            alias.asname or alias.name
+            for node in ast.walk(ast.parse(_text(_REPO / conftest)))
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+        }
+        for part in conftest_family(_REPO, conftest)[1:]:
+            unbound += [
+                f"{part}::{node.name}"
+                for node in ast.parse(_text(_REPO / part)).body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and any(
+                    ast.unparse(getattr(d, "func", d)).endswith("fixture")
+                    for d in node.decorator_list
+                )
+                and node.name not in bound
+            ]
+    assert not unbound, f"fixtures a conftest part defines that its conftest never binds: {unbound}"
 
 
 def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(

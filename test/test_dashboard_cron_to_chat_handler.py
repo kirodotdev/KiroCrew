@@ -35,7 +35,7 @@ def _make_state(jobs=None, history_messages=None, notifications=None):
             slot.messages = []
             slot.title = ""
 
-            def append(role, content, cls, broadcast=True, meta=None, mint_mid=True):
+            def append(role, content, cls, ts="", broadcast=True, meta=None, mint_mid=True):
                 # Mirror the real ``_ChatSlot.append`` contract: preserve a
                 # supplied durable id and mint only when the caller allows it.
                 # History hydration passes ``mint_mid=False`` so a legacy row
@@ -99,7 +99,13 @@ class TestApiCronToChat:
                 # may have edited since. Pinning it here keeps a later
                 # refactor from silently pairing the two again.
                 mock_inject.assert_called_once_with(
-                    state, job, "Hello world", history=ANY, dismissed=ANY, include_prompt=False
+                    state,
+                    job,
+                    "Hello world",
+                    history=ANY,
+                    dismissed=ANY,
+                    stored_line=ANY,
+                    include_prompt=False,
                 )
 
     @pytest.mark.asyncio
@@ -193,6 +199,21 @@ class TestApiCronToChat:
         assert slot._turn_timeout_hydrated is True
 
     @pytest.mark.asyncio
+    async def test_deleted_job_with_history_takes_its_transcripts_creation_time(self):
+        # The tab is new; the chat is not. It shows the transcript's creation time.
+        state = _make_state(history_messages=[{"role": "assistant", "content": "world"}])
+        state.get_slot.return_value = None  # no tab yet, so the stored line is read
+        state.conversation_log.get_metadata_status.return_value = (
+            {"_type": "metadata", "created_at": "2026-01-02T03:04:05+00:00"},
+            True,
+        )
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/crons/deleted123/to-chat")
+            assert resp.status == 200
+        slot = state.get_or_create_slot("cron-deleted123")
+        assert slot.created_at == "2026-01-02T03:04:05+00:00"
+
+    @pytest.mark.asyncio
     async def test_deleted_job_keeps_a_turn_limit_set_during_the_metadata_read(self):
         # A user's change that commits while the off-loop read runs is newer than
         # the line the read returns, so the restore leaves it in place.
@@ -218,8 +239,13 @@ class TestApiCronToChat:
         # unread rather than taking this transcript's.
         state = _make_state(history_messages=[{"role": "assistant", "content": "world"}])
 
+        reads = []
+
         def _read_while_rebound(_key):
-            state.get_or_create_slot("cron-deleted123").linked_session_key = "cron:other"
+            # The first read is the display floor's, before the tab is bound.
+            reads.append(_key)
+            if len(reads) > 1:
+                state.get_or_create_slot("cron-deleted123").linked_session_key = "cron:other"
             return {"_type": "metadata", "turn_timeout_secs": 28800}, True
 
         state.conversation_log.get_metadata_status.side_effect = _read_while_rebound
@@ -324,7 +350,7 @@ class TestBindCronSlotDismissed:
         job.agent_id = "agent"
         job.memory_store = ""
         with (
-            patch.object(cron_inject, "hydrate_slot_from_history", lambda s, h: None),
+            patch.object(cron_inject, "hydrate_slot_from_history", lambda s, h, hidden: None),
             patch.object(
                 cron_inject,
                 "_restore_dismissed_source_links",

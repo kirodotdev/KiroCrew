@@ -5,8 +5,8 @@ from the lease (``RenewCrewLease``). The client only ever talks to a
 :class:`HostTokenSource`, so where the token comes from never touches the
 connection code. The lease client is
 :class:`~kiro_crew.relay_client.lease.LeaseHostTokenSource`; this module ships the
-seam and :class:`UnavailableHostTokenSource`, the default while no lease service
-is configured: it refuses, so turning the relay on without a source reports why
+seam and :class:`UnavailableHostTokenSource`, the default for a provider built
+with no source: it refuses, so turning the relay on without a source reports why
 it cannot connect instead of dialling with nothing.
 
 A credential is never logged and never part of a ``repr``.
@@ -69,9 +69,11 @@ def token_claims(token: str) -> dict:
     """The host token's payload, read but not verified: the relay verifies it.
 
     The client reads only ``kind`` and ``sub``, which say whose Crew this is, to
-    tell the dashboard's relay ingress who the owner is, and the lease client reads
-    ``iat`` and ``exp`` for the token's lifetime. Nothing here trusts the token for
-    access; the relay checks its signature on every dial.
+    tell the dashboard's relay ingress who the owner is; ``iss``, ``rgn`` and ``ep``,
+    which say what a person's access token for this Crew must name
+    (``access_token.access_scope``); and the lease client reads ``iat`` and ``exp``
+    for the token's lifetime. Nothing here trusts the token for access; the relay
+    checks its signature on every dial.
     """
     parts = token.split(".")
     if len(parts) != 3:
@@ -111,11 +113,24 @@ class HostTokenUnavailable(Exception):
     """
 
 
+#: What a lease says while it simply has not issued the first host token yet. The
+#: client reads this prefix to tell that wait (still starting) from a failure that
+#: needs the owner (a sign-in that cannot host, an unreachable service).
+HOST_TOKEN_NOT_ISSUED_YET = "the lease service has not issued a host token yet"
+
+
 class HostTokenRetryLater(Exception):
     """No host token right now, for a reason that can pass (the backend is down).
 
     The client backs off with the same steps as a reconnect and asks again.
+    *cannot_host_yet* says the wait is on this Crew's own eligibility (its sign-in,
+    or remote access refused for its account or organization), not a fault on the
+    way to the service.
     """
+
+    def __init__(self, message: str = "", *, cannot_host_yet: bool = False) -> None:
+        super().__init__(message)
+        self.cannot_host_yet = cannot_host_yet
 
 
 class HostTokenSource(Protocol):
@@ -150,17 +165,22 @@ class HostTokenSource(Protocol):
         """
         ...
 
+    def relay_ready(self) -> None:
+        """A host connection reached ``ready``; a source that reports it says so soon."""
+        ...
+
     async def aclose(self) -> None:
         """Stop any renewals in the background and release what the source holds."""
         ...
 
 
 class UnavailableHostTokenSource:
-    """The default source: no lease service is configured, so there is no host token."""
+    """The default source when an edition names the relay but brings no host token source."""
 
     MESSAGE = (
-        "Remote Control has no host token source: set tunnel.relay_lease_url and "
-        "tunnel.relay_lease_credential so the Crew can hold a lease"
+        "Remote Control has no host token source: set tunnel.relay_lease_credential "
+        "(and tunnel.relay_lease_url only for a local test lease service) "
+        "so the Crew can hold a lease"
     )
 
     async def current(self) -> HostCredential:
@@ -177,6 +197,9 @@ class UnavailableHostTokenSource:
         connected: Optional[RelayConnected],
         people: Optional[ConnectedPeople] = None,
     ) -> None:
+        return None
+
+    def relay_ready(self) -> None:
         return None
 
     async def aclose(self) -> None:

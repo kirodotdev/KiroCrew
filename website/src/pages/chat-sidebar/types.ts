@@ -7,6 +7,8 @@ export interface Slot {
   key: string
   title?: string
   running: boolean
+  /** Shared Crew: the running turn still waits in fair admission and has not started. */
+  admission_queued?: boolean
   /**
    * The session that OPENED this one through `session_create`, or null when nobody
    * did. Comes straight off the slots broadcast (`_attach_slot_parents`).
@@ -22,7 +24,7 @@ export interface Slot {
    * nearest session above it that is still open. The row then wears the same
    * closed-creator glyph an orphan does, one level in.
    */
-  parent?: { slot?: string; key?: string | null; ancestor?: boolean; title?: string } | null
+  parent?: { slot?: string; key?: string | null; ancestor?: boolean; title?: string; via?: 'nest' } | null
   /** Present and true while the gateway's lineage projection is still seeding for the
    *  current store, which makes THIS frame's `parent` provisional rather than final.
    *  Absent on an ordinary frame, and absent when there is nothing to wait for (the
@@ -31,6 +33,9 @@ export interface Slot {
   lineage_pending?: boolean
   /** A Crew Mode root (`crew_mode.stamp_rows`): the Crew Mode chip matches it. */
   crew_mode_root?: boolean
+  /** Who opened the session (the gateway's `SlotOrigin`): `"cron"` on a scheduled
+   *  job's tab and on a chat a job opened, which the Scheduled jobs chip matches. */
+  origin?: string
   /** On a session a Crew Mode root dispatched: the root's key. Such rows are left
    *  out of the list before it is built (`crewModeView`). */
   crew_root?: string
@@ -90,9 +95,14 @@ export interface Slot {
   // offers (`is_interruption_stale`). The row and the composer still treat the
   // session as interrupted; only the "Resume N sessions" row leaves it out.
   interrupted_stale?: boolean
+  // The interrupted turn ended on a sign-in error with nothing after it
+  // (`newest_error_is_sign_in`), so the row names the sign-in first.
+  interrupted_by_sign_in?: boolean
   // The slot snapshot can report live child work before the detailed activity
   // map hydrates after reconnect. Never present that gap as an idle interruption.
   subagents_running?: boolean
+  // Sub-agents queued for this session, as the slots push last published them.
+  subagents_queued?: number
   // Queued turns are also a server-rejected Resume state, even when the slot's
   // own turn is currently idle.
   queue_depth?: number
@@ -113,6 +123,8 @@ export interface Slot {
   // positive claim only: a falsy value never means "mismatch".
   effective_agent?: string
   model?: string  // '' / absent = provider-default ("auto")
+  /** The session's own effort level; '' / absent = runs at the configured default. */
+  reasoning_effort?: string
   // Message count from the slot payload. Already carried by every ChatSlot
   // (redux seeds it in addSlotOptimistic and SessionGridView renders it); it was
   // simply never declared on this local view of the type.
@@ -124,6 +136,8 @@ export interface Slot {
    *  matter what the backend sends. */
   executor?: 'local' | 'remote'
   instance_id?: string
+  /** A read-only cron run transcript — see `ChatSlot` in ../../types. */
+  cron_run_read_only?: boolean
   created?: string
   /** Shared Crew creator, when the gateway records one. Display only. */
   attribution?: SessionAttribution | null
@@ -150,6 +164,8 @@ export interface Slot {
   pinned?: boolean
   /** The per-row mute (see ChatSlot.muted); drawn as a marker at rest. */
   muted?: boolean
+  /** The per-session chip switch (see ChatSlot.source_links_off). */
+  source_links_off?: boolean
   /** A worker tab's process: `released` once the idle sweep stopped it. */
   process?: 'live' | 'released'
   tags?: string[]
@@ -199,6 +215,7 @@ export interface HistoryItem {
   agent?: string  // persisted in JSONL metadata (set on session create + agent switch)
   memory_mode?: 'persistent' | 'incognito' | 'temporary'
   folder_id?: string  // folder the session was filed in; used to group search results
+  attribution?: SessionAttribution | null  // who started it, on a Shared Crew
 }
 
 export interface AgentInfo {
@@ -213,7 +230,7 @@ export interface AgentInfo {
   display_name?: string
 }
 
-export type SessionFilterKey = 'unread' | 'running' | 'pinned' | 'recent' | 'crew'
+export type SessionFilterKey = 'unread' | 'running' | 'pinned' | 'recent' | 'cron' | 'crew'
 
 /**
  * Which session lane the list renders. One persisted preference, three values.

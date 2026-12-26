@@ -197,9 +197,15 @@ def _seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, opened) -> Seeded:
 
     # ``resource_pressure_gb: 0`` is the documented off switch for the [RESOURCES]
     # advisory. Without it the payload depends on how much free memory the host
-    # happens to have, which is not a property of the memory path.
+    # happens to have, which is not a property of the memory path. The goldens were
+    # recorded under the old relevance tests, so ``memory.relevance_rule`` is ``off``.
     (home / "config.json").write_text(
-        json.dumps({"agent": {"resource_pressure_gb": 0, "resource_critical_gb": 0}}),
+        json.dumps(
+            {
+                "agent": {"resource_pressure_gb": 0, "resource_critical_gb": 0},
+                "memory": {"relevance_rule": "off"},
+            }
+        ),
         encoding="utf-8",
     )
     assert KiroCrewConfig.load().agent.resource_pressure_gb == 0
@@ -485,27 +491,29 @@ def _blocks(payload: str) -> dict[str, str]:
     return out
 
 
-#: Byte extent of every block in the normalized default session context, and the
-#: total. Regenerate ONLY as part of a reviewed change to what a block contains.
+#: Byte extent of every block in the normalized default session context.
+#: Regenerate ONLY as part of a reviewed change to what a block contains. The total
+#: is their sum, not a pinned number of its own: two changes to different blocks
+#: then edit different lines (testing-conventions.md § Merge-safe ratchets and
+#: counts), and each block's extent stays exact.
 EXPECTED_EXTENTS = {
-    "[CRITICAL RULES": 4338,
+    "[CRITICAL RULES": 4492,
     "[CURRENT DATE]": 48,
     "[CURRENT AGENT]": 196,
     "[WORKSPACE IDENTITY]": 376,
     "[DOCUMENTATION]": 235,
     "[Memory —": 2077,
-    "[Skills:]": 413,
-    "[Learned corrections": 320,
+    "[Skills:]": 456,
+    "[Learned corrections": 374,
 }
-EXPECTED_TOTAL = 8003
 
 
 def test_session_context_char_extents(seeded: Seeded) -> None:
-    """Every block's char extent, and the total, are what they were."""
+    """Every block's char extent is what it was, and the blocks cover the payload."""
     payload = seeded.normalize(_session_context(seeded))
     extents = {marker: len(text) for marker, text in _blocks(payload).items()}
     assert extents == EXPECTED_EXTENTS
-    assert sum(extents.values()) == len(payload) == EXPECTED_TOTAL
+    assert sum(extents.values()) == len(payload)
 
 
 def test_total_stays_under_the_production_ceiling(seeded: Seeded) -> None:
@@ -712,6 +720,8 @@ def test_memory_is_injected_on_the_first_message_only(seeded: Seeded) -> None:
     first, _ = seeded.builder.build_message(QUERY, True, session_key=SESSION_KEY)
     for marker in _MEMORY_MARKERS:
         assert marker in first, marker
+    # The first turn landed: what a build sends once per context window is told.
+    seeded.builder.commit_skill_bodies(SESSION_KEY)
 
     follow_up, _ = seeded.builder.build_message(
         "and what about the rollback?", False, session_key=SESSION_KEY
@@ -723,7 +733,13 @@ def test_memory_is_injected_on_the_first_message_only(seeded: Seeded) -> None:
 
     # Main's warm-session request boundary keeps the current user text last;
     # the reply-format reminder does not trigger another memory injection.
-    assert follow_up.startswith("[REPLY FORMAT RULES]\n")
+    # The date rides first, the default reply style as its one-line reminder, then the rules.
+    dated, _, rest = follow_up.partition("\n\n")
+    assert dated.startswith("[CURRENT DATE] ") and "\n" not in dated
+    assert rest.startswith(
+        "[RESPONSE PREFERENCES -- MANDATORY]\n## Reply style: Answer Only (still on)"
+    )
+    assert "[END RESPONSE PREFERENCES]\n\n[REPLY FORMAT RULES]\n" in follow_up
     assert "(If presenting choices," in follow_up
     assert follow_up.endswith(
         "[CURRENT USER REQUEST -- respond to this]\nand what about the rollback?"
@@ -773,6 +789,8 @@ def test_seeded_home_file_set_is_pinned(seeded: Seeded) -> None:
     * ``config-provenance/published``: ``config.write_provenance``, POSIX only.
     * ``config-provenance/endorsed/config.json``: the same save's endorsed copy
       (``config.loosening_provenance``), every platform.
+    * ``config-history/<time>-<digest>.json``: the versions those writes replaced and
+      wrote (``config.config_history``).
     * ``superseded_acked.json`` and its ``.lock``: ``config.windows_exec_adoption``
       records an absent ``agent.sandbox_allow_unsandboxed_exec`` once, Windows only.
     """
@@ -783,7 +801,10 @@ def test_seeded_home_file_set_is_pinned(seeded: Seeded) -> None:
         if config_loader.unsandboxed_exec_platform_default()
         else set()
     )
-    assert _home_files(seeded.home) == provenance | exec_close | {
+    files = _home_files(seeded.home)
+    versions = {name for name in files if name.startswith("config-history/")}
+    assert len(versions) == 2
+    assert files - versions == provenance | exec_close | {
         "agent-prompt.md",
         "config-provenance/endorsed/config.json",
         "config.json",

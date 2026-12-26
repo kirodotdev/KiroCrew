@@ -12,8 +12,11 @@ are stdlib, pytest and the floor parts loaded before this one, and nothing here 
 
 from __future__ import annotations
 
+import importlib._bootstrap
+import operator
 import os
 import sys
+import threading
 import time
 
 import pytest
@@ -183,19 +186,37 @@ def _pool_activity() -> dict[str, tuple[int, int]]:
     from concurrent.futures import ThreadPoolExecutor
 
     active: dict[str, tuple[int, int]] = {}
+    frames = sys._current_frames()
     for name, pool in list(vars(executors).items()):
         if not isinstance(pool, ThreadPoolExecutor) or name == "_crew_log_pool":
             continue
         try:
             if pool._shutdown:
                 continue  # its queue holds the wake-up sentinels, not work
-            busy = len(pool._threads) - pool._idle_semaphore._value
+            busy = sum(_runs_a_call(worker, frames) for worker in list(pool._threads))
             queued = pool._work_queue.qsize()
         except Exception:  # noqa: BLE001 - CPython internals; skip a pool that changed shape
             continue
         if busy > 0 or queued > 0:
-            active[name] = (max(busy, 0), queued)
+            active[name] = (busy, queued)
     return active
+
+
+def _runs_a_call(worker: threading.Thread, frames: dict) -> bool:
+    """Whether a pool *worker* is inside a submitted call rather than waiting for one.
+
+    Read from the worker's stack, not from the pool's idle semaphore. The semaphore is
+    a hint for growing the pool, not a count: an ``EnqueueOnlyThreadPoolExecutor``
+    submit takes an idle token even when a busy worker then picks the call up itself,
+    so a parked worker can hold none, and ``threads - tokens`` then names a pool whose
+    every worker waits as running a call. A worker waiting for work blocks in the
+    queue's C ``get`` straight from its loop, so its innermost Python frame is that loop.
+    shortcut: a submitted C callable with no Python frame (``time.sleep`` itself) reads
+    as idle; read the futures instead if a pool ever runs one bare.
+    """
+    frame = frames.get(worker.ident)
+    loop = getattr(getattr(worker, "_target", None), "__code__", None)
+    return frame is not None and loop is not None and frame.f_code is not loop
 
 
 # ``kiro_crew`` package attributes. ``monkeypatch.setattr("kiro_crew.mod.name", ...)``
@@ -204,10 +225,41 @@ def _pool_activity() -> dict[str, tuple[int, int]]:
 # parent's attribute back, or that replaces a module the others already hold, breaks
 # later tests far from the cause (2,167 setup errors on one Windows worker). The floor
 # restores what the test inherited and names the test that changed it.
+#
+# An import another thread is still running is not a change. The import system puts a
+# module in ``sys.modules`` before its body runs and binds it on its parent package only
+# after, holding the module's lock until then, and a package's body can still rebind its
+# own names. Read as final, that graph has the floor bind a half-built module on its
+# package, where ``from package import module`` finds it without waiting for the import.
+# shortcut: the lock table is CPython's private one (3.12 to 3.14); a CPython without
+# it reads no import as running, which test_package_attr_floor_imports catches.
+_MODULE_LOCKS: dict = getattr(importlib._bootstrap, "_module_locks", {})
+
+
+def _being_imported(name: str) -> bool:
+    """Whether a thread holds module *name*'s import lock now.
+
+    CPython keeps each lock weakly referenced in its lock table, so a lock exists only
+    while an import holds or waits on it.
+    """
+    ref = _MODULE_LOCKS.get(name)
+    lock = ref() if callable(ref) else ref
+    return getattr(lock, "owner", None) is not None
+
+
 class _PackageTable:
     """The inherited ``kiro_crew`` module graph: one row per bound submodule."""
 
-    __slots__ = ("modules_len", "root", "root_items", "names", "objs", "parent_dicts", "childs")
+    __slots__ = (
+        "modules_len",
+        "root",
+        "root_items",
+        "names",
+        "objs",
+        "parent_dicts",
+        "childs",
+        "_checks",
+    )
 
     def __init__(self) -> None:
         self.modules_len = -1
@@ -217,33 +269,109 @@ class _PackageTable:
         self.objs: list[object] = []
         self.parent_dicts: list[dict] = []
         self.childs: list[str] = []
+        self._checks: tuple | None = None
 
     def rebuild(self) -> None:
         modules = sys.modules
         self.root = modules.get("kiro_crew")
+        # Copy the items in one C-level call before filtering: a thread a test left
+        # running can import a submodule, which binds a new attribute on the package
+        # while a Python-level loop over the live dict is still walking it.
         self.root_items = (
-            [(k, v) for k, v in vars(self.root).items() if not k.startswith("__")]
+            [(k, v) for k, v in list(vars(self.root).items()) if not k.startswith("__")]
             if self.root is not None
             else []
         )
         names, objs, parent_dicts, childs = [], [], [], []
+        parents_importing: dict[str, bool] = {}
+        deferred = False
         for name, module in list(modules.items()):
             if module is None or not name.startswith("kiro_crew."):
                 continue
             parent_name, _, child = name.rpartition(".")
+            importing = parents_importing.get(parent_name)
+            if importing is None:
+                importing = parents_importing[parent_name] = _being_imported(parent_name)
+            if importing:
+                # Its package's body is still running and can rebind the name, as a
+                # facade that shadows a submodule does. The next rebuild reads it.
+                deferred = True
+                continue
             parent_dict = getattr(modules.get(parent_name), "__dict__", None)
             # Only rows that are consistent now: a facade may export a name that
             # shadows a submodule on purpose, and that is not this floor's business.
             if parent_dict is None or parent_dict.get(child) is not module:
+                # A module whose own import is running is bound once that import ends,
+                # with nothing more in sys.modules to make the floor read it again.
+                deferred = deferred or _being_imported(name)
                 continue
             names.append(name)
             objs.append(module)
             parent_dicts.append(parent_dict)
             childs.append(child)
         self.names, self.objs, self.parent_dicts, self.childs = names, objs, parent_dicts, childs
-        self.modules_len = len(modules)
+        # A length no module table has makes the floor rebuild before the next test.
+        self.modules_len = -1 if deferred else len(modules)
+        self._checks = self._compile_checks()
+
+    def _compile_checks(self) -> tuple | None:
+        """The rows as ``intact`` reads them: one C-level multi-key read per dict.
+
+        ``(read the rows' names from sys.modules, the modules it must return, per parent
+        package (its dict, read its rows' child names, the modules it must return),
+        the root package's global names, their values)``. The rows of one parent are read
+        together, so its dict is in the processor's cache for all of them, and a child
+        name is interned, which is the string object ``setattr`` stored as the key.
+        ``None`` when a row cannot be read that way; ``intact`` then reads row by row.
+        """
+
+        def read(keys: list[str]):
+            # One key would make itemgetter return the bare value, not a tuple.
+            return operator.itemgetter(*keys) if len(keys) > 1 else operator.itemgetter(*keys * 2)
+
+        def expected(objs: list[object]) -> tuple:
+            return tuple(objs) if len(objs) > 1 else tuple(objs * 2)
+
+        if any(type(parent_dict) is not dict for parent_dict in self.parent_dicts):
+            return None  # only a plain dict is read by subscript as ``dict.get`` reads it
+        by_parent: dict[int, tuple[dict, list[str], list[object]]] = {}
+        for obj, parent_dict, child in zip(self.objs, self.parent_dicts, self.childs):
+            group = by_parent.setdefault(id(parent_dict), (parent_dict, [], []))
+            group[1].append(sys.intern(child))
+            group[2].append(obj)
+        return (
+            read(self.names) if self.names else None,
+            expected(self.objs),
+            [(d, read(keys), expected(objs)) for d, keys, objs in by_parent.values()],
+            [key for key, _ in self.root_items],
+            [value for _, value in self.root_items],
+        )
 
     def intact(self) -> bool:
+        modules = sys.modules
+        if modules.get("kiro_crew") is not self.root:
+            return False
+        checks = self._checks
+        if checks is None or type(modules) is not dict:
+            return self._intact_row_by_row()
+        read_names, objs, parents, root_keys, root_values = checks
+        try:
+            if read_names is not None and read_names(modules) != objs:
+                return False
+            for parent_dict, read_children, children in parents:
+                if read_children(parent_dict) != children:
+                    return False
+        except (KeyError, TypeError):
+            # A missing key, or a parent's dict that is not one: let the row-by-row
+            # read decide, which treats a missing entry as ``None``.
+            return self._intact_row_by_row()
+        root_dict = getattr(self.root, "__dict__", None)
+        return root_dict is None or all(
+            map(operator.is_, map(root_dict.get, root_keys), root_values)
+        )
+
+    def _intact_row_by_row(self) -> bool:
+        """``intact`` read one row at a time; what the grouped read must agree with."""
         modules = sys.modules
         if modules.get("kiro_crew") is not self.root:
             return False
@@ -286,7 +414,11 @@ _PACKAGE_TABLE = _PackageTable()
 
 
 def _bind_unbound_kiro_crew_modules() -> list[str]:
-    """Bind back a loaded ``kiro_crew`` submodule its parent package lost."""
+    """Bind back a loaded ``kiro_crew`` submodule its parent package lost.
+
+    One whose import is still running is left to that import, which binds it once its
+    body has run.
+    """
     bound: list[str] = []
     modules = sys.modules
     for name, module in list(modules.items()):
@@ -294,9 +426,14 @@ def _bind_unbound_kiro_crew_modules() -> list[str]:
             continue
         parent_name, _, child = name.rpartition(".")
         parent_dict = getattr(modules.get(parent_name), "__dict__", None)
-        if parent_dict is not None and child not in parent_dict:
-            parent_dict[child] = module
-            bound.append(f"{parent_name}.{child} was unbound")
+        if parent_dict is None or child in parent_dict:
+            continue
+        # Read after the binding was found missing: an import that ended since then
+        # has bound the module, or removed it if it failed.
+        if _being_imported(name) or child in parent_dict or modules.get(name) is not module:
+            continue
+        parent_dict[child] = module
+        bound.append(f"{parent_name}.{child} was unbound")
     return bound
 
 
@@ -307,7 +444,16 @@ def _bind_unbound_kiro_crew_modules() -> list[str]:
 # child), and it never raises unless a strict switch asks it to: an exception from an
 # audit hook aborts the audited call.
 class _AuditState:
-    __slots__ = ("active", "nodeid", "pid", "parent_pid", "network_ok", "strict_net", "seen")
+    __slots__ = (
+        "active",
+        "nodeid",
+        "pid",
+        "parent_pid",
+        "network_ok",
+        "strict_net",
+        "seen",
+        "thread",
+    )
 
     def __init__(self) -> None:
         self.active = False
@@ -318,6 +464,11 @@ class _AuditState:
         self.network_ok = False
         self.strict_net = False
         self.seen: dict[tuple[str, str], int] = {}
+        # ``None`` records every thread, as the floor must: a thread one test left
+        # running is still that run's traffic. A thread ident records that thread
+        # alone, for a test of the hook itself, whose expected findings are exactly
+        # the events it raises.
+        self.thread: int | None = None
 
 
 _AUDITED_EVENTS = frozenset(

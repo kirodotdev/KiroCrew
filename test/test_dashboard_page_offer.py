@@ -277,6 +277,10 @@ def test_the_yes_wake_writes_saves_and_applies_with_one_message() -> None:
     assert "a page worth returning to" in text and "var(--text)" in text and "var(--bg)" in text
 
 
+#: Whether each page-offer request marked its card step's own wake (no second note).
+_OWN_WAKES: list[bool] = []
+
+
 async def _client(monkeypatch: Any, *, armed: bool, page: Any = None) -> TestClient:
     from kiro_crew.dashboard.handlers import member_page_offer as route
 
@@ -290,7 +294,11 @@ async def _client(monkeypatch: Any, *, armed: bool, page: Any = None) -> TestCli
         if armed:
             request[route.REQ_CARD_PAGE_OFFER_APPLY] = True
             request[route.REQ_CARD_PAGE_OFFER_PAGE] = page
-        return await handler(request)
+        resp = await handler(request)
+        from kiro_crew.dashboard.mate_user_actions import REQ_CARD_OWN_WAKE
+
+        _OWN_WAKES.append(request.get(REQ_CARD_OWN_WAKE) is True)
+        return resp
 
     app = web.Application(middlewares=[arm])
     app["state"] = object()
@@ -328,6 +336,8 @@ async def test_the_yes_starts_one_write_wake_and_writes_nothing(
     finally:
         await client.close()
     assert woken == [(SLUG, MEMBER)]
+    # The write wake is the card's note: the card hook sends no second one.
+    assert _OWN_WAKES[-1] is True
     # The yes only marks the record pending, and off the event loop: it is an fsync.
     assert page_offer.read_record(SLUG) == {
         "replaces": "Goal board",
@@ -469,7 +479,7 @@ def _propose_env(monkeypatch: Any, *, flush_fails: bool) -> list[str]:
     async def build(*_a: Any, **_kw: Any) -> tuple[str, dict, dict]:
         return "preview", {}, {}
 
-    async def settle(_request: Any) -> None:
+    async def settle(_state: Any) -> None:
         return None
 
     async def resolve(_kind: str, params: Any) -> Any:
@@ -481,8 +491,10 @@ def _propose_env(monkeypatch: Any, *, flush_fails: bool) -> list[str]:
     monkeypatch.setattr(cards, "check_param_text", lambda _p: None)
     monkeypatch.setattr(cards, "clean_reason", lambda r: r)
     monkeypatch.setattr(cards, "build", build)
-    monkeypatch.setattr(routes, "_settle", settle)
-    monkeypatch.setattr(routes, "_store", lambda _r: store)
+    # The propose body (``change_cards_propose.propose_in_slot``) settles and reads
+    # the store by the dashboard state, not by the request.
+    monkeypatch.setattr(routes, "_settle_state", settle)
+    monkeypatch.setattr(routes, "card_store_for", lambda _s: store)
     return calls
 
 

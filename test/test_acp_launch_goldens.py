@@ -56,6 +56,55 @@ def test_the_launch_of_every_known_harness_matches_the_golden(backend, tmp_path)
     assert capture_mod.capture(backend, tmp_path) == golden[key]
 
 
+def test_a_capture_never_walks_or_signals_the_host_process_behind_its_fake_pid(
+    tmp_path,
+) -> None:
+    """The stand-in child's pid may be a live host process; a capture leaves it alone.
+
+    A completed spawn must not walk that pid's tree, and a spawn that fails after
+    the factory returned must not signal it: the cleanup kill there would reach
+    whatever host process holds the number, the worker's own group included.
+    """
+    from unittest.mock import patch
+
+    from kiro_crew import platform_compat
+    from kiro_crew.acp import runtime_process_tree
+
+    walked: list[object] = []
+    signalled: list[tuple[object, ...]] = []
+
+    async def _record_kill(*args: object) -> None:
+        signalled.append(args)
+
+    host_probes = (
+        patch.object(
+            runtime_process_tree,
+            "_get_child_pids",
+            side_effect=lambda pid, _visited=None: walked.append(pid) or [],
+        ),
+        patch.object(platform_compat, "kill_process_tree_async", side_effect=_record_kill),
+    )
+
+    capture_mod.capture(ACP_BACKEND_KIRO, tmp_path / "ok", extra_patches=host_probes)
+    assert walked == [], "a capture walked the descendants of a pid it does not own"
+
+    with pytest.raises(OSError, match="stand-in resume failed"):
+        capture_mod.capture(
+            ACP_BACKEND_KIRO,
+            tmp_path / "failed",
+            extra_patches=(
+                *host_probes,
+                patch.object(
+                    client_mod,
+                    "finish_suspended_spawn",
+                    side_effect=OSError("stand-in resume failed"),
+                ),
+            ),
+        )
+    assert signalled == [], f"a failed capture signalled a host pid: {signalled}"
+    assert walked == [], "a failed capture walked the descendants of a pid it does not own"
+
+
 #: Two operator defaults, at values no recording host carries.
 _CHILD_ENV_DEFAULTS = {"TOKIO_WORKER_THREADS": "3", "RAYON_NUM_THREADS": "5"}
 
@@ -84,15 +133,30 @@ def _kiro_family_runtime_gate_patches(tmp_path: Path) -> tuple:
     freshness checks, skill projection and voice workspace guards."""
     from unittest.mock import AsyncMock, patch
 
+    from kiro_crew.acp import kas_bundle
     from kiro_crew.acp import runtime as runtime_mod
     from kiro_crew.acp.skill_projection import NativeSkillProjection
+    from kiro_crew.agent_sdk.kas_bundle import pinned_version
 
+    # A KAS launch runs Kiro Crew's own engine: one answered as installed, so the
+    # launch neither installs it (a download, and an install metric) nor prewarms it.
+    server = tmp_path / "acp-server.js"
+    server.write_text("// golden engine\n", encoding="utf-8")
+    engine = kas_bundle.InstalledKasBundle(
+        version=pinned_version(),
+        node_version="",
+        root=tmp_path,
+        node_bin=Path(capture_mod._KIRO_BIN),
+        acp_server=server,
+    )
     return (
         patch.object(
             client_mod,
             "_resolve_kiro_bin_for_spawn",
             new=AsyncMock(return_value=capture_mod._KIRO_BIN),
         ),
+        patch.object(kas_bundle, "installed_bundle", return_value=engine),
+        patch("kiro_crew.acp.harness.kas.ensure_engine_bundle_cache", return_value=None),
         patch("kiro_crew.agent.ensure_agent_materialized", return_value=None),
         patch.object(runtime_mod, "ensure_agent_materialized", return_value=None),
         patch("kiro_crew.agent.require_fork_governance", return_value=None),
@@ -595,6 +659,8 @@ def _launch_tools(
     delegate: bool = False,
     spawn_error: BaseException | None = None,
     retrying=None,
+    scoped: bool = True,
+    scope_props: tuple[str, ...] = (),
 ):
     from kiro_crew.acp.launch import LaunchTools
 
@@ -658,7 +724,9 @@ def _launch_tools(
         wrap_argv_async=_wrap_async,
         wrap_argv=lambda *a, **k: None,
         wrapped_by_crew_sandbox=lambda argv: argv[:1] == ["sandbox"],
-        cgroup_scope_argv=lambda argv: ["scope", *argv],
+        cgroup_scope_argv=(
+            (lambda argv: ["scope", *scope_props, *argv]) if scoped else (lambda argv: argv)
+        ),
         augmented_path=lambda path: f"{path}:/augmented",
         scrub_agent_subprocess_env=_scrub,
         apply_pod_home_remap=_pod_remap,
@@ -666,6 +734,8 @@ def _launch_tools(
         bind_voice_safe_agent_workspace_async=_bind,
         create_subprocess_limited=_create,
         retrying_spawn_factory=retrying,
+        # The configured mode, as an ungoverned host applies it: no floor read.
+        effective_sandbox_tier=lambda mode: mode,
     )
 
 
@@ -733,6 +803,207 @@ def test_the_tail_hands_the_plan_mask_and_the_scratch_window_to_the_sandbox(
     # The cgroup scope is OUTERMOST, around the sandboxed command.
     assert rec.factory_argv == ["scope", "sandbox", "/opt/bin/host", "acp"]
     assert launched.scope_unit == ""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no mask-capable backend")
+def test_the_tail_applies_the_editions_masks_for_the_session_it_spawns_for(
+    monkeypatch, tmp_path
+) -> None:
+    """Two spawns on one install, one per session: each wrap hides the state root and
+    re-opens only that session's own folder, read-only, beside the harness's own mask.
+    """
+    from kiro_crew.platform import context as context_mod
+    from kiro_crew.platform.interfaces import SessionMasks, SpawnIdentity
+
+    state = str(tmp_path.resolve() / "edition-sessions")
+    for session in ("alpha", "beta"):
+        (Path(state) / session).mkdir(parents=True)
+    harness_mask = str(tmp_path.resolve() / "creds/.aws")
+    Path(harness_mask).mkdir(parents=True)
+
+    class _Policy:
+        def session_masks(self, identity):
+            return SessionMasks(
+                hidden_dirs=(state,), readonly_dirs=(f"{state}/{identity.session_key}",)
+            )
+
+    monkeypatch.setattr(context_mod, "current_context", lambda: SimpleNamespace(sandbox=_Policy()))
+    monkeypatch.setattr("kiro_crew.sandbox.credential_mask_applies", lambda mode: True)
+    _launch_env(monkeypatch)
+
+    seen = {}
+    for session in ("alpha", "beta"):
+        host = _FakeHost(tmp_path)
+        rec = _Recording()
+        _run_launch(
+            host,
+            _request(
+                extra_hidden_dirs=(harness_mask,),
+                identity=SpawnIdentity(session_key=session),
+            ),
+            _launch_tools(rec, scratch=_Scratch(tmp_path / f"scratch-{session}")),
+        )
+        seen[session] = (rec, host)
+
+    for session, other in (("alpha", "beta"), ("beta", "alpha")):
+        rec, host = seen[session]
+        assert rec.wrap_kwargs["extra_hidden_dirs"] == (harness_mask, state)
+        assert rec.wrap_kwargs["extra_readonly_windows"] == (f"{state}/{session}",)
+        assert f"{state}/{other}" not in rec.wrap_kwargs["extra_readonly_windows"]
+        # One mask list for every reader: the SSH forward verdict and the recorded set a
+        # sandbox-refusal diagnosis re-runs.
+        assert rec.forward_args == ("auto", (harness_mask, state))
+        assert host._sandbox_hidden_dirs == (harness_mask, state)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no mask-capable backend")
+@pytest.mark.parametrize("internal_sandbox_enabled", [True, False], ids=["enabled", "disabled"])
+def test_a_masked_macos_launch_refuses_nested_kiro_sandboxes(
+    internal_sandbox_enabled, monkeypatch, tmp_path
+) -> None:
+    from kiro_crew.acp import launch as launch_mod
+    from kiro_crew.platform import context as context_mod
+    from kiro_crew.platform.interfaces import SessionMasks, SpawnIdentity
+
+    state = tmp_path.resolve() / "edition-sessions"
+    state.mkdir()
+    policy = SimpleNamespace(session_masks=lambda identity: SessionMasks(hidden_dirs=(str(state),)))
+    monkeypatch.setattr(context_mod, "current_context", lambda: SimpleNamespace(sandbox=policy))
+    monkeypatch.setattr("kiro_crew.sandbox.credential_mask_applies", lambda mode: True)
+    monkeypatch.setattr(
+        launch_mod, "sys", SimpleNamespace(platform="darwin", executable=sys.executable)
+    )
+    monkeypatch.setattr(
+        launch_mod, "kiro_internal_sandbox_enabled", lambda: internal_sandbox_enabled
+    )
+    _launch_env(monkeypatch)
+    host = _FakeHost(tmp_path)
+    scratch = _Scratch(tmp_path / "scratch")
+    rec = _Recording()
+    tools = _launch_tools(rec, scratch=scratch, delegate=True)
+    request = _request(identity=SpawnIdentity("alpha"))
+
+    if internal_sandbox_enabled:
+        with pytest.raises(launch_mod.SessionMaskRefused, match="two cannot nest"):
+            _run_launch(host, request, tools)
+        assert scratch.allocated_labels == []
+        assert rec.wrap_kwargs == {}
+        assert rec.calls == ["apply_pod_bundle_spawn"]
+    else:
+        _run_launch(host, request, tools)
+        assert rec.wrap_kwargs["extra_hidden_dirs"] == (str(state),)
+        assert rec.wrap_kwargs["is_kiro_cli"] is True
+        assert "create_subprocess_limited" in rec.calls
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no mask-capable backend")
+def test_a_session_window_inside_the_harness_mask_is_dropped(monkeypatch, tmp_path) -> None:
+    """Merged, the two masks are one caller list, so the tail drops a session window
+    that would re-open the harness's credential mask before it merges them."""
+    from kiro_crew.platform import context as context_mod
+    from kiro_crew.platform.interfaces import SessionMasks, SpawnIdentity
+
+    harness_mask = str(tmp_path.resolve() / "creds/.aws")
+    own = str(Path(harness_mask) / "sso")
+    Path(own).mkdir(parents=True)
+
+    class _Policy:
+        def session_masks(self, identity):
+            return SessionMasks(hidden_dirs=(harness_mask,), readonly_dirs=(own,))
+
+    monkeypatch.setattr(context_mod, "current_context", lambda: SimpleNamespace(sandbox=_Policy()))
+    monkeypatch.setattr("kiro_crew.sandbox.credential_mask_applies", lambda mode: True)
+    _launch_env(monkeypatch)
+    rec = _Recording()
+    _run_launch(
+        _FakeHost(tmp_path),
+        _request(extra_hidden_dirs=(harness_mask,), identity=SpawnIdentity("alpha")),
+        _launch_tools(rec, scratch=_Scratch(tmp_path / "scratch")),
+    )
+    assert rec.wrap_kwargs["extra_hidden_dirs"] == (harness_mask,)
+    assert rec.wrap_kwargs["extra_readonly_windows"] == ()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no mask-capable backend")
+def test_a_session_mask_refuses_an_unwrapped_launch_and_reclaims_the_launcher(
+    monkeypatch, tmp_path
+) -> None:
+    from kiro_crew.acp.client_lifecycle import _discard_sandbox_cleanup
+    from kiro_crew.acp.launch import SessionMaskRefused
+    from kiro_crew.platform import context as context_mod
+    from kiro_crew.platform.interfaces import SessionMasks, SpawnIdentity
+
+    state = tmp_path.resolve() / "edition-sessions"
+    state.mkdir()
+    policy = SimpleNamespace(session_masks=lambda identity: SessionMasks(hidden_dirs=(str(state),)))
+    monkeypatch.setattr(context_mod, "current_context", lambda: SimpleNamespace(sandbox=policy))
+    monkeypatch.setattr("kiro_crew.sandbox.credential_mask_applies", lambda mode: True)
+    _launch_env(monkeypatch)
+    host = _FakeHost(tmp_path)
+    rec = _Recording()
+    cleanup = tmp_path / "launcher.sh"
+
+    async def _unwrapped(argv, **kwargs):
+        rec.calls.append("wrap_argv_async")
+        rec.wrap_kwargs = kwargs
+        cleanup.write_text("launcher", encoding="utf-8")
+        return list(argv), str(cleanup)
+
+    def _discard():
+        host.cleanup_discards += 1
+        _discard_sandbox_cleanup(host)
+
+    monkeypatch.setattr(host, "_discard_sandbox_cleanup", _discard)
+    tools = dataclasses.replace(
+        _launch_tools(rec, scratch=_Scratch(tmp_path / "scratch")),
+        wrap_argv_async=_unwrapped,
+        wrapped_by_crew_sandbox=lambda argv: False,
+    )
+    with pytest.raises(SessionMaskRefused):
+        _run_launch(host, _request(identity=SpawnIdentity("alpha")), tools)
+
+    assert rec.wrap_kwargs["extra_hidden_dirs"] == (str(state),)
+    assert "create_windows_cleanup_owned_process" not in rec.calls
+    assert "create_subprocess_limited" not in rec.calls
+    assert host._sandbox_wrapped_by_crew is False
+    assert host.cleanup_discards == 1
+    assert host._sandbox_cleanup is None
+    assert not cleanup.exists()
+
+
+@pytest.mark.parametrize(
+    "hard, scoped, refused",
+    [(True, False, True), (True, True, False), (False, False, False)],
+    ids=["hard-unscoped", "hard-scoped", "off-unscoped"],
+)
+def test_hard_mode_refuses_a_launch_whose_argv_has_no_scope(
+    monkeypatch, tmp_path, hard: bool, scoped: bool, refused: bool
+) -> None:
+    """Every start, the first one and any retry, is checked on the argv it would run.
+
+    The user manager can go away after admission or after a retry's own check, and then
+    ``cgroup_scope_argv`` returns the argv unwrapped; in Shared Crew hard mode that start
+    must be refused with nothing spawned, not run without its ceilings.
+    """
+    from kiro_crew.acp import launch as launch_mod
+    from kiro_crew.shared_crew.containment import ContainmentUnavailable
+
+    _launch_env(monkeypatch)
+    monkeypatch.setattr(launch_mod, "_hard_limits_on", lambda: hard, raising=False)
+    host = _FakeHost(tmp_path)
+    rec = _Recording()
+    discards: list[int] = []
+    monkeypatch.setattr(host, "_discard_sandbox_cleanup", lambda: discards.append(1))
+    tools = _launch_tools(rec, scratch=_Scratch(tmp_path / "scratch"), scoped=scoped)
+
+    if refused:
+        with pytest.raises(ContainmentUnavailable, match="without a cgroup scope"):
+            _run_launch(host, _request(), tools)
+        assert "create_subprocess_limited" not in rec.calls, "nothing starts unscoped"
+        assert discards == [1], "the launcher file the wrap made is reclaimed"
+    else:
+        _run_launch(host, _request(), tools)
+        assert "create_subprocess_limited" in rec.calls
 
 
 def test_a_forward_the_wrap_dropped_is_the_one_the_tail_records_and_scrubs_with(
@@ -952,6 +1223,39 @@ def test_the_driver_names_the_scope_and_the_launch_reports_it(monkeypatch, tmp_p
     assert launched.scope_unit == "kirocrew-x.scope"
 
 
+def test_only_a_session_host_without_a_cgroup_scope_is_an_oom_target(monkeypatch, tmp_path) -> None:
+    """No scope means no memory.max over the tree, so the host OOM killer must
+    prefer it to the gateway; a scoped tree keeps the unbiased profile. A scope
+    with no CPUWeight gets its own profile, which lowers the tree by nice."""
+    from kiro_crew import sandbox
+    from kiro_crew.sandbox import (
+        RLIMIT_PROFILE_SESSION_HOST,
+        RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
+    )
+
+    _launch_env(monkeypatch)
+    profiles = {}
+    for case, scoped, props in (
+        ("weighted scope", True, ("-p", "CPUWeight=100")),
+        ("unweighted scope", True, ("-p", "TasksMax=512")),
+        ("no scope", False, ()),
+    ):
+        rec = _Recording()
+        _run_launch(
+            _FakeHost(tmp_path),
+            _request(),
+            _launch_tools(rec, scratch=_Scratch(None), scoped=scoped, scope_props=props),
+        )
+        profiles[case] = rec.factory_kwargs["profile"]
+    assert profiles["weighted scope"] == RLIMIT_PROFILE_SESSION_HOST
+    assert profiles["no scope"] == RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST
+    assert profiles["unweighted scope"] not in (
+        RLIMIT_PROFILE_SESSION_HOST,
+        RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
+    )
+    assert profiles["unweighted scope"] == sandbox.RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST
+
+
 def test_only_a_driver_that_brings_a_retry_retries_the_spawn(monkeypatch, tmp_path) -> None:
     _launch_env(monkeypatch)
     attempts: list[str] = []
@@ -1074,3 +1378,26 @@ def test_the_host_token_scan_can_fail() -> None:
         "adapter = KiroHarness()\n",
     ):
         assert not _host_tokens(spelling, hosts), spelling
+
+
+def test_the_post_spawn_stop_gets_the_spawns_own_instance_token(monkeypatch, tmp_path) -> None:
+    """The token the spawn stamps on the child's environment is the one the post-spawn
+    stop vouches a reaped leader's group with."""
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.acp import launch as launch_mod
+    from kiro_crew.constants import KIROCREW_SPAWN_INSTANCE_ENV
+
+    _launch_env(monkeypatch)
+    stop = AsyncMock()
+    monkeypatch.setattr(launch_mod, "_stop_a_child_that_mounted_a_refused_tree", stop)
+
+    def _stamp(env):
+        env[KIROCREW_SPAWN_INSTANCE_ENV] = "instance-0123"
+
+    _run_launch(
+        _FakeHost(tmp_path),
+        _request(env_after_marker=_stamp),
+        _launch_tools(_Recording(), scratch=_Scratch(None)),
+    )
+    assert stop.await_args.args[-1] == "instance-0123"

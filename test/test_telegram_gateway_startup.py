@@ -17,6 +17,7 @@ the orchestrator is a bare namespace, so nothing touches the network.
 from __future__ import annotations
 
 import logging
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -31,8 +32,8 @@ class _Client:
     me: Any = {"username": "crewbot", "id": 42}
     commands_error: Exception | None = None
 
-    def __init__(self, *, token: str, on_callback: Any) -> None:
-        self.token, self.on_callback = token, on_callback
+    def __init__(self, *, token: str, on_callback: Any, proxy: str | None = None) -> None:
+        self.token, self.on_callback, self.proxy = token, on_callback, proxy
         self.message_handler: Any = None
         self.on_close: Any = None
         self.on_status: Any = None
@@ -118,6 +119,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
     monkeypatch.setattr(gw, "TelegramTransport", _Transport)
     monkeypatch.setattr(gw, "TelegramDispatcher", _Dispatcher)
     monkeypatch.setattr(gw, "bot_command_payload", lambda: ["menu"])
+    monkeypatch.setattr(gw, "_resolve_proxy", lambda: None)
     calls: dict[str, list] = {"register": [], "unregister": [], "undrain": []}
     monkeypatch.setattr(
         gw, "register_channel_delivery", lambda ch, h: calls["register"].append((ch, h))
@@ -163,6 +165,27 @@ class TestNoOp:
 
 
 class TestStart:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("resolved", "handed"),
+        [("http://proxy.invalid:8080", "http://proxy.invalid:8080"), (None, "")],
+    )
+    async def test_the_client_gets_the_proxy_resolved_off_the_loop(
+        self, registry, monkeypatch: pytest.MonkeyPatch, resolved: str | None, handed: str
+    ) -> None:
+        loop_thread = threading.get_ident()
+        threads: list[int] = []
+
+        def resolve() -> str | None:
+            threads.append(threading.get_ident())
+            return resolved
+
+        monkeypatch.setattr(gw, "_resolve_proxy", resolve)
+        client = await _start(_orch())
+        # ``""`` tells the client "connect directly" so it does not resolve again
+        assert client.proxy == handed
+        assert threads and loop_thread not in threads
+
     @pytest.mark.asyncio
     async def test_a_proven_token_wires_and_reports_connected(self, registry) -> None:
         orch = _orch()

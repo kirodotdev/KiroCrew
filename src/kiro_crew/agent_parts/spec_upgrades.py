@@ -21,11 +21,11 @@ if TYPE_CHECKING:
         _AgentSpecUnreadable,
         _atomic_json_write,
         _conflicting_spec_for,
-        _load_json,
         _mc_config_path,
         _read_agent_spec,
         _read_spec_capped,
         _refresh_dynamic_fields,
+        _set_aside_damaged_main_spec,
         _spec_path_is_safe,
         agent_spec_path,
         agent_state,
@@ -42,6 +42,22 @@ if TYPE_CHECKING:
     )
 
 
+def _global_agent_model() -> str:
+    """The global ``agent.model`` a spec refresh copies into the spec, or ``""``.
+
+    Read from ``config.json`` with ``config.local.json`` merged over it, as the loader
+    and ``resolve_effective_model`` read it, so a default model the overlay sets reaches
+    the spec and a base pin the overlay replaced does not. An "auto", blank or
+    non-string value reads as ``""`` (inherit), through the resolver's own
+    ``normalize_agent_model``.
+    """
+    from kiro_crew.config.loader import coerce_config_field, normalize_agent_model
+    from kiro_crew.config.loader_locations import config_local_path, read_merged_config_files
+
+    merged = read_merged_config_files(_mc_config_path(), config_local_path())
+    return normalize_agent_model(coerce_config_field(merged, "agent", dict, {}).get("model"))
+
+
 def _claim_propagated_model(config: dict, name: str) -> None:
     """Record *name*'s model as managed once a published spec carries the global.
 
@@ -51,12 +67,7 @@ def _claim_propagated_model(config: dict, name: str) -> None:
     what lets returning the global to "auto" clear it. An explicit pick
     (``False``) is never claimed, and an unreadable sidecar claims nothing.
     """
-    from kiro_crew.config.loader import coerce_config_field, normalize_agent_model
-
-    mc_cfg = _load_json(_mc_config_path()) or {}
-    global_model = normalize_agent_model(
-        coerce_config_field(mc_cfg, "agent", dict, {}).get("model")
-    )
+    global_model = _global_agent_model()
     if not global_model or config.get("model") != global_model:
         return
     try:
@@ -86,12 +97,19 @@ def _read_existing_spec(path: Path) -> bytes | None:
 
 
 def _load_existing_config(
-    path: Path, *, gated_off: "frozenset[str] | None" = None
+    path: Path,
+    *,
+    gated_off: "frozenset[str] | None" = None,
+    _raw_out: "list[bytes | None] | None" = None,
+    _set_aside_out: "list[bool] | None" = None,
 ) -> tuple[dict, bool]:
     """Load and refresh an existing kirocrew.json.
 
     Returns (config, fresh_install).  Falls back to build_agent_config()
-    when the file is missing, invalid JSON, or refresh fails. The read goes
+    when the file is missing or invalid JSON; a file that was read is first copied
+    to ``kirocrew.json.damaged``. When the refresh fails, the file is copied the
+    same way, its wrongly typed top-level fields take their defaults and the rest
+    is kept; only a spec that still cannot be refreshed is rebuilt from defaults. The read goes
     through :func:`read_bytes_with_retry`, so a Windows sharing violation while
     another writer replaces the file is retried first; a read that still fails
     on a present file raises :class:`_AgentSpecUnreadable`, because defaults
@@ -99,22 +117,132 @@ def _load_existing_config(
 
     *gated_off* is the caller's spec-gate snapshot, forwarded so whichever branch
     runs reads the same decision the caller's audit will report.
+
+    *_raw_out*, when given, receives the exact bytes that were parsed (``None``
+    for no file), so a caller comparing the file later compares against this
+    read and not a second one a concurrent write could land before.
+
+    *_set_aside_out*, when given, receives ``True`` once the file is copied aside, so
+    the caller holds the write if the file changes before it lands.
     """
+    # ``agent.json`` is read only where a spec is built from defaults
+    # (:func:`build_agent_config`), which raises :class:`CrewConfigUnreadable` when it
+    # cannot be read, before any copy is kept, so that rebuild holds. The refresh of a
+    # spec that parses never reads it, so a torn ``agent.json`` does not hold it.
     raw = _read_existing_spec(path)
+    if _raw_out is not None:
+        _raw_out.append(raw)
     try:
         config = None if raw is None else loads_user_json(raw.decode("utf-8"))
     except ValueError:
         # Invalid UTF-8 (UnicodeDecodeError) or invalid JSON: the file was
-        # read and is damaged, so the rebuild starts from defaults as before.
+        # read and is damaged, so the rebuild starts from defaults once it is kept.
         config = None
     if not isinstance(config, dict):
-        return build_agent_config(gated_off=gated_off), True
+        fresh = build_agent_config(gated_off=gated_off)
+        if raw is not None:
+            damaged = _keep_damaged_copy(path, even_if_it_parses=False, raw=raw)
+            if _set_aside_out is not None:
+                _set_aside_out.append(True)
+            logger.warning(
+                "Agent config %s is not a JSON object; kept it as %s and rebuilding "
+                "it from defaults",
+                path,
+                damaged,
+            )
+        return fresh, True
     try:
         _refresh_dynamic_fields(config, gated_off=gated_off)
     except (AttributeError, TypeError, RuntimeError) as exc:
-        logger.error("Refresh failed, rebuilding from defaults: %s", exc)
-        return build_agent_config(gated_off=gated_off), True
+        fresh = build_agent_config(gated_off=gated_off)
+        kept = _keep_damaged_copy(path, even_if_it_parses=True, raw=raw)
+        if _set_aside_out is not None:
+            _set_aside_out.append(True)
+        # The refresh may have changed *config* before it raised: start again from
+        # the bytes that were read (they parsed as an object above).
+        original = loads_user_json(raw.decode("utf-8")) if raw is not None else {}
+        # A field whose type is not the one the defaults give it (``"model": [...]``,
+        # ``"mcpServers": null``, a ``tools`` list holding an object) takes the default; every other field is kept as
+        # the person wrote it, and a field they left out stays out. A spec that
+        # still cannot be refreshed -- a malformed always-on Kiro Crew server, say --
+        # is rebuilt from defaults, which is what restores that server.
+        salvaged = {
+            key: fresh[key] if key in fresh and not _same_shape(key, value, fresh[key]) else value
+            for key, value in original.items()
+        }
+        for key in _TOOL_NAME_LISTS:
+            # The refresh and the shared-server sync treat these as lists of names: a
+            # kept ``"*"`` becomes ``["*"]``, and an item that is not a name is dropped
+            # rather than trading the person's narrowed list for the default.
+            names = salvaged.get(key)
+            if names == "*":
+                salvaged[key] = ["*"]
+            elif isinstance(names, list):
+                salvaged[key] = [item for item in names if isinstance(item, str)]
+        try:
+            _refresh_dynamic_fields(salvaged, gated_off=gated_off)
+        except (AttributeError, TypeError, RuntimeError):
+            logger.error(
+                "Refresh failed, rebuilding from defaults: %s; the old file is kept as %s",
+                exc,
+                kept,
+            )
+            # Built again: the refresh above may have changed what *fresh* holds.
+            return build_agent_config(gated_off=gated_off), True
+        logger.error(
+            "Refresh failed: %s; reset the wrongly typed fields of %s to their defaults "
+            "and kept the old file as %s",
+            exc,
+            path,
+            kept,
+        )
+        return salvaged, False
     return config, False
+
+
+#: The fields whose items are tool names, so every item must be a string. Other lists
+#: hold mixed items by design (``resources`` takes URI strings and ``knowledgeBase``
+#: objects), so only their outer type is compared.
+_TOOL_NAME_LISTS = frozenset({"tools", "allowedTools"})
+
+
+def _same_shape(key: str, value: object, default: object) -> bool:
+    """Whether *value* is a form its field takes: *default*'s type, or for a tool-name
+    field a list (its non-string items are dropped by the caller) whatever *default* is,
+    and for ``tools`` the scalar ``"*"`` (every tool).
+    """
+    if key in _TOOL_NAME_LISTS:
+        return isinstance(value, list) or (key == "tools" and value == "*")
+    return type(value) is type(default)
+
+
+def _keep_damaged_copy(path: Path, *, even_if_it_parses: bool, raw: bytes | None = None) -> Path:
+    """Copy the main spec at *path* aside before the rebuild writes over it.
+
+    A symlink (a dotfiles link) is copied from its target like a plain spec, and
+    only when its target still holds *raw*, the bytes the rebuild read
+    (:func:`_set_aside_damaged_main_spec`). What the link held is then carried
+    into the new spec as a plain file's would be, as every refresh of a linked
+    spec that parses already does.
+
+    Raises :class:`_AgentSpecUnreadable` when no copy can be made (a spec that is
+    not a plain file in the agents directory, one the hardened reader refuses):
+    the rebuild then holds and leaves the file as it is, because writing over a
+    file nobody kept would lose it.
+    """
+    try:
+        kept = _set_aside_damaged_main_spec(
+            # A link can be repointed between reads; a plain file is checked later
+            # (``_carry_concurrent_spec_edits``).
+            path,
+            even_if_it_parses=even_if_it_parses,
+            expected=raw if path.is_symlink() else None,
+        )
+    except OSError as exc:
+        raise _AgentSpecUnreadable(f"no copy of {path} could be written: {exc}") from exc
+    if kept is None:
+        raise _AgentSpecUnreadable(f"no copy of {path} could be kept before rebuilding it")
+    return kept
 
 
 def migrate_agent_specs() -> int:
@@ -141,9 +269,8 @@ def migrate_agent_specs() -> int:
         if not _spec_path_is_safe(spec_path, agents_dir):
             continue
         # The hardened reader (size cap, AppleDouble/sensitive-symlink and
-        # non-object refusal). This site also WRITES below: a spec the reader
-        # refuses is now never rewritten at all, whereas the old read_text
-        # path read -- and then rewrote -- whatever the file or link named.
+        # non-object refusal). This site also WRITES below, and a spec the reader
+        # refuses is skipped, never rewritten.
         data = _read_agent_spec(
             spec_path,
             operation="migrate_agent_specs",
@@ -223,7 +350,7 @@ def migrate_relocated_skill_uris() -> int:
     if not moves:
         return 0
     rewritten = 0
-    # Every template-spec writer holds this lock, and the read sits INSIDE it:
+    # The dashboard's spec PATCH holds this lock too, and the read sits INSIDE it:
     # a snapshot taken before a concurrent PATCH saved would otherwise be
     # written back over that edit.
     try:
@@ -241,16 +368,6 @@ def migrate_relocated_skill_uris() -> int:
                 if data is None:
                     continue
                 name = data.get("name") or spec_path.stem
-                try:
-                    enrolled = agent_state.get_capabilities(str(name)) is not None
-                except (ValueError, OSError):
-                    enrolled = True
-                if enrolled:
-                    # An enrolled member's spec is a saved generation whose
-                    # digest its capability intent records; rewriting it in
-                    # place would make reconcile refuse new sessions. It is
-                    # left for a re-save in Capabilities.
-                    continue
                 resources = data.get("resources")
                 if not isinstance(resources, list):
                     continue
@@ -270,6 +387,19 @@ def migrate_relocated_skill_uris() -> int:
                         present.add(new_uri)
                 if not changed:
                     continue
+                # Asked only for a spec this pass would rewrite: each answer reads
+                # the whole capability sidecar, and a spec with nothing to move is
+                # left alone either way.
+                try:
+                    enrolled = agent_state.get_capabilities(str(name)) is not None
+                except (ValueError, OSError):
+                    enrolled = True
+                if enrolled:
+                    # An enrolled member's spec is a saved generation whose
+                    # digest its capability intent records; rewriting it in
+                    # place would make reconcile refuse new sessions. It is
+                    # left for a re-save in Capabilities.
+                    continue
                 # The skill-URI migration is a managed WRITER of this spec. For the
                 # dashboard-author stem, decide ownership from the PRE-rewrite bytes and renew
                 # the digest after the write only when they were our confirmed managed write
@@ -283,7 +413,9 @@ def migrate_relocated_skill_uris() -> int:
                     and worker_agent._is_confirmed_managed_dashboard_author(data)
                 )
                 pre_migration_digest = (
-                    agent_state.spec_digest(data) if pre_migration_confirmed else None
+                    worker_agent.dashboard_author_ownership_digest(data)
+                    if pre_migration_confirmed
+                    else None
                 )
                 data["resources"] = updated
                 try:
@@ -293,7 +425,7 @@ def migrate_relocated_skill_uris() -> int:
                         # an interruption leaves the file matching a recorded slot.
                         agent_state.begin_managed_write(
                             spec_path.stem,
-                            agent_state.spec_digest(data),
+                            worker_agent.dashboard_author_ownership_digest(data),
                             current=pre_migration_digest,
                         )
                         _atomic_json_write(spec_path, data)
@@ -320,7 +452,7 @@ def clear_model_pin(config: MutableMapping[str, object], name: str) -> None:
     The in-place half of "return this agent to the default model", shared by
     every caller that offers it, so the dashboard's Agent Templates editor and
     the CLI cannot drift on what clearing a model means (the same reason
-    :func:`agent_state.lift_and_strip_bookkeeping` is shared by four writers).
+    :func:`agent_state.lift_and_strip_bookkeeping` is one helper the spec writers share).
     The caller persists *config* itself.
 
     Deliberately the ONLY way a spec's ``model`` becomes managed after install:
@@ -389,7 +521,9 @@ def reset_agent_model(name: str) -> tuple[Path, str]:
         )
         # Digest of the CURRENT on-disk bytes (pre-edit), captured before mutation so
         # ``begin_managed_write`` can keep the file confirmable if this write is interrupted.
-        pre_write_digest = agent_state.spec_digest(data) if pre_write_confirmed else None
+        pre_write_digest = (
+            worker_agent.dashboard_author_ownership_digest(data) if pre_write_confirmed else None
+        )
         previous = data.get("model") or ""
         clear_model_pin(data, name)
         # Same strip every spec writer runs: kiro-cli validates with
@@ -402,7 +536,7 @@ def reset_agent_model(name: str) -> tuple[Path, str]:
         # record out of step: record the new bytes' digest as pending, write, finalize.
         if pre_write_confirmed:
             agent_state.begin_managed_write(
-                name, agent_state.spec_digest(data), current=pre_write_digest
+                name, worker_agent.dashboard_author_ownership_digest(data), current=pre_write_digest
             )
             _atomic_json_write(spec_path, data)
             agent_state.finalize_managed_write(name)
@@ -472,7 +606,9 @@ def _sanitize_agent_hooks() -> None:
         pre_sweep_confirmed = stem == worker_agent._MANAGED_OWNED_NAME and (
             worker_agent._is_confirmed_managed_dashboard_author(data)
         )
-        pre_sweep_digest = agent_state.spec_digest(data) if pre_sweep_confirmed else None
+        pre_sweep_digest = (
+            worker_agent.dashboard_author_ownership_digest(data) if pre_sweep_confirmed else None
+        )
         data["hooks"] = {
             key: value
             for key, value in hooks.items()
@@ -484,7 +620,7 @@ def _sanitize_agent_hooks() -> None:
         # bytes and record in step: record the swept bytes' digest as pending, write, finalize.
         if pre_sweep_confirmed:
             agent_state.begin_managed_write(
-                stem, agent_state.spec_digest(data), current=pre_sweep_digest
+                stem, worker_agent.dashboard_author_ownership_digest(data), current=pre_sweep_digest
             )
             _atomic_json_write(f, data)
             agent_state.finalize_managed_write(stem)

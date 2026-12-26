@@ -14,6 +14,7 @@ test that passes dicts of its own making.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from unittest.mock import patch
 
 import chat_tags_helpers
@@ -26,9 +27,11 @@ from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.dashboard.token_auth import MEMBER_CHAT_PRINCIPAL_KEY
 from kiro_crew.hooks import (
     HOOK_EVENT_SESSION_LANE_CHANGED,
+    ScriptHookResult,
     ScriptHookStore,
     set_global_hook_store,
 )
+from kiro_crew.testing.wait import async_wait_until
 
 _hermetic_signing_secret = chat_tags_helpers._hermetic_signing_secret
 
@@ -68,6 +71,7 @@ def _recording_store(tmp_path, monkeypatch, *, mock_spawn=True, matcher=""):
         seen.append(dict(hook_event or {}))
         hook.run_count += 1
         hook.last_status = "ok"
+        return ScriptHookResult(hook_id=hook.id, hook_name=hook.name, event=hook.event, exit_code=0)
 
     if mock_spawn:
         monkeypatch.setattr("kiro_crew.hooks.run_script_hook", _record)
@@ -447,3 +451,152 @@ class TestTheRouteActuallyFiresTheEvent:
             with patch("kiro_crew.dashboard.chat_tags.save_slot_off_loop"):
                 resp = await client.put("/api/chat/slots/s1/tags", json={"tags": [done["id"]]})
             assert resp.status == 200
+
+
+class TestANewSessionInheritingAFolderLane:
+    """``POST /api/chat/slots`` is the third emit site.
+
+    A new session filed into a folder copies the folder's tags, and a status tag
+    among them puts it in that lane with neither tag route running. Driven
+    through the create route with the vocabulary built by the real tag route, for
+    the id-versus-object reason in the module docstring.
+    """
+
+    @staticmethod
+    async def _lane_folder(client, state, *, status: bool) -> str:
+        tag = await (
+            await client.post("/api/chat/tags", json={"name": "Done", "status": status})
+        ).json()
+        label = await (await client.post("/api/chat/tags", json={"name": "plain"})).json()
+        state._folders.append(
+            {"id": "f1", "name": "Review", "order": 0, "tags": [tag["id"], label["id"]]}
+        )
+        return tag["id"]
+
+    @staticmethod
+    def _app(state):
+        from kiro_crew.dashboard.chat import api_chat_slot_create
+
+        app = _make_tags_app(state)
+        app.router.add_post("/api/chat/slots", api_chat_slot_create)
+        return app
+
+    @pytest.mark.asyncio
+    async def test_inheriting_a_folder_lane_fires_once(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        _store, seen = _recording_store(tmp_path, monkeypatch)
+        async with TestClient(TestServer(self._app(state))) as client:
+            done = await self._lane_folder(client, state, status=True)
+            resp = await client.post("/api/chat/slots", json={"name": "fresh", "folder_id": "f1"})
+            assert resp.status == 200
+            rows = await _fired(seen)
+        assert len(rows) == 1, f"expected exactly one fire, got {rows}"
+        assert rows[0]["slot"] == "fresh"
+        assert rows[0]["added"] == [done]
+        assert rows[0]["removed"] == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("case", "lane_before", "fires"),
+        [
+            ("status write refused", False, False),
+            ("demotion committed", True, False),
+            ("tag delete fails", True, True),
+        ],
+    )
+    async def test_a_tag_write_in_flight_during_the_create_counts_as_it_ends(
+        self, tmp_path, monkeypatch, case, lane_before, fires
+    ):
+        """The create awaits its save after it took the folder's tags, and a tag PATCH
+        or DELETE can run in that gap. Each changes the live tag before its durable
+        write and holds the tags lock until it has committed or put the change back,
+        so the lane is the one that write ends with, not the one in flight."""
+        from kiro_crew.dashboard import chat_handlers
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        _store, seen = _recording_store(tmp_path, monkeypatch)
+        real_lock = chat_handlers.tags_write_lock
+        real_save = chat_handlers._persisted_tag_write
+        real_dispatch = chat_handlers.dispatch_session_lane_changed_bulk
+        progress = {"lock_calls": 0, "calls_at_hold": None, "dispatched": False}
+        writes: list[asyncio.Task] = []
+
+        def _counted_lock(st):
+            progress["lock_calls"] += 1
+            return real_lock(st)
+
+        async def _recorded_dispatch(*args, **kwargs):
+            await real_dispatch(*args, **kwargs)
+            progress["dispatched"] = True
+
+        def _create_moved_on() -> bool:
+            # It fired without the lock, or it came back for the lock.
+            return progress["dispatched"] or progress["lock_calls"] > progress["calls_at_hold"]
+
+        async with TestClient(TestServer(self._app(state))) as client:
+            tag_id = await self._lane_folder(client, state, status=lane_before)
+            tag = next(t for t in state._tags if t["id"] == tag_id)
+
+            async def _tag_write_in_flight():
+                async with real_lock(state):
+                    if case == "tag delete fails":
+                        state._tags.remove(tag)
+                    else:
+                        tag["status"] = not lane_before
+                    progress["calls_at_hold"] = progress["lock_calls"]
+                    await async_wait_until(_create_moved_on, describe=lambda: dict(progress))
+                    if case == "tag delete fails":
+                        state._tags.append(tag)
+                    elif case == "status write refused":
+                        tag["status"] = lane_before
+
+            async def _save_beside_a_tag_write(*args, **kwargs):
+                if not writes:
+                    writes.append(asyncio.create_task(_tag_write_in_flight()))
+                    await async_wait_until(
+                        lambda: progress["calls_at_hold"] is not None,
+                        describe=lambda: dict(progress),
+                    )
+                return await real_save(*args, **kwargs)
+
+            monkeypatch.setattr(chat_handlers, "tags_write_lock", _counted_lock)
+            monkeypatch.setattr(chat_handlers, "_persisted_tag_write", _save_beside_a_tag_write)
+            monkeypatch.setattr(
+                chat_handlers, "dispatch_session_lane_changed_bulk", _recorded_dispatch
+            )
+            resp = await client.post("/api/chat/slots", json={"name": "fresh", "folder_id": "f1"})
+            assert resp.status == 200
+            assert writes, "the create never reached its save"
+            await writes[0]
+            rows = await _fired(seen)
+        assert [row["added"] for row in rows] == ([[tag_id]] if fires else [])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "case", ["no lane in the folder", "already-open session", "save failed"]
+    )
+    async def test_a_create_that_enters_no_lane_fires_nothing(self, tmp_path, monkeypatch, case):
+        """A label-only folder is no lane change, an already-open session inherits
+        nothing, and a save the create swallowed is a lane entry not on disk."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        _store, seen = _recording_store(tmp_path, monkeypatch)
+        async with TestClient(TestServer(self._app(state))) as client:
+            if case == "already-open session":
+                first = await client.post("/api/chat/slots", json={"name": "fresh"})
+                assert first.status == 200
+            await self._lane_folder(client, state, status=case != "no lane in the folder")
+            failing_save = patch(
+                "kiro_crew.dashboard.chat_persistence._save_slot_to_history",
+                side_effect=OSError("disk went away"),
+            )
+            with failing_save if case == "save failed" else contextlib.nullcontext():
+                resp = await client.post(
+                    "/api/chat/slots", json={"name": "fresh", "folder_id": "f1"}
+                )
+            assert resp.status == 200
+            assert await _fired(seen) == []
+        if case == "save failed":
+            assert state._slots["fresh"]._dirty is True

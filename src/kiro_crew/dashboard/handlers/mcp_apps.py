@@ -38,8 +38,8 @@ from kiro_crew.dashboard.handlers._shared import (
     _read_session_key,
     require_owner_dashboard_request,
 )
-from kiro_crew.dashboard.state import load_window_off_loop
-from kiro_crew.mcp_apps_render import load_spool
+from kiro_crew.dashboard.state import _displaying_slot, load_window_off_loop
+from kiro_crew.mcp_apps_render import SPOOL_ORIGIN_KAS, load_spool
 from kiro_crew.mcp_gateway import transport
 from kiro_crew.mcp_gateway.backend import _mcp_apps_enabled
 from kiro_crew.mcp_gateway.rewriter import default_socket_path
@@ -108,6 +108,7 @@ async def _gateway_app_call(frame: dict) -> dict:
         try:
             await writer.wait_closed()
         except Exception:
+            # The reply is already read; a close error changes nothing.
             pass
 
 
@@ -269,6 +270,21 @@ async def api_mcp_apps_call(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     assert record is not None  # _gate returns a record whenever denied is None
+    if record.get("origin") == SPOOL_ORIGIN_KAS:
+        # The engine connects this app's server, not the gateway: authorized
+        # here and sent as `_kiro/mcp/callTool` (`kas_app_calls`).
+        from kiro_crew.dashboard.handlers.kas_app_calls import kas_app_call
+
+        return await kas_app_call(
+            request,
+            record,
+            spool_id=spool_id,
+            callback_secret=callback_secret,
+            tool=tool,
+            arguments=arguments,
+            caller_session=caller_session,
+            redact=_redact_result,
+        )
     del record  # the gateway re-reads and re-verifies the record itself
 
     frame = {
@@ -614,21 +630,27 @@ async def api_mcp_apps_message(request: web.Request) -> web.Response:
 
         state = request.app["state"]
         session_key = str(record.get("session_key") or "")
-        # The record's session_key is the PRODUCING session's canonical key — the
-        # channel's or cron's own key for a session born there, not a dashboard
-        # name. `dashboard_slot_key` owns that mapping (a bare prefix strip yields
-        # names like `cron_<id>` that no slot has ever had, hard-409ing every app
-        # rendered outside a dashboard-keyed session); fall back to the historical
-        # prefix strip when it answers "" so a dashboard-born key still resolves.
-        slot_key = dashboard_slot_key(session_key) or session_key.removeprefix("dashboard:")
-
-        # Resolve the owning slot; rehydrate from history when it is not live.
-        # Truly-gone sessions (never persisted, deleted, or closed) stay None and
-        # the delivery is refused — the app learns its host conversation is gone.
-        slot = state.get_slot(slot_key)
+        # The open tab showing the producing session comes first
+        # (``_displaying_slot``), so a Task Runner result chat and a workflow
+        # result tab receive the message. Otherwise the record's session_key is
+        # the PRODUCING session's canonical key — the channel's or cron's own key
+        # for a session born there, not a dashboard name. `dashboard_slot_key`
+        # owns that mapping (a bare prefix strip yields names like `cron_<id>`
+        # that no slot has ever had, hard-409ing every app rendered outside a
+        # dashboard-keyed session); fall back to the historical prefix strip when
+        # it answers "" so a dashboard-born key still resolves.
+        slot = _displaying_slot(state, session_key)
+        slot_key = slot.key if slot is not None else ""
         if slot is None:
-            slot = await rehydrate_slot_from_history_async(state, slot_key)
-        elif getattr(slot, "window_pending", False) is True:
+            slot_key = dashboard_slot_key(session_key) or session_key.removeprefix("dashboard:")
+            # Resolve the owning slot; rehydrate from history when it is not live.
+            # Truly-gone sessions (never persisted, deleted, or closed) stay None
+            # and the delivery is refused — the app learns its host conversation
+            # is gone.
+            slot = state.get_slot(slot_key)
+            if slot is None:
+                slot = await rehydrate_slot_from_history_async(state, slot_key)
+        if slot is not None and getattr(slot, "window_pending", False) is True:
             # A tab restored as a sidebar row loads its window before the
             # delivery below appends to it, with the read off the loop; the tab
             # is read again after the await, as the rehydrate above is.

@@ -135,13 +135,15 @@ export function parsePromptContent(raw: string, name: string, scope: PromptScope
  *  Frontmatter is OPTIONAL for a prompt — the filename is its identity — so a
  *  prompt with no block and no description is written as a bare markdown body.
  *  When a block exists it is re-emitted verbatim except for its `description`
- *  field, which is rewritten, removed, or added to match the form. Everything
+ *  field, which is rewritten, removed, or added to match the form, or left
+ *  empty where removing it would change another field (see `drop`). Everything
  *  else in the block, including comments and ordering, is the author's and
  *  survives untouched.
  *
  *  Duplicate description fields are collapsed to the one the reader would have
  *  used (the last), because leaving the others behind would keep stale metadata
- *  in the file that a future read could pick up. */
+ *  in the file that a future read could pick up. One that `drop` keeps is kept
+ *  empty, so it carries no value to pick up. */
 export function assemblePromptContent(data: PromptFormData): string {
   const desc = data.description.trim()
   const block = data.frontmatter
@@ -190,22 +192,41 @@ export function assemblePromptContent(data: PromptFormData): string {
     return stop
   }
 
+  /** Drop the field at `from`, returning how many lines went.
+   *
+   *  Dropping a field moves the lines below it up under the field above it. A
+   *  blank or indented line is part of a block scalar it follows, and under keep
+   *  chomping (`|+`) even a trailing blank line is content, so dropping
+   *  `description: d` from between `note: |+` and a blank line would add that
+   *  line to `note`. There an empty `description:` stays in its place instead:
+   *  the readers take an empty description as none, and the lines below keep the
+   *  field they followed. Any block header counts here (`|+2` too), not only the
+   *  shapes the form models. */
+  const drop = (from: number) => {
+    const end = spanEnd(from)
+    const below = lines[end]
+    let above = from - 1
+    while (above >= 0 && (!lines[above].trim() || /^\s/.test(lines[above]))) above -= 1
+    const anchor = below !== undefined && (!below.trim() || /^\s/.test(below))
+      && above >= 0 && fieldKey(lines[above]) !== null && /^[|>]/.test(fieldValue(lines[above]))
+      ? ['description:'] : []
+    lines.splice(from, end - from, ...anchor)
+    return end - from - anchor.length
+  }
+
   // Remove the extra occurrences first, from the bottom, so the indices of the
   // ones above (including `target`) stay valid.
   let keep = target
   for (const i of [...at].reverse()) {
     if (i === target) continue
-    const end = spanEnd(i)
-    lines.splice(i, end - i)
-    if (i < keep) keep -= end - i
+    const removed = drop(i)
+    if (i < keep) keep -= removed
   }
 
   if (keep !== -1 && modelled) {
-    const end = spanEnd(keep)
-    // Rewrite the value, or drop the field when the user cleared it. An empty
-    // `description:` says something different from no description at all.
-    if (desc) lines.splice(keep, end - keep, `description: ${desc}`)
-    else lines.splice(keep, end - keep)
+    // Rewrite the value, or drop the field when the user cleared it.
+    if (desc) lines.splice(keep, spanEnd(keep) - keep, `description: ${desc}`)
+    else drop(keep)
   } else if (keep !== -1 && desc) {
     // A block scalar the form could not model, and the user typed a value
     // anyway. Theirs is the newer intent, and two `description` fields would

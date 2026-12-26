@@ -25,6 +25,9 @@ from voice_reply_helpers import (
     _prepared,
 )
 
+from kiro_crew import platform_compat
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 from kiro_crew.voice_reply import (
     SYSTEM_ENGINE_ESPEAK,
     SYSTEM_ENGINE_SAPI,
@@ -112,10 +115,10 @@ class TestSynthesizeSystem:
     async def test_a_non_string_voice_degrades_to_the_engine_default(self) -> None:
         """A hand-edited `"system_voice": []` must not reach any engine.
 
-        The value arrives raw from config.json and each engine breaks on it
-        differently: SAPI's `_ps_quote` raises AttributeError, and the two argv
-        engines raise TypeError inside the spawn. Coerced at this one consumer,
-        so the Slack loader and the `_SYNTHESIS_KEYS` table are both covered.
+        The value arrives raw from config.json and every engine breaks on a truthy
+        one such as 7: SAPI's `_spill_text` raises TypeError, and so do the two argv
+        engines inside the spawn. Coerced at this one consumer, so the Slack loader and the
+        `_SYNTHESIS_KEYS` table are both covered.
         """
         for bad in ([], {}, 7, None):
             fake_exec, captured = _writing_exec("-o")
@@ -203,6 +206,32 @@ class TestSynthesizeSystem:
         assert not any(os.path.exists(p) for p in allocated if p.endswith(".txt"))
 
     @pytest.mark.asyncio
+    async def test_sapi_gets_no_module_path_from_the_gateway(self) -> None:
+        """A gateway started from a PowerShell 7 window holds 7's ``PSModulePath``;
+        SAPI's Windows PowerShell 5.1 gets the scrubbed environment without it."""
+        scrubbed = {"PSMODULEPATH": r"C:\Program Files\PowerShell\7\Modules", "KEPT": "1"}
+        envs: list[dict[str, str]] = []
+
+        async def fake_exec(*_cmd, **kwargs):
+            envs.append(kwargs["env"])
+            return _mock_subprocess(returncode=1)
+
+        with (
+            patch("kiro_crew.voice_reply.IS_WINDOWS", True),
+            patch(
+                "kiro_crew.voice_reply.resolve_system_tts",
+                return_value=(SYSTEM_ENGINE_SAPI, "powershell.exe"),
+            ),
+            patch(
+                "kiro_crew.voice_reply.sandboxed_spawn_argv_async",
+                side_effect=_prepared(env=dict(scrubbed)),
+            ),
+            patch("asyncio.create_subprocess_exec", side_effect=fake_exec),
+        ):
+            assert await _synthesize_system("hello") is None
+        assert envs == [{"KEPT": "1"}]
+
+    @pytest.mark.asyncio
     async def test_every_engine_is_wrapped_and_only_sapi_claims_first_party(self) -> None:
         """No engine skips the wrap; the carve-out is per-engine, not per-platform.
 
@@ -270,8 +299,8 @@ class TestSynthesizeSystem:
     async def test_every_filesystem_step_runs_off_the_event_loop(self, monkeypatch) -> None:
         """No stat on the synthesis path may block the loop.
 
-        Three of them sit here and each stats a different tree: the sandbox probe
-        walks PATH, the cgroup wrap ensures the parent slice's limits, and the
+        Two of them sit here and each stats a different tree: the sandbox probe
+        walks PATH (and applies the cgroup scope, once), and the
         output check stats TMPDIR — which an operator can point at a network or
         FUSE mount. A stalled stat in any of them freezes every session and
         heartbeat this loop serves. Thread identity is asserted because it is the
@@ -280,15 +309,10 @@ class TestSynthesizeSystem:
         loop_thread = threading.get_ident()
         threads: dict[str, int] = {}
 
-        def record_cgroup(argv: list[str]) -> list[str]:
-            threads["cgroup"] = threading.get_ident()
-            return list(argv)
-
         def record_output(path: str) -> bool:
             threads["output"] = threading.get_ident()
             return _produced_audio(path)
 
-        monkeypatch.setattr("kiro_crew.voice_reply.cgroup_scope_argv", record_cgroup)
         monkeypatch.setattr("kiro_crew.voice_reply._produced_audio", record_output)
         fake_exec, _captured = _writing_exec("-o")
         with (
@@ -302,7 +326,7 @@ class TestSynthesizeSystem:
             result = await _synthesize_system("hello", voice="Alex")
         assert result is not None
         os.unlink(result)
-        assert set(threads) == {"cgroup", "output"}, f"a step was never reached: {threads}"
+        assert set(threads) == {"output"}, f"a step was never reached: {threads}"
         for step, tid in threads.items():
             assert tid != loop_thread, f"{step} ran on the event-loop thread"
 
@@ -494,6 +518,68 @@ class TestSystemSubprocessOwnership:
         proc.kill.assert_called_once()
         assert proc.communicate.await_count >= 2
         proc.wait.assert_not_awaited()
+        assert len(allocated) == 1
+        assert not os.path.exists(allocated[0])
+
+    @pytest.mark.asyncio
+    async def test_repeat_cancel_during_reap_still_waits_for_the_child(self, monkeypatch) -> None:
+        # A second cancel landing on the post-kill reap must not abandon it, or
+        # the owned temp is removed while the child still holds it open, which
+        # Windows refuses.
+        allocated = _capture_mkstemp(monkeypatch)
+        held: set[str] = set()
+        real_unlink = os.unlink
+
+        def unlink(path, *args, **kwargs):
+            if os.fspath(path) in held:
+                raise PermissionError(32, "The process cannot access the file", path)
+            return real_unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "unlink", unlink)
+        running, reaping, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        proc = _mock_subprocess(returncode=0)
+        calls = 0
+
+        async def communicate(*_args):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                running.set()
+                await asyncio.Event().wait()  # the engine still synthesizing
+            reaping.set()
+            await released.wait()
+            held.clear()  # the killed child has exited and closed the file
+            return b"", b""
+
+        proc.communicate = communicate
+
+        async def fake_exec(*cmd, **kwargs):
+            held.update(allocated)
+            return proc
+
+        with (
+            patch(
+                "kiro_crew.voice_reply.resolve_system_tts",
+                return_value=(SYSTEM_ENGINE_ESPEAK, "/usr/bin/espeak-ng"),
+            ),
+            patch(
+                "kiro_crew.voice_reply.sandboxed_spawn_argv_async",
+                side_effect=_prepared(),
+            ),
+            patch("asyncio.create_subprocess_exec", side_effect=fake_exec),
+        ):
+            task = asyncio.ensure_future(_synthesize_system("hello"))
+            await await_until(running, timeout=FALLBACK_TIMEOUT_SECS, what="the engine starting")
+            task.cancel()
+            await await_until(reaping, timeout=FALLBACK_TIMEOUT_SECS, what="the reap starting")
+            task.cancel()  # queued before the task runs again
+            released.set()
+            with pytest.raises(asyncio.CancelledError):
+                await await_until(
+                    task, timeout=FALLBACK_TIMEOUT_SECS, what="the cancelled synthesis"
+                )
+
+        proc.kill.assert_called_once()
         assert len(allocated) == 1
         assert not os.path.exists(allocated[0])
 
@@ -844,15 +930,15 @@ class TestSynthesizePolly:
         assert wrap_called["n"] == 1, "wrap_argv must be invoked exactly once"
 
     @pytest.mark.asyncio
-    async def test_timeout_kills_and_returns_none(self, tmp_path) -> None:
-        """Polly timeout must kill the subprocess so it doesn't linger."""
-        import asyncio as _asyncio
-
+    async def test_timeout_kills_and_returns_none(self, tmp_path, monkeypatch) -> None:
+        """A Polly timeout ends the child's whole tree so it doesn't linger: a
+        Windows ``aws.cmd`` launcher's CLI child holds the pipes."""
+        tree_kill = AsyncMock()
+        monkeypatch.setattr(platform_compat, "kill_process_tree_async", tree_kill)
         proc = _mock_subprocess(returncode=0)
-
-        async def hang_wait_for(coro, timeout=None):
-            coro.close()
-            raise _asyncio.TimeoutError()
+        proc.pid, proc.returncode = UNALLOCATABLE_PID, None
+        # The bounded wait times out, and so does the bounded reap after the kill.
+        proc.communicate = AsyncMock(side_effect=asyncio.TimeoutError)
 
         with (
             patch(
@@ -863,14 +949,13 @@ class TestSynthesizePolly:
                 "asyncio.create_subprocess_exec",
                 return_value=proc,
             ),
-            patch("asyncio.wait_for", side_effect=hang_wait_for),
         ):
             assert await _synthesize_polly("<speak>hi</speak>") is None
 
-        proc.kill.assert_called_once()
+        tree_kill.assert_awaited_once_with(UNALLOCATABLE_PID, platform_compat.SIGKILL)
         # The reap goes through communicate(), not wait(): wait_for already
         # cancelled the pipe readers, so wait() on a full-PIPE child hangs.
-        proc.communicate.assert_awaited()
+        assert proc.communicate.await_count == 2
         proc.wait.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1063,14 +1148,14 @@ class TestSynthesizePolly:
         assert "sandbox_allow_unsandboxed_exec" not in caplog.text
 
 
-# ---------------------------------------------------------------------------
 # _synthesize_polly temp ownership under cancellation
-# ---------------------------------------------------------------------------
 
 
 class _CancelOnceProc:
     """Process double: first ``communicate`` raises ``CancelledError``, the
     second (the reap) records itself and returns."""
+
+    returncode = 0  # skips the tree kill, so ``kill()`` records the kill
 
     def __init__(self, events: list[str]):
         self._events = events
@@ -1090,6 +1175,8 @@ class _CancelOnceProc:
 class _CancelAlwaysProc:
     """Process double: EVERY ``communicate`` raises ``CancelledError`` — the
     second raise is the repeat cancellation landing on the reap await."""
+
+    returncode = 0  # skips the tree kill, so ``kill()`` records the kill
 
     def __init__(self, events: list[str]):
         self._events = events

@@ -804,9 +804,9 @@ _LITERAL_RE = re.compile(r'"\.kiro"\s*/\s*"agents"' r"|[\"']\.kiro/agents")
 _ALLOWED = {
     "config/paths.py",
     "security/paths_lists.py",
-    # The AWS Control container cannot import ``kiro_crew``, so ``supervisor/bundle.py``
+    # The crew container cannot import ``kiro_crew``, so ``supervisor/bundle.py``
     # re-implements the resolver; this is its test, which only uses a tmp_path.
-    "apps/builtins/aws_control/crew/runtime/container_tests/test_supervisor_bundle.py",
+    "crew_image/runtime/container_tests/test_supervisor_bundle.py",
 }
 
 

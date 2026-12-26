@@ -89,8 +89,11 @@ class TestSessionManager:
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
         await mgr.get_or_create("thread1")
         mgr._sessions["thread1"].last_used = time.monotonic() - 9999
+        released_at = time.monotonic()
         mgr.release("thread1")
-        assert mgr._sessions["thread1"].last_used > time.monotonic() - 5
+        # Stamped at the release itself: no earlier than the clock read just
+        # before it, so the backdated value is gone.
+        assert mgr._sessions["thread1"].last_used >= released_at
         await mgr.close_all()
 
     @pytest.mark.asyncio
@@ -122,6 +125,25 @@ class TestSessionManager:
         assert mgr.consume_first_turn_history_owed("thread1") is True, "consume clears it"
         assert mgr.first_turn_history_owed_pending("thread1") is False, "cleared"
         assert mgr.consume_first_turn_history_owed("thread1") is False, "already clear"
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_rotation_replay_window_lasts_until_first_turn_history_settles(self, cfg):
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        await mgr.get_or_create("thread1")
+        mgr.release("thread1")
+        session = mgr._sessions["thread1"]
+
+        assert mgr.rotation_replay_owed("thread1") == 0
+        session.rotation_replay_window = 200_000
+        assert mgr.rotation_replay_owed("thread1") == 200_000
+        assert mgr.rotation_replay_owed("thread1") == 200_000, "a read does not clear it"
+        assert mgr.consume_first_turn_history_owed("thread1") is False
+        assert mgr.rotation_replay_owed("thread1") == 0, "history settlement clears it"
+
+        for invalid in (-1, True, object()):
+            session.rotation_replay_window = invalid
+            assert mgr.rotation_replay_owed("thread1") == 0
         await mgr.close_all()
 
     @pytest.mark.asyncio
@@ -733,8 +755,10 @@ class TestWarmPool:
 
     @pytest.mark.asyncio
     async def test_background_session_not_expired(self, cfg):
-        """Background session is never expired by idle cleanup."""
+        """Where every one-liner runs on it, ``_bg`` is never expired by idle cleanup."""
         import time
+
+        cfg.agent.acp_backend = "claude"
 
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
         await mgr.start_pool()

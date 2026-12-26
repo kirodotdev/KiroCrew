@@ -13,7 +13,7 @@
  *   - `extOf`, `langFor`, `wrapCode`, `MD_EXTS` — shared helpers used by
  *     both consumers to compute `displayContent` / `isMarkdown` etc.
  */
-import { memo, useMemo } from 'react'
+import { Fragment, memo, useMemo } from 'react'
 import MarkdownRenderer, { BasePathCtx } from './MarkdownRenderer'
 import { ImageViewer, CsvViewer, JsonViewer, JsonlViewer, HtmlViewer, PdfViewer, OfficeViewer, SheetViewer, SvgViewer, ExcalidrawViewer, MediaPlayer } from './FileRenderers'
 import { PierreCode, type PierreEditorHandle } from '../pierre'
@@ -26,6 +26,15 @@ import { highlightLanguageForExtension } from '../utils/highlightLanguages'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 
 export const MD_EXTS = new Set(['.md', '.markdown', '.mdx', '.txt', ''])
+
+/** A `.txt` file opens in the preview, but its author never wrote markdown:
+ *  each line of the file is a line, a blank line stays blank, and a line that
+ *  starts with `#` or `-` is text, not a heading or a list item. So its preview
+ *  shows the text as written instead of parsing it, each line stamped with its
+ *  `data-sourcepos` so comments and Edit land on the line the reader was on. */
+function isPlainText(filePath: string | undefined): boolean {
+  return !!filePath && extOf(filePath) === '.txt'
+}
 
 export function extOf(fp: string): string {
   const i = fp.lastIndexOf('.')
@@ -61,7 +70,7 @@ export function langFor(ext: string): string {
  * the Pierre editor work entirely from `content` and don't need a path.
  */
 export const ContentRenderer = memo(function ContentRenderer({
-  isRichType, richSource = false, fileType, filePath, content, editing,
+  isRichType: richTypeProp, richSource = false, truncated = false, placeholder = false, fileType, filePath, content, editing,
   lang, lineNums, wordWrap, onChange, onSave,
   previewRef, displayContent, isMarkdown,
   markdownClassName, previewStyle, flush, editorRef, diffBase, diffSplit, diffExpandUnchanged, onLiveDiffDegraded,
@@ -71,6 +80,13 @@ export const ContentRenderer = memo(function ContentRenderer({
   /** A text-backed rich type (json, csv, ...) shown as its source: the code
    *  editor replaces its viewer. Only meaningful with `editing`. */
   richSource?: boolean
+  /** `content` is a cut prefix of the file (the read hit its cap). A json or
+   *  excalidraw file is then shown as its source: half a document does not
+   *  parse, and its viewer would call a valid file broken. */
+  truncated?: boolean
+  /** `content` is the host's "file not found" sentence, written as markdown,
+   *  not the file: it is drawn as markdown even for a `.txt` path. */
+  placeholder?: boolean
   fileType: string
   /** Required for `image` / `pdf` (URL construction). Optional otherwise. */
   filePath?: string
@@ -120,6 +136,7 @@ export const ContentRenderer = memo(function ContentRenderer({
     }),
     [lineNums, wordWrap],
   )
+  const isRichType = richTypeProp && !(truncated && (fileType === 'json' || fileType === 'excalidraw'))
   const viewer = isRichType && !(richSource && editing)
   const inner = (
     <>
@@ -179,7 +196,7 @@ export const ContentRenderer = memo(function ContentRenderer({
       )}
       {viewer && fileType === 'csv' && <CsvViewer content={content} filePath={filePath ?? ''} />}
       {viewer && fileType === 'json' && <JsonViewer content={content} />}
-      {viewer && fileType === 'jsonl' && <JsonlViewer content={content} />}
+      {viewer && fileType === 'jsonl' && <JsonlViewer content={content} truncated={truncated} />}
       {viewer && fileType === 'html' && <HtmlViewer content={content} />}
       {isRichType && fileType === 'pdf' && filePath && <PdfViewer filePath={filePath} />}
       {isRichType && fileType === 'sheet' && filePath && <SheetViewer filePath={filePath} />}
@@ -205,15 +222,29 @@ export const ContentRenderer = memo(function ContentRenderer({
         />
       )}
       {!isRichType && !editing && isMarkdown && (
-        <div ref={previewRef as React.RefObject<HTMLDivElement>} className={markdownClassName ?? 'msg-content text-sm leading-relaxed'}>
-          <BasePathCtx.Provider value={filePath || null}>
-            <MarkdownRenderer content={displayContent} sourcePos onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} />
-          </BasePathCtx.Provider>
+        <div ref={previewRef as React.RefObject<HTMLDivElement>} data-hl-scope="" className={markdownClassName ?? 'msg-content text-sm leading-relaxed'}>
+          {!placeholder && isPlainText(filePath) ? (
+            // `unicode-bidi: plaintext`: each line picks its own direction, so a
+            // right-to-left line keeps its punctuation at its end.
+            <div data-testid="plain-text-preview" className="whitespace-pre-wrap break-words [unicode-bidi:plaintext]">
+              {displayContent.split('\n').map((line, i) => (
+                <Fragment key={i}>
+                  {i > 0 && '\n'}
+                  <span data-sourcepos={`${i + 1}:1-${i + 1}:${line.length + 1}`}>{line}</span>
+                </Fragment>
+              ))}
+            </div>
+          ) : (
+            <BasePathCtx.Provider value={filePath || null}>
+              <MarkdownRenderer content={displayContent} sourcePos onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} />
+            </BasePathCtx.Provider>
+          )}
         </div>
       )}
       {!isRichType && !editing && !isMarkdown && (
         <div
           ref={previewRef as React.RefObject<HTMLDivElement>}
+          data-hl-scope=""
           className={`relative w-full h-full overflow-hidden ${flush ? '' : 'border border-border rounded-md'}`}
         >
           {/* previewRef is a QUERY root only (TreeWalker / selection

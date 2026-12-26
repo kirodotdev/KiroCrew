@@ -23,6 +23,7 @@ import json
 from pathlib import Path
 
 import pytest
+from shipped_wheel_copies import census_drift
 
 from kiro_crew.apps.admission import app_admission_denied, verified_signer
 from kiro_crew.apps.manifest import AppManifest
@@ -206,8 +207,9 @@ def _shipped_builtin_manifests() -> list[Path]:
 
 
 def test_the_builtin_census_is_not_empty():
-    """Guard against a vacuous green in the per-builtin test below."""
-    assert len(_shipped_builtin_manifests()) >= 20
+    """Guard against a vacuous green in the per-builtin test below: it reads every copy that ships."""
+    differs = census_drift(p.parent.name.replace("_", "-") for p in _shipped_builtin_manifests())
+    assert not differs, differs
 
 
 @pytest.mark.parametrize("manifest_path", _shipped_builtin_manifests(), ids=lambda p: p.parent.name)
@@ -252,6 +254,8 @@ def test_a_builtin_is_not_refused_by_admission_under_require_signature(tmp_path,
             lifecycle="locked",
         ),
     )
+    # Its copy ships here; an install record that says builtin is not enough.
+    monkeypatch.setattr("kiro_crew.apps.execution.shipped_builtin_app_root", lambda _name: tmp_path)
     result = enable_app("builtin-demo")
     # Other gates may still refuse this synthetic entry; the ADMISSION gate
     # must not, or an enforcing fleet would make every core app un-enableable.

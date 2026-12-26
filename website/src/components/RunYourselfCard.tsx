@@ -1,3 +1,4 @@
+import { sliceCodePoints } from '../utils/codePoints'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Copy, SquareTerminal } from 'lucide-react'
 import { copyCode } from '../utils/clipboard'
@@ -43,7 +44,7 @@ export function runYourselfSummary(info: string | undefined): string | undefined
   const m = /(?:^|\s)summary="([^"]*)"/.exec(info ?? '')
   const text = m?.[1].replace(/\s+/g, ' ').trim()
   if (!text) return undefined
-  return text.length > RUN_YOURSELF_SUMMARY_MAX ? `${text.slice(0, RUN_YOURSELF_SUMMARY_MAX - 1).trimEnd()}…` : text
+  return text.length > RUN_YOURSELF_SUMMARY_MAX ? `${sliceCodePoints(text, 0, RUN_YOURSELF_SUMMARY_MAX - 1).trimEnd()}…` : text
 }
 
 /** The card for a ```run-yourself fence whose close has arrived. */
@@ -54,7 +55,7 @@ export default function RunYourselfCard({ code, summary }: { code: string; summa
 function RunYourselfCardInner({ code, summary, willCopy }: { code: string; summary?: string; willCopy: boolean }) {
   const terminalEnabled = useTerminalEnabled()
   // No `lang`: the fence names no shell, so the handler runs it as written.
-  const { status, noAnswer, clearNoAnswer, askToRun, dialog } = useRunInTerminal({ code, willCopy })
+  const { status, noAnswer, clearNoAnswer, askToRun, dialog } = useRunInTerminal({ code, willCopy, source: 'run_yourself' })
   const [copied, setCopied] = useState(false)
   const [copyFailed, setCopyFailed] = useState(false)
   // Only a run that got NO answer counts. An explicit refusal (a chat on a

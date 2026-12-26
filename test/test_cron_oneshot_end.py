@@ -10,7 +10,7 @@ keeps it and auto-pauses it. A run whose payload never started is not finished,
 so the one-shot stays due and retries.
 
 The callbacks wait on an event that is never set. The timeout tests patch the
-wake budget to a fraction of a second so the real ``asyncio.wait_for`` deadline
+wake budget to a fraction of a second so the real ``_wait_awake`` deadline
 fires; the reaper tests call the real ``_force_reap`` with the live claim, as the
 reaper sweep does. The real tick, finalizer, merges and drain run unmodified.
 """

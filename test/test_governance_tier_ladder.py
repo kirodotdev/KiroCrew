@@ -48,12 +48,10 @@ _TEST_SCHEME = "kctest"
 _TEST_SOURCE = f"{_TEST_SCHEME}://policy.example/security_policy.json"
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Helpers -- same document-building idiom as test_governance_policy.py /
 # test_governance_distribution.py: a minimal valid body, tagged by
 # ``identity.issuer`` so a precedence assertion can name the document that won
 # without parsing a control out of it.
-# ──────────────────────────────────────────────────────────────────────────
 
 
 def _doc(marker: str = "", **extra: object) -> dict:
@@ -91,9 +89,7 @@ def _rows(stub, operation: str) -> list:
     return [c["resources"] for c in stub.calls if c.get("operation") == operation]
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Fixtures
-# ──────────────────────────────────────────────────────────────────────────
 
 
 @pytest.fixture(autouse=True)
@@ -170,9 +166,7 @@ def central(monkeypatch):
             pd._FETCHERS.update(snapshot)
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # A subordinate may only tighten
-# ──────────────────────────────────────────────────────────────────────────
 class TestASubordinateMayOnlyTighten:
     def _compose(self, monkeypatch, tmp_path, central, authority: dict, subordinate: dict):
         """Load with a central *authority* and a home *subordinate*."""
@@ -522,8 +516,11 @@ class TestEveryCeilingFieldHasAComposeClass:
 
     #: Folded field-by-field by ``_intersect_ceilings`` (tighten-only). ``updates``
     #: folds its two restriction pins and keeps the commands the authority's; see
-    #: ``TestUpdatePinsFoldAsRestrictions``. ``yolo_max_seconds`` folds to the lower cap.
-    COMPOSED = frozenset({"boot", "controls", "updates", "yolo_max_seconds"})
+    #: ``TestUpdatePinsFoldAsRestrictions``. ``yolo_max_seconds`` folds to the lower cap,
+    #: ``deny_rule_min_stop`` to each rule's higher stop (``test_deny_rule_min_stop.py``).
+    COMPOSED = frozenset(
+        {"boot", "controls", "updates", "yolo_max_seconds", "deny_rule_min_stop", "retired_rows"}
+    )
     #: "Absence means no choice expressed": the highest tier that declared one wins,
     #: re-applied by ``compose_tier_ladder``.
     LOWER_MAY_SUPPLY = frozenset({"distribution"})
@@ -539,8 +536,13 @@ class TestEveryCeilingFieldHasAComposeClass:
             "agentcore_gateway_url",
             "agentcore_workload_name",
             "mcp_registry_local_control_plane",
+            # Registry mode also binds the loopback launch site and loosens readiness.
+            "mcp_registry_mode",
             # A collector metrics go to: a lower tier supplying one adds egress.
             "telemetry_otlp_endpoint",
+            # A size the fleet chose: a lower tier supplying one would replace it.
+            "skill_index_budget_chars",
+            "skill_project_always_budget_chars",
             "tier",
             # A lower tier never supplies it; compose_tier_ladder sets it after the fold.
             "lower_tier_folded",
@@ -572,6 +574,8 @@ class TestEveryCeilingFieldHasAComposeClass:
             agentcore_gateway_url="https://sub.example",
             agentcore_workload_name="sub-workload",
             agentcore_identity_posture="login",
+            skill_index_budget_chars=99_000,
+            skill_project_always_budget_chars=99_000,
             lower_tier_folded=True,
         )
 
@@ -747,9 +751,7 @@ class TestBootFlagsComposeStrictestWins:
         assert boot.allow_terminal is expected
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Everything outside ``controls`` stays the authority's
-# ──────────────────────────────────────────────────────────────────────────
 class TestNonControlFieldsStayWithTheAuthority:
     @pytest.fixture
     def composed(self, monkeypatch, tmp_path, central):
@@ -907,6 +909,9 @@ class TestUpdatePinsFoldAsRestrictions:
             ("1.2", "1.2.0", "1.2"),  # equal floors keep the authority's spelling
             ("not-a-version", "1.0.0", "1.0.0"),  # an unparseable floor imposes none
             ("1.0.0", "not-a-version", "1.0.0"),
+            ("0.12.3rc13", "0.12.2", "0.12.3rc13"),  # a prerelease floor reads as its release
+            ("0.12.3rc13", "0.12.3", "0.12.3"),  # one release: a stamped authority yields
+            ("0.12.3rc2", "0.12.3rc13", "0.12.3rc13"),
         ],
     )
     def test_two_floors_intersect_as_the_higher_one(self, upper, lower, expected):
@@ -976,9 +981,7 @@ class TestUpdatePinsFoldAsRestrictions:
         assert refreshed.updates.min_version == "1.5.0"
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # A distribution block that spells out the defaults is still a declaration
-# ──────────────────────────────────────────────────────────────────────────
 class TestAnExplicitDefaultDistributionIsDeclared:
     """``declared`` must read presence, not value.
 
@@ -1075,9 +1078,7 @@ class TestAnExplicitDefaultDistributionIsDeclared:
         assert refreshed.distribution.on_unavailable == governance.UNAVAILABLE_FAIL_CLOSED
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # An unreadable home file beneath a present authority is skipped, not fatal
-# ──────────────────────────────────────────────────────────────────────────
 class TestAnUnreadableHomeFileBeneathAnAuthorityIsSkipped:
     """An unusable home file is fatal only when that file is the sole ceiling.
 
@@ -1278,9 +1279,7 @@ class TestAnUnreadableHomeFileBeneathAnAuthorityIsSkipped:
             load_security_policy()
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # An unexpected exception while loading refuses boot, never boots ungoverned
-# ──────────────────────────────────────────────────────────────────────────
 class TestAnUnexpectedLoaderErrorRefusesBoot:
     """Any non-composition exception from the loader is raised as a composition error.
 
@@ -1354,9 +1353,7 @@ class TestAnUnexpectedLoaderErrorRefusesBoot:
         assert "refusing to boot ungoverned" not in str(info.value)
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # A policy saved as "UTF-8 with BOM" loads at its own tier
-# ──────────────────────────────────────────────────────────────────────────
 _UTF8_BOM = b"\xef\xbb\xbf"
 
 
@@ -1429,3 +1426,28 @@ class TestAUtf8BomPolicyLoadsAtItsTier:
         assert ceiling is not None
         assert ceiling.boot.allow_terminal is True
         assert len([r for r in caplog.records if "is unusable" in r.getMessage()]) == 1
+
+
+@pytest.mark.parametrize("tier", ["home", "env"])
+def test_a_cut_off_policy_file_is_refused_in_plain_words(monkeypatch, tmp_path, tier):
+    """A file that is not valid JSON is named so, with where and what to do."""
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    text = json.dumps(_doc("operator"), indent=2)
+    cut = text[: len(text) // 2]
+    policy = tmp_path / "security_policy.json"
+    policy.write_text(cut, encoding="utf-8")
+    if tier == "home":
+        _point_home(monkeypatch, policy)
+    else:
+        monkeypatch.setenv(_POLICY_ENV, str(policy))
+    with pytest.raises(json.JSONDecodeError) as parsed:
+        json.loads(cut)
+    with pytest.raises(PlatformCompositionError) as refused:
+        load_security_policy()
+    message = str(refused.value)
+    assert (
+        f"is unreadable: it is not valid JSON (line {parsed.value.lineno}, "
+        f"column {parsed.value.colno}) and may be cut off; fix or restore it, then restart"
+    ) in message
+    assert parsed.value.msg not in message

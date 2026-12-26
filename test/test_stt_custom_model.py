@@ -26,6 +26,7 @@ from kiro_crew.config.sections import (
 )
 from kiro_crew.stt import models
 from kiro_crew.stt import session as stt_session
+from kiro_crew.testing.links import make_dir_link
 
 _PAYLOAD = b"custom weights" * 64
 _DIGEST = hashlib.sha256(_PAYLOAD).hexdigest()
@@ -154,7 +155,7 @@ def test_a_symlinked_folder_pointing_out_is_refused(models_dir, tmp_path):
     outside = tmp_path / "elsewhere"
     outside.mkdir()
     (outside / _NAME).write_bytes(_PAYLOAD)
-    (models_dir / "linked").symlink_to(outside, target_is_directory=True)
+    make_dir_link(models_dir / "linked", outside)
 
     with pytest.raises(models.CustomModelPathError) as excinfo:
         models.custom_model_file(f"linked/{_NAME}")
@@ -355,6 +356,16 @@ async def test_a_matching_file_is_loaded_from_its_real_path(placed, no_download)
     store = models.ModelStore()
     assert await store.ensure(_custom()) == placed.resolve()
     assert store.status["step"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_a_load_removes_what_a_cut_off_catalog_download_left(placed, no_download):
+    """Someone whose large-v3-turbo transfer was cut off may switch to their own file."""
+    left = placed.parent / f"{models.resolve('large-v3-turbo').filename}.abcdefgh.part"
+    left.write_bytes(b"partial weights")
+    os.utime(left, (1_000_000_000, 1_000_000_000))
+    assert await models.ModelStore().ensure(_custom()) == placed.resolve()
+    assert sorted(placed.parent.iterdir()) == [placed]
 
 
 @pytest.mark.asyncio

@@ -22,7 +22,9 @@ from typing import Any
 from kiro_crew import agent as agent_mod
 from kiro_crew import kiro_cli as kiro_cli_mod
 from kiro_crew import sandbox as sandbox_mod
+from kiro_crew.acp import kas_approve_for_me
 from kiro_crew.acp import managed_agent_shadow as managed_shadow_mod
+from kiro_crew.acp import spec_read_remedy as spec_remedy_mod
 from kiro_crew.acp.child_env_defaults import apply_child_env_defaults
 from kiro_crew.acp.harness._common import (
     KIRO_FAMILY_ALIASES,
@@ -37,6 +39,7 @@ from kiro_crew.acp.harness.base import (
     SpawnPlan,
     TeardownPolicy,
 )
+from kiro_crew.acp.node_compile_cache import apply_node_compile_cache
 from kiro_crew.acp.types import (
     ACP_BACKEND_KIRO,
     ACP_CLIENT_CAPABILITIES,
@@ -84,6 +87,7 @@ class KiroHarness(MembershipHarness):
         from kiro_crew.acp.client import _resolve_kiro_bin_for_spawn, kiro_cli_not_found_message
         from kiro_crew.acp.kiro_cli_missing import AcpKiroCliMissing
         from kiro_crew.acp.session_handle import AcpRuntimeError
+        from kiro_crew.crewmate_harness import note_kiro_cli_session_started
 
         kiro_bin = await _resolve_kiro_bin_for_spawn(environ=dict(ctx.environ), home=ctx.home)
         if not kiro_bin:
@@ -92,11 +96,20 @@ class KiroHarness(MembershipHarness):
                     kiro_cli_not_found_message, environ=dict(ctx.environ), home=ctx.home
                 )
             )
+        # kiro-cli is now part of this installation: its readers describe it again.
+        note_kiro_cli_session_started()
 
         try:
             await asyncio.to_thread(agent_mod.ensure_agent_materialized, ctx.agent)
         except Exception:
             logger.warning("pre-spawn agent materialization failed", exc_info=True)
+        # A kirocrew.json the self-heal could not repair fails kiro-cli's own load
+        # with no reply, so the start is refused with what to do about the file.
+        unusable = await asyncio.to_thread(
+            spec_remedy_mod.managed_spec_refusal, ctx.agent, "Kiro CLI"
+        )
+        if unusable:
+            raise AcpRuntimeError(unusable)
 
         # The derived-spec freshness gate is deliberately NOT here, and this is the
         # only host-level gate that is not: it is the same check for every host, and it
@@ -177,7 +190,11 @@ class KiroHarness(MembershipHarness):
         inject_kiro_cli_api_key(env)
         pin_mandatory_mcps_env(env, spawned_binary=spawned_binary)
         apply_client_application_env(env)
+        # Crew sets no approve-for-me value on a kiro-cli session, so the engine
+        # switch stays off whatever the gateway inherited.
+        kas_approve_for_me.force_off(env)
         apply_child_env_defaults(env)
+        apply_node_compile_cache(env)
 
     @property
     def verifies_agent_activation(self) -> bool:
@@ -218,8 +235,22 @@ class KiroHarness(MembershipHarness):
         """Nothing. kiro-cli already has the agent from its spawn flag.
 
         Sending a wire-registered copy as well would advertise the same agent
-        twice, so the empty answer is the correct one rather than a gap.
+        twice, so the empty answer is the correct one rather than a gap. A
+        helper of a Bot with held limits is refused here instead, since its
+        spec file's pre-approvals cannot be narrowed on this harness.
         """
+        from kiro_crew.mate_held_rules import is_bot_helper_session, kiro_cli_helper_refusal
+
+        if not is_bot_helper_session(session_key, agent):
+            return SessionExtras()
+        # It reads the ledger and the helper's spec from disk, so off the loop.
+        reason = await asyncio.to_thread(
+            kiro_cli_helper_refusal, session_key, agent, cwd=session_cwd or work_dir
+        )
+        if reason:
+            from kiro_crew.acp.session_handle import AcpAgentUnavailable
+
+            raise AcpAgentUnavailable(reason, agent=agent)
         return SessionExtras()
 
     def session_mcp_servers(

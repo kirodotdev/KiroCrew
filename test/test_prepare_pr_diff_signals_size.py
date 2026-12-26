@@ -18,6 +18,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
@@ -48,7 +49,14 @@ def _git_env() -> dict[str, str]:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=_git_env())
+    subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        env=_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 def test_thresholds_equal_the_ci_check_thresholds() -> None:
@@ -148,11 +156,11 @@ def test_age_is_opt_in_and_reads_the_pull_request(
     calls: list[list[str]] = []
     real_run = ds.run
 
-    def fake_run(args):
+    def fake_run(args, env=None):
         if args[:1] == ["gh"]:
             calls.append(list(args))
             return 0, "2026-10-01T00:00:00Z\n", ""
-        return real_run(args)
+        return real_run(args, env=env)
 
     monkeypatch.setattr(ds, "run", fake_run)
     monkeypatch.chdir(repo)
@@ -172,7 +180,11 @@ def test_age_with_no_pull_request_prints_nothing(
     repo = _wide_repo(tmp_path, 3)
     real_run = ds.run
     monkeypatch.setattr(
-        ds, "run", lambda args: (1, "", "no pull request") if args[:1] == ["gh"] else real_run(args)
+        ds,
+        "run",
+        lambda args, env=None: (
+            (1, "", "no pull request") if args[:1] == ["gh"] else real_run(args, env=env)
+        ),
     )
     monkeypatch.chdir(repo)
     assert ds.main(["diff_signals.py", "main", "--age"]) == 0

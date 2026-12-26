@@ -6,7 +6,10 @@ import asyncio
 import os
 
 import pytest
+from closed_peer_helpers import refused_peer_connects  # noqa: F401
 from instances_helpers import _FakeTunnel, _patch_port_probe
+
+pytestmark = pytest.mark.usefixtures("refused_peer_connects")
 
 
 class TestSsmValidation:
@@ -766,8 +769,11 @@ class TestSsmTunnelProcessGroup:
         assert seen["creationflags"] == 0x200
 
     @pytest.mark.asyncio
-    async def test_ssh_spawn_gets_no_process_group(self, monkeypatch):
-        """Regression guard: the SSH transport's spawn is unchanged."""
+    async def test_ssh_spawn_gets_a_process_group_on_posix_only(self, monkeypatch):
+        """POSIX gives ssh its own group, so a teardown also reaps its ProxyCommand.
+
+        Windows keeps the SSH spawn unchanged: no setsid and no creation flag.
+        """
         import kiro_crew.instances.ssh_tunnel_manager as mod
 
         seen = {}
@@ -778,6 +784,12 @@ class TestSsmTunnelProcessGroup:
 
         monkeypatch.setattr(mod.asyncio, "create_subprocess_exec", fake_exec)
         monkeypatch.setattr(mod.platform_compat, "IS_POSIX", True)
+        await self._tunnel("ssh").start()
+        assert seen["start_new_session"] is True
+        assert seen["creationflags"] == 0
+
+        seen.clear()
+        monkeypatch.setattr(mod.platform_compat, "IS_POSIX", False)
         await self._tunnel("ssh").start()
         assert seen["start_new_session"] is False
         assert seen["creationflags"] == 0
@@ -931,6 +943,7 @@ class TestSsmTransportSelection:
             ttl="20h",
             remote_port=None,
             embed_parent_port=None,
+            embed_forward_port=None,
             timeout_secs=None,
         ):
             return "SSH_TOKEN"
@@ -1042,6 +1055,7 @@ class TestSsmTransportSelection:
             ttl="20h",
             remote_port=None,
             embed_parent_port=None,
+            embed_forward_port=None,
             timeout_secs=None,
         ):
             seen["timeout_secs"] = timeout_secs
@@ -1226,6 +1240,13 @@ class TestSsmMintOutputRedaction:
     top of ``redact()``; a weaker SSM copy would leak those shapes.
     """
 
+    @pytest.fixture(autouse=True)
+    def _no_forward(self, _floor_monkeypatch):
+        """The hand-over's forward never opens here: the faked command prints any token."""
+        from kiro_crew.cloud import ssm_handout
+
+        _floor_monkeypatch.setattr(ssm_handout, "take", lambda *a, **k: "")
+
     # SYNTHETIC, never a real token: the two-segment `payload.signature` shape
     # `dashboard/token_auth.generate_token` mints (one dot), with a deliberately
     # short payload and signature so it clears neither of the bounds
@@ -1326,7 +1347,7 @@ class TestSsmMintOutputRedaction:
         async def _times_out(*a, **k):
             raise asyncio.TimeoutError
 
-        monkeypatch.setattr(sm, "_send_over_ssm", _times_out)
+        monkeypatch.setattr(sm, "_handout_over_ssm", _times_out)
         with pytest.raises(sm.TokenMintError) as excinfo:
             await sm.mint_remote_token_ssm("i-0123456789abcdef0", ttl="20h", timeout_secs=budget)
         msg = str(excinfo.value)
@@ -1335,6 +1356,95 @@ class TestSsmMintOutputRedaction:
         assert "SSM agent is online" in msg
         assert ("instances.mint_timeout_secs" in msg) is names_setting
         assert ("already at its maximum" in msg) is not names_setting
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "stderr, exit_code, lead",
+        [
+            (
+                "sudo: unknown user ubuntu\nsudo: error initializing audit plugin",
+                1,
+                "User ubuntu doesn't exist on this instance.",
+            ),
+            (
+                "kirocrew binary not found in any of: ...",
+                127,
+                "Kiro Crew isn't installed for user ubuntu on this instance.",
+            ),
+            ("Traceback (most recent call last): ...", 1, "remote token mint on"),
+            (
+                "/home/ubuntu/.local/bin/kirocrew: line 2: python3: command not found",
+                127,
+                "remote token mint on",
+            ),
+        ],
+    )
+    async def test_failed_ssm_mint_leads_with_the_cause_and_its_setting(
+        self, monkeypatch, stderr, exit_code, lead
+    ):
+        """A mint whose output names its cause says so first, as Diagnose would.
+
+        The raw status and tail still follow, and an unrecognised failure keeps
+        today's message unchanged.
+        """
+        from kiro_crew.cloud import ssm as cloud_ssm
+        from kiro_crew.instances import ssm_token_mint as sm
+
+        def fake_run_command(target, command, profile, region, **kwargs):
+            return cloud_ssm.CommandResult(
+                status="Failed", stdout="", stderr=stderr, exit_code=exit_code
+            )
+
+        monkeypatch.setattr(cloud_ssm, "run_command", fake_run_command)
+        with pytest.raises(sm.TokenMintError) as excinfo:
+            await sm.mint_remote_token_ssm("i-0123456789abcdef0", ssm_run_as="ubuntu")
+        msg = str(excinfo.value)
+        assert msg.startswith(lead)
+        assert f"exited status=Failed code={exit_code}" in msg
+
+    @pytest.mark.asyncio
+    async def test_not_installed_mint_names_the_shell_the_install_and_the_guide(self, monkeypatch):
+        from kiro_crew.cloud import ssm as cloud_ssm
+        from kiro_crew.instances import ssm_token_mint as sm
+
+        def fake_run_command(target, command, profile, region, **kwargs):
+            return cloud_ssm.CommandResult(
+                status="Failed",
+                stdout="",
+                stderr="kirocrew binary not found in any of: ...",
+                exit_code=127,
+            )
+
+        monkeypatch.setattr(cloud_ssm, "run_command", fake_run_command)
+        with pytest.raises(sm.TokenMintError) as excinfo:
+            await sm.mint_remote_token_ssm(
+                "i-0123456789abcdef0",
+                aws_profile="crew-box",
+                aws_region="eu-west-2",
+                ssm_run_as="ubuntu",
+            )
+        msg = str(excinfo.value)
+        assert (
+            "aws ssm start-session --target i-0123456789abcdef0 "
+            "--profile crew-box --region eu-west-2)"
+        ) in msg
+        assert "sudo -iu ubuntu" in msg
+        assert "curl -fsSL https://download.crew.kiro.dev/cli.sh | sh" in msg
+        assert "kirocrew service install" in msg
+        assert "docs/guides/remote-crew-on-ec2.md" in msg
+
+    def test_not_installed_shell_omits_an_unset_profile_and_region(self):
+        from kiro_crew.instances import ssm_token_mint as sm
+
+        reason = sm.not_installed_reason("ubuntu", "i-0123456789abcdef0")
+        assert "(aws ssm start-session --target i-0123456789abcdef0)" in reason
+
+    def test_connect_and_diagnose_word_the_mint_causes_alike(self):
+        import kiro_crew.instances.diagnostics as diag
+        from kiro_crew.instances import ssm_token_mint as sm
+
+        assert diag._SSM_REASONS[diag.SSM_USER_UNKNOWN] == sm.USER_UNKNOWN_REASON
+        assert diag._SSM_REASONS[diag.REMOTE_NOT_INSTALLED] == sm.NOT_INSTALLED_REASON
 
 
 class TestSsmDiagnostics:
@@ -1437,6 +1547,24 @@ class TestSsmDiagnostics:
 
         monkeypatch.setattr(ssm, "managed_node_ping_status", boom)
         assert await diag._probe_ssm_managed("i-0123456789abcdef0") == diag._NODE_UNREACHABLE
+
+    @pytest.mark.asyncio
+    async def test_local_sandbox_refusal_is_not_blamed_on_ssm(self, monkeypatch):
+        """A hub whose own sandbox refuses ``aws`` gets that reason, not SSM/IAM advice."""
+        import kiro_crew.instances.diagnostics as diag
+        from kiro_crew.cloud import aws
+        from kiro_crew.sandbox import SandboxUnavailableError
+
+        msg = "Sandbox backend unavailable and allow_unsandboxed_exec is not set."
+
+        def refuse(*a, **k):
+            raise SandboxUnavailableError(msg, "no_backend", "unshare failed")
+
+        monkeypatch.setattr(aws, "run_aws", refuse)
+        res = await diag.diagnose_instance_ssm("i-0123456789abcdef0", 7777, 7777)
+        assert res.code == diag.UNKNOWN
+        assert res.reason == msg
+        assert res.probes == [{"name": "ssm_managed_node", "ok": False}]
 
     @pytest.mark.asyncio
     async def test_remote_down_then_not_connected_then_ok(self, monkeypatch):

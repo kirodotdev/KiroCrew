@@ -36,6 +36,10 @@ SCOPEDMAP = "scopedmap"
 # SCOPE_CATALOG key whose deny-mode deny list is force-pinned (un-opt-out-able).
 COMMANDS_SCOPE = "commands"
 
+# SCOPE_CATALOG key of the ordinal that makes a ``commands`` rule judge each command
+# of a shell chain (``evaluator.command_chain_refusal``).
+COMMAND_CHAINS_SCOPE = "command_chains"
+
 
 @dataclass(frozen=True)
 class ScopeSpec:
@@ -93,7 +97,8 @@ class ScopeSpec:
 # Built-in catalog.
 #
 # APPEND-ONLY CONTRACT: add a row, or retire one — never RENAME a scope in place.
-# Two things depend on it. A policy naming a retired scope fails closed at boot, so
+# Two things depend on it. A policy naming a retired scope fails closed at boot
+# (unless ``RETIRED_SCOPES`` lists it, with the row that covers it), so
 # a rename is a visible migration on the ceiling; and a PROFILE naming an
 # unregistered ``capabilities.*`` child that declares ``enabled: true`` is
 # deliberately TOLERATED (skipped + recorded on ``Profile.unknown_scopes``, see
@@ -121,6 +126,12 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
         profile_always_permitted=("trust", "trust_reads"),
     ),
     "mcp": ScopeSpec(RULESET, matcher="mcp"),
+    # Which KGL web terms (``web_fetch``, ``web_search``) a KAS permission request
+    # may be approved for with no person asked: trust, YOLO or any other
+    # auto-approve. The LTS policy fetch denies a term an ``ask`` rule names, so
+    # that request always reaches the approval card (``kiro_crew.web_ask_rule``).
+    # An absent scope permits both (unchanged behavior).
+    "unattended_web_tools": ScopeSpec(RULESET, matcher="identifier"),
     "apps": ScopeSpec(RULESET, matcher="identifier"),
     # Which app versions may be installed and loaded, as ``<app>@<version>``
     # (``{"mode": "allow", "allow": ["file-explorer@1.*"]}``). Asked by
@@ -129,6 +140,12 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # appendix row "App versions".
     "app_versions": ScopeSpec(RULESET, matcher="identifier"),
     "commands": ScopeSpec(RULESET, matcher="command"),
+    # How a ``commands`` rule reads a shell chain: ``"whole"`` (the reading an
+    # unnamed key keeps) or ``"each"``, which also asks ``commands`` about every
+    # command of the chain at the tool-call gate and for a cron ``command`` body, so
+    # ``git *`` does not admit ``git status && python3 -c x``. Strictest-of, so
+    # either level turns it on and neither turns the other's off.
+    COMMAND_CHAINS_SCOPE: ScopeSpec(ORDINAL, ordinal_scale="command_chains"),
     "filesystem.read": ScopeSpec(RULESET, matcher="path"),
     "filesystem.write": ScopeSpec(RULESET, matcher="path"),
     "folders.read": ScopeSpec(RULESET, matcher="path"),
@@ -179,8 +196,8 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # the empty string internally, which no identifier matcher can carry.
     #
     # Consulted by ``kiro_crew.agent_backend_governance`` at exactly ONE place: it
-    # recomputes the ``acp_backends`` registry, from ``bootstrap_context`` at boot and
-    # from ``policy_distribution.apply_ceiling`` on every runtime ceiling install.
+    # recomputes the ``acp_backends`` registry from ``bootstrap_context`` at each
+    # process boot (a runtime ceiling install deliberately does not re-run it).
     # Deliberately NOT consulted at provider construction — harness-parity H13 forbids
     # the Kiro construction path gaining a conditional in service of an adapter, and a
     # test asserts ``create_provider_factory`` contains no governance call. The
@@ -196,6 +213,13 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # layer only (a request carries no session). An absent scope leaves each source
     # to its own switch.
     "webhooks": ScopeSpec(RULESET, matcher="identifier"),
+    # Which embedding sources memory may use (RFC crew-lts-edition D13, policy term
+    # ``embedding_model_use``). Members are ``bundled``, ``custom`` and ``ollama``,
+    # never a model name, e.g.
+    #   {"memory.embedding_sources": {"mode": "allow", "allow": ["bundled", "ollama"]}}
+    # Asked by ``kiro_crew.embedding_source_governance`` in an LTS build only, policy
+    # layer only; an ``oss`` build never evaluates it, so this row is data there.
+    "memory.embedding_sources": ScopeSpec(RULESET, matcher="identifier"),
     # Capabilities (registered defaults — see the CAPABILITY-DEFAULT CONTRACT above):
     "capabilities.spawn": ScopeSpec(
         CAPABILITY, capability_default=True, scope_matchers={"agents": "identifier"}
@@ -208,7 +232,8 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # that is available unless a policy explicitly sets
     # ``{"capabilities": {"browse": {"enabled": false}}}``. One deny turns the whole
     # browser off: the gateway asks this row again at every browser route and in the
-    # engine itself (``browser_harness/governance.py``), and
+    # engine itself (``browser_harness/governance.py``; an agent's own ``task``
+    # profile only at an op's start, ending that op), and
     # ``GET /api/dashboard/config`` reports it as ``browse_enabled``.
     "capabilities.browse": ScopeSpec(CAPABILITY, capability_default=True),
     # Inner ``events`` ruleset (``identifier`` matcher): which hook trigger events
@@ -219,12 +244,14 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # for each event of the user's kiro hooks before they are installed. An unnamed
     # ruleset permits every event. Inner ``hooks`` ruleset (``identifier``): which
     # hooks may run, by ``hook_event_governance.hook_policy_name`` -- an agent
-    # spec's hook as ``<agent>/<Event>/<n>``, a Hooks-page hook by its name.
+    # spec's hook as ``<agent>/<Event>/<n>``, a Hooks-page hook by its name -- and,
+    # for a spec hook document with a name of its own, ``hook_stable_name`` too.
     # Queried as ``hooks:<name>``; an unnamed ruleset permits every hook.
     "capabilities.script_hooks": ScopeSpec(
         CAPABILITY,
         capability_default=False,
-        scope_matchers={"events": "identifier", "hooks": "identifier"},
+        # ``commands`` names a hook by its whole command string, compared exactly.
+        scope_matchers={"events": "identifier", "hooks": "identifier", "commands": "exact"},
     ),
     "capabilities.cron": ScopeSpec(CAPABILITY, capability_default=False),
     "capabilities.messaging": ScopeSpec(CAPABILITY, capability_default=False),
@@ -283,6 +310,12 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # standalone single-user owner; a governing policy can pin it off. Data row only —
     # CONTRACT_VERSION and the evaluator are untouched (mirrors theme_persona).
     "capabilities.theme_install": ScopeSpec(CAPABILITY, capability_default=True),
+    # A Bot's own goal and milestone changes applied without the owner's card,
+    # for the Bots whose owner listed them in ``agents.<name>.self_apply``
+    # (``dashboard.handlers.member_self_apply``). Default True: the owner's
+    # per-Bot list is the opt-in; a governing policy can pin it off, and every
+    # Bot's change is then a card again. Data row only (mirrors theme_install).
+    "capabilities.bot_self_apply": ScopeSpec(CAPABILITY, capability_default=True),
     # The anonymous heartbeat (``beacon.py``) and official-app install receipt
     # (``apps/install_receipt.py``) are the repo's only default-on egress family.
     # Both use fixed anonymous payloads and the same effective consent gate. A
@@ -325,7 +358,8 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # Auto-deriving the dashboard's OWN tailnet origin (``dashboard/tailnet.py``,
     # RFC §4). When ``dashboard.tailscale.enabled`` is on, the gateway shells out
     # to the local ``tailscale`` daemon at startup and, on success, puts the
-    # resulting MagicDNS name into the CSRF origin allowlist and the
+    # resulting MagicDNS name into the CSRF origin allowlist (with
+    # ``dashboard.tailscale.https_port`` in the origin when it is not 443) and the
     # DNS-rebinding ``Host`` barrier. A managed fleet frequently may not do
     # either half: some hosts must not invoke the tailnet CLI at all, and — the
     # sharper case — an origin set that only a fleet-controlled ``dashboard.url``
@@ -379,6 +413,13 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # a policy-layer ``enabled: false`` keeps the feature off. Default True so
     # naming the row without ``enabled`` keeps today's behaviour.
     "capabilities.computer_use": ScopeSpec(CAPABILITY, capability_default=True),
+    # Keeping the screen awake while Computer Use runs. ANDed with the owner's
+    # ``keep_screen_awake`` in ``computer_use.json`` (``enable_state``): the hold
+    # also keeps the screen saver and its lock from starting, including a lock a
+    # device-management profile sets, so a policy-layer ``enabled: false`` forbids
+    # it on its own while Computer Use itself stays allowed. Default True so naming
+    # the row without ``enabled`` keeps the owner's setting in charge.
+    "capabilities.keep_screen_awake": ScopeSpec(CAPABILITY, capability_default=True),
     # "Connect your phone": minting a live mobile session credential (tailnet QR
     # or one-time login link) is an auth-surface widening an enterprise POLICY
     # must be able to close wholesale or narrow per method. The ``methods``
@@ -410,13 +451,27 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # mobile_connect listing). Data row only — CONTRACT_VERSION and the
     # evaluator are untouched.
     #
-    # Inner ``sites`` ruleset (``identifier`` matcher): which share sites the
-    # dialog may offer, by id -- ``x``, ``linkedin`` (``social_share.SHARE_SITES``).
+    # Inner ``sites`` ruleset (``identifier`` matcher): which share destinations
+    # the dashboard may offer, by id -- ``x``, ``linkedin``, ``instagram`` (the
+    # Instagram link the Wrapped menu opens) and ``native`` (the device share
+    # panel, which can reach any app) (``social_share.SHARE_SITES``).
     # ``GET /api/dashboard/config`` reports the permitted ids as
-    # ``social_share_sites`` and the dialog draws only those buttons.
+    # ``social_share_sites`` and the dashboard offers only those destinations.
     "capabilities.social_share": ScopeSpec(
         CAPABILITY, capability_default=True, scope_matchers={"sites": "identifier"}
     ),
+    # Bot export and import. A ``.kirobot`` file carries a Bot's rules, goals, cron
+    # jobs with their scripts and the skills its sender wrote: exporting one moves
+    # that off the machine in a download, importing one creates an agent from a file
+    # the organisation did not author. Both are owner-only dashboard actions with no
+    # other control, so a managed fleet may forbid them wholesale. Default True:
+    # naming the row without ``enabled`` keeps both for the standalone user; a
+    # governing ceiling withdraws them (``dashboard/bot_share.py``: evaluated on the
+    # pinned ``dashboard:ui`` surface through ``vet_and_audit``, fail-closed, in
+    # front of ``POST /api/members/{slug}/export``, ``POST /api/members/import``, the
+    # press of the ``crewmate.import`` card and ``CrewmateSDK.propose``).
+    # Data row only -- CONTRACT_VERSION and the evaluator are untouched.
+    "capabilities.bot_share": ScopeSpec(CAPABILITY, capability_default=True),
     # Hosted feature-video clips: the gateway fetches a signed manifest from a
     # vendor CDN and then downloads media from it into the data home
     # (``feature_videos_manifest`` / ``feature_videos_cache``). That is outbound
@@ -432,10 +487,10 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # unnamed row is ungoverned and permitted regardless of this default — see the
     # CAPABILITY-DEFAULT CONTRACT above.) An enterprise that wants no vendor fetch
     # says so, and unlike the config switches this row is read from the trust-root
-    # ``security_policy.json``, which the agent cannot REWRITE from any surface:
-    # its file tools refuse the path (``security._SENSITIVE_HOME_DIRS``, the
-    # read+write fence, so those tools cannot read it either) and the OS sandbox
-    # mounts the keystone read-only in every mode. A shell READ of it is permitted
+    # ``security_policy.json``, which the agent cannot REWRITE through its file
+    # tools (``security._SENSITIVE_HOME_DIRS``, the read+write fence, so those
+    # tools cannot read it either) or from a shell the OS sandbox confines, which
+    # mounts the keystone read-only. A shell READ of it is permitted
     # by design (see ``security/paths.py``) — the ceiling is not a secret, it is a
     # bound — and ``kirocrew policy show`` prints the same posture summary.
     # Consulted at THREE chokepoints, because any one alone is a half-control:
@@ -505,7 +560,9 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # hosted provider, each local preset id, ``sagemaker``). ``capability.provider_id``
     # names the configured one, and every check that reads this row for the configured
     # provider asks it too, so a refused model is neither selectable nor used. ``none``
-    # is never asked, and neither is an endpoint the owner wrote by hand.
+    # is never asked, and neither is an endpoint the owner wrote by hand. An LTS
+    # build refuses hosted Jev and every hand-written endpoint in code, whatever
+    # this list says (``capability.edition_refuses``).
     "capabilities.decisions": ScopeSpec(
         CAPABILITY,
         capability_default=True,
@@ -549,24 +606,24 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # ``extension_governance.developer_mode_permitted`` is the one reader. RFC
     # LTS edition, appendix row "App developer mode".
     "capabilities.app_dev_mode": ScopeSpec(CAPABILITY, capability_default=True),
-    # Kiro Cloud Sessions (``session_environments.kiro_cloud_profiles``): the session's
-    # agent and tools run in Kiro's cloud, where none of this ceiling is applied.
-    # Consulted at ONE chokepoint, the launch seam
-    # (``coder.session_launch.kiro_cloud_governance_refusal``), and only when the
-    # policy or the session's profile governs any other scope: then the start
-    # is refused unless the POLICY enables this row (a profile may withdraw it but
-    # not grant it). A ceiling that cannot be read refuses. Opt-in
-    # (capability_default=False), like messaging and publish. Data row only --
-    # CONTRACT_VERSION and the evaluator are untouched.
+    # Kiro Cloud Sessions, a session environment that has been removed. Nothing
+    # reads this row any more. It stays so a policy that names it still parses: an
+    # unknown governed key fails the whole policy closed (``parsing``), and the
+    # row has no successor for ``RETIRED_SCOPES``. Data row only.
     "capabilities.kiro_cloud_sessions": ScopeSpec(CAPABILITY, capability_default=False),
-    # Opt-in: on a host whose policy governs any scope, only ``enabled: true`` here
-    # lets the owner turn Files-view credential redaction off
-    # (``redaction_switch.owner_may_disable``, policy layer only). Data row only.
+    # Opt-in: on a host whose policy governs any scope, credential redaction stays on
+    # unless the top policy tier enables this row (``redaction_switch.owner_may_disable``,
+    # policy layer only). The row of the owner's one setting, on every path. Data row only.
     "capabilities.credential_redaction_off": ScopeSpec(CAPABILITY, capability_default=False),
-    # Opt-in, a row of its own: lets the owner turn off redaction for the agent's
-    # prompt and the server logs (``redaction_switch.owner_may_disable_seams``). The
-    # Files-view row above does not grant it. Data row only.
-    "capabilities.credential_redaction_seams_off": ScopeSpec(CAPABILITY, capability_default=False),
+}
+
+#: Retired scopes a policy or profile may still name, each with the row that governs
+#: what it did. A grant of a retired row (``{"enabled": true}``) grants nothing; any
+#: other value is read as a deny of the successor, so retiring a row never loosens a
+#: ceiling. Either way a warning names it, and the policy still loads.
+RETIRED_SCOPES: Dict[str, str] = {
+    # Governed the output-seams switch, which is now part of the one redaction setting.
+    "capabilities.credential_redaction_seams_off": "capabilities.credential_redaction_off",
 }
 
 

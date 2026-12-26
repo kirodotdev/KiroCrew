@@ -17,13 +17,14 @@ from pathlib import Path
 import pytest
 import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
+from skill_script_helpers import skill_text
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
-# PR Size, PR Scope, Cross-Platform Portability and Screenshot Evidence are
-# steps of this one read-only job: one runner start per event instead of one
+# PR Size, PR Scope, Cross-Platform Portability, Spec Touch and Screenshot
+# Evidence are steps of this one read-only job: one runner start per event instead of one
 # per policy. The licence gate (`dependency-review.yml`) stays its own workflow
 # because it needs `pull-requests: write`, and permissions are per job.
 POLICY_WORKFLOW = "pr-policy.yml"
@@ -260,7 +261,7 @@ class TestScreenshotEvidence:
         assert cost in template and "the blob stays" in template
         wf = _read(POLICY_WORKFLOW)
         assert cost in wf and 'echo "blob stays."' in wf
-        prepare = (skills / "kirocrew-prepare-pr" / "SKILL.md").read_text(encoding="utf-8")
+        prepare = skill_text((skills / "kirocrew-prepare-pr" / "SKILL.md"))
         contract = (
             skills / "kirocrew-prepare-pr" / "references" / "pr-description-contract.md"
         ).read_text(encoding="utf-8")
@@ -277,7 +278,7 @@ class TestScreenshotEvidence:
         assert "**UI evidence is attached, never committed.**" not in stt
         assert "never committed by anyone who can attach" in stt
         assert "references/rationale.md" in stt
-        worktree = (skills / "kirocrew-worktree-dev" / "SKILL.md").read_text(encoding="utf-8")
+        worktree = skill_text((skills / "kirocrew-worktree-dev" / "SKILL.md"))
         assert "never committed — with write access, which\nthis agent has" in worktree
         assert "see kirocrew-prepare-pr's *Screenshots*" in worktree
 
@@ -322,7 +323,7 @@ class TestScreenshotEvidence:
         skills = root / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev"
         template = (root / ".github" / "PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
         wf = _read(POLICY_WORKFLOW)
-        prepare = (skills / "kirocrew-prepare-pr" / "SKILL.md").read_text(encoding="utf-8")
+        prepare = skill_text((skills / "kirocrew-prepare-pr" / "SKILL.md"))
         # The attachment limits stay where they are, and the committed ceiling
         # is stated in the same block as the `git add -f` it applies to, after
         # the attachment limits and before the merge-time cost. Whitespace is
@@ -371,15 +372,17 @@ class TestScreenshotEvidence:
         script = (root / ".github" / "scripts" / "pr-committed-evidence.sh").read_text(
             encoding="utf-8"
         )
-        prepare = (
-            root
-            / "src"
-            / "kiro_crew"
-            / "builtin_skills"
-            / "kirocrew-dev"
-            / "kirocrew-prepare-pr"
-            / "SKILL.md"
-        ).read_text(encoding="utf-8")
+        prepare = skill_text(
+            (
+                root
+                / "src"
+                / "kiro_crew"
+                / "builtin_skills"
+                / "kirocrew-dev"
+                / "kirocrew-prepare-pr"
+                / "SKILL.md"
+            )
+        )
         media = "*.png|*.jpg|*.jpeg|*.webp|*.gif|*.webm|*.mp4|*.mov) ;;"
         quiet = ".*|*.txt|*.md|*.json|*.yaml|*.yml|*.csv|*.log|*.html) continue ;;"
         svg = '*.svg) refuse="SVG is opened as markup, not pixels; export the image as PNG" ;;'
@@ -912,6 +915,33 @@ class TestCrossPlatformPathspecs:
         assert result.returncode == 0, result.stdout + result.stderr
         assert "No added Python lines" in result.stdout, result.stdout
 
+    @pytest.mark.parametrize(
+        ("text", "flagged"),
+        [
+            ("import fcntl\n", True),
+            ("import pty as _pty\n", True),
+            ("from termios import tcgetattr\n", True),
+            ("import resource, sys\n", True),
+            ("if platform_compat.IS_POSIX:\n    import fcntl\n", False),
+            ("try:\n    import resource as _resource\nexcept ImportError:\n    pass\n", False),
+            ("import ptyprocess\n", False),
+            ("from resources import load\n", False),
+        ],
+    )
+    def test_module_level_posix_only_import(self, tmp_path, text, flagged):
+        repo, env = _repo_adding(tmp_path, "src/kiro_crew/probe.py", text)
+        result = subprocess.run(
+            ["bash", "-c", _policy_step("Scan added lines for non-portable patterns")["run"]],
+            cwd=repo,
+            env={**env, "EXEMPT": "false", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md")},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+        assert (result.returncode == 1) is flagged, result.stdout + result.stderr
+        assert ("POSIX-only module" in result.stdout) is flagged, result.stdout
+
 
 class TestPrScope:
     """Scope breadth is advisory: it must never fail the build."""
@@ -1059,7 +1089,7 @@ class TestPrScopeMeasureLogic:
 
 
 class TestPrPolicyFold:
-    """Four read-only policies share one job; these pin what makes that safe.
+    """The read-only policies share one job; these pin what makes that safe.
 
     The check on the pull request is one row, and a run REPLACES that row for
     its head SHA. So a policy that skipped on some event would let that event's
@@ -1080,6 +1110,7 @@ class TestPrPolicyFold:
         "pr-size",
         "pr-scope",
         "cross-platform",
+        "spec-touch",
         "visual",
         "screenshot-evidence",
     }
@@ -1104,7 +1135,7 @@ class TestPrPolicyFold:
         (job,) = license_gate["jobs"].values()
         assert any("dependency-review-action" in str(s.get("uses", "")) for s in job["steps"])
 
-    def test_one_job_subscribed_to_the_union_of_the_four_trigger_lists(self):
+    def test_one_job_subscribed_to_the_union_of_the_policies_trigger_lists(self):
         wf = yaml.safe_load(_read(POLICY_WORKFLOW))
         assert list(wf["jobs"]) == [POLICY_JOB]
         assert wf["jobs"][POLICY_JOB]["name"] == "PR Policy"
@@ -1132,9 +1163,12 @@ class TestPrPolicyFold:
             assert cond == expected, f"{step['name']!r}: if={cond!r}"
             assert step.get("continue-on-error") is True, step["name"]
 
-    def test_the_verdict_reads_every_policy_outcome_and_is_the_only_failing_step(self):
+    def test_the_verdict_reads_every_policy_outcome_and_only_the_readiness_report_follows(self):
+        # After the verdict comes one step: the Screenshot Evidence report PR
+        # Readiness reads (test_pr_readiness_screenshot_evidence.py pins it).
         steps = _policy_steps()
-        verdict = steps[-1]
+        verdict = steps[-2]
+        assert steps[-1]["name"] == "Report Screenshot Evidence to PR Readiness"
         assert verdict["name"] == "Fail the job for every red policy"
         assert "continue-on-error" not in verdict
         outcomes = verdict["env"]["OUTCOMES"]
@@ -1145,8 +1179,9 @@ class TestPrPolicyFold:
         assert "::error title=" in verdict["run"]
 
     def test_the_two_checkouts_keep_the_size_script_on_the_default_branch(self):
-        # The diff policies read the PR's merge commit; PR Size runs the default
-        # branch's script so a pull request cannot edit the check that judges it.
+        # The diff policies read the PR's merge commit; PR Size and Spec Touch run
+        # the default branch's script so a pull request cannot edit the script
+        # that judges it.
         checkouts = [
             s for s in _policy_steps() if str(s.get("uses", "")).startswith("actions/checkout@")
         ]
@@ -1161,6 +1196,10 @@ class TestPrPolicyFold:
         assert (
             "python3 base/.github/scripts/pr_size.py check"
             in _policy_step("Measure files and hours open")["run"]
+        )
+        assert (
+            "python3 base/.github/scripts/spec_touch.py AGENTS.md"
+            in _policy_step("Warn when code changes but its owning spec does not")["run"]
         )
 
     def test_the_size_override_handler_reruns_this_workflow(self):
@@ -1324,19 +1363,45 @@ class TestDecidableFindingsExitTheTieBreaker:
     def test_ux_tie_breaker_carries_a_closed_exception_list(self, name):
         wf = _flat(_read(name))
         assert "Tie-breaker: when torn between BLOCK and PASS, choose PASS with a note" in wf
-        # Five decidable exits: an evidence gap (a control no supplied
+        # Six decidable exits: an evidence gap (a control no supplied
         # screenshot shows -- the lane cannot evaluate it, so a pass would
         # misreport an unreached verdict as a mild one), the two notice rules,
-        # a primary control the blind reader could not use and a hard element
-        # swap. Each is read off the screenshot list, the blind-read report or
-        # the diff, not judged.
-        assert "The tie-breaker does NOT apply to the five below" in wf
+        # a primary control the blind reader could not use, a hard element
+        # swap and text a screenshot shows that a user cannot read. Each is
+        # read off the screenshot list, the screenshots, the blind-read report
+        # or the diff, not judged.
+        assert "The tie-breaker does NOT apply to the six below" in wf
         assert "An evidence gap (lens 12 or 13)" in wf
         assert "cannot evaluate: missing" in wf
         assert "hedges about state the code already holds" in wf
         assert "assert what happened" in wf
         assert "A primary control (lens 12) the blind reader misread" in wf
         assert "A hard swap (lens 13)" in wf
+        assert "Text a screenshot shows that a user cannot read (lens 12" in wf
+
+    @pytest.mark.parametrize("name", UX_LANES)
+    def test_ux_unreadable_text_blocks_even_when_the_capture_is_suspected(self, name):
+        # A lane that calls text "nearly unreadable" and passes it with a note,
+        # on a guess that a headless capture drew a "glass" surface wrong,
+        # ships a defect users see on real machines. Unreadable text is a
+        # BLOCK, and a suspected artifact keeps the BLOCK until a real-browser
+        # re-shot.
+        wf = _flat(_read(name))
+        assert "Readability (a BLOCK, never a note)" in wf
+        assert "body text below WCAG AA, 4.5:1" in wf
+        assert "text clipped or cut off by its container" in wf
+        assert "overlaps other text or a control" in wf
+        assert "is neither a PASS nor a note" in wf
+        assert "`unverified -- blocking until re-shot`" in wf
+        assert "re-shoot in a real browser" in wf
+        assert "the screenshot by name plus the text it shows" in wf
+        # The falsify step must accept the screenshot itself: an unreadable
+        # label is visible only in the pixels, never in a diff line.
+        assert "for the readability exit, the screenshot is the evidence" in wf
+        # Scoped to text the diff touches (or what it sits on): untouched
+        # muted chrome elsewhere in a full-page shot is a note, not a BLOCK.
+        assert "Unreadable text the diff does not touch is a note" in wf
+        assert "never a measured ratio" in wf
 
     @pytest.mark.parametrize("name", UX_LANES + DESIGN_LANES)
     def test_every_mandated_block_carries_a_falsification_step(self, name):

@@ -31,6 +31,7 @@ import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from apps_backend_coverage_helpers import _isolated_module_state  # noqa: F401
@@ -47,6 +48,8 @@ from apps_backend_coverage_helpers import (
 
 import kiro_crew.apps.backend as bmod
 from kiro_crew.apps.backend import AppProcess
+from kiro_crew.apps.backend_runtime import ports
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 
 def test_lifecycle_mutation_is_confined_to_declared_owners() -> None:
@@ -304,6 +307,236 @@ class TestSpawnedBackendOwnsPid:
         assert bmod.spawned_backend_owner(44) == "second"
         assert bmod.spawned_backend_owner(22) is None
 
+    def test_an_unpublished_child_is_attributed_but_never_admitted(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A child still starting or stopping keeps its app for attribution only."""
+        from kiro_crew.apps.backend_runtime import ports
+        from kiro_crew.testing.ids import unallocatable_pids
+
+        live_pid, dead_pid = unallocatable_pids(2)
+
+        class _Child:
+            def __init__(self, pid: int, rc: int | None) -> None:
+                self.pid, self._rc = pid, rc
+
+            def poll(self) -> int | None:
+                return self._rc
+
+        live, dead = _Child(live_pid, None), _Child(dead_pid, 1)
+        monkeypatch.setattr(bmod, "_processes", {})
+        monkeypatch.setattr(ports, "_spawned_children", {live: "booting", dead: "crashed"})
+        monkeypatch.setattr(ports, "process_ancestry", lambda pid: [pid, 1])
+        assert bmod.spawned_child_app(live_pid) == "booting"
+        assert bmod.spawned_child_app(dead_pid) is None
+        assert dead not in ports._spawned_children
+        assert bmod.spawned_backend_owner(live_pid) is None
+
+    def test_a_spawned_child_is_attributed_from_its_start_and_released_with_it(self) -> None:
+        """The child is recorded inside the spawn, and a dropped Popen is not kept alive."""
+        import gc
+        import weakref
+
+        from kiro_crew.apps.backend_runtime import ports
+        from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+        class _Child:
+            pid = UNALLOCATABLE_PID
+            returncode: int | None = None
+
+            def poll(self) -> int | None:
+                return self.returncode
+
+        seen_during_start: list[bool] = []
+
+        def start() -> _Child:
+            child = _Child()
+            seen_during_start.append(ports._spawn_attribution_lock.locked())
+            return child
+
+        child = ports._attributed_spawn("booting", start)
+        assert seen_during_start == [True]
+        assert bmod.spawned_child_app(UNALLOCATABLE_PID) == "booting"
+        child.returncode = 0
+        released = weakref.ref(child)
+        del child
+        assert bmod.spawned_child_app(UNALLOCATABLE_PID) is None
+        gc.collect()
+        assert released() is None
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no OS sessions")
+    @pytest.mark.parametrize("root_exits", [False, True])
+    def test_a_worker_whose_parent_exited_keeps_its_app(self, root_exits: bool) -> None:
+        """A backend that forks is still that app when the middle process, or the root, exits."""
+        import os
+        import signal
+        import subprocess
+
+        from kiro_crew.apps.backend_runtime import ports
+        from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+        root = ports._attributed_spawn(
+            "forker",
+            lambda: subprocess.Popen(
+                [
+                    "/bin/sh",
+                    "-c",
+                    "w=$(sleep 600 >/dev/null & echo $!); echo $w; "
+                    + ("exit 0" if root_exits else "exec sleep 600"),
+                ],
+                stdout=subprocess.PIPE,
+                start_new_session=True,
+                text=True,
+                encoding="utf-8",
+            ),
+        )
+        try:
+            worker = int(root.stdout.readline())
+            if root_exits:
+                root.wait(timeout=FALLBACK_TIMEOUT_SECS)
+            assert not ports._pid_is_self_or_descendant_of(worker, root.pid)
+            assert bmod.spawned_child_app(worker) == "forker"
+            assert bmod.spawned_child_app(os.getpid()) is None
+        finally:
+            os.killpg(root.pid, signal.SIGKILL)
+            root.communicate(timeout=FALLBACK_TIMEOUT_SECS)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no process groups")
+    @pytest.mark.parametrize("group,leader,kept", [(1, 0, True), (0, 0, False), (1, 1, False)])
+    def test_an_exited_root_is_forgotten_with_its_group(
+        self, monkeypatch: pytest.MonkeyPatch, group: int, leader: int, kept: bool
+    ) -> None:
+        """No member left, or the pid in use again: the pid names no app."""
+        from kiro_crew.apps.backend_runtime import ports
+        from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+        def answer(alive: int) -> None:
+            if not alive:
+                raise ProcessLookupError
+
+        monkeypatch.setattr(ports.os, "killpg", lambda _p, _s: answer(group))
+        monkeypatch.setattr(ports.os, "kill", lambda _p, _s: answer(leader))
+        monkeypatch.setattr(ports.os, "getsid", lambda _p: UNALLOCATABLE_PID)
+        monkeypatch.setattr(ports, "_spawned_sessions", {UNALLOCATABLE_PID: ("gone", "1")})
+        assert bmod.spawned_child_app(7) == ("gone" if kept else None)
+        assert bool(ports._spawned_sessions) is kept
+
+    @staticmethod
+    def _windows_backend(
+        monkeypatch: pytest.MonkeyPatch, jobs: dict[int, list[int] | None]
+    ) -> tuple[Any, int, int]:
+        """A backend spawned on a patched Windows, whose worker's parent has exited.
+
+        *jobs* is what each root's tree keeps: its Job's members, or None for a Job
+        that cannot be read. A root missing from it keeps no Job.
+        """
+        from kiro_crew.apps.backend_runtime import ports
+        from kiro_crew.testing.ids import unallocatable_pids
+
+        root_pid, worker, stranger = unallocatable_pids(3)
+
+        class _Child:
+            pid = root_pid
+            returncode: int | None = None
+
+            def poll(self) -> int | None:
+                return self.returncode
+
+        pc = ports.platform_compat
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        monkeypatch.setattr(pc, "IS_POSIX", False)
+        monkeypatch.setattr(pc, "get_ppid", lambda _p: 0)
+        monkeypatch.setattr(ports, "process_ancestry", lambda pid: [pid])
+        monkeypatch.setattr(pc, "windows_tree_job_member_pids", jobs.get)
+        monkeypatch.setattr(pc, "windows_tree_keeps_job", jobs.__contains__)
+        root = ports._attributed_spawn("forker", _Child)
+        return root, worker, stranger
+
+    @pytest.mark.parametrize("root_exits", [False, True])
+    def test_a_windows_worker_in_the_backends_job_keeps_its_app(
+        self, monkeypatch: pytest.MonkeyPatch, root_exits: bool
+    ) -> None:
+        """The Job names the app when the launcher, or the root itself, exited."""
+        jobs: dict[int, list[int] | None] = {}
+        root, worker, stranger = self._windows_backend(monkeypatch, jobs)
+        jobs[root.pid] = [worker] if root_exits else [root.pid, worker]
+        root.returncode = 0 if root_exits else None
+        for _ in range(2):
+            assert bmod.spawned_child_app(worker) == "forker"
+            assert bmod.spawned_child_app(stranger) is None
+        assert bmod.spawned_backend_owner(worker) is None
+
+    @pytest.mark.parametrize("retired", [True, False], ids=["job-gone", "job-empty"])
+    def test_an_exited_windows_root_is_forgotten_with_its_job(
+        self, monkeypatch: pytest.MonkeyPatch, retired: bool
+    ) -> None:
+        """The dropped record names no app when another tree is rooted at that pid."""
+        from kiro_crew.apps.backend_runtime import ports
+
+        jobs: dict[int, list[int] | None] = {}
+        root, worker, stranger = self._windows_backend(monkeypatch, jobs)
+        jobs[root.pid] = [worker]
+        root.returncode = 0
+        assert bmod.spawned_child_app(worker) == "forker"
+        assert list(ports._spawned_job_roots) == [root]
+        if retired:
+            del jobs[root.pid]
+        else:
+            jobs[root.pid] = []
+        assert bmod.spawned_child_app(worker) is None
+        assert ports._spawned_job_roots == {}
+        jobs[root.pid] = [stranger]
+        assert bmod.spawned_child_app(stranger) is None
+
+    def test_a_windows_record_keeps_its_root_pid_from_reuse(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The record owns the ``Popen``, whose handle reserves the pid it is keyed by."""
+        import gc
+        import weakref
+
+        jobs: dict[int, list[int] | None] = {}
+        root, worker, _stranger = self._windows_backend(monkeypatch, jobs)
+        jobs[root.pid] = [worker]
+        root.returncode = 0
+        held = weakref.ref(root)
+        del root
+        gc.collect()
+        assert held() is not None
+        assert bmod.spawned_child_app(worker) == "forker"
+        jobs.clear()
+        assert bmod.spawned_child_app(worker) is None
+        gc.collect()
+        assert held() is None
+
+    @pytest.mark.parametrize("root_exits", [False, True])
+    def test_an_unreadable_windows_job_is_never_no_app(
+        self, monkeypatch: pytest.MonkeyPatch, root_exits: bool
+    ) -> None:
+        """The lookup fails rather than answer None, and the record outlives the failure."""
+        jobs: dict[int, list[int] | None] = {}
+        root, worker, _stranger = self._windows_backend(monkeypatch, jobs)
+        jobs[root.pid] = None
+        root.returncode = 0 if root_exits else None
+        with pytest.raises(OSError, match="unreadable"):
+            bmod.spawned_child_app(worker)
+        if not root_exits:
+            assert bmod.spawned_child_app(root.pid) == "forker"
+        jobs[root.pid] = [worker]
+        assert bmod.spawned_child_app(worker) == "forker"
+
+    def test_a_windows_backend_without_a_job_is_matched_by_ancestry(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.apps.backend_runtime import ports
+
+        root, worker, _stranger = self._windows_backend(monkeypatch, {})
+        assert bmod.spawned_child_app(root.pid) == "forker"
+        assert bmod.spawned_child_app(worker) is None
+        root.returncode = 1
+        assert bmod.spawned_child_app(root.pid) is None
+        assert ports._spawned_job_roots == {}
+
     def test_no_owner_is_named_for_a_dead_or_adopted_record(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -371,6 +604,83 @@ class TestSpawnedBackendOwnsPid:
         monkeypatch.setattr(bmod, "_pid_is_self_or_descendant_of", _probe)
         assert bmod.spawned_backend_owns_pid(11) is True
         assert free == [True]
+
+
+class TestKnownBackendOwner:
+    """Every backend an app may still run is named, whoever started it."""
+
+    @pytest.fixture(autouse=True)
+    def _host(self, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
+        # 22 runs under 11; 44 is in a session whose leader is 11; every process started
+        # at "then".
+        floor = _floor_monkeypatch
+        floor.setattr(bmod, "_processes", {})
+        floor.setattr(ports, "process_ancestry", lambda pid: {22: [22, 11, 1]}.get(pid, [pid, 1]))
+        floor.setattr(bmod.platform_compat, "IS_POSIX", True)
+        floor.setattr(ports.os, "getsid", lambda pid: {44: 11}.get(pid, pid), raising=False)
+        floor.setattr(ports, "_proc_start_time", lambda _pid: "then")
+        floor.setattr(ports, "_read_pidfile_for_update", dict)
+
+    @pytest.mark.parametrize("pid, owner", [(11, "app"), (22, "app"), (33, None)])
+    def test_an_adopted_backend_and_its_children(self, monkeypatch, pid, owner) -> None:
+        adopted = AppProcess(
+            app_name="app", proc=None, adopted_pids=[11], adopted_start_times={11: "then"}
+        )
+        monkeypatch.setattr(bmod, "_processes", {"app": adopted})
+        assert bmod.known_backend_owner(pid) == owner
+
+    @pytest.mark.parametrize("pid, owner", [(11, "app"), (22, "app"), (33, None)])
+    def test_one_an_earlier_gateway_left_in_the_pidfile(self, monkeypatch, pid, owner) -> None:
+        rows = {"app": {"pid": 11, "start_time": "then", "port": 9110}}
+        monkeypatch.setattr(ports, "_read_pidfile_for_update", lambda: rows)
+        assert bmod.known_backend_owner(pid) == owner
+
+    @pytest.mark.parametrize("live, owner", [("later", None), (None, "app")])
+    def test_only_a_proven_new_process_is_let_off(self, monkeypatch, live, owner) -> None:
+        rows = {"app": {"pid": 11, "start_time": "then"}}
+        monkeypatch.setattr(ports, "_read_pidfile_for_update", lambda: rows)
+        monkeypatch.setattr(ports, "_proc_start_time", lambda _pid: live)
+        assert bmod.known_backend_owner(11) == owner
+
+    def test_one_whose_parent_exited_is_found_by_its_session(self, monkeypatch) -> None:
+        rows = {"app": {"pid": 11, "start_time": "then"}}
+        monkeypatch.setattr(ports, "_read_pidfile_for_update", lambda: rows)
+        monkeypatch.setattr(ports, "_proc_start_time", lambda _pid: None)
+        assert bmod.known_backend_owner(44) == "app"
+
+    def test_one_this_gateway_spawned_is_named(self, monkeypatch) -> None:
+        monkeypatch.setattr(ports, "spawned_child_app", {33: "app"}.get)
+        assert bmod.known_backend_owner(33) == "app"
+        assert bmod.known_backend_owner(44) is None
+
+    @pytest.mark.parametrize("unread", ["spawned_child_app", "process_ancestry"])
+    def test_a_caller_that_cannot_be_placed_is_no_answer(self, monkeypatch, unread) -> None:
+        monkeypatch.setattr(ports, unread, MagicMock(side_effect=OSError("unread")))
+        with pytest.raises(OSError):
+            bmod.known_backend_owner(33)
+
+    def test_no_answer_while_a_backend_is_stopped(self, monkeypatch) -> None:
+        asked = []
+
+        def _signal(*_args) -> None:
+            with pytest.raises(OSError):
+                bmod.known_backend_owner(33)
+            asked.append(True)
+
+        proc = MagicMock(pid=UNALLOCATABLE_PID)
+        proc.poll.return_value = None
+        app = AppProcess("app", pid=UNALLOCATABLE_PID, proc=proc)
+        monkeypatch.setattr(bmod, "_processes", {"app": app})
+        monkeypatch.setattr(bmod, "_signal_backend_tree", _signal)
+        bmod.stop_app_backend("app")
+        assert asked == [True]
+        assert bmod.known_backend_owner(33) is None
+
+    @pytest.mark.parametrize("rows", [None, {"odd": 4242}, {"odd": {"pid": "11"}}])
+    def test_a_pidfile_that_cannot_be_read_is_no_answer(self, monkeypatch, rows) -> None:
+        monkeypatch.setattr(ports, "_read_pidfile_for_update", lambda: rows)
+        with pytest.raises(OSError):
+            bmod.known_backend_owner(33)
 
 
 # start_app_backend coordination
@@ -671,6 +981,8 @@ class TestSpawnPublicationOwnership:
 
         def _survived(proc: _FakeProc, _port: int | None = None) -> bool:
             if proc.pid == 701:
+                # Launched and not in the table yet: it is its app's already.
+                assert bmod.known_backend_owner(701) == "app"
                 restart_child_spawned.set()
                 assert allow_restart_publication.wait(_SPAWN_RACE_CEILING_SECS)
             return True
@@ -855,6 +1167,16 @@ class TestSpawnPortResolution:
         assert bmod._MIN_PORT <= bmod._allocated_ports["fuzzy"] <= bmod._MAX_PORT
 
 
+def _require_recorded_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turn the ``agent.apps_never_adopt_backend_listener`` opt-in on."""
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = SimpleNamespace(
+        agent=SimpleNamespace(apps_never_adopt_backend_listener=True),
+    )
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
+
+
 # Spawn body: adopting an existing instance on a fixed port
 
 
@@ -900,6 +1222,51 @@ class TestAdoptExistingInstance:
         assert ap.adopted_start_times == {111: "st-111", 222: "st-222"}
         assert bmod._processes["adoptee"] is ap
         assert bmod._allocated_ports["adoptee"] == port
+
+    def test_a_listener_is_adopted_by_default(
+        self, occupied: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With the opt-in off, a healthy listener is adopted as on main."""
+
+        monkeypatch.setattr(bmod, "loopback_urlopen", lambda *_a, **_k: _FakeResp(200))
+        _stub_listeners(monkeypatch, [bmod.platform_compat.PortListener(111, "127.0.0.1", "4")])
+        monkeypatch.setattr(bmod, "_proc_start_time", lambda pid: f"st-{pid}")
+        ap = self._run(bmod._MIN_PORT + 41)
+        assert ap is not None
+        assert ap.adopted_pids == [111]
+
+    def test_a_listener_this_run_did_not_start_is_not_adopted_when_required(
+        self, occupied: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """With apps_never_adopt_backend_listener on, a healthy listener this run did not
+        start, e.g. an uninstall survivor, is not adopted."""
+
+        _require_recorded_spawn(monkeypatch)
+        monkeypatch.setattr(bmod, "loopback_urlopen", lambda *_a, **_k: _FakeResp(200))
+        _stub_listeners(monkeypatch, [bmod.platform_compat.PortListener(111, "127.0.0.1", "4")])
+        monkeypatch.setattr(bmod, "_proc_start_time", lambda pid: f"st-{pid}")
+        with caplog.at_level(logging.WARNING):
+            assert self._run(bmod._MIN_PORT + 40) is None
+        assert any("did not start is not adopted" in r.message for r in caplog.records)
+        assert "adoptee" not in bmod._processes
+
+    @pytest.mark.parametrize(
+        ("required", "outcome"), [(False, "adopted"), (True, "refused_not_spawned_this_run")]
+    )
+    def test_the_start_path_writes_one_sel_row_with_the_decision(
+        self, occupied: Any, monkeypatch: pytest.MonkeyPatch, required: bool, outcome: str
+    ) -> None:
+        rows: list[dict[str, Any]] = []
+        sink = SimpleNamespace(log_api_access=lambda **kw: rows.append(kw))
+        monkeypatch.setattr(bmod, "sel", lambda: sink)
+        if required:
+            _require_recorded_spawn(monkeypatch)
+        monkeypatch.setattr(bmod, "loopback_urlopen", lambda *_a, **_k: _FakeResp(200))
+        _stub_listeners(monkeypatch, [bmod.platform_compat.PortListener(111, "127.0.0.1", "4")])
+        monkeypatch.setattr(bmod, "_proc_start_time", lambda pid: f"st-{pid}")
+        self._run(bmod._MIN_PORT + 42)
+        adopt_rows = [r for r in rows if r["operation"] == "app_backend_adopt"]
+        assert [r["outcome"] for r in adopt_rows] == [outcome]
 
     def test_adoption_records_only_the_probed_address_owner(
         self, occupied: Any, monkeypatch: pytest.MonkeyPatch

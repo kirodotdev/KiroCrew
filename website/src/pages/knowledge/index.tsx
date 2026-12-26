@@ -1,8 +1,8 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Search, BookOpen, Network, FolderSync, HelpCircle, FileText, X, Copy, Settings } from 'lucide-react'
-import { Btn, Input, SearchInput, Badge, EmptyState, ContentSkeleton } from '../../components/ui'
-import Clickable from '../../components/Clickable'
+import { Search, BookOpen, Circle, Network, FolderSync, HelpCircle, FileText, Copy, Settings } from 'lucide-react'
+import { Btn, Input, SearchInput, EmptyState, ContentSkeleton } from '../../components/ui'
 import Modal from '../../components/Modal'
 import SimpleSelect from '../../components/SimpleSelect'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -11,7 +11,7 @@ import { knowledgeApi } from './api'
 import { usePagerFocus } from '../../hooks/usePagerFocus'
 import { useCopy, ITEM_TYPES, STATUSES, DEFAULT_STATUS_FILTER, ONBOARDING, FALLBACK_SUPPORTED_FORMATS, formatSupportedFormats } from './helpers'
 import DetailView from './DetailView'
-import SourcesList from './SourcesList'
+import SourcesList, { type AddAudienceDraft } from './SourcesList'
 import { ItemCard } from './ItemCard'
 import { SourceGroup, NO_SOURCE } from './SourceGroup'
 import { EmbeddingStatus } from './EmbeddingStatus'
@@ -21,6 +21,7 @@ import type { KnowledgeItem, Entity, Source, NamespaceInfo, IngestionJob } from 
 import { displaySyncStatus } from './knowledgeUtils'
 import { fmtNumber } from '../../i18n/format'
 import { itemTypeLabel } from './helpers'
+import { AUDIENCE_PARAM, AudiencePicker, itemInAudience, sourceInAudience, useAudienceBots } from './audience'
 
 /**
  * Visible label per knowledge status. FULL literal keys, resolved at render —
@@ -43,6 +44,10 @@ import { useGuideRevealScope } from '../../guide/GuideRevealScope'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { editableEventTarget } from '../../utils/editableTarget'
 import { useRovingTabs } from '../../components/Tablist'
+import { useConfirm } from '../../components/ConfirmDialog'
+import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
+import { openModalDialog } from '../../guide/openModalDialog'
+import { useEscapeLayerAfterHandlers } from '../../hooks/useEscapeLayerAfterHandlers'
 const KnowledgeGraph = lazy(() => import('./KnowledgeGraph'))
 
 const TABS = ['list', 'graph', 'sources', 'settings'] as const
@@ -143,6 +148,7 @@ function BulkActions({ selectedIds, items, onDone, onActed }: { selectedIds: Set
     queryClient.invalidateQueries({ queryKey: ['knowledge-items'] }),
     queryClient.invalidateQueries({ queryKey: ['knowledge-stats'] }),
   ])
+  const { confirm, confirmDialog, confirmOpen } = useConfirm()
 
   const bulkArchiveMutation = useMutation({
     mutationFn: async ({ status, ids }: { status: string; ids: string[] }) => {
@@ -175,6 +181,7 @@ function BulkActions({ selectedIds, items, onDone, onActed }: { selectedIds: Set
     },
   })
 
+  const deleteHeld = useOwnerOnlyAction('library.delete')
   const bulkDeleteMutation = useMutation({
     mutationFn: async ({ ids }: { ids: string[] }) => {
       await settleAll(ids.map(id =>
@@ -197,11 +204,15 @@ function BulkActions({ selectedIds, items, onDone, onActed }: { selectedIds: Set
     },
     onError: async (_err, _vars, ctx) => {
       ctx?.prev.forEach(([key, data]) => queryClient.setQueryData(key, data))
+      // Some deletes may have gone through; the rows' item counts come from the sources list.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
       await refetchAfterPartialFailure()
     },
     onSuccess: (_data, { ids }) => {
       queryClient.invalidateQueries({ queryKey: ['knowledge-items'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-stats'] })
+      // The Sources rows' item counts come from the sources list.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
       onActed(ids)
     },
   })
@@ -217,17 +228,30 @@ function BulkActions({ selectedIds, items, onDone, onActed }: { selectedIds: Set
   // The rollback puts the rows back; this says why they came back.
   const failed = bulkArchiveMutation.isError ? bulkArchiveMutation : bulkDeleteMutation.isError ? bulkDeleteMutation : null
 
+  const handleBulkDelete = async () => {
+    if (pending || selectedIds.size === 0 || confirmOpen) return
+    const ids = Array.from(selectedIds)
+    const ok = await confirm({
+      title: i18nT('pages.knowledge.index.delete'),
+      body: i18nT('pages.knowledge.index.delete_items_permanently', { count: ids.length }),
+      confirmLabel: i18nT('pages.knowledge.index.delete'),
+    })
+    if (ok) bulkDeleteMutation.mutate({ ids })
+  }
+
   return (
     <>
+    {confirmDialog}
     {/* Only the toolbar follows the selection. The optimistic update hides the
         selected rows, which empties the selection, so the notice and the
         mutations that own it must stay mounted without one. */}
     {selectedIds.size > 0 && (
     <div className="flex items-center gap-2 px-3 py-2 bg-accent/5 border border-accent/20 rounded-lg mb-3">
       <span className="text-[13px] text-text-strong font-medium">{i18nT('pages.knowledge.index.selected_count', { count: selectedIds.size })}</span>
-      <Btn disabled={pending} onClick={() => bulkArchiveMutation.mutate({ status: 'archived', ids: Array.from(selectedIds) })}>{i18nT('pages.knowledge.index.archive')}</Btn>
-      <Btn disabled={pending} onClick={() => { if (confirm(i18nT('pages.knowledge.index.delete_items_permanently', { count: selectedIds.size }))) bulkDeleteMutation.mutate({ ids: Array.from(selectedIds) }) }}>{i18nT('pages.knowledge.index.delete')}</Btn>
-      <Btn onClick={copySelected}><Copy size={12} /> {copied ? i18nT('pages.knowledge.index.copied') : i18nT('pages.knowledge.index.copy_content')}</Btn>
+      {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
+      <Btn className="border-border-strong bg-bg-elevated" disabled={pending} onClick={() => bulkArchiveMutation.mutate({ status: 'archived', ids: Array.from(selectedIds) })}>{i18nT('pages.knowledge.index.archive')}</Btn>
+      <Btn className="border-border-strong bg-bg-elevated" disabled={pending || deleteHeld} title={deleteHeld ? i18nT('sharedCrew.owner_only') : undefined} onClick={() => { void handleBulkDelete() }}>{i18nT('pages.knowledge.index.delete')}</Btn>
+      <Btn className="border-border-strong bg-bg-elevated" onClick={copySelected}><Copy size={12} /> {copied ? i18nT('pages.knowledge.index.copied') : i18nT('pages.knowledge.index.copy_content')}</Btn>
       <button onClick={onDone} className="ml-auto text-[12px] text-muted hover:text-text bg-transparent border-none cursor-pointer">{i18nT('pages.knowledge.index.clear')}</button>
     </div>
     )}
@@ -271,9 +295,55 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   const [addedFrom, setAddedFrom] = useState('')
   const [addedTo, setAddedTo] = useState('')
   const [uploadNamespace, setUploadNamespace] = useState('default')
+  // Whom the Add Source form adds for ('' is Global). SourcesList sets it when
+  // its form opens; it lives here so a tab switch keeps it (#53649).
+  const [addFor, setAddFor] = useState('')
+  const audienceDraft = useRef<AddAudienceDraft>({ open: false })
+  // Whether SourcesList's Add Source form is open, for the notices out here.
+  const [addOpen, setAddOpen] = useState(false)
+  // Whether the open document's tag field holds an unsaved draft.
+  const [tagDraft, setTagDraft] = useState(false)
+  // A hand-off to the chat unmounts the page and would discard either draft.
+  const busyEditing = addOpen || tagDraft
+  const { confirm: confirmLeave, confirmDialog: leaveDialog, confirmOpen: leaveAsking } = useConfirm()
+  const askDiscardTags = () => confirmLeave({
+    title: i18nT('pages.overview.promptsTab.discard_unsaved_changes'),
+    confirmLabel: i18nT('pages.overview.mcpTab.discard'),
+  })
+  // Every exit that leaves the open document runs through here: with a tag
+  // draft it asks first, and Cancel keeps the document and the draft.
+  const leaveDoc = (go: () => void) => {
+    if (!tagDraft) { go(); return }
+    if (leaveAsking) return
+    void askDiscardTags().then(ok => { if (ok) go() })
+  }
+  // The Customize rail, the app's sidebar and Back leave the page the same way.
+  useSidePanelLeaveGuard(proceed => {
+    if (!tagDraft) return true
+    if (leaveAsking) return false
+    void askDiscardTags().then(ok => {
+      if (!ok) return
+      setSelectedId(null)
+      proceed?.()
+    })
+    return false
+  }, tagDraft, true)
+  // A reload or a tab close destroys the same draft; beforeunload is all the platform offers.
+  useEffect(() => {
+    if (!tagDraft) return
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [tagDraft])
+  // Whose documents the page shows and adds: '' every source, 'global', or a
+  // bot's name. The Memory page links here with ?audience=<bot>.
+  const [audience, setAudience] = useState(() => new URLSearchParams(window.location.search).get(AUDIENCE_PARAM) ?? '')
+  const { bots: audienceBots, error: audienceBotsError } = useAudienceBots()
+  // The picker narrows List (and its search) and Sources only.
+  const audienceFilters = tab === 'list' || tab === 'sources'
   const [showAutocomplete, setShowAutocomplete] = useState(false)
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set())
-  const selectTab = (t: Tab) => { setTab(t); setSelectedId(null); setSelectedItems(new Set()) }
+  const selectTab = (t: Tab) => leaveDoc(() => { setTab(t); setSelectedId(null); setSelectedItems(new Set()) })
   const rovingTab = useRovingTabs(ROVING_TABS, tab, selectTab)
   // find_ui's guide to Add Source steps through the Sources tab until this reads open.
   useGuideRevealScope('open:knowledge.sources-tab', tab === 'sources')
@@ -283,7 +353,6 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   // source would otherwise be swept into a bulk Delete).
   const [visibleBySource, setVisibleBySource] = useState<Record<string, KnowledgeItem[]>>({})
   const searchRef = useRef<HTMLDivElement>(null)
-  const entitySectionRef = useRef<HTMLDivElement>(null)
   const listContainerRef = useRef<HTMLDivElement>(null)
   const limit = query ? 20 : MAX_PAGE_SIZE
   // Source-first list: when nothing is searched the top level renders one row
@@ -294,9 +363,10 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   const sourceFirst = !query && !dateView
 
   const { data: itemsData, isLoading: itemsLoading, error: itemsError } = useQuery({
-    queryKey: ['knowledge-items', { page, query, typeFilter, statusFilter, namespaceFilter, sortOrder, addedFrom, addedTo, limit }],
+    queryKey: ['knowledge-items', { page, query, typeFilter, statusFilter, namespaceFilter, sortOrder, addedFrom, addedTo, limit, audience }],
     queryFn: () => {
       const params = new URLSearchParams({ page: String(page), limit: String(limit) })
+      if (audience) params.set('audience', audience)
       if (query) params.set('q', query)
       if (typeFilter) params.set('type', typeFilter)
       if (statusFilter) params.set('status', statusFilter)
@@ -308,15 +378,23 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
     },
     enabled: !sourceFirst,
   })
+  // The page being read can empty under the pager (a delete, an archive). The
+  // pager hides at one page, so step back to the last page that still has
+  // items rather than strand an empty list, as a source row does (SourceGroup).
+  useEffect(() => {
+    if (sourceFirst || !itemsData || page <= 1 || itemsData.items.length > 0) return
+    setPage(Math.max(1, Math.ceil(itemsData.total / limit)))
+  }, [sourceFirst, itemsData, page, limit])
 
   // Per-source counts under the active filters. This is what makes every source
   // visible at once: the rows come from these counts, not from whichever items
   // happened to land on a shared page.
   const { data: countsData, isLoading: countsLoading, error: countsError } = useQuery({
     // Shared 'knowledge-items' prefix: see SourceGroup for the rationale.
-    queryKey: ['knowledge-items', 'source-counts', { typeFilter, statusFilter, namespaceFilter }],
+    queryKey: ['knowledge-items', 'source-counts', { typeFilter, statusFilter, namespaceFilter, audience }],
     queryFn: () => {
       const params = new URLSearchParams()
+      if (audience) params.set('audience', audience)
       if (typeFilter) params.set('type', typeFilter)
       if (statusFilter) params.set('status', statusFilter)
       if (namespaceFilter) params.set('namespace', namespaceFilter)
@@ -363,7 +441,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   const supportedFormatsDisplay = formatSupportedFormats(supportedFormats.filter(Boolean))
   const acceptsNoExtension = config?.accepts_no_extension ?? true
 
-  const { data: sources = [] } = useQuery({
+  const { data: sources = [], isSuccess: sourcesLoaded } = useQuery({
     queryKey: ['knowledge-sources'],
     queryFn: () => knowledgeApi<Source[]>('/sources'),
     refetchInterval: (query) => {
@@ -384,12 +462,6 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
     wasSyncingRef.current = isSyncing
   }, [sources, queryClient])
 
-  const { data: entityItems = [], error: entityItemsError } = useQuery({
-    queryKey: ['knowledge-entity-items', selectedEntity],
-    queryFn: () => knowledgeApi<KnowledgeItem[]>(`/entities/by-name/${encodeURIComponent(selectedEntity!)}/items`),
-    enabled: !!selectedEntity,
-  })
-
   // One row per source that has at least one matching item, ordered the way the
   // Sources tab orders them (most recently updated first) with the sourceless
   // bucket last. Derived from /source-counts, so a source is never hidden just
@@ -400,7 +472,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
     // Explicit element type: rows for unknown or sourceless buckets carry no
     // Source record, which inference from the first map alone would reject.
     const rows: { sourceId: string; source: Source | undefined; count: number }[] = sources
-      .filter(s => (counts[s.id] ?? 0) > 0)
+      .filter(s => (counts[s.id] ?? 0) > 0 && sourceInAudience(s, audience))
       .map(s => ({ sourceId: s.id, source: s as Source | undefined, count: counts[s.id] }))
     // Sources present in counts but missing from /sources (deleted row, stale
     // cache) still get a row so their items remain reachable.
@@ -410,17 +482,17 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
     }
     if (counts[NO_SOURCE]) rows.push({ sourceId: NO_SOURCE, source: undefined, count: counts[NO_SOURCE] })
     return rows
-  }, [sourceFirst, countsData, sources])
+  }, [sourceFirst, countsData, sources, audience])
 
   // Filters forwarded to each group's scoped item fetch. Memoized because it is
   // part of the group query key.
   const groupFilters = useMemo(
-    () => ({ type: typeFilter, status: statusFilter, namespace: namespaceFilter }),
-    [typeFilter, statusFilter, namespaceFilter]
+    () => ({ type: typeFilter, status: statusFilter, namespace: namespaceFilter, audience }),
+    [typeFilter, statusFilter, namespaceFilter, audience]
   )
 
   const ingestMutation = useMutation({
-    mutationFn: async ({ files, namespace }: { files: File[]; namespace: string }) => {
+    mutationFn: async ({ files, namespace, bot }: { files: File[]; namespace: string; bot: string | undefined }) => {
       const jobs: IngestionJob[] = files.map(f => ({ name: f.name, status: 'uploading' }))
       const batch = ingestion.start([...jobs])
       try {
@@ -428,10 +500,10 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
           const fd = new FormData()
           fd.append('file', files[i])
           try {
-            await knowledgeApi<{ job_id: string }>(`/ingest?namespace=${encodeURIComponent(namespace)}`, { method: 'POST', body: fd })
+            await knowledgeApi<{ job_id: string }>(`/ingest?namespace=${encodeURIComponent(namespace)}${bot ? `&audience_bot=${encodeURIComponent(bot)}` : ''}`, { method: 'POST', body: fd })
             jobs[i] = { name: jobs[i].name, status: 'done' }
           } catch (e: unknown) {
-            jobs[i] = { name: jobs[i].name, status: 'error', error: e instanceof Error ? e.message : undefined }
+            jobs[i] = { name: jobs[i].name, status: 'error', bot, error: e instanceof Error ? e.message : undefined }
           }
           ingestion.update(batch, [...jobs])
           // Refresh sources/items after each file so they appear immediately
@@ -451,8 +523,10 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
     },
   })
 
-  const handleFiles = (files: File[]) => {
-    ingestMutation.mutate({ files, namespace: uploadNamespace || 'default' })
+  // Files come only from the Add Source form and carry its For choice as is:
+  // undefined is Global, never "fall back to the picker".
+  const handleFiles = (files: File[], bot: string | undefined) => {
+    ingestMutation.mutate({ files, namespace: uploadNamespace || 'default', bot })
   }
 
   // In flat search mode the page owns the items; in source-first mode the
@@ -480,28 +554,12 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
       const target = e.target as HTMLElement
       // Composed-path aware: the caret may sit in a shadow-root editor whose
       // events are retargeted to a plain host element by the time they arrive.
-      const editable = editableEventTarget(e)
-      if (editable) {
-        if (e.key === 'Escape') {
-          editable.blur()
-          e.preventDefault()
-        }
-        return
-      }
+      if (editableEventTarget(e)) return
 
       if (e.key === '/') {
         e.preventDefault()
         const input = searchRef.current?.querySelector('input')
         input?.focus()
-      } else if (e.key === 'Escape') {
-        // The help dialog owns Escape while it is open, and it is the shared
-        // Modal that closes it now (bubble-phase window listener, registered
-        // when the dialog opened). This branch only has to keep the PRECEDENCE
-        // the chain below documents: one Escape must not both dismiss the help
-        // and clear the page's selection underneath it.
-        if (showHelp) return
-        if (selectedId) { setSelectedId(null); e.preventDefault() }
-        else if (selectedItems.size > 0) { setSelectedItems(new Set()); e.preventDefault() }
       } else if (e.key === 'ArrowRight' && !e.altKey && !e.ctrlKey) {
         // Arrow paging drives the flat search pager only; in source-first mode
         // each group owns its own pager and `page` is unread. A focused tab
@@ -522,17 +580,28 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [selectedId, page, total, limit, tab, selectedItems.size, showHelp, sourceFirst, visibleItems, pressedPrev, pressedNext])
+  }, [selectedId, page, total, limit, tab, sourceFirst, visibleItems, pressedPrev, pressedNext])
+
+  // Escape answers through the Escape stack (#25202), after the key handlers
+  // on the press's way, and only when none of them claimed it: it leaves a
+  // focused field, else closes the open item, else clears the selection. The
+  // help dialog owns Escape while it is open (the shared Modal closes it), and
+  // so does any other open modal (such as a delete confirmation): one Escape
+  // must not both dismiss it and clear the page underneath. With nothing to
+  // leave, close or clear, the press goes on to the layers under the page.
+  useEscapeLayerAfterHandlers(true, e => {
+    if (showHelp || openModalDialog()) return 'yield'
+    return editableEventTarget(e) || selectedId || selectedItems.size > 0 ? 'act' : 'pass'
+  }, e => {
+    const editable = editableEventTarget(e)
+    if (editable) editable.blur()
+    else if (selectedId) leaveDoc(() => setSelectedId(null))
+    else setSelectedItems(new Set())
+  })
 
   useEffect(() => {
     setSelectedItems(new Set())
   }, [page, query, typeFilter, statusFilter, namespaceFilter, sortOrder, addedFrom, addedTo])
-
-  useEffect(() => {
-    if (selectedEntity && entitySectionRef.current) {
-      entitySectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-    }
-  }, [selectedEntity])
 
   const handleVisibleItemsChange = useCallback((sourceId: string, groupItems: KnowledgeItem[] | null) => {
     setVisibleBySource(prev => {
@@ -652,6 +721,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
 
   return (
     <div className="flex flex-col h-full">
+      {leaveDialog}
       {!embedded && (
         <div className="flex items-start sm:items-end justify-between gap-3 sm:gap-4 px-4 md:px-6 pt-2 pb-3">
           <div className="min-w-0">
@@ -701,7 +771,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
         <div role="tablist" aria-label={i18nT('pages.knowledge.index.knowledge_library')} className="flex gap-1">
           {TABS.map((t, i) => {
             const { ref, ...roving } = rovingTab(i)
-            const tabClass = `flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium border-b-2 transition-all bg-transparent cursor-pointer shrink-0 whitespace-nowrap ${tab === t ? 'border-accent text-text font-semibold' : 'border-transparent text-muted hover:text-text'}`
+            const tabClass = `flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium border-b-2 transition-all bg-transparent cursor-pointer shrink-0 focus-visible:outline-offset-[-2px] focus-visible:rounded-md whitespace-nowrap ${tab === t ? 'border-accent text-text font-semibold' : 'border-transparent text-muted hover:text-text'}`
             return t === 'sources' ? (
               // Its own render site, so find_ui can read the registered tab's label key.
               <button key={t} type="button" role="tab" id={tabId(t)}
@@ -729,8 +799,46 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
 
       <div id={TAB_PANEL_ID} role="tabpanel" aria-labelledby={tabId(tab)}
         className={`flex-1 px-4 md:px-6 py-4 min-h-0 ${tab === 'graph' ? 'flex flex-col' : 'overflow-y-auto'}`} ref={listContainerRef}>
-        <EmbeddingStatus />
-        {isEmpty && tab === 'list' ? (
+        {/* Whose documents: every source, the Global ones, or one bot's own.
+            Shown only on the tabs it filters (List, its search, and Sources):
+            the Graph and Settings read every source. It sits inside the panel,
+            under the tab bar, so showing or hiding it never moves the tabs. */}
+        {/* Wraps on a narrow screen, so the label and the picker never overflow. */}
+        {audienceFilters && (
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-3 min-w-0">
+            <span className="text-muted text-[12px]">{i18nT('pages.knowledge.audience.show_documents_for')}</span>
+            <AudiencePicker value={audience} bots={audienceBots}
+              onChange={v => {
+                // Keep an open document the new filter still shows, so an
+                // unsaved tag edit in it survives; close one it hides, or one
+                // not loaded yet, or any while the sources are not loaded,
+                // asking first when that would discard a tag draft. An empty
+                // library's loaded list is a list: itemInAudience decides.
+                const open = selectedId ? queryClient.getQueryData<KnowledgeItem>(['knowledge-item', selectedId]) : undefined
+                const closes = !!selectedId && (!open || (!!v && !sourcesLoaded) || !itemInAudience(open, sources, v))
+                const apply = () => {
+                  setAudience(v); setPage(1); setSelectedItems(new Set())
+                  if (closes) setSelectedId(null)
+                }
+                if (closes) leaveDoc(apply)
+                else apply()
+              }} />
+          </div>
+        )}
+        {audienceFilters && audienceBotsError ? (
+          <div className="pb-3">
+            {/* No hand-off while the Add Source form is open or the open
+                document's tag field holds a draft: navigating to the chat would
+                discard its unsaved name, path, link and KB drafts, or the tags. */}
+            <ErrorNotice askAgent={!busyEditing} testId="knowledge-audience-bots-error"
+              title={i18nT('pages.knowledge.audience.bots_failed')}
+              message={errMessage(audienceBotsError)} />
+          </div>
+        ) : null}
+        <EmbeddingStatus handOff={!busyEditing} />
+        {/* A document picked elsewhere (the Graph) shows its detail even when
+            the picked audience has none of its own. */}
+        {isEmpty && tab === 'list' && !selectedId ? (
           <>
             {listFilterBar}
             <div className="flex flex-col items-center justify-center py-12 animate-rise" data-testid="knowledge-onboarding">
@@ -741,7 +849,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
             </div>
           </>
         ) : tab === 'list' ? (
-          selectedId ? <DetailView itemId={selectedId} onBack={() => setSelectedId(null)} onEntityClick={handleEntitySelect} /> : (
+          selectedId ? <DetailView itemId={selectedId} onBack={() => setSelectedId(null)} onEntityClick={handleEntitySelect} audience={audience} onTagDraftChange={setTagDraft} leave={leaveDoc} /> : (
             <>
               {listFilterBar}
 
@@ -831,39 +939,15 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
         ) : tab === 'graph' ? (
           <div className="flex flex-col gap-4 flex-1 min-h-0">
             <Suspense fallback={<ContentSkeleton />}>
-              <KnowledgeGraph highlightEntity={selectedEntity} onSelectEntity={(name) => {
-                setSelectedEntity(name)
-              }} />
+              {/* A tapped entity lists its documents over the graph (KnowledgeEntityDetail). */}
+              <KnowledgeGraph selectedEntity={selectedEntity} onSelectEntity={setSelectedEntity}
+                onOpenItem={id => { setSelectedId(id); setTab('list') }} />
             </Suspense>
-            {selectedEntity && (
-              <div ref={entitySectionRef} className="border border-accent/30 rounded-lg p-4 bg-accent/5">
-                <div className="flex items-center gap-2 mb-2">
-                  <span className="text-sm font-medium text-text-strong">{i18nT('pages.knowledge.index.items_mentioning')} <Badge variant="aim">{selectedEntity}</Badge></span>
-                  <Btn aria-label={i18nT('pages.knowledge.index.clear_entity_selection')} onClick={() => { setSelectedEntity(null) }}><X size={12} /></Btn>
-                </div>
-                {/* Above any list from an earlier read, so a failed refresh is not passed off as current. */}
-                <ErrorNotice
-                  askAgent
-                  className="mb-2"
-                  testId="knowledge-entity-items-error"
-                  title={i18nT('pages.knowledge.index.entity_items_load_failed')}
-                  message={entityItemsError ? failureText(entityItemsError) : ''}
-                />
-                {entityItemsError && entityItems.length === 0 ? null : entityItems.length === 0 ? <span className="text-[13px] text-muted">{i18nT('pages.knowledge.index.no_items_found')}</span> : (
-                  <div className="flex flex-col gap-1">
-                    {entityItems.map(it => (
-                      <Clickable key={it.id} onClick={() => { setSelectedId(it.id); setTab('list') }}
-                        className="text-[13px] text-accent hover:underline">{it.title}</Clickable>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         ) : tab === 'settings' ? (
           <SettingsTab />
         ) : (
-          <SourcesList onIngest={handleFiles} uploadNamespace={uploadNamespace} setUploadNamespace={setUploadNamespace} namespaces={namespaces} ingestionJobs={ingestion.jobs} uploadAccept={uploadAccept} supportedFormatsDisplay={supportedFormatsDisplay} acceptsNoExtension={acceptsNoExtension} />
+          <SourcesList audience={audience} audienceBots={audienceBots} addFor={addFor} setAddFor={setAddFor} audienceDraft={audienceDraft} onShowAddChange={setAddOpen} onIngest={handleFiles} uploadNamespace={uploadNamespace} setUploadNamespace={setUploadNamespace} namespaces={namespaces} ingestionJobs={ingestion.jobs} uploadAccept={uploadAccept} supportedFormatsDisplay={supportedFormatsDisplay} acceptsNoExtension={acceptsNoExtension} />
         )}
       </div>
 
@@ -883,10 +967,10 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
           <div className="whitespace-nowrap">{i18nT('pages.knowledge.index.stats_sources', { count: stats.sources })}</div>
           {stats.embeddings?.enabled ? (
             <div className={`whitespace-nowrap ${stats.embeddings.available ? 'text-ok' : 'text-warn'}`} title={stats.embeddings.available ? `${stats.embeddings.model} — ${stats.embeddings.embedded_items} embedded` : i18nT('pages.knowledge.index.embedding_model_loading', { name: stats.embeddings.model })}>
-              ● {stats.embeddings.available ? i18nT('pages.knowledge.index.embeddings_count', { value: stats.embeddings.embedded_items }) : i18nT('pages.knowledge.index.embeddings_loading')}
+              <Circle className="lucide-inline scale-75" fill="currentColor" strokeWidth={0} /> {stats.embeddings.available ? i18nT('pages.knowledge.index.embeddings_count', { value: stats.embeddings.embedded_items }) : i18nT('pages.knowledge.index.embeddings_loading')}
             </div>
           ) : (
-            <div className="text-muted whitespace-nowrap" title={i18nT('pages.knowledge.index.embedding_model_is_downloading_in_the_background')}>{i18nT('pages.knowledge.index.embeddings_initializing')}</div>
+            <div className="text-muted whitespace-nowrap" title={i18nT('pages.knowledge.index.embedding_model_is_downloading_in_the_background')}><Circle className="lucide-inline scale-75" /> {i18nT('pages.knowledge.index.embeddings_initializing')}</div>
           )}
           {tab === 'list' && <div className="ml-auto text-[10px] hidden sm:block">{i18nT('pages.knowledge.index.to_search_esc_to_back_to_page')}</div>}
         </div>

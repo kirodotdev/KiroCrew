@@ -15,12 +15,11 @@ lazy-proxy behaviour so the regression cannot come back unnoticed.
 from __future__ import annotations
 
 import asyncio
-import importlib.util
-import sys
 
 import pytest
 
 import kiro_crew
+from kiro_crew.testing.module_table import load_private_copy
 
 
 def test_shutdown_event_importable_without_running_loop() -> None:
@@ -157,14 +156,10 @@ def test_a_reload_keeps_the_event_earlier_importers_hold(monkeypatch: pytest.Mon
     Re-runs a private copy of the package body in its own namespace, which is what
     a reload does, so the shared ``kiro_crew`` module is never rebound.
     """
-    spec = importlib.util.spec_from_file_location("_kiro_crew_reload_probe", kiro_crew.__file__)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, spec.name, module)
-    spec.loader.exec_module(module)
+    module = load_private_copy("kiro_crew", "_kiro_crew_reload_probe", monkeypatch)
     held = module.shutdown_event
 
-    spec.loader.exec_module(module)
+    module.__spec__.loader.exec_module(module)
     held.set()
 
     assert module.shutdown_event is held

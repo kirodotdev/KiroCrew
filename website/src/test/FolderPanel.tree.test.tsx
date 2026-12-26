@@ -227,7 +227,7 @@ describe('FolderPanel — project-root workspace tree', () => {
     renderPanel({ path: ROOT, projectDir: ROOT })
 
     expect(await screen.findByRole('alert'))
-      .toHaveTextContent("Couldn't load the file tree — Refresh to retry")
+      .toHaveTextContent('Loading the file tree timed out. A git repository or a smaller folder loads faster — Refresh to retry')
     const label = screen.getByRole('button', { name: 'Refresh' }).querySelector('span')
     expect(label).not.toBeNull()
     expect(label).not.toHaveClass('invisible')
@@ -283,7 +283,7 @@ describe('FolderPanel — project-root workspace tree', () => {
     renderPanel({ path: ROOT, projectDir: ROOT })
 
     expect(await screen.findByRole('alert'))
-      .toHaveTextContent("Couldn't load the file tree — Refresh to retry")
+      .toHaveTextContent('Loading the file tree timed out. A git repository or a smaller folder loads faster — Refresh to retry')
     // The listing HAS settled (its parent row is up), so the absence is the gate, not a pending read.
     await screen.findByText('Parent folder')
     expect(screen.queryByText('Empty folder')).toBeNull()
@@ -299,7 +299,7 @@ describe('FolderPanel — project-root workspace tree', () => {
     expect(await screen.findByText(/^Folder listing timed out/)).toBeInTheDocument()
     // Regex, not an exact string: the tree notice carries a remedy clause, so an exact-text
     // query would find nothing whether it rendered or not and the assertion would be vacuous.
-    expect(screen.queryByText(/Couldn't load the file tree/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Couldn't load the file tree|Loading the file tree timed out/)).not.toBeInTheDocument()
     expect(screen.getAllByRole('alert')).toHaveLength(1)
   })
 
@@ -379,7 +379,7 @@ describe('FolderPanel — project-root workspace tree', () => {
       await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
       await act(async () => { await vi.advanceTimersByTimeAsync(FILE_SEARCH_TIMEOUT_MS) })
       const notice = await screen.findByRole('alert')
-      expect(notice).toHaveTextContent("Couldn't load the file tree")
+      expect(notice).toHaveTextContent('Loading the file tree timed out. A git repository or a smaller folder loads faster')
       expect(recentErrors().map(r => r.endpoint)).toEqual(['/api/project/tree'])
 
       act(() => { recordError({ source: 'api', message: 'deadline exceeded', code: 'timeout', endpoint: '/api/file-search' }) })

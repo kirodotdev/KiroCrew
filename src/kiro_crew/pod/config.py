@@ -13,7 +13,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from kiro_crew.config.paths import _default_home
+from kiro_crew import platform_compat
+from kiro_crew.config.paths import _default_home, config_dir
 from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,14 @@ POD_STOP_TIMEOUT_SECS = TOTAL_SHUTDOWN_BUDGET_SECS
 #: that, a pod that is still stopping reads as a failed stop.
 SYSTEMCTL_STOP_WAIT_SECS = 2 * POD_STOP_TIMEOUT_SECS + 5
 
+#: Default health-wait budget for `pod up`, in seconds. A first pod boot does
+#: real extra work beyond serving /api/health -- config migration, staging CLI
+#: files, minting a fresh .local_secret -- and on a loaded host a healthy
+#: gateway was measured needing well past the old 45s wall, so the default is
+#: twice that. Also the floor for how long the Windows supervisor waits for an
+#: in-app restart's successor to claim the pod: that successor is a full boot.
+POD_HEALTH_WAIT_SECS_DEFAULT = 90
+
 
 def _canonical_override(raw: str) -> Path:
     """An operator-supplied path override, anchored so every reader agrees.
@@ -112,9 +121,9 @@ def _env_int(key: str, default: int, high: int = _MAX_PORT) -> int:
     deriving ports no socket can bind. *high* is 65535 for a port and
     :data:`_MAX_BASE_PORT` for the derivation base. Blank reads as unset.
 
-    ``pod-e2e.sh`` evaluates this same predicate, conversion and range to find
-    the live plane, and ``test_pod_e2e_harness_paths`` pins the shared
-    expressions, so a change here is carried there in the same commit.
+    ``pod-e2e.sh``, which ships in Dev Fleet's own repository, evaluates this
+    same predicate, conversion and range to find the live plane, so a change
+    here is carried there as well.
     """
     val = os.environ.get(key)
     if not val:
@@ -204,7 +213,29 @@ def environment_vars(cfg: PodConfig) -> dict[str, str]:
     # only when the plane asked for it, so a default plane is byte-identical.
     if cfg.kiro_bin is not None:
         out["KIROCREW_KIRO_BIN"] = str(cfg.kiro_bin)
+    # The same for the KAS engine a pod's KAS chats run: the gateway reads an engine
+    # root from BUNDLED_KAS_DIR_ENV, so that is the key pinned.
+    if cfg.kas_engine_dir is not None:
+        from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
+
+        out[BUNDLED_KAS_DIR_ENV] = str(cfg.kas_engine_dir)
+    out.update(cli_data_home_env())
     return out
+
+
+def cli_data_home_env() -> dict[str, str]:
+    """``KIROCREW_HOME`` for a service the CLI starts, when it is overridden.
+
+    The data home the CLI uses, so the boot's own data-home work and audit rows land
+    there too. Pinned only when an override names a home other than the default; the
+    pod's gateway still gets a home of its own (``runtime.build_pod_env``). It is a
+    per-start value, so the shared systemd template never carries it: the pod's own
+    drop-in, rewritten at every start, does (``unit.render_dropin``).
+    """
+    # Resolved like the override is, so an explicit default home emits nothing.
+    if os.environ.get("KIROCREW_HOME") and config_dir() != _default_home().resolve():
+        return {"KIROCREW_HOME": str(config_dir())}
+    return {}
 
 
 @dataclass(frozen=True)
@@ -238,19 +269,27 @@ class PodConfig:
     worktrees_root: Path | None
     # Optional: the agent backend a booted pod's gateway spawns, pinned into the
     # service definition as KIROCREW_KIRO_BIN. Unset by default, so an ordinary
-    # pod resolves the host's real kiro-cli exactly as before.
+    # pod resolves the host's real kiro-cli.
     #
-    # Exists because a booted pod starts from the service manager's clean
-    # environment, so nothing a caller exports reaches it: `pod up` could not
-    # hand a pod the packaged fake ACP backend, and an offline CI runner had no
-    # way to drive a real agent turn inside a pod at all. Pinned through
+    # A booted pod starts from the service manager's clean environment, so
+    # nothing a caller exports reaches it: this field is how `pod up` hands a
+    # pod the packaged fake ACP backend, and how an offline CI runner drives a
+    # real agent turn inside a pod. Pinned through
     # `environment_vars` rather than either backend directly, so the systemd unit
     # and the launchd plist cannot drift on it.
     #
-    # Defaulted, unlike its optional siblings above, so an existing
-    # ``PodConfig(...)`` call site keeps compiling: this knob adds a capability
-    # and every plane that does not ask for it must stay byte-identical.
+    # Defaulted, unlike its optional siblings above, so a ``PodConfig(...)``
+    # call that omits it still works: this knob adds a capability and every
+    # plane that does not ask for it must stay byte-identical.
     kiro_bin: Path | None = None
+    # Optional: a KAS engine root a booted pod's gateway runs its KAS chats from,
+    # pinned into the service definition as BUNDLED_KAS_DIR_ENV. Unset by default,
+    # so an ordinary pod runs the pinned engine its gateway installs. This is how
+    # `pod up` hands a pod the packaged fake engine
+    # (`kiro_crew.testing.fake_kas_engine`), since every KAS chat runs Kiro Crew's
+    # own engine and `kiro_bin` does not reach it. Defaulted for the reason
+    # `kiro_bin` is.
+    kas_engine_dir: Path | None = None
 
     @classmethod
     def load(cls) -> "PodConfig":
@@ -282,6 +321,7 @@ class PodConfig:
             repo_hint=_env_path_opt("KIROCREW_POD_REPO"),
             worktrees_root=_env_path_opt("KIROCREW_POD_WORKTREES_ROOT"),
             kiro_bin=_env_path_opt("KIROCREW_POD_KIRO_BIN"),
+            kas_engine_dir=_env_path_opt("KIROCREW_POD_KAS_ENGINE_DIR"),
         )
 
     # derived locations
@@ -292,6 +332,20 @@ class PodConfig:
     def env_file(self, name: str) -> Path:
         """Per-pod env file holding pinned ``CHECKOUT=`` / ``PORT=`` / ``SEED=``."""
         return self.pods_dir / f"{name}.env"
+
+    def make_owner_only_pods_dir(self) -> None:
+        """Create :attr:`pods_dir` and lock it to its owner before a pod file lands.
+
+        The env file and the Task Scheduler wrapper and definition in it name what
+        the pod runs and how it approves tools. ``KIROCREW_POD_ENV_DIR`` may point
+        this folder at a volume that grants another account write access; on
+        Windows a new file takes the folder's inherited ACL, so the folder itself is
+        what must carry the owner-only grant (``restrict_dir_to_owner``'s ``(OI)(CI)``
+        entries cover every file created afterwards). Fail-loud: an ``OSError``
+        stops the write rather than publishing a pod file another account can edit.
+        """
+        self.pods_dir.mkdir(parents=True, exist_ok=True)
+        platform_compat.restrict_dir_to_owner(self.pods_dir)
 
     def refusal_file(self, name: str) -> Path:
         """Where a TERMINAL boot refusal is recorded for pod *name*.

@@ -7,10 +7,10 @@ The member-dispatch mount on both paths, ``load_session`` against
 import asyncio
 import json
 import sys
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from acp_runtime_helpers import _fast_no_report_ceiling  # noqa: F401
 from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _stub_sel_for_permission_tests  # noqa: F401
 from acp_runtime_helpers import (
@@ -23,6 +23,7 @@ from acp_runtime_helpers import (
     _stop_reader,
 )
 
+from kiro_crew.acp import runtime as runtime_mod
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID
 from kiro_crew.acp.runtime import AcpRuntimeError, AcpSessionHandle
 from kiro_crew.acp.types import (
@@ -35,7 +36,21 @@ from kiro_crew.acp.types import (
     METHOD_SET_MODE,
 )
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+from kiro_crew.metrics.events import DROPPED_FRAMES
 from kiro_crew.testing.wait import await_until
+
+
+@pytest.fixture(autouse=True)
+def _mcp_free_drain(_floor_monkeypatch):
+    """The fake backend starts no MCP server, so no report can arm ``drain_init``.
+
+    A zero ceiling is what production passes for an MCP-free runtime: the drain ends
+    once the queue goes quiet. Any positive ceiling still waits the drain's full
+    ``duration`` (it holds until ``max(duration, ceiling)``) on every session start.
+    """
+    import kiro_crew.acp.session_handle as sh
+
+    _floor_monkeypatch.setattr(sh, "_MCP_DRAIN_NO_REPORT_CEILING", 0.0)
 
 
 def _kas_turn_frame(session_id: str, *, replay: bool) -> dict:
@@ -248,7 +263,7 @@ class TestRuntimeMemberDispatchDisabled:
 
         seen: list[tuple[str, object]] = []
 
-        def _capture(name, _agent, *, work_dir=None):
+        def _capture(name, _agent, *, work_dir=None, session_key=""):
             seen.append((name, work_dir))
             return False
 
@@ -508,6 +523,8 @@ class TestAcpRuntimeLoadSession:
         )
         assert isinstance(outcome, AcpSessionHandle)
         assert outcome.session_id == "sid-r"
+        # It restored a conversation: its engine record is never deleted as unused.
+        assert outcome.holds_engine_state is True
         assert "sid-r" in rt._session_queues
         evict.assert_not_awaited()
         terminate.assert_not_awaited()
@@ -530,12 +547,70 @@ class TestAcpRuntimeLoadSession:
         rt, evict, terminate, outcome = await self._load_with_frames(
             monkeypatch, frames, require_replay=True
         )
-        assert isinstance(outcome, AcpRuntimeError)
+        from kiro_crew.acp.session_handle_runtime_contract import AcpResumeNotRestored
+
+        # Typed, so the provider can tell this refusal apart from any other failed load.
+        assert isinstance(outcome, AcpResumeNotRestored)
         assert "replayed no earlier turn" in str(outcome)
         # Evicted, never deleted: a wrong refusal must not lose a real record.
         evict.assert_awaited_once_with("sid-r")
         terminate.assert_not_awaited()
         assert "sid-r" not in rt._session_queues
+        assert rt._load_replay_frames == {}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "require_replay",
+        [
+            pytest.param(True, id="kas_resume"),
+            # The MCP re-injection reload: it does not refuse a load that replays
+            # nothing, and its replay is the load's own all the same.
+            pytest.param(False, id="load_without_replay_check"),
+        ],
+    )
+    async def test_a_load_counts_its_replay_apart(self, monkeypatch, require_replay):
+        """A load's replay is dropped by design, so it is counted
+        ``method_class=replay``, apart from the ``update`` hang signature, and is
+        no frame lost on its way to a session (``unrouted_child_frames``), whether
+        or not the load asked for it. A live frame, or another session's replay,
+        is still a lost update."""
+        recorded: list[tuple[str, dict]] = []
+        monkeypatch.setattr(
+            runtime_mod,
+            "emit_counter",
+            lambda name, attrs: recorded.append((name, dict(attrs))),
+        )
+        frames = [
+            _kas_turn_frame("sid-r", replay=True),
+            _kas_turn_frame("sid-r", replay=True),
+            _kas_turn_frame("sid-r", replay=False),
+            _kas_turn_frame("sid-other", replay=True),
+        ]
+        rt, _, _, outcome = await self._load_with_frames(
+            monkeypatch, frames, require_replay=require_replay
+        )
+        assert isinstance(outcome, AcpSessionHandle)
+        classes = [attrs["method_class"] for name, attrs in recorded if name == DROPPED_FRAMES]
+        assert classes == ["replay", "replay", "update", "update"]
+        assert rt.unrouted_child_frames() == 2
+        # It replayed turns, so it restored a conversation the engine holds.
+        assert outcome.holds_engine_state is True
+
+    @pytest.mark.asyncio
+    async def test_a_load_the_host_refused_drops_its_replay_count(self, monkeypatch):
+        """A load that failed leaves no count behind: the map holds only loads in flight."""
+        rt, _, _ = _make_runtime()
+        rt._can_load_session = True
+
+        async def _fake_send(method, params, timeout=None):
+            if method == METHOD_SESSION_LOAD:
+                raise AcpRuntimeError("session not found")
+            return {}
+
+        monkeypatch.setattr(rt, "_send_and_await", _fake_send)
+        with pytest.raises(AcpRuntimeError, match="session not found"):
+            await rt.load_session("", "sid-r", agent="kirocrew")
+
         assert rt._load_replay_frames == {}
 
     @pytest.mark.asyncio
@@ -546,6 +621,8 @@ class TestAcpRuntimeLoadSession:
             monkeypatch, [], require_replay=False
         )
         assert isinstance(outcome, AcpSessionHandle)
+        # Nothing replayed: the handle holds only what it sends from here.
+        assert outcome.holds_engine_state is False
         evict.assert_not_awaited()
         terminate.assert_not_awaited()
         assert rt._load_replay_frames == {}
@@ -590,10 +667,16 @@ class TestAcpRuntimeLoadSession:
         # hand-built copies of this nesting would be free to drift, and a resumed
         # session that got a subtly different shape would fail the same way the
         # missing injection did: mode absent, load refused.
+        # Background jobs are stated on every KAS load, here off (no plain chat key).
+        kiro = {**load_params["_meta"]["kiro"]}
+        kiro["settings"] = {**kiro["settings"]}
+        assert kiro["settings"].pop("universalBackgroundTool") == {"enabled": False}
         assert (
-            load_params["_meta"]["kiro"]
+            kiro
             == build_session_new_params(
-                "/work", kas_custom_agents=[{"id": "kirocrew", "prompt": "p", "tools": []}]
+                "/work",
+                kas_custom_agents=[{"id": "kirocrew", "prompt": "p", "tools": []}],
+                kas_memory_mode="disabled",
             )["_meta"]["kiro"]
         )
 
@@ -637,6 +720,9 @@ class TestAcpRuntimeLoadSession:
             "_guard_unresolved_mcp_refs",
             lambda handle, spec, agent, wire, mcp_json=(): reported.append(wire),
         )
+        # The wait for mounted servers is best effort and no frame here mounts one;
+        # this test is about the array the resume sent, so the wait returns at once.
+        monkeypatch.setattr(AcpSessionHandle, "wait_mounted_mcp", AsyncMock(return_value=None))
         rt._acp_backend = ACP_BACKEND_KAS
 
         await rt.load_session("", "sid-hoist", cwd="/work", agent="kirocrew")
@@ -699,6 +785,7 @@ class TestAcpRuntimeLoadSession:
         # test_acp_runtime.py); this one is about what the request carried, so the
         # wait returns at once.
         monkeypatch.setattr(AcpSessionHandle, "wait_mcp_ready", AsyncMock(return_value=None))
+        monkeypatch.setattr(AcpSessionHandle, "wait_mounted_mcp", AsyncMock(return_value=None))
         rt._acp_backend = ACP_BACKEND_KAS
 
         if resume:
@@ -739,7 +826,19 @@ class TestAcpRuntimeLoadSession:
         async def _fake_send(method, params, timeout=None):
             sent.append((method, params))
             if method == METHOD_SESSION_LOAD:
-                return {"modes": {"currentModeId": "kirocrew"}, "models": []}
+                return {
+                    "modes": {"currentModeId": "kirocrew"},
+                    "models": [],
+                    "_meta": {"memoryConfig": {"mode": "read_only", "reflection": False}},
+                    "configOptions": [
+                        {
+                            "id": "memoryReflection",
+                            "type": "select",
+                            "currentValue": "off",
+                            "options": [{"value": "on"}, {"value": "off"}],
+                        }
+                    ],
+                }
             return {}
 
         async def _fake_agents(
@@ -753,11 +852,19 @@ class TestAcpRuntimeLoadSession:
         monkeypatch.setattr(rt, "_kas_custom_agents", _fake_agents)
         rt._acp_backend = ACP_BACKEND_KAS
 
-        await rt.load_session("/t.json", "sid-both", cwd="/work", agent="kirocrew")
+        await rt.load_session(
+            "/t.json", "sid-both", cwd="/work", agent="kirocrew", kas_memory_mode="read_only"
+        )
 
         meta = sent[0][1]["_meta"]
         assert meta["_kiro.dev/session_file"] == "/t.json"
-        assert "kiro" in meta
+        assert meta["kiro"]["settings"] == {
+            "memory": {"mode": "read_only", "reflection": False},
+            "universalBackgroundTool": {"enabled": False},
+        }
+        assert meta["kiro"]["customAgents"] == [
+            {"id": "kirocrew", "prompt": "p", "tools": ["memory"]}
+        ]
 
     @pytest.mark.asyncio
     async def test_the_kiro_resume_path_never_reaches_the_adapter(self, monkeypatch):
@@ -1065,7 +1172,7 @@ class TestAcpRuntimeLoadSession:
         for name, body in builders.items():
             assert "pooled_session_servers" in body or "_pooled_mcp_servers" in body, (
                 f"{name} issues session/new or session/load but never consults "
-                "the pooled broker stubs — it would un-pool its sessions (#3528)"
+                "the pooled broker stubs — it would un-pool its sessions"
             )
 
 
@@ -1273,3 +1380,389 @@ async def test_kiro_load_session_never_feeds_or_persists_the_advertised_model_ca
     assert handle.session_id == "sid-123"
     feed.assert_not_called()
     spy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_kas_resume_that_fails_after_the_load_keeps_the_stored_record(monkeypatch):
+    """A KAS resume refused after ``session/load`` answered must not delete the record.
+
+    Every failure arm past the load ends the session through ``terminate_session``,
+    whose KAS verb is ``_kiro/session/delete``. A dashboard chat whose first resume
+    after a gateway restart failed there lost its stored conversation, and the next
+    load replayed no earlier turn. The arm evicts with ``session/close`` instead.
+    """
+    from kiro_crew.acp.session_handle import AcpSessionHandle as _Handle
+    from kiro_crew.acp.types import METHOD_KAS_SESSION_DELETE, METHOD_SESSION_CLOSE
+
+    rt, _, _ = _make_runtime()
+    rt._can_load_session = True
+    rt._acp_backend = ACP_BACKEND_KAS
+    rt._dead = False
+    rt._process = MagicMock()
+    sent: list[str] = []
+
+    async def _fake_send(method, params, timeout=None):
+        sent.append(method)
+        if method == METHOD_SESSION_LOAD:
+            return {"modes": {"currentModeId": "kirocrew"}, "models": []}
+        return {}
+
+    async def _refuse(self):
+        raise AcpRuntimeError("permission routing refused")
+
+    from kiro_crew.acp.runtime import AcpRuntime
+
+    calls: list[str] = []
+    original = AcpRuntime.load_session
+
+    async def _counted(runtime, *args, **kwargs):
+        calls.append(args[1])
+        return await original(runtime, *args, **kwargs)
+
+    monkeypatch.setattr(rt, "_send_and_await", _fake_send)
+    monkeypatch.setattr(_Handle, "apply_session_permission_routing", _refuse)
+    monkeypatch.setattr(AcpRuntime, "load_session", _counted)
+
+    with pytest.raises(AcpRuntimeError, match="permission routing refused"):
+        await rt.load_session("", "sid-kept", agent="kirocrew")
+
+    # The keep-record scope adds no second call of the runtime's load_session, and
+    # the engine got one session/load.
+    assert calls == ["sid-kept"]
+    assert sent.count(METHOD_SESSION_LOAD) == 1
+
+    assert METHOD_KAS_SESSION_DELETE not in sent
+    assert METHOD_SESSION_CLOSE in sent
+    assert "sid-kept" not in rt._session_queues
+    # The scope ends with the load: a later teardown of the id deletes as before.
+    assert "sid-kept" not in rt._record_keeping_sessions
+
+
+@pytest.mark.asyncio
+async def test_the_kas_keep_record_reentry_forwards_every_keyword(monkeypatch):
+    """The keep-record scope re-runs ``load_session`` with every keyword it was given.
+
+    The re-entry spells its keywords out by hand, so a keyword added to
+    ``load_session`` is dropped there unless it is added twice. A dropped
+    ``kas_memory_mode`` means a KAS resume states no memory policy and checks
+    none. This compares the call against the signature, so a new keyword the
+    re-entry misses fails here.
+    """
+    import inspect
+
+    from kiro_crew.acp import runtime_session_load as _load
+
+    rt, _, _ = _make_runtime()
+    rt._acp_backend = ACP_BACKEND_KAS
+    # Every parameter after the two positionals; ``harness_state`` stays None so
+    # the call takes the KAS arm rather than the per-session-state one.
+    keywords = list(inspect.signature(_load.load_session).parameters)[3:]
+    keywords.remove("harness_state")
+    assert "kas_memory_mode" in keywords
+    given = {name: object() for name in keywords}
+    reentry = AsyncMock(return_value="handle")
+    monkeypatch.setattr(_load, "load_session", reentry)
+
+    assert await rt.load_session("", "sid-kept", **given) == "handle"
+
+    reentry.assert_awaited_once()
+    forwarded = reentry.await_args.kwargs
+    assert {name: forwarded.get(name) for name in keywords} == given
+
+
+@pytest.mark.asyncio
+async def test_evict_session_confirms_on_acp_runtime_error_with_rpc_error(monkeypatch):
+    """evict_session confirms when AcpRuntimeError carries a 'Session not found' rpc_error.
+
+    ``_runtime_rpc_exception`` raises ``AcpRuntimeError`` when the host answers with a
+    JSON-RPC error frame.  Only when the frame positively identifies the session as
+    absent (``"Session not found"`` in message or data) is the teardown confirmed.
+
+    Remove the ``_rpc_error_is_session_absent`` guard in the ``except _AcpRuntimeError``
+    branch and an internal-error reply would also incorrectly confirm teardown (see
+    the companion test below).
+    """
+    from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeError as _AcpRuntimeError
+
+    rt, _, _ = _make_runtime()
+    sid = "kas-rpc-error-sid-001"
+
+    # Host replies: session is gone ("Session not found").
+    rpc_error_obj = {"code": -32600, "message": "Session not found"}
+
+    async def _fake_send(method, params, timeout=None):
+        exc = _AcpRuntimeError("host rejected session")
+        exc.rpc_error = rpc_error_obj
+        raise exc
+
+    monkeypatch.setattr(rt, "_send_and_await", _fake_send)
+    rt._session_queues[sid] = asyncio.Queue()
+
+    result = await rt.evict_session(sid)
+
+    assert result is True, (
+        "AcpRuntimeError with 'Session not found' rpc_error must be confirmed; "
+        "remove the _rpc_error_is_session_absent check and this test still passes "
+        "but test_evict_session_does_not_confirm_on_internal_error fails"
+    )
+    assert (
+        sid not in rt._unconfirmed_teardowns
+    ), "confirmed eviction must discard sid from _unconfirmed_teardowns"
+
+
+@pytest.mark.asyncio
+async def test_evict_session_does_not_confirm_on_internal_error(monkeypatch):
+    """evict_session must NOT confirm when AcpRuntimeError carries an internal-error rpc_error.
+
+    An ``"Internal error"`` reply does not prove the session is gone — the host may
+    have failed to process the close while the session is still resident.  Keeping
+    ``_unconfirmed_teardowns`` and returning False lets the caller retain a retry handle.
+
+    Remove the ``_rpc_error_is_session_absent`` guard (treat every rpc_error as
+    confirmed) and this test fails: ``result`` becomes True and the sid is discarded.
+    """
+    from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeError as _AcpRuntimeError
+
+    rt, _, _ = _make_runtime()
+    sid = "kas-internal-error-sid-001"
+
+    # Host replies with an internal error — the session may still be resident.
+    internal_error_rpc = {"code": -32603, "message": "Internal error", "data": "lock timeout"}
+
+    async def _fake_send(method, params, timeout=None):
+        exc = _AcpRuntimeError("internal error from host")
+        exc.rpc_error = internal_error_rpc
+        raise exc
+
+    monkeypatch.setattr(rt, "_send_and_await", _fake_send)
+    rt._session_queues[sid] = asyncio.Queue()
+
+    result = await rt.evict_session(sid)
+
+    assert result is False, (
+        "An internal-error rpc_error must NOT confirm teardown; "
+        "remove the _rpc_error_is_session_absent check and result incorrectly becomes True"
+    )
+    # _unconfirmed_teardowns must still hold sid so a retry can confirm it later.
+    # (evict_session's finally calls unregister_session which may clear queues,
+    # but _unconfirmed_teardowns is only discarded on a confirmed close.)
+    # We check that the function did NOT discard it by verifying result is False above;
+    # the actual set membership depends on whether unregister_session clears it,
+    # so we confirm the return value is the authoritative signal.
+
+
+@pytest.mark.asyncio
+async def test_evict_session_confirms_when_runtime_dead(monkeypatch):
+    """evict_session confirms when AcpRuntimeDead is raised, the process has exited,
+    AND the whole process tree is confirmed dead.
+
+    When all three hold, the session cannot be resident — it is gone with the
+    process.  evict_session must return True.
+
+    Remove the ``except _AcpRuntimeDead`` / ``_process_exited and
+    process_tree_confirmed_dead`` branch and confirmed stays False.
+    """
+    from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeDead as _AcpRuntimeDead
+
+    rt, _, _ = _make_runtime()
+    sid = "kas-dead-runtime-sid-001"
+    # Simulate a process that has actually exited AND the whole tree is confirmed dead.
+    rt._process.returncode = 0
+    rt._process_tree_confirmed_dead = True
+
+    async def _fake_send(method, params, timeout=None):
+        raise _AcpRuntimeDead("process exited")
+
+    monkeypatch.setattr(rt, "_send_and_await", _fake_send)
+    rt._session_queues[sid] = asyncio.Queue()
+
+    result = await rt.evict_session(sid)
+
+    assert result is True, (
+        "Runtime death with exited process and confirmed process tree must confirm teardown; "
+        "remove the process_tree_confirmed_dead check in the AcpRuntimeDead branch and "
+        "result stays True only until a detached descendant scenario is introduced"
+    )
+
+
+@pytest.mark.asyncio
+async def test_evict_session_does_not_confirm_when_process_exited_but_tree_not_confirmed(
+    monkeypatch,
+):
+    """evict_session must NOT confirm when the process exited but the process tree
+    is not fully confirmed dead (a detached app-server descendant may still be running).
+
+    Remove the ``process_tree_confirmed_dead`` check (revert to only checking
+    ``_process.returncode is not None``) and result becomes True, prematurely
+    confirming that the app server stopped.
+    """
+    from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeDead as _AcpRuntimeDead
+
+    rt, _, _ = _make_runtime()
+    sid = "kas-dead-tree-unconfirmed-sid-001"
+    # Process exited but tree not confirmed (detached descendant may still run).
+    rt._process.returncode = 0
+    rt._process_tree_confirmed_dead = False
+
+    async def _fake_send(method, params, timeout=None):
+        raise _AcpRuntimeDead("process exited but descendant alive")
+
+    monkeypatch.setattr(rt, "_send_and_await", _fake_send)
+    rt._session_queues[sid] = asyncio.Queue()
+
+    result = await rt.evict_session(sid)
+
+    assert result is False, (
+        "Process exited but tree not confirmed dead must NOT confirm teardown; "
+        "a detached app-server descendant may still be running. "
+        "Remove the process_tree_confirmed_dead check and result becomes True."
+    )
+
+
+@pytest.mark.asyncio
+async def test_evict_session_does_not_confirm_when_transport_dead_but_process_alive(monkeypatch):
+    """evict_session must NOT confirm when the transport is dead but the process is still running.
+
+    A stdin-stall death marks ``_dead=True`` without killing the child process
+    (``_mark_dead(stdin_stalled=True)``).  When ``_send_and_await`` raises
+    ``AcpRuntimeDead`` in this scenario, ``_process.returncode`` is still None
+    (the process is alive).  The session may still be resident, so evict_session
+    must return False and keep the retry handle.
+
+    Remove the ``returncode is not None`` check (treat every AcpRuntimeDead as
+    confirmed) and this test fails: ``result`` becomes True.
+    """
+    from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeDead as _AcpRuntimeDead
+
+    rt, _, _ = _make_runtime()
+    sid = "kas-stdin-stall-sid-001"
+    # Process is still running — only the transport (stdin) stalled.
+    assert rt._process.returncode is None, "precondition: process alive"
+
+    async def _fake_send(method, params, timeout=None):
+        raise _AcpRuntimeDead("stdin stalled")
+
+    monkeypatch.setattr(rt, "_send_and_await", _fake_send)
+    rt._session_queues[sid] = asyncio.Queue()
+
+    result = await rt.evict_session(sid)
+
+    assert result is False, (
+        "A transport-dead-only scenario (stdin stall, process alive) must NOT confirm "
+        "teardown — the session may still be resident; "
+        "remove the returncode check and result incorrectly becomes True"
+    )
+
+
+@pytest.mark.asyncio
+async def test_evict_session_does_not_confirm_when_dead_before_send(monkeypatch):
+    """evict_session must NOT confirm when the transport was already dead before the
+    send, and the child process is still running.
+
+    This covers the path where ``self._dead`` is True at the top of ``evict_session``
+    (not raised during ``_send_and_await``).  When the transport is dead but the child
+    has not exited, the session may still be resident, so evict_session must return
+    False and retain the session_id in _unconfirmed_teardowns.
+
+    Remove the up-front ``if self._dead`` block (or revert ``confirmed`` to start
+    as ``True``) and this test fails: ``result`` becomes True.
+    """
+    rt, _, _ = _make_runtime()
+    sid = "kas-pre-dead-sid-001"
+    # Mark transport dead before the call — process still running (returncode is None).
+    rt._dead = True
+    assert rt._process.returncode is None, "precondition: process alive"
+    rt._session_queues[sid] = asyncio.Queue()
+
+    result = await rt.evict_session(sid)
+
+    assert result is False, (
+        "transport already dead and process still alive before the call must NOT confirm "
+        "teardown; revert the up-front if-dead block and result incorrectly becomes True"
+    )
+    assert sid in rt._unconfirmed_teardowns, (
+        "session_id must be retained in _unconfirmed_teardowns so the drain loop can retry; "
+        "remove the _unconfirmed_teardowns.add in the if-dead/not-exited branch and "
+        "this assertion fails"
+    )
+
+
+def _recorded_evict_error(harness: str) -> dict:
+    """The JSON-RPC error a live host sent for an evicted session id."""
+    path = Path(__file__).parent / "fixtures" / "acp_frames" / harness / "session-evict-live.jsonl"
+    for line in path.read_text().splitlines():
+        frame = json.loads(line)
+        if isinstance(frame, dict) and "error" in frame:
+            return frame["error"]
+    raise AssertionError(f"no error frame in {path}")
+
+
+@pytest.mark.parametrize("harness", ["kiro", "kas", "codex"])
+def test_session_absent_classifier_matches_each_hosts_recorded_reply(harness):
+    """Each host words "unknown session" differently; all three must confirm closure.
+
+    KAS quotes the id ("Session '<sid>' not found") and codex names it unquoted
+    ("Session <sid> not found"), so a plain "session not found" substring check
+    misses both and the retry never drains.
+    """
+    from kiro_crew.acp.runtime_session_registry import _rpc_error_is_session_absent
+
+    assert _rpc_error_is_session_absent(_recorded_evict_error(harness))
+
+
+def test_session_absent_classifier_matches_the_codex_wording_up_to_2_3_0():
+    """codex-acp up to 2.3.0 nested the text in a data dict; the tested range is 2.x."""
+    from kiro_crew.acp.runtime_session_registry import _rpc_error_is_session_absent
+
+    assert _rpc_error_is_session_absent(
+        {
+            "code": -32603,
+            "message": "Internal error",
+            "data": {"details": "Session codex-evict-session-1 not found"},
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "rpc_error",
+    [
+        {"code": -32603, "message": "Internal error", "data": "lock timeout"},
+        {"code": -32602, "message": "Tool not found"},
+        {"code": -32603, "message": "Internal error", "data": {"details": "model not found"}},
+    ],
+)
+def test_session_absent_classifier_rejects_other_errors(rpc_error):
+    from kiro_crew.acp.runtime_session_registry import _rpc_error_is_session_absent
+
+    assert not _rpc_error_is_session_absent(rpc_error)
+
+
+@pytest.mark.asyncio
+async def test_evict_session_does_not_confirm_when_process_exited_but_tree_unconfirmed_dead_before_send(
+    monkeypatch,
+):
+    """evict_session must NOT confirm when transport was already dead, process exited,
+    but the process tree is not fully confirmed dead (detached descendant may survive).
+
+    Remove the ``and self.process_tree_confirmed_dead`` requirement (revert to only
+    ``_proc is None or _proc.returncode is not None``) and this test fails: result
+    becomes True, prematurely reporting the app server as stopped.
+    """
+    rt, _, _ = _make_runtime()
+    sid = "kas-pre-dead-tree-unconfirmed-sid-001"
+    # Transport dead, process exited, but tree NOT confirmed (a detached descendant survived).
+    rt._dead = True
+    rt._process.returncode = 0
+    rt._process_tree_confirmed_dead = False
+    rt._session_queues[sid] = asyncio.Queue()
+
+    result = await rt.evict_session(sid)
+
+    assert result is False, (
+        "transport dead + process exited but tree not confirmed must NOT confirm teardown; "
+        "a detached app-server descendant may still be running. "
+        "Remove the process_tree_confirmed_dead check and result incorrectly becomes True."
+    )
+    assert (
+        sid in rt._unconfirmed_teardowns
+    ), "session_id must stay in _unconfirmed_teardowns when tree is not confirmed"

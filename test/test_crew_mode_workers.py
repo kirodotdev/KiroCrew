@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -48,10 +49,10 @@ def _reset_crew_mode_agent(_floor_monkeypatch):
 # ── the config key ─────────────────────────────────────────────────────────────
 
 
-def test_crew_mode_agent_defaults_to_the_team_lead():
+def test_crew_mode_agent_defaults_to_the_conductor():
     from kiro_crew.config.loader_builders import _build_agent_config
 
-    assert _build_agent_config({}).crew_mode_agent == "kirocrew-team-lead"
+    assert _build_agent_config({}).crew_mode_agent == "kirocrew-conductor"
 
 
 def test_crew_mode_agent_is_read_from_its_one_key():
@@ -64,7 +65,7 @@ def test_crew_mode_agent_is_read_from_its_one_key():
 def test_an_unusable_crew_mode_agent_falls_back_to_the_conductor(value):
     from kiro_crew.config.loader_builders import _build_agent_config
 
-    assert _build_agent_config({"crew_mode_agent": value}).crew_mode_agent == "kirocrew-team-lead"
+    assert _build_agent_config({"crew_mode_agent": value}).crew_mode_agent == "kirocrew-conductor"
 
 
 def test_swapping_the_key_swaps_the_conductor_and_joins_the_family():
@@ -591,6 +592,44 @@ async def test_the_worker_list_is_the_roots_tree_with_status_and_item(_open_gate
 
 
 @pytest.mark.asyncio
+async def test_a_worker_with_running_subagents_stays_working(_open_gate):
+    tree = [
+        _row("root", agent="kirocrew-conductor"),
+        _row("w1", created_by="root", subagents_running=True),
+    ]
+    resp = await _open_gate.api_crew_workers(
+        _req("GET", "/api/chat/slots/root/crew-workers", _state(tree), {"slot": "root"})
+    )
+    worker = json.loads(resp.text)["workers"][0]
+    assert worker["status"] == "working"
+    assert worker["group"] == "working"
+
+
+@pytest.mark.asyncio
+async def test_a_worker_with_a_running_workflow_stays_working(_open_gate):
+    tree = [
+        _row("root", agent="kirocrew-conductor"),
+        _row("w1", created_by="root"),
+    ]
+    live = SimpleNamespace(key="w1", linked_session_key="", running=False)
+    state = _state(tree, {"w1": live})
+    state.subagents = None
+    state.workflow_service = SimpleNamespace(
+        registry=SimpleNamespace(has_pending_work_for=lambda key: key == "dashboard:w1")
+    )
+    resp = await _open_gate.api_crew_workers(
+        _req("GET", "/api/chat/slots/root/crew-workers", state, {"slot": "root"})
+    )
+    worker = json.loads(resp.text)["workers"][0]
+    assert worker["status"] == "working"
+    assert worker["group"] == "working"
+    # Whether a report still asks the person is the Board's `awaits_person`, so
+    # the list carries neither an activity list nor a turn flag.
+    assert "activity" not in worker
+    assert "turn_running" not in worker
+
+
+@pytest.mark.asyncio
 async def test_each_row_says_where_its_worker_runs(_open_gate, monkeypatch):
     """A local worker carries no ``remote_crew`` (the page says "This machine"); a
     worker remote dispatch placed on a crew is listed, named by the registry,
@@ -624,8 +663,10 @@ async def test_each_row_says_where_its_worker_runs(_open_gate, monkeypatch):
             key("it_x"): remote("it_x", "inst-1", "Cancelled", terminal=True),
         },
     )
+    # "running" counts only from a crew pulled recently, so the working row is one.
+    fresh = {"crew_state": "connected", "ingested_at": datetime.now(timezone.utc).isoformat()}
     stored = {
-        "it_r": work_ledger.RemoteState(running=True),
+        "it_r": work_ledger.RemoteState(running=True, **fresh),
         "it_a": work_ledger.RemoteState(running=True, pending_approval=True),
         "it_x": work_ledger.RemoteState(running=True),
     }
@@ -885,6 +926,7 @@ async def test_a_held_steer_is_reported_queued_persisted_and_shown(_open_gate, m
         running=False,
         _app="",
         _queue=queue,
+        durable_source=lambda: list(queue),
         _acp_client=None,
         queue_append=_append,
     )
@@ -954,6 +996,62 @@ def test_a_worker_line_is_one_plain_line_cut_to_the_card():
     assert crew_workers._one_line("\n\n## Done!\nmore") == "Done!"
     assert len(crew_workers._one_line("x" * 500)) == crew_workers.WORKER_LINE_MAX
     assert crew_workers._worker_line({"last_message": 3}, "") == ""
+
+
+def _ledger_line(monkeypatch, summary: str) -> str:
+    """The card line ``_ledger_items`` makes of one report *summary*."""
+    from kiro_crew.dashboard.handlers import crew_workers, work_ledger_board
+
+    item = SimpleNamespace(
+        item_id="it_1", worker_session_key="dashboard:w1", title="Write it", summary=summary
+    )
+    monkeypatch.setattr(work_ledger_board, "task_records", lambda slot_key: (None, [item]))
+    return crew_workers._ledger_items("root")["w1"].line
+
+
+def test_a_ledger_line_reads_markdown_instead_of_trimming_its_marks(monkeypatch):
+    assert _ledger_line(monkeypatch, "**Done**: PR opened, CI green") == "Done: PR opened, CI green"
+    assert _ledger_line(monkeypatch, "#44157 merged, CI green") == "#44157 merged, CI green"
+    assert _ledger_line(monkeypatch, "- fixed the crash in `foo`") == "fixed the crash in foo"
+    assert _ledger_line(monkeypatch, "`run_tests.py` now passes") == "run_tests.py now passes"
+
+
+def test_a_ledger_line_keeps_what_it_read_before(monkeypatch):
+    assert _ledger_line(monkeypatch, "Tests are green") == "Tests are green"
+    assert _ledger_line(monkeypatch, "(done)") == "(done)"
+    assert _ledger_line(monkeypatch, "\n  \n> quoted line\nlater") == "quoted line"
+    assert _ledger_line(monkeypatch, "## Done!\nmore") == "Done!"
+    assert _ledger_line(monkeypatch, "**\n#\nDone") == "Done"
+    assert len(_ledger_line(monkeypatch, "x" * 500)) == 160
+
+
+def test_a_ledger_line_reads_links_rules_fences_and_space_runs_like_the_sidebar(monkeypatch):
+    assert _ledger_line(monkeypatch, "a   b") == "a b"
+    assert _ledger_line(monkeypatch, "[PR](http://x/1) merged") == "PR merged"
+    assert _ledger_line(monkeypatch, "---\nnext") == "next"
+    assert _ledger_line(monkeypatch, "```python\nx = 1\n```") == "(code)"
+
+
+def test_markdown_that_splits_a_credential_cannot_join_it_after_the_redaction(monkeypatch):
+    """The strip runs before the redaction: stripping a redacted line would join
+    ``ab**cd**ef`` back into a credential the redactor never saw whole."""
+    secret = github_classic(seed=44)
+    split = f"{secret[:6]}**{secret[6:14]}**{secret[14:]}"
+    line = _ledger_line(monkeypatch, f"Done, key {split}")
+    assert line.startswith("Done") and secret not in line
+
+
+def test_a_card_line_from_the_sidebar_preview_is_not_read_as_markdown_again():
+    """``last_message`` is the sidebar's redacted preview, whose markdown is already
+    stripped and whose code spans are plain text: reading it again would turn
+    ``__init__`` into bold. That path keeps its own first-line pick."""
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    def card(preview: str) -> str:
+        return crew_workers._worker_line({"last_message": preview}, "")
+
+    assert card("fixed __init__ and __del__ now") == "fixed __init__ and __del__ now"
+    assert card("Tests are green") == "Tests are green"
 
 
 def test_a_relayed_seed_is_not_a_worker_line_its_last_reply_is():
@@ -1099,6 +1197,72 @@ async def test_the_worker_list_reads_a_looping_idle_worker_as_working(_open_gate
     assert by_key["w3"]["group"] == "working"
     # A worker waiting on a tool approval still reads as the approval, loop or not.
     assert by_key["w2"]["group"] == "approval"
+
+
+_USER = {"role": "user", "content": "Build the fix"}
+_REPLY = {"role": "assistant", "content": "Working on it"}
+_ERROR = {"role": "error", "content": "Required MCP server did not become ready in time."}
+_STOP = {"role": "system", "content": "Stopped", "kind": "stop_event"}
+
+
+@pytest.mark.parametrize(
+    ("messages", "group"),
+    [
+        # The turn ended on an error before any reply: the worker never started.
+        ([_USER, _ERROR], "interrupted"),
+        # It streamed partway, then died: still no finished reply.
+        ([_USER, _REPLY, _ERROR], "interrupted"),
+        # An error, then a new turn that finished: waiting, as any replied worker.
+        ([_USER, _ERROR, _USER, _REPLY], "waiting"),
+        # A deliberate Stop ends the turn; it does not interrupt it.
+        ([_USER, _STOP], "waiting"),
+        ([_USER, _REPLY], "waiting"),
+        # No turn yet.
+        ([], "waiting"),
+    ],
+)
+def test_an_idle_worker_whose_last_turn_got_no_reply_is_interrupted(messages, group):
+    from kiro_crew.dashboard.handlers import crew_workers
+    from kiro_crew.dashboard.state_parts.transcript_rows import is_turn_interrupted
+
+    interrupted = is_turn_interrupted(messages)
+    assert crew_workers._group("idle", "", interrupted=interrupted) == group
+
+
+@pytest.mark.parametrize(
+    ("status", "progress", "looping", "group"),
+    [
+        ("needs_approval", "", False, "approval"),
+        ("working", "", False, "working"),
+        ("closed", "", False, "done"),
+        ("idle", "done", False, "done"),
+        ("idle", "with_conductor", False, "with_conductor"),
+        ("asking", "", False, "with_conductor"),
+        ("idle", "", True, "working"),
+    ],
+)
+def test_every_other_signal_outranks_an_interrupted_turn(status, progress, looping, group):
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    assert crew_workers._group(status, progress, looping, interrupted=True) == group
+
+
+@pytest.mark.asyncio
+async def test_the_worker_list_reads_an_interrupted_idle_worker_as_interrupted(
+    _open_gate, monkeypatch
+):
+    monkeypatch.setattr(_open_gate, "_looping", lambda key: False)
+    rows = [
+        *_TREE,
+        _row("w3", created_by="root", title="Never started", interrupted=True),
+        _row("w4", created_by="root", title="Replied"),
+    ]
+    resp = await _open_gate.api_crew_workers(
+        _req("GET", "/api/chat/slots/root/crew-workers", _state(rows), {"slot": "root"})
+    )
+    by_key = {w["key"]: w for w in json.loads(resp.text)["workers"]}
+    assert (by_key["w3"]["status"], by_key["w3"]["group"]) == ("idle", "interrupted")
+    assert by_key["w4"]["group"] == "waiting"
 
 
 @pytest.mark.parametrize(

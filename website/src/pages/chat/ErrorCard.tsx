@@ -1,32 +1,48 @@
 import { memo, useState, type ReactNode } from 'react'
-import { useMutation } from '@tanstack/react-query'
-import { ExternalLink, KeyRound, Loader2, MessageSquarePlus, RotateCw, Settings, ShieldCheck, SlidersHorizontal, Wand2 } from 'lucide-react'
+import { KiroSignInStrip, requestIdOf } from '../../components/KiroSignInDialog'
+import KiroCliSignInRow from './KiroCliSignInRow'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { ChevronRight, ExternalLink, FileText, FolderOpen, Loader2, MessageSquarePlus, RotateCw, Settings, ShieldCheck, SlidersHorizontal, Wand2 } from 'lucide-react'
 
 import { ApiError, apiErrorCode } from '../../api/apiError'
 import ErrorNotice from '../../components/ErrorNotice'
+import { Btn } from '../../components/ui'
+import { crewDisplayName } from '../../components/AgentSelector'
+import { membersRosterQuery } from '../../api/membersQuery'
+import { useListedHarnessNames } from '../../components/agentHarness/useListedHarnessNames'
+import { reportForError } from '../../utils/errorReport'
 // The shared two-step restart control. Its module holds only the About panel's
 // update actions (shared components and the api client), not the Settings page.
 import { RestartGatewayButton } from '../settings/AboutPanelUpdateFlow'
 import { CopyCommandButton } from '../../components/settingRef/CopyCommandButton'
 import { fmtDateTime } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { pathBasename, stripTrailingSeparators } from '../../utils/pathBasename'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { chatErrorDisplayText } from '../../lib/chatErrorRecovery'
+import { LimitContinueRow } from './LimitContinueRow'
 import { isStopEvent } from '../../lib/stopEvent'
 import { isSystemNoticeKind } from '../../lib/systemNotice'
 import type { ChatMessage } from '../../types'
+import type { OpenMateSessionsState } from '../../lib/crewMode'
+import { settingsPath } from '../../components/settingsPath'
+import { AGENT_HARNESS_SETTINGS_TAB } from '../developer/kiroSignInLink'
 import { withOriginLink } from '../../components/withOriginLink'
 import { SessionTurnLimitButton } from '../../components/SessionTurnLimitMenu'
 import { AgentSpecChoiceCard, agentSpecAmbiguity } from './AgentSpecChoiceCard'
 import { injectOpensTurn } from './RecoveryCard'
-import { resumeProseFor } from './gatewayNotice'
+import { HostSandboxUnavailableCard, isHostSandboxUnavailable } from './HostSandboxUnavailableCard'
+import { resumeProseFor, toolLimitsHarnessIds, toolLimitsNamedText } from './gatewayNotice'
+import { fmtMessageTime, fmtMessageTimeFull } from './messageTime'
+import { useRowDisclosure } from './rowDisclosure'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { useRestartRefusal } from '../../hooks/useRestartRefusal'
 
 /** Where a capability refusal's fix lives: the member's Approvals section in
  *  the crewmate editor, or the editor itself (its Built from field picks the
- *  agent). */
-export type CapabilityFix = 'capabilities' | 'member'
+ *  agent), the bot's own harness setting (`profile`), or Settings → Agent
+ *  Harness for a chat that is not a bot's (`harness`). */
+export type CapabilityFix = 'capabilities' | 'member' | 'profile' | 'harness'
 
 /** Session-start refusals the backend stamps (`meta.code`) from
  *  `agent_capabilities.prepare_member_capabilities`
@@ -49,6 +65,19 @@ const CAPABILITY_REFUSAL_FIX: Readonly<Record<CapabilityRefusalCode, CapabilityF
   foreign_private_copy: 'member',
   project_identity_changed: undefined,
   private_template_shadowed: undefined,
+}
+
+/** Where a capability fix opens `member`: the bot's Agent harness setting on
+ *  its Profile tab's Settings page (`profile`), Settings → Agent Harness, which
+ *  names no member (`harness`), else the member in the crewmate editor, on its
+ *  Approvals section for `capabilities`. */
+export function memberCapabilitiesLink(member: string, fix: CapabilityFix): { to: string; state?: OpenMateSessionsState } {
+  if (fix === 'harness') return { to: settingsPath({ tab: AGENT_HARNESS_SETTINGS_TAB }) }
+  if (fix === 'profile') {
+    return { to: `/members?member=${encodeURIComponent(member)}`, state: { openMateSessions: true, tab: 'profile', setting: 'acp_backend' } }
+  }
+  const pane = fix === 'capabilities' ? '&pane=capabilities' : ''
+  return { to: `/capabilities?tab=crews&crew=${encodeURIComponent(member)}${pane}` }
 }
 
 export const capabilityRefusal = (m: Pick<ChatMessage, 'meta'>): { code: CapabilityRefusalCode; fix?: CapabilityFix } | undefined => {
@@ -75,6 +104,18 @@ const AUTH_REQUIRED_KIND = 'auth_required'
 export const isAuthRequired = (m: Pick<ChatMessage, 'kind' | 'meta'>): boolean =>
   m.kind === AUTH_REQUIRED_KIND || (m.meta as { kind?: string } | undefined)?.kind === AUTH_REQUIRED_KIND
 
+/** Row kind for the same signed-out turn on the Kiro CLI harness, which runs on
+ *  kiro-cli's own sign-in (`chat_utils_injected_rows.KIRO_CLI_SIGN_IN_KIND`): the row shows
+ *  kiro-cli's two sign-in commands instead of Crew's card. Same two carriers. */
+const KIRO_CLI_SIGN_IN_KIND = 'kiro_cli_sign_in'
+
+export const isKiroCliSignIn = (m: Pick<ChatMessage, 'kind' | 'meta'>): boolean =>
+  m.kind === KIRO_CLI_SIGN_IN_KIND || (m.meta as { kind?: string } | undefined)?.kind === KIRO_CLI_SIGN_IN_KIND
+
+/** That row from kiro-cli's relay, which runs on either sign-in (`meta.crew_sign_in`). */
+export const kiroCliRowOffersCrewSignIn = (m: Pick<ChatMessage, 'kind' | 'meta'>): boolean =>
+  isKiroCliSignIn(m) && (m.meta as { crew_sign_in?: unknown } | undefined)?.crew_sign_in === true
+
 /** Row kind the backend stamps on the terminal error a SPENT PLAN ALLOWANCE
  *  produces (`chat_utils.USAGE_LIMIT_KIND`): the provider refused the turn
  *  because the account's usage limit is reached. Decided from the raw frame on
@@ -85,17 +126,29 @@ const USAGE_LIMIT_KIND = 'usage_limit'
 export const isUsageLimit = (m: Pick<ChatMessage, 'kind' | 'meta'>): boolean =>
   m.kind === USAGE_LIMIT_KIND || (m.meta as { kind?: string } | undefined)?.kind === USAGE_LIMIT_KIND
 
-/** When a `usage_limit` row's limit opens again, in the reader's locale and time
- *  zone. The backend stamps `meta.reset_at` (an ISO instant) only when it read the
- *  provider's reset clause; absent or unparseable, there is nothing to show. */
-export const limitResetTime = (meta: ChatMessage['meta']): string | undefined => {
+/** When a `usage_limit` row's limit opens again, as epoch milliseconds. The backend
+ *  stamps `meta.reset_at` (an ISO instant) only when it read the provider's reset
+ *  clause; absent or unparseable, there is nothing to show. The one reader of it. */
+export const limitResetAt = (meta: ChatMessage['meta']): number | undefined => {
   if (!isUsageLimit({ meta })) return undefined
   const raw = (meta as { reset_at?: unknown } | undefined)?.reset_at
   const at = typeof raw === 'string' ? Date.parse(raw) : NaN
-  return Number.isFinite(at) ? fmtDateTime(at) : undefined
+  return Number.isFinite(at) ? at : undefined
 }
 
-/** The one read-only line a usage-limit card adds under the provider's sentence. */
+/** That instant in the reader's locale and time zone. */
+export const limitResetTime = (meta: ChatMessage['meta']): string | undefined => {
+  const at = limitResetAt(meta)
+  return at === undefined ? undefined : fmtDateTime(at)
+}
+
+/** The row's own `reset_at` string, when `limitResetAt` reads it: the card sends it
+ *  back unchanged, since a `Date` keeps only milliseconds of it. */
+const limitResetIso = (meta: ChatMessage['meta']): string | undefined =>
+  limitResetAt(meta) === undefined ? undefined : String((meta as { reset_at?: unknown }).reset_at)
+
+/** The one read-only line a usage-limit card adds under the provider's sentence.
+ *  A Kiro 402 names no reset: the usage bars show its window's instead. */
 function LimitResetLine({ meta }: { meta: ChatMessage['meta'] }) {
   const time = limitResetTime(meta)
   if (!time) return null
@@ -181,23 +234,20 @@ const KIRO_CLI_MISSING_KIND = 'kiro_cli_missing'
 export const isKiroCliMissing = (m: Pick<ChatMessage, 'kind' | 'meta'>): boolean =>
   m.kind === KIRO_CLI_MISSING_KIND || (m.meta as { kind?: string } | undefined)?.kind === KIRO_CLI_MISSING_KIND
 
-/** Row kinds the backend stamps on the error a Kiro Cloud chat leaves when it
- *  moved onto a new cloud sandbox (`providers/acp_runtime_start.py`): its cloud
- *  session could not be reopened (`replayed`), or Edit & Resend, a reset or
- *  compaction dropped it (`replaced`). The row's wire text is the channel
- *  fallback; the card shows the localized sentence instead. */
-const CLOUD_SESSION_NOTICE_KEYS: Record<string, string> = {
-  cloud_session_replayed: 'sessionEnvironments.kiroCloud.replayed',
-  cloud_session_replaced: 'sessionEnvironments.kiroCloud.replaced',
-  // The same kind of start notice, for a chat whose folder was an earlier run's
-  // scratch folder (`session_allocation_parts/get_or_create.py`).
+/** Row kinds the backend stamps on a session-start notice, with the catalog key
+ *  the card shows instead of the row's wire text (the channel fallback): a chat
+ *  whose folder was an earlier run's scratch folder
+ *  (`session_allocation_parts/get_or_create.py`). Rows of the removed Kiro Cloud
+ *  Sessions (`cloud_session_replayed`, `cloud_session_replaced`) are not listed,
+ *  so an old chat still shows them with their stored text. */
+const START_NOTICE_KEYS: Record<string, string> = {
   hidden_scratch_cwd_skipped: 'pages.chat.errorCard.hidden_scratch_folder',
 }
 
-/** The catalog key of a Kiro Cloud sandbox notice row, or `''`. */
-const cloudSessionNoticeKey = (meta: ChatMessage['meta']): string => {
+/** The catalog key of a session-start notice row, or `''`. */
+const startNoticeKey = (meta: ChatMessage['meta']): string => {
   const kind = (meta as { kind?: string } | undefined)?.kind
-  return (kind && Object.hasOwn(CLOUD_SESSION_NOTICE_KEYS, kind) && CLOUD_SESSION_NOTICE_KEYS[kind]) || ''
+  return (kind && Object.hasOwn(START_NOTICE_KEYS, kind) && START_NOTICE_KEYS[kind]) || ''
 }
 
 /** Consecutive tagged session-start failures at which the card stops offering
@@ -302,12 +352,29 @@ export interface ErrorCardProps {
   /**
    * The fix affordance for an `auth_required` row: deep link to the Kiro
    * sign-in card in Settings, where the user signs in to Kiro Crew's own
-   * identity again. Offered INSTEAD of Continue for the same reason as the
-   * entitlement actions -- a retry hits the same signed-out wall -- and on
-   * EVERY such row, because a lapsed sign-in is settled state the user still
-   * has to act on. Omitted on a surface with no settings route (embed, popout).
+   * identity again. Offered INSTEAD of Continue (until `signInWorks`) for the
+   * same reason as the entitlement actions -- a retry hits the same signed-out
+   * wall -- and on EVERY such row, because a lapsed sign-in is settled state
+   * the user still has to act on. Omitted on a surface with no settings route (embed, popout).
    */
   onOpenSignIn?: () => void
+  /** A `kiro_cli_sign_in` row: one line and kiro-cli's two sign-in commands. */
+  kiroCliSignIn?: boolean
+  /** A `kiro_cli_sign_in` row from kiro-cli's relay: it also offers Kiro Crew's own sign-in. */
+  kiroCliCrewSignIn?: boolean
+  /** The row's untranslated text, where a translated notice dropped its request id. */
+  rawContent?: string
+  /**
+   * True on an `auth_required` row whose sign-in the host has read as working
+   * again: the row's line says so, and `onContinue`'s Resume gets a row of its
+   * own under the kept Sign in button, since a retry no longer meets that wall.
+   */
+  signInWorks?: boolean
+  /**
+   * The failed read of whether that sign-in works again: shown under the
+   * row's text on a surface with no app-level sign-in notice (embed, popout).
+   */
+  signInCheckError?: Error | null
   /**
    * True on the newest `session_start_failed` row when the same session start
    * has already failed `SESSION_START_REPEAT_REFUSAL_AT` times in a row with
@@ -320,6 +387,12 @@ export interface ErrorCardProps {
    * a dead end with no next step on it.
    */
   sessionStartRepeat?: boolean
+  /**
+   * The newest row is an `install_removed` start refusal whose gateway said a
+   * restart from it can run. With `onRestartGateway` the card is the restart
+   * card, and its one sentence names the button it shows.
+   */
+  installRemovedRestart?: boolean
   /**
    * The in-product remedy for a `sessionStartRepeat` row: restart the gateway
    * (`POST /api/restart`) through the shared two-step `RestartGatewayButton`.
@@ -343,6 +416,15 @@ export interface ErrorCardProps {
    */
   featureRequestFormUrl?: string
   /**
+   * The chat this card's usage-limit row belongs to, on the chat's newest error
+   * row. With a reset time ahead on a row that can be resumed, the card adds
+   * "Continue automatically after <time>" beside Resume (see `LimitContinueRow`).
+   * While the gateway holds such a wait the card keeps its Cancel, even once the
+   * reset has passed or the chat cannot be resumed right now. Omitted anywhere
+   * else, so no other card changes.
+   */
+  limitContinueSlot?: string
+  /**
    * Set beside `featureRequestFormUrl` when the row is a `kiro_cli_missing`
    * start failure rather than a spent allowance: the same form is offered, and
    * only the hint and the link label change, since the usage-limit copy (no
@@ -356,6 +438,26 @@ export interface ErrorCardProps {
    * (embed, popout) and for a code whose fix is outside the dashboard.
    */
   onOpenCapabilities?: () => void
+  /** Opens where a tool-limits refusal's agent harness is picked: the bot's
+   *  settings for a bot's chat (`meta.member`), else Settings → Agent Harness. */
+  onOpenToolLimits?: () => void
+  /**
+   * For a `private_template_shadowed` row: open the project agent file that
+   * hides the member's own one, in the side panel. Omitted when no absolute
+   * path can be built from the row or the surface opens no files.
+   */
+  onOpenFile?: () => void
+  /**
+   * The fix affordance for a `project_identity_changed` row that names the
+   * bot's project: switch this chat to it. Omitted where this surface does not
+   * own the chat's project picker, or while the picker is locked.
+   */
+  onSwitchProject?: (project: string) => void
+  /**
+   * The same row's fix when it names no project: open this chat's project
+   * picker. Same surface rule as `onSwitchProject`.
+   */
+  onOpenProjectPicker?: () => void
   /**
    * The fix affordance for a `turn_timeout` row: open Settings → Chat →
    * Advanced on the Turn Time Limit field, the setting that decides how long
@@ -391,6 +493,61 @@ export interface ErrorCardProps {
   /** Where that press stands: `pending` while the repair + re-issue runs, `done`
    *  once the turn was re-issued against the repaired conversation. */
   repairImages?: RepairImagesState
+  /** Internal: render a `host_sandbox_unavailable` row as every other row, the
+   *  machine owner's view (`HostSandboxUnavailableCard`). */
+  hostSandboxOwnerView?: boolean
+  /**
+   * Every row of the run of identical failures this card stands for, oldest
+   * (this row) first (`errorRuns.ts`). The card then says how many times it
+   * happened and when the newest did, and lists each attempt's time when
+   * expanded. Omitted for a row that is a card of its own.
+   */
+  attempts?: readonly Pick<ChatMessage, 'ts'>[]
+  /** The row's disclosure key, so an expanded attempt list survives a remount. */
+  disclosureKey?: string
+}
+
+/** The run line of a card that stands for several identical failures. */
+function RunAttempts({ attempts, disclosureKey }: { attempts: readonly Pick<ChatMessage, 'ts'>[]; disclosureKey?: string }) {
+  const [open, setOpen] = useRowDisclosure(disclosureKey, false)
+  return (
+    <div className="text-[12px] leading-5 text-muted mt-1" data-testid="error-card-run">
+      <button
+        type="button"
+        onClick={() => setOpen(v => !v)}
+        aria-expanded={open}
+        className="inline-flex items-center gap-1 text-left hover:text-text transition-colors"
+        data-testid="error-card-run-toggle"
+      >
+        <ChevronRight size={12} className={`lucide-inline shrink-0 transition-transform ${open ? 'rotate-90' : ''}`} aria-hidden="true" />
+        {i18nT('pages.chat.errorCard.repeated_in_a_row', { count: attempts.length, time: fmtMessageTime(attempts[attempts.length - 1].ts) })}
+      </button>
+      {open && (
+        <ol className="list-decimal pl-8" data-testid="error-card-run-attempts">
+          {attempts.map((a, i) => (
+            <li key={i}><time dateTime={a.ts} title={fmtMessageTimeFull(a.ts)}>{fmtMessageTime(a.ts)}</time></li>
+          ))}
+        </ol>
+      )}
+    </div>
+  )
+}
+
+/** The tool-limits button's label: the bot as the roster names it
+ *  (`crewDisplayName`), else its key while the roster loads or lacks it. */
+function OpenBotLabel({ member }: { member: string }) {
+  const { data } = useQuery(membersRosterQuery)
+  const row = Array.isArray(data) ? data.find(r => r.name === member) : undefined
+  return <>{i18nT('pages.chat.errorCard.open_crewmate', { name: (row && crewDisplayName(row)) || member })}</>
+}
+
+/** A tool-limits row's text naming the harnesses in *ids* that Settings → Agent
+ *  Harness lists (`useListedHarnessNames`); *fallback*, which names none, when
+ *  none is left, while the page's reads are in flight, or when its config read
+ *  fails. */
+function ToolLimitsText({ ids, meta, fallback }: { ids: readonly string[]; meta: ChatMessage['meta']; fallback: string }) {
+  const names = useListedHarnessNames(ids)
+  return <>{withOriginLink(toolLimitsNamedText(meta, names) ?? fallback)}</>
 }
 
 // No `shrink-0` and no `truncate`: every action sits in a flex row, and a
@@ -471,9 +628,13 @@ function restartHint(variant: keyof typeof RESTART_HINT_KEYS = 'terminal'): Reac
  *  install (`_resolve_restart_target`): pressing again meets the same refusal. */
 const CANNOT_RUN_CODES: ReadonlySet<string> = new Set(['restart_launcher_invalid', 'restart_interpreter_missing'])
 
-function RestartGatewayCard({ displayText, onRestartGateway }: {
+function RestartGatewayCard({ displayText, onRestartGateway, installRemoved = false }: {
   displayText: string
   onRestartGateway: () => Promise<unknown>
+  /** The install this gateway runs from was removed (`install_removed`): the
+   *  prose already says what to press, the cost line stays beside the button,
+   *  and a restart that cannot run leaves the quit-and-open step. */
+  installRemoved?: boolean
 }) {
   const [restarting, setRestarting] = useState(false)
   // The failure, and the one next step it leaves. `owner`: the owner gate
@@ -518,6 +679,12 @@ function RestartGatewayCard({ displayText, onRestartGateway }: {
       />
     </div>
   )
+  // What the press costs, beside the button in the first and retry states.
+  // The install-removed card's red line already says to press, so its grey
+  // line keeps only the cost.
+  const costLine = installRemoved
+    ? i18nT('pages.chat.gatewayNotice.install_removed_restart_cost')
+    : i18nT('pages.chat.errorCard.session_start_repeat_restart_hint')
   let body: ReactNode
   if (restarting) {
     body = (
@@ -534,11 +701,14 @@ function RestartGatewayCard({ displayText, onRestartGateway }: {
     // use a terminal" beside the button. With no server
     // sentence (a network error) the title alone is the message, said once.
     const hasDetail = Boolean(failure.detail) && failure.detail !== failure.title
+    // A removed install whose restart cannot run: the server's cause sentence
+    // adds nothing to the one step left, quitting and opening the app again.
+    const quitInstead = installRemoved && failure.next === 'terminal'
     body = (
       <>
         <ErrorNotice
-          title={hasDetail ? failure.title : undefined}
-          message={hasDetail ? failure.detail : failure.title}
+          title={hasDetail && !quitInstead ? failure.title : undefined}
+          message={hasDetail && !quitInstead ? failure.detail : failure.title}
           messagePlacement="below"
           variant="inline"
           noHandoffReason="This card exists because this chat's agent session cannot start; an Ask-the-agent chat would need the same start and fail the same way."
@@ -549,16 +719,19 @@ function RestartGatewayCard({ displayText, onRestartGateway }: {
             {restartHint('refused')}
           </div>
         ) : failure.next === 'terminal' ? (
-          <div className="text-[13px] leading-5 text-text" data-testid="error-card-session-start-repeat-hint">
-            {restartHint('terminal')}
-          </div>
+          // A removed install's quit step is the red line itself (`prose`).
+          installRemoved ? null : (
+            <div className="text-[13px] leading-5 text-text" data-testid="error-card-session-start-repeat-hint">
+              {restartHint('terminal')}
+            </div>
+          )
         ) : (
           <>
             {/* The cost line stays wherever the button does: a retry is the
                 same disruptive restart, so it must be decided with the same
                 warning in view. */}
             <div className="text-[13px] leading-5 text-text" data-testid="error-card-session-start-restart-hint">
-              {i18nT('pages.chat.errorCard.session_start_repeat_restart_hint')}
+              {costLine}
             </div>
             <div className="text-[13px] leading-5 text-text" data-testid="error-card-restart-retry-hint">
               {restartHint('retry')}
@@ -569,25 +742,37 @@ function RestartGatewayCard({ displayText, onRestartGateway }: {
       </>
     )
   } else {
+    // The press stops every other chat's running turn, which the person
+    // cannot see from here, so the cost line sits above the button on both cards.
     body = (
       <>
         <div className="text-[13px] leading-5 text-text" data-testid="error-card-session-start-restart-hint">
-          {i18nT('pages.chat.errorCard.session_start_repeat_restart_hint')}
+          {costLine}
         </div>
         {button}
       </>
     )
   }
+  // A removed install's red line names the press; once a refusal drops the
+  // button it must not say "Press" any more. A restart that cannot run leaves
+  // quitting and opening the app again; a viewer the owner gate refused keeps
+  // only the cause, and the line below names who can restart.
+  const prose = installRemoved && failure?.next === 'terminal'
+    ? i18nT('pages.chat.gatewayNotice.install_removed_quit')
+    : installRemoved && failure?.next === 'owner'
+      ? i18nT('pages.chat.gatewayNotice.install_removed_cause')
+      : displayText
   return (
     <div
       className="bg-danger-subtle ring-1 ring-inset forced-colors:border ring-danger/20 rounded-md self-center w-full max-w-full min-w-0 px-3 py-2 flex flex-col gap-2 animate-scale-in"
       data-testid="error-card"
-      data-session-start-repeat="true"
+      data-session-start-repeat={installRemoved ? undefined : 'true'}
+      data-install-removed={installRemoved ? 'true' : undefined}
     >
       {/* Muted once the restart is accepted: the failure it reports is being
           fixed, and red text above the restarting line reads as still broken. */}
       <div className={`${restarting ? 'text-muted' : 'text-danger'} text-[13px] leading-5 min-w-0`} style={{ overflowWrap: 'anywhere' }} data-testid="error-card-session-start-prose">
-        {withOriginLink(displayText)}
+        {withOriginLink(prose)}
       </div>
       {body}
     </div>
@@ -610,35 +795,62 @@ function RestartGatewayCard({ displayText, onRestartGateway }: {
  * its row swaps Resume for the two actions that actually end it: pick a model
  * the account is served, and change the default the next session would start on.
  */
-export const ErrorCard = memo(function ErrorCard({
-  content: wireContent,
-  resumeContent,
-  meta,
-  onContinue,
-  continuing,
-  onPickModel,
-  onOpenDefaultModel,
-  onOpenSignIn,
-  unentitledElsewhere,
-  featureRequestFormUrl,
-  kiroCliMissing,
-  sessionStartRepeat,
-  onRestartGateway,
-  onOpenCapabilities,
-  onOpenTurnLimit,
-  turnLimitSlot,
-  onFreshSession,
-  freshSession = 'idle',
-  onRepairImages,
-  repairImages = 'idle',
-}: ErrorCardProps) {
+export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
+  const {
+    content: wireContent,
+    resumeContent,
+    meta,
+    onContinue,
+    continuing,
+    onPickModel,
+    onOpenDefaultModel,
+    onOpenSignIn,
+    kiroCliSignIn,
+    kiroCliCrewSignIn,
+    rawContent,
+    signInWorks,
+    signInCheckError,
+    unentitledElsewhere,
+    featureRequestFormUrl,
+    limitContinueSlot,
+    kiroCliMissing,
+    sessionStartRepeat,
+    installRemovedRestart = false,
+    onRestartGateway,
+    onOpenCapabilities,
+    onOpenFile,
+    onSwitchProject,
+    onOpenProjectPicker,
+    onOpenToolLimits,
+    onOpenTurnLimit,
+    turnLimitSlot,
+    onFreshSession,
+    freshSession = 'idle',
+    onRepairImages,
+    repairImages = 'idle',
+    hostSandboxOwnerView,
+    attempts,
+    disclosureKey,
+  } = props
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
+  if (isHostSandboxUnavailable(meta) && !hostSandboxOwnerView) {
+    // The host cannot build an OS sandbox: the owner keeps this card as it is,
+    // anyone else gets one line naming whom to ask.
+    return (
+      <HostSandboxUnavailableCard
+        meta={meta}
+        onContinue={onContinue}
+        continuing={continuing}
+        ownerView={<ErrorCard {...props} hostSandboxOwnerView />}
+      />
+    )
+  }
   // Swap the gateway's "please retry" wording ONLY on a row that renders the
   // Resume button. A row with no control keeps the wire text: telling the
   // reader to resume beside nothing is worse than the mismatch it would fix.
-  const cloudNotice = cloudSessionNoticeKey(meta)
-  const content = cloudNotice
-    ? i18nT(cloudNotice)
+  const startNotice = startNoticeKey(meta)
+  const content = startNotice
+    ? i18nT(startNotice)
     : (onContinue && (resumeContent ?? retryProse(wireContent))) || wireContent
   if (featureRequestFormUrl) {
     // A feature request the plan could not afford: the one action that still
@@ -697,6 +909,10 @@ export const ErrorCard = memo(function ErrorCard({
       field: i18nT('pages.kiroCrewAgentsPage.built_from'),
     }
     const FixIcon = refusal.fix === 'member' ? Settings : ShieldCheck
+    const projectChanged = refusal.code === 'project_identity_changed'
+    const switchProject = projectChanged && refusalVars.project && onSwitchProject
+      ? () => onSwitchProject(refusalVars.project)
+      : projectChanged && !refusalVars.project ? onOpenProjectPicker : undefined
     return (
       <div
         className="bg-danger-subtle ring-1 ring-inset forced-colors:border ring-danger/20 rounded-md self-center w-full max-w-full min-w-0 px-3 py-2 flex flex-col gap-2 animate-scale-in"
@@ -710,6 +926,24 @@ export const ErrorCard = memo(function ErrorCard({
               ? i18nT('pages.chat.errorCard.capabilities_foreign_copy_unnamed', refusalVars)
               : i18nT(CAPABILITY_REFUSAL_COPY[refusal.code], refusalVars)}
         </div>
+        {switchProject && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Btn
+              type="button"
+              primary
+              onClick={switchProject}
+              className={`${ACTION_BTN} max-w-full min-w-0 text-left`}
+              data-testid="error-card-switch-project"
+            >
+              <FolderOpen size={12} className="lucide-inline shrink-0" aria-hidden="true" />
+              <span className="min-w-0" style={{ overflowWrap: 'anywhere' }} data-testid="error-card-switch-project-label">
+                {refusalVars.project
+                  ? i18nT('components.folderProjectHint.use_folder_project', { folder: pathBasename(stripTrailingSeparators(refusalVars.project)) || refusalVars.project })
+                  : i18nT('pages.chat.errorCard.choose_project')}
+              </span>
+            </Btn>
+          </div>
+        )}
         {onOpenCapabilities && refusal.fix && (
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -725,35 +959,71 @@ export const ErrorCard = memo(function ErrorCard({
             </button>
           </div>
         )}
+        {onOpenFile && refusal.code === 'private_template_shadowed' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Btn
+              primary
+              type="button"
+              onClick={onOpenFile}
+              className={ACTION_BTN}
+              data-testid="error-card-open-file"
+            >
+              <FileText size={12} className="lucide-inline shrink-0" aria-hidden="true" />
+              {i18nT('components.openFileChips.open_file')}
+            </Btn>
+          </div>
+        )}
       </div>
     )
   }
-  if (onOpenSignIn) {
-    // A signed-out agent process: the one action that ends it is signing in
-    // again from Settings. The prose (the backend's own wording, which may
-    // still mention `kiro-cli login` for a kiro-cli-owned process) stays; the
-    // button is the in-product path for the Crew-owned one.
+  const resumeButton = onContinue && (
+    <button
+      type="button"
+      onClick={onContinue}
+      disabled={continuing}
+      className={`${ACTION_BTN} bg-accent text-accent-fg hover:bg-accent-hover`}
+      title={i18nT('pages.chat.errorCard.resume_hint')}
+      data-testid="error-card-continue"
+    >
+      {continuing
+        ? <Loader2 size={12} className="lucide-inline shrink-0 animate-spin" aria-hidden="true" />
+        : <RotateCw size={12} className="lucide-inline shrink-0" aria-hidden="true" />}
+      {i18nT('pages.chat.errorCard.resume')}
+    </button>
+  )
+  const signInCheckNotice = signInCheckError && (
+    <div className="mt-1">
+      <ErrorNotice
+        title={signInCheckError.message ? i18nT('components.kasLogin.sign_in_status_unavailable') : undefined}
+        message={signInCheckError.message || i18nT('components.kasLogin.sign_in_status_unavailable')}
+        report={reportForError(signInCheckError)}
+        messagePlacement="below"
+        variant="inline"
+        noHandoffReason="This row says the agent's Kiro sign-in failed and no read has shown it working since; on KAS the Ask-the-agent chat runs as that same sign-in and would fail the same way."
+        testId="error-card-sign-in-check-failed"
+      />
+    </div>
+  )
+  if (kiroCliSignIn) {
     return (
-      <div
-        className="bg-danger-subtle ring-1 ring-inset forced-colors:border ring-danger/20 rounded-md self-center w-full max-w-full min-w-0 px-3 py-2 flex flex-col gap-2 animate-scale-in"
-        data-testid="error-card"
-        data-auth-required="true"
-      >
-        <div className="text-danger text-[13px] leading-5 min-w-0" style={{ overflowWrap: 'anywhere' }}>
-          {withOriginLink(content)}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenSignIn}
-            className={`${ACTION_BTN} bg-accent text-accent-fg hover:bg-accent-hover`}
-            title={i18nT('pages.chat.errorCard.sign_in_hint')}
-            data-testid="error-card-sign-in"
-          >
-            <KeyRound size={12} className="lucide-inline shrink-0" aria-hidden="true" />
-            {i18nT('pages.chat.errorCard.sign_in')}
-          </button>
-        </div>
+      <KiroCliSignInRow fallback={content} crewSignIn={kiroCliCrewSignIn} />
+    )
+  }
+  if (onOpenSignIn) {
+    // Kiro Crew's own sign-in stopped working: one line and the shared sign-in
+    // dialog, opened over the stored (refused) sign-in. The request id stays
+    // behind a copy control. Once the host reads the sign-in as working, the
+    // line says so and Resume sits on its own row under Sign in.
+    return (
+      <div className="self-center w-full max-w-full min-w-0" data-testid="error-card" data-auth-required="true">
+        <KiroSignInStrip
+          title={signInWorks ? content : i18nT('components.kiroSignInPrompt.keep_title')}
+          teammateTitle={signInWorks ? undefined : i18nT('components.kasLogin.crew_signed_out')}
+          reauth
+          requestId={requestIdOf(rawContent ?? wireContent)}
+          testId="error-card-sign-in"
+          action={signInWorks ? resumeButton : undefined}
+        />
       </div>
     )
   }
@@ -988,21 +1258,31 @@ export const ErrorCard = memo(function ErrorCard({
       </div>
     )
   }
-  const resumeButton = onContinue && (
-    <button
-      type="button"
-      onClick={onContinue}
-      disabled={continuing}
-      className={`${ACTION_BTN} bg-accent text-accent-fg hover:bg-accent-hover`}
-      title={i18nT('pages.chat.errorCard.resume_hint')}
-      data-testid="error-card-continue"
-    >
-      {continuing
-        ? <Loader2 size={12} className="lucide-inline shrink-0 animate-spin" aria-hidden="true" />
-        : <RotateCw size={12} className="lucide-inline shrink-0" aria-hidden="true" />}
-      {i18nT('pages.chat.errorCard.resume')}
-    </button>
-  )
+  const toolLimitsIds = toolLimitsHarnessIds(meta)
+  if (onOpenToolLimits || toolLimitsIds.length) {
+    const toolLimitsMember = String((meta as { member?: unknown } | undefined)?.member ?? '')
+    return (
+      <div
+        className="bg-danger-subtle ring-1 ring-inset forced-colors:border ring-danger/20 rounded-md self-center w-full max-w-full min-w-0 px-3 py-2 flex flex-col gap-2 animate-scale-in"
+        data-testid="error-card"
+        data-tool-limits="true"
+      >
+        <div className="text-danger text-[13px] leading-5 min-w-0" style={{ overflowWrap: 'anywhere' }}>
+          {toolLimitsIds.length ? <ToolLimitsText ids={toolLimitsIds} meta={meta} fallback={displayText} /> : withOriginLink(displayText)}
+        </div>
+        {onOpenToolLimits && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Btn primary type="button" onClick={onOpenToolLimits} className={`${ACTION_BTN} max-w-full`} data-testid={toolLimitsMember ? 'error-card-open-bot' : 'error-card-open-agent-harness'}>
+              <Settings size={12} className="lucide-inline shrink-0" aria-hidden="true" />
+              <span className="min-w-0 [overflow-wrap:anywhere]" data-testid={toolLimitsMember ? 'error-card-open-bot-label' : 'error-card-open-agent-harness-label'}>
+                {toolLimitsMember ? <OpenBotLabel member={toolLimitsMember} /> : i18nT('pages.chat.errorCard.agent_harness')}
+              </span>
+            </Btn>
+          </div>
+        )}
+      </div>
+    )
+  }
   if (onOpenTurnLimit || turnLimitSlot) {
     const secondaryBtn = `${ACTION_BTN} bg-transparent text-text ring-1 ring-inset ring-border hover:bg-bg-elevated`
     return (
@@ -1038,6 +1318,19 @@ export const ErrorCard = memo(function ErrorCard({
       </div>
     )
   }
+  if (installRemovedRestart && onRestartGateway && !onContinue) {
+    // The install this gateway runs from was removed and a restart from it can
+    // run: one sentence names the press, quoting the button's own label.
+    return (
+      <RestartGatewayCard
+        displayText={i18nT('pages.chat.gatewayNotice.install_removed_press', {
+          button: i18nT('pages.settings.aboutPanel.restart_gateway'),
+        })}
+        onRestartGateway={onRestartGateway}
+        installRemoved
+      />
+    )
+  }
   if (sessionStartRepeat && onRestartGateway && !onContinue) {
     // The same start failed twice and this surface can drive the gateway: the
     // remedy is a press on the card, not a trip to a terminal. The backend's
@@ -1049,6 +1342,12 @@ export const ErrorCard = memo(function ErrorCard({
       />
     )
   }
+  const limitAt = limitContinueSlot ? limitResetAt(meta) : undefined
+  const limitIso = limitContinueSlot ? limitResetIso(meta) : undefined
+  // A wait the gateway still holds keeps its Cancel on a card that offers none.
+  const limitHeld = limitContinueSlot && limitAt !== undefined && limitIso !== undefined
+    ? <LimitContinueRow slot={limitContinueSlot} resetAt={limitIso} time={fmtDateTime(limitAt)} offer={false} />
+    : null
   if (!onContinue) {
     return (
       <div
@@ -1058,6 +1357,8 @@ export const ErrorCard = memo(function ErrorCard({
       >
         {withOriginLink(displayText)}
         <LimitResetLine meta={meta} />
+        {attempts && <RunAttempts attempts={attempts} disclosureKey={disclosureKey} />}
+        {limitHeld}
         {elsewhere && (
           <div className="text-[12px] leading-5 text-muted mt-1" data-testid="error-card-elsewhere-hint">
             {i18nT(elsewhereKey!)}
@@ -1075,6 +1376,24 @@ export const ErrorCard = memo(function ErrorCard({
             {restartHint()}
           </div>
         )}
+        {signInCheckNotice}
+      </div>
+    )
+  }
+  if (limitContinueSlot && limitAt !== undefined && limitIso !== undefined && limitAt > Date.now()) {
+    return (
+      <div
+        className="bg-danger-subtle ring-1 ring-inset forced-colors:border ring-danger/20 rounded-md self-center w-full max-w-full min-w-0 px-3 py-2 flex flex-col gap-2 animate-scale-in"
+        data-testid="error-card"
+        data-continuable="true"
+      >
+        <div className="text-danger text-[13px] leading-5 min-w-0" style={{ overflowWrap: 'anywhere' }}>
+          {withOriginLink(displayText)}
+          <LimitResetLine meta={meta} />
+        </div>
+        <LimitContinueRow slot={limitContinueSlot} resetAt={limitIso} time={fmtDateTime(limitAt)}>
+          {resumeButton}
+        </LimitContinueRow>
       </div>
     )
   }
@@ -1087,6 +1406,8 @@ export const ErrorCard = memo(function ErrorCard({
       <div className="text-danger text-[13px] leading-5 flex-1 min-w-0" style={{ overflowWrap: 'anywhere' }}>
         {withOriginLink(displayText)}
         <LimitResetLine meta={meta} />
+        {attempts && <RunAttempts attempts={attempts} disclosureKey={disclosureKey} />}
+        {limitHeld}
       </div>
       {resumeButton}
     </div>

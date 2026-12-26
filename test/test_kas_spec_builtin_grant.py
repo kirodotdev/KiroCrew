@@ -20,11 +20,13 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from denied_builtins_on import config_with_builtins_on, manager_with_builtins_on
 from test_tool_call_classification_kas import _kas_builtin_flow
 
 from kiro_crew.acp import kas_agents, kas_spec_carry
@@ -42,7 +44,6 @@ from kiro_crew.hooks import (
     TOOL_AUTO_APPROVE,
     TOOL_DENY,
     HookManager,
-    HooksConfig,
     hook_gate_kwargs,
 )
 from kiro_crew.platform import context as ctx_mod
@@ -85,7 +86,7 @@ def _read(path: str) -> AcpEvent:
 
 def _judge(event: AcpEvent, grants: set[str] | frozenset[str], **surface: Any):
     event.spec_granted_builtins = frozenset(grants)
-    return HookManager(HooksConfig(**surface.pop("config", {}))).on_tool_call(
+    return HookManager(config_with_builtins_on(**surface.pop("config", {}))).on_tool_call(
         event.title, **hook_gate_kwargs(event), **surface
     )
 
@@ -190,7 +191,7 @@ def _facts(event: AcpEvent, grants: set[str], **surface: Any):
 
     event.spec_granted_builtins = frozenset(grants)
     return GateFacts(
-        HookManager(),
+        manager_with_builtins_on(),
         ToolCall.from_event(event),
         session_key="",
         agent="",
@@ -262,7 +263,7 @@ def test_the_projection_records_the_grants_and_relays_no_allow_rule() -> None:
         tools=["*"], allowedTools=["fs_read", "shell", "grep", "glob", "code", "web_fetch"]
     )
     out = kas_agents.to_client_custom_agent("a", spec, "p")
-    assert out[CREW_ANSWERED_BUILTINS_KEY] == ["code", "execute_bash", "fs_read", "glob", "grep"]
+    assert out[CREW_ANSWERED_BUILTINS_KEY] == ["execute_bash", "fs_read", "glob", "grep"]
     rules = out.get("permissions", {}).get("rules", [])
     assert not [r for r in rules if r["capability"] in ("shell", "fs_read", "fs_write")]
 
@@ -351,8 +352,9 @@ def test_an_authored_ask_or_deny_keeps_its_built_ins_at_the_prompt(
                     "rules": [{"capability": "shell", "effect": "ask"}],
                 }
             },
-            [],
+            ["fs_read"],
         ),
+        ({"permissions": {"policies": ["dev-shell"]}}, ["execute_bash", "fs_read"]),
         ({"permissions": {"rules": "not-a-list"}}, []),
         ({"permissions": {"rules": [], "extra": 1}}, []),
         ({"permissions": ["not", "an", "object"]}, []),
@@ -382,7 +384,8 @@ def test_an_authored_ask_or_deny_keeps_its_built_ins_at_the_prompt(
         ({"toolsSettings": "nonsense"}, []),
     ],
     ids=[
-        "refused-bundle-with-ask",
+        "bundle-with-shell-ask",
+        "bundle-only",
         "malformed-rules",
         "unknown-key",
         "not-an-object",
@@ -397,9 +400,11 @@ def test_an_authored_ask_or_deny_keeps_its_built_ins_at_the_prompt(
 def test_a_restriction_a_merge_drops_still_keeps_its_built_ins_at_the_prompt(
     extra: dict[str, Any], kept: list[str]
 ) -> None:
-    """A merge refuses a bundle-bearing, malformed or oversized ``permissions`` block
-    and a translation may not carry a ``toolsSettings`` entry; the author's
-    restriction must still keep the grant from answering the call."""
+    """A merge refuses a malformed or oversized ``permissions`` block, leaves out a
+    ``policies`` bundle, and a translation may not carry a ``toolsSettings`` entry;
+    the author's restriction must still keep the grant from answering the call,
+    and only the capability it names: a shell ``ask`` beside a bundle leaves the
+    read grant answered."""
     spec = _spec(allowedTools=["fs_read", "shell"], **extra)
     out = kas_agents.to_client_custom_agent("a", spec, "p")
     assert out.get(CREW_ANSWERED_BUILTINS_KEY, []) == kept
@@ -408,17 +413,10 @@ def test_a_restriction_a_merge_drops_still_keeps_its_built_ins_at_the_prompt(
 @pytest.mark.parametrize(
     ("permissions", "named"),
     [
-        (
-            {
-                "policies": ["read-only-shell"],
-                "rules": [{"capability": "fs_read", "effect": "allow"}],
-            },
-            True,
-        ),
         ({"rules": "not-a-list"}, True),
         ({"rules": [{"capability": "fs_read", "effect": "allow"}]}, False),
     ],
-    ids=["named-bundle", "malformed", "accepted"],
+    ids=["malformed", "accepted"],
 )
 def test_the_notice_names_a_permissions_block_the_projection_refuses(
     permissions: dict[str, Any], named: bool
@@ -429,8 +427,32 @@ def test_the_notice_names_a_permissions_block_the_projection_refuses(
     spec = _spec(permissions=permissions)
     lost = kas_agents.spec_keys_without_carrier(spec, translates_tools_settings=True)
     assert ("permissions" in lost) is named
-    assert ("policies bundle" in _spec_keys_notice("a", lost)) is named
+    assert ("not sent at all" in _spec_keys_notice("a", lost)) is named
     assert "permissions" not in kas_agents.spec_keys_without_carrier(spec)
+
+
+@pytest.mark.parametrize(
+    "permissions",
+    [
+        {"policies": ["read-only-shell"], "rules": [{"capability": "fs_read", "effect": "allow"}]},
+        {"policies": ["read-only-shell"]},
+    ],
+    ids=["beside-an-allow", "bundle-only"],
+)
+def test_the_notice_names_a_policies_bundle_the_projection_leaves_out(
+    permissions: dict[str, Any],
+) -> None:
+    """A bundle is left out with the allows beside it, while its deny and ask rules
+    travel: the notice names the bundle, not the whole block."""
+    spec = _spec(permissions=permissions)
+    lost = kas_agents.spec_keys_without_carrier(spec, translates_tools_settings=True)
+    assert "permissions" not in lost and "permissions.policies" in lost
+    notice = _spec_keys_notice("a", lost)
+    assert (
+        "Allow rules beside a policies bundle aren't used, so those tools ask first. "
+        "To skip the ask, write the rules out without the bundle, or list the tools "
+        "in allowedTools."
+    ) in notice
 
 
 @pytest.mark.parametrize(("excluded", "named"), [(65, True), (64, False)], ids=["over", "at"])
@@ -452,6 +474,57 @@ def test_the_notice_names_an_allow_the_projection_leaves_out(excluded: int, name
     assert ("exclude list has more than 64 patterns" in notice) is named
     assert "policies bundle" not in notice
     assert kas_agents.spec_keys_without_carrier(spec) == []
+
+
+@pytest.mark.parametrize("spelling", ["use_aws", "useAws", "aws"])
+def test_the_notice_names_an_aws_tool_allow_the_projection_leaves_out(spelling: str) -> None:
+    """KAS has no AWS tool, so an allow naming kiro-cli's is left out alone: the
+    notice names that rule, not the block, and says why in the one sentence."""
+    rules = [
+        {"capability": spelling, "effect": "allow"},
+        {"capability": "shell", "match": ["rm *"], "effect": "deny"},
+        {"capability": "fs_write", "effect": "ask"},
+    ]
+    lost = kas_agents.spec_keys_without_carrier(
+        _spec(permissions={"rules": rules}), translates_tools_settings=True
+    )
+    assert "permissions.rules[0]" in lost and "permissions" not in lost
+    assert (
+        "An allow rule for kiro-cli's AWS tool, which this backend does not have "
+        "(AWS calls run as aws commands in the shell, under its approval rules), "
+        "or one whose exclude list has more than 64 patterns, is not sent, so what "
+        "it allows asks for approval."
+    ) in _spec_keys_notice("a", lost)
+
+
+def test_an_aws_tool_allow_neither_grants_nor_withholds_what_crew_answers() -> None:
+    """The block's other allows are answered exactly as in the same block without
+    the AWS allow, and its authored ``ask`` still keeps ``fs_write`` at the prompt."""
+    from kiro_crew.acp.kas_permissions import (
+        crew_answered_builtins,
+        crew_answered_commands,
+        withhold_answered_under_authored_rules,
+    )
+
+    rest = [
+        {"capability": "shell", "match": ["git status"], "effect": "allow"},
+        {"capability": "fs_write", "effect": "ask"},
+    ]
+    with_aws = {"rules": [{"capability": "use_aws", "effect": "allow"}, *rest]}
+    without = {"rules": rest}
+    allowed = ["fs_read", "fs_write", "shell"]
+
+    def answers(block: dict[str, Any]) -> tuple[Any, ...]:
+        builtins = crew_answered_builtins(allowed, block)
+        return (
+            crew_answered_commands({}, block),
+            builtins,
+            withhold_answered_under_authored_rules(builtins, None, authored_permissions=block),
+        )
+
+    assert answers(with_aws) == answers(without)
+    commands, builtins, kept = answers(with_aws)
+    assert commands and "fs_write" in builtins and "fs_write" not in kept
 
 
 def test_an_authored_allow_withholds_nothing() -> None:
@@ -610,8 +683,42 @@ def test_crew_answered_builtins_reads_only_withheld_names() -> None:
     assert crew_answered_builtins(None) == frozenset()
     # kiro-cli's short spellings fold to the name a rule is written in.
     assert crew_answered_builtins(sorted(WITHHELD_FROM_AUTO_APPROVE)) == (
-        WITHHELD_FROM_AUTO_APPROVE - {"read", "write"}
+        WITHHELD_FROM_AUTO_APPROVE - {"read", "write", "code"}
     )
+
+
+def test_the_default_spec_leaves_every_kas_code_call_to_the_gate_tiers(tmp_path: Path) -> None:
+    """The default spec grants ``code``, but Crew never answers a KAS ``code`` call
+    as a whole: an LSP-backed operation starts the language server the workspace's
+    ``.kiro/settings/lsp.json`` names. It reaches the tiers it reaches on kiro-cli,
+    so a goto-definition asks and a tree-sitter lookup passes as a proven read."""
+    from kiro_crew.config.paths import config_package_dir
+
+    spec = json.loads((config_package_dir() / "defaults.json").read_text(encoding="utf-8"))
+    assert "code" in spec["allowedTools"]
+    assert "code" not in crew_answered_builtins(spec["allowedTools"])
+    out = kas_agents.to_client_custom_agent("a", {**spec, "prompt": "p"}, "p")
+    grants = frozenset(out.get(CREW_ANSWERED_BUILTINS_KEY, ()))
+    assert "code" not in grants and "fs_read" in grants
+    lsp = _kas_builtin_flow(
+        "code",
+        title="Code Intelligence",
+        raw_input={
+            "operation": "goto_definition",
+            "file_path": str(tmp_path / "a.py"),
+            "row": 1,
+            "column": 1,
+        },
+    )
+    assert _judge(lsp, {"code"}).tier == "spec-builtin-grant", "the fixture is a granted call"
+    verdict = _judge(lsp, grants)
+    assert (verdict.action, verdict.tier) == (TOOL_ALLOW, "")
+    lookup = _kas_builtin_flow(
+        "code",
+        title="Code Intelligence",
+        raw_input={"operation": "search_symbols", "symbol_name": "x", "path": str(tmp_path)},
+    )
+    assert _judge(lookup, grants).tier == "read-only"
 
 
 def test_the_session_record_follows_the_active_agent_and_a_mode_switch() -> None:

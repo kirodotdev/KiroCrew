@@ -60,11 +60,12 @@ exception would cost the session over a diagnostic.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import re
+from collections.abc import Callable, Iterable, Mapping
 from fnmatch import fnmatchcase
 from typing import Any
 
-from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE
 
 #: The ``tools`` entry that grants every DEFINED MCP server. It defines none, so
 #: it is neither a ref nor a satisfier here. Only the bare ``*``: this repo's own
@@ -210,6 +211,22 @@ def wire_server_names(servers: Any) -> list[str]:
     return out
 
 
+#: How a backend's mirror spells a spec server's name on the wire, where that is not
+#: the name as written. codex-acp registers every element under its name with each
+#: whitespace character replaced by ``_``, so ``providers.mirrors.codex.codex_name``
+#: sends it that way; the spec's ``@my server`` ref then names the wire's
+#: ``my_server``. Spelled here rather than imported: the mirror imports the ACP
+#: layer, which this module must not (a test pins the two rules equal).
+_WIRE_SPELLING: dict[str, Callable[[str], str]] = {
+    ACP_BACKEND_CODEX: lambda name: re.sub(r"\s", "_", name),
+}
+
+
+def _as_sent(name: str) -> str:
+    """The wire spelling on a backend that registers a server under its own name."""
+    return name
+
+
 def _spec_server_names(spec: Any) -> set[str]:
     """Server names an agent spec DEFINES, whatever the projection later does."""
     servers = spec.get("mcpServers") if isinstance(spec, Mapping) else None
@@ -237,7 +254,9 @@ def unresolved_server_refs(
     spec's own servers do.
 
     Returned in the ``@name`` spelling the spec used, sorted, so two readings of
-    one spec produce the same line. Empty is the healthy answer.
+    one spec produce the same line. Empty is the healthy answer. On a backend whose
+    mirror respells names on the wire (codex folds whitespace to ``_``), a ref and
+    the names that satisfy it are compared under that spelling.
 
     ``disabledTools`` deliberately changes nothing here, and saying so is the
     point: it turns individual TOOLS off within a server that is still mounted,
@@ -258,10 +277,13 @@ def unresolved_server_refs(
         # spec opts in to reach these hosts off the wire as well.
         satisfied |= _spec_server_names(spec)
         satisfied.update(name for name in mcp_json if isinstance(name, str))
+    # The ref keeps the spec's spelling in the answer; only the match uses the wire's.
+    spell = _WIRE_SPELLING.get(backend, _as_sent)
+    on_wire = {spell(name) for name in satisfied}
     return sorted(
         f"{_MCP_PREFIX}{name}"
         for name in refs
-        if name not in satisfied and name not in RESERVED_TOOL_NAMESPACES
+        if spell(name) not in on_wire and name not in RESERVED_TOOL_NAMESPACES
     )
 
 
@@ -295,6 +317,91 @@ def entry_reaches(entry: str, ref: str) -> bool:
         return _glob_hits(ref, pattern)
     _, _, verb = ref.partition("/")
     return _glob_hits(ref, entry) or (verb != "" and _glob_hits(verb, entry))
+
+
+def glob_free(entry: str) -> bool:
+    """Whether *entry* names one tool or verb, with no glob in its grant pattern."""
+    return _TOOL_GLOB_CHARS.isdisjoint(_canonical_grant_pattern(entry) or entry)
+
+
+def grant_fold(entry: str) -> str:
+    """The case-folded grant pattern a glob-free entry is matched by."""
+    return (_canonical_grant_pattern(entry) or entry).casefold()
+
+
+class OtherReach:
+    """Whether an entry of *entries* other than a glob-free *key* itself reaches *key*.
+
+    Same answer as ``any(entry_reaches(e, key) for e in entries if e != key)``,
+    without trying every entry: a glob-free entry reaches a glob-free key only
+    when it folds to the key's own pattern or, bare, to the key's verb.
+    """
+
+    def __init__(self, entries: Iterable[str]) -> None:
+        self._exact: dict[str, list[str]] = {}
+        globbed: list[str] = []
+        for entry in entries:
+            if glob_free(entry):
+                self._exact.setdefault(grant_fold(entry), []).append(entry)
+            else:
+                globbed.append(entry)
+        self._globbed = ReachIndex(globbed)
+
+    def reached_by_another(self, key: str) -> bool:
+        folded = grant_fold(key)
+        verb = folded.partition("/")[2]
+        near = [*self._exact.get(folded, ()), *(self._exact.get(verb, ()) if verb else ())]
+        return self._globbed.reaches(key) or any(e != key and entry_reaches(e, key) for e in near)
+
+
+class ReachIndex:
+    """``any(entry_reaches(entry, ref) for entry in entries)``, without trying every entry.
+
+    Same answer for every *ref*, so a reader with many entries and many refs is
+    not all-pairs. A glob-free entry matches only its own case-folded spelling
+    (``_glob_hits`` is then plain equality, either side folded), so those are set
+    lookups. An entry whose server part is glob-free can only match a ref on that
+    server, so it is tried only for refs on that server. The rest (server-part
+    globs, bare globs) are tried for every ref with :func:`entry_reaches` itself.
+    Case folding never adds or removes ``/`` or a glob character, which is what
+    lets the folded spelling pick the bucket.
+    """
+
+    def __init__(self, entries: Iterable[str] = ()) -> None:
+        self._exact_mcp: set[str] = set()
+        self._exact_bare: set[str] = set()
+        self._by_server: dict[str, list[str]] = {}
+        self._scan: list[str] = []
+        for entry in entries:
+            self.add(entry)
+
+    def add(self, entry: str) -> None:
+        pattern = _canonical_grant_pattern(entry)
+        if pattern is None:
+            if _TOOL_GLOB_CHARS.isdisjoint(entry):
+                self._exact_bare.add(entry.casefold())
+            else:
+                self._scan.append(entry)
+            return
+        folded = pattern.casefold()
+        server = folded[len(_MCP_PREFIX) :].partition("/")[0]
+        if _TOOL_GLOB_CHARS.isdisjoint(folded):
+            self._exact_mcp.add(folded)
+        elif _TOOL_GLOB_CHARS.isdisjoint(server):
+            self._by_server.setdefault(server, []).append(entry)
+        else:
+            self._scan.append(entry)
+
+    def reaches(self, ref: str) -> bool:
+        folded = (_canonical_grant_pattern(ref) or ref).casefold()
+        verb = folded.partition("/")[2]
+        if folded in self._exact_mcp or folded in self._exact_bare:
+            return True
+        if verb and verb in self._exact_bare:
+            return True
+        server = folded[len(_MCP_PREFIX) :].partition("/")[0] if folded.startswith("@") else None
+        tried = self._by_server.get(server, []) if server is not None else []
+        return any(entry_reaches(entry, ref) for entry in (*tried, *self._scan))
 
 
 #: Glob syntax kiro-cli documents in the tool part of an ``allowedTools`` entry.

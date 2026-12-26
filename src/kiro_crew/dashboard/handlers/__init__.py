@@ -2,14 +2,19 @@
 
 System metrics (CPU, memory, network, disk) are in ``handlers_system.py``.
 This module re-exports ``api_status`` and ``api_system`` for backward compat.
+
+Six handler modules are not imported with the package: their names are read from the
+owner, which is imported on first access (the end of this module), so a test that
+imports the package does not also load what only those modules import.
 """
 
 from __future__ import annotations
 
+import importlib
 import logging
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 # Imports accessed by submodules via late-binding (_h.X pattern)
 from kiro_crew.config.loader import KiroCrewConfig, config_dir, config_path  # noqa: F401
@@ -25,6 +30,7 @@ from kiro_crew.dashboard.handlers_system import (  # noqa: F401
 from kiro_crew.dashboard.origin import is_loopback  # noqa: F401
 from kiro_crew.platform_compat import is_link_or_junction
 from kiro_crew.security import (  # noqa: F401
+    is_sensitive_canonical_path,
     is_sensitive_path,
     redact_credentials,
     redact_exfiltration_urls,
@@ -130,6 +136,9 @@ from kiro_crew.dashboard.handlers.connections import (  # noqa: E402, F401
     api_connections_test,
     api_mcp_oauth_relay,
 )
+from kiro_crew.dashboard.handlers.connections_app_manifest import (  # noqa: E402, F401
+    api_connections_app_manifests,
+)
 
 # ── Session crew log (handlers/crew_log.py) ──
 from kiro_crew.dashboard.handlers.crew_log import (  # noqa: E402, F401
@@ -152,6 +161,7 @@ from kiro_crew.dashboard.handlers.cron import (  # noqa: E402, F401
     api_cron_folders_create,
     api_cron_folders_delete,
     api_cron_folders_update,
+    api_cron_get,
     api_cron_history,
     api_cron_history_all,
     api_cron_history_detail,
@@ -166,6 +176,7 @@ from kiro_crew.dashboard.handlers.cron import (  # noqa: E402, F401
     api_lessons,
     api_lessons_create,
     api_lessons_delete,
+    api_lessons_trigger,
     api_lessons_update,
 )
 
@@ -217,30 +228,8 @@ from kiro_crew.dashboard.handlers.files import (  # noqa: E402, F401
     api_workspaces_delete,
     api_workspaces_update,
 )
-
-# ── Hooks (extracted to handlers/hooks.py) ──
-from kiro_crew.dashboard.handlers.hooks import (  # noqa: E402, F401
-    _get_hook_store,
-    _load_hook_context,
-    _run_hook_agent,
-    _run_hook_inner,
-    _verify_hook_token,
-    api_hook_detail,
-    api_hook_test,
-    api_hook_toggle,
-    api_hooks,
-    api_hooks_agent,
-    api_hooks_agent_status,
-    api_hooks_create,
-    api_kiro_hooks,
-    api_kiro_hooks_rescan,
-    api_webhook_context_delete,
-    api_webhook_test,
-    api_webhook_token_create,
-    api_webhook_token_delete,
-    api_webhook_token_update,
-    api_webhooks,
-    api_webhooks_switch,
+from kiro_crew.dashboard.handlers.job_deny_rules import (  # noqa: E402, F401
+    api_cron_deny_rules,
 )
 from kiro_crew.dashboard.handlers.kiro_prerequisite import (  # noqa: E402, F401
     api_kiro_prerequisite_repair_specs,
@@ -264,6 +253,7 @@ from kiro_crew.dashboard.handlers.mcp import (  # noqa: E402, F401
     api_mcp_measure_start,
     api_mcp_probe,
     api_mcp_probe_cached,
+    api_mcp_probe_one,
     api_mcp_quarantine_clear,
     api_mcp_remove,
     api_mcp_resolve_refresh,
@@ -285,7 +275,10 @@ from kiro_crew.dashboard.handlers.members import (  # noqa: E402, F401
     api_member_projections,
     api_member_rules_get,
     api_member_rules_put,
+    api_member_soul_get,
+    api_member_soul_put,
     api_member_thread,
+    api_member_wake,
     api_members,
 )
 from kiro_crew.dashboard.handlers.memory import (  # noqa: E402, F401
@@ -322,11 +315,18 @@ from kiro_crew.dashboard.handlers.memory import (  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.memory_admin import (  # noqa: E402, F401
     api_memory_backup,
     api_memory_backups,
+    api_memory_ownerless_stores,
     api_memory_restore,
     api_memory_restore_cancel,
     api_memory_retired,
     api_memory_retired_restore,
     api_memory_stores,
+)
+from kiro_crew.dashboard.handlers.memory_copy_jobs import (  # noqa: E402, F401
+    api_memory_copy_job_start,
+    api_memory_copy_job_undo,
+    api_memory_copy_jobs,
+    api_memory_copy_jobs_outgoing,
 )
 from kiro_crew.dashboard.handlers.memory_edit import (  # noqa: E402, F401
     api_memory_bulk_apply,
@@ -335,9 +335,50 @@ from kiro_crew.dashboard.handlers.memory_edit import (  # noqa: E402, F401
     api_memory_records,
     api_memory_records_refresh,
 )
+from kiro_crew.dashboard.handlers.memory_graph_layout_api import (  # noqa: E402, F401
+    api_memory_graph_nodes,
+    api_memory_graph_overview,
+    api_memory_graph_search,
+    api_memory_graph_select,
+)
+from kiro_crew.dashboard.handlers.memory_kiro import (  # noqa: E402, F401
+    api_memory_kiro_item,
+    api_memory_kiro_list,
+    api_memory_kiro_sync,
+)
 from kiro_crew.dashboard.handlers.memory_member import (  # noqa: E402, F401
     api_memory_recall,
     api_memory_seed,
+)
+
+# ── Memory providers (handlers/memory_provider.py) ──
+from kiro_crew.dashboard.handlers.memory_provider import (  # noqa: E402, F401
+    api_memory_provider_conformance,
+    api_memory_provider_get,
+    api_memory_provider_item,
+    api_memory_provider_item_revisions,
+    api_memory_provider_items,
+    api_memory_provider_items_create,
+    api_memory_provider_put,
+)
+from kiro_crew.dashboard.handlers.memory_provider_bench import (  # noqa: E402, F401
+    api_bench_compare,
+    api_bench_evalset,
+    api_bench_evalsets,
+    api_bench_run,
+    api_bench_run_report,
+    api_bench_run_resume,
+    api_bench_runs,
+    api_bench_suite_fetch,
+    api_bench_suites,
+)
+from kiro_crew.dashboard.handlers.memory_provider_migrations import (  # noqa: E402, F401
+    api_memory_provider_export,
+    api_memory_provider_import,
+    api_memory_provider_migration,
+    api_memory_provider_migration_resume,
+    api_memory_provider_migration_rollback,
+    api_memory_provider_migrations,
 )
 
 # ── Messaging (extracted to handlers/messaging.py) ──
@@ -349,8 +390,10 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_delete_message,
     api_discord_config_get,
     api_discord_config_save,
+    api_discord_intents_get,
     api_feishu_config_get,
     api_feishu_config_save,
+    api_feishu_sdk_install,
     api_imessage_config_get,
     api_imessage_config_save,
     api_notification_ack,
@@ -359,6 +402,8 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_notification_channel_settings,
     api_notification_channels,
     api_notification_delete,
+    api_notification_dnd_get,
+    api_notification_dnd_put,
     api_notification_unack,
     api_notifications,
     api_notifications_ack_all,
@@ -370,6 +415,10 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_slack_history,
     api_slack_manifest,
     api_slack_manifest_status,
+    api_slack_owner_claim_cancel,
+    api_slack_owner_claim_confirm,
+    api_slack_owner_claim_get,
+    api_slack_owner_claim_start,
     api_slack_pins,
     api_slack_profile,
     api_slack_reactions,
@@ -397,7 +446,8 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_wecom_config_save,
 )
 
-# ── Rendered slides for the file panel (handlers/office_slides.py) ──
+# ── Rendered slides for the file panel (handlers/office_slides.py, office_deck.py) ──
+from kiro_crew.dashboard.handlers.office_deck import api_file_office_deck  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.office_slides import (  # noqa: E402, F401
     api_file_office_slide,
     api_file_office_slides,
@@ -423,6 +473,7 @@ from kiro_crew.dashboard.handlers.prompts import (  # noqa: E402, F401
     api_skill_pending_detail,
     api_skill_pending_dismiss,
     api_skill_pin,
+    api_skill_restore_builtin,
     api_skill_tree,
     api_skills,
     api_skills_create,
@@ -431,6 +482,7 @@ from kiro_crew.dashboard.handlers.prompts import (  # noqa: E402, F401
     api_skills_trust,
     api_skills_trust_grant,
     api_skills_trust_revoke,
+    api_skills_uninstalled,
 )
 
 # ── Session work ledger (handlers/session_ledger.py) ──
@@ -440,16 +492,6 @@ from kiro_crew.dashboard.handlers.session_ledger import (  # noqa: E402, F401
 )
 
 # ── Sessions (extracted to handlers/sessions.py) ──
-from kiro_crew.dashboard.handlers.session_storage import (  # noqa: E402, F401
-    api_session_inventory,
-    api_session_inventory_detail,
-    api_session_inventory_trash,
-    api_session_storage,
-    api_session_storage_cleanup,
-    api_session_storage_empty,
-    api_session_storage_empty_status,
-    api_session_storage_restore,
-)
 from kiro_crew.dashboard.handlers.sessions import (  # noqa: E402, F401
     _SHUTDOWN_TIMEOUT_SECS,
     _fetch_usage_bg,
@@ -473,27 +515,19 @@ from kiro_crew.dashboard.handlers.sessions import (  # noqa: E402, F401
     api_sessions_memory,
     api_sessions_restart,
     api_sessions_search,
+    api_sessions_search_messages,
     api_sessions_summarize,
     api_sessions_usage,
     api_sessions_usage_refresh,
-)
-
-# ── Side conversation (extracted to handlers/side.py) ──
-from kiro_crew.dashboard.handlers.side import (  # noqa: E402, F401
-    api_side_close,
-    api_side_open,
-    api_side_queue_cancel,
-    api_side_queue_edit,
-    api_side_state,
-    api_side_stop,
-    api_side_tools,
-    api_side_turn,
 )
 
 # ── Skill context budget (extracted to handlers/skill_budget.py) ──
 from kiro_crew.dashboard.handlers.skill_budget import (  # noqa: E402, F401
     api_skills_budget,
 )
+
+# ── Skill overlap audit (handlers/skills_audit.py) ──
+from kiro_crew.dashboard.handlers.skills_audit import api_skills_audit  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.sso_login import (  # noqa: E402, F401
     api_sso_login_ws,
 )
@@ -510,36 +544,12 @@ from kiro_crew.dashboard.handlers.tailnet import (  # noqa: E402, F401
     api_tailnet_status,
 )
 from kiro_crew.dashboard.handlers.tailnet_mobile import (  # noqa: E402, F401
+    api_tailnet_mobile_clear_overrides,
     api_tailnet_mobile_configure,
     api_tailnet_mobile_publish,
     api_tailnet_mobile_qr,
     api_tailnet_mobile_status,
     api_tailnet_mobile_unpublish,
-)
-
-# ── Task Runner (extracted to handlers/taskrunner.py) ──
-from kiro_crew.dashboard.handlers.taskrunner import (  # noqa: E402, F401
-    _run_refine,
-    api_taskrunner_cancel,
-    api_taskrunner_delete,
-    api_taskrunner_execute_plan,
-    api_taskrunner_export_yaml,
-    api_taskrunner_from_chat,
-    api_taskrunner_pause,
-    api_taskrunner_plan,
-    api_taskrunner_plan_cancel,
-    api_taskrunner_plan_context,
-    api_taskrunner_refine,
-    api_taskrunner_refine_answer,
-    api_taskrunner_refine_cancel,
-    api_taskrunner_refine_status,
-    api_taskrunner_rename,
-    api_taskrunner_retry,
-    api_taskrunner_start,
-    api_taskrunner_status,
-    api_taskrunner_to_chat,
-    api_taskrunner_update_plan,
-    api_taskrunner_update_task,
 )
 
 # ── Crewmate teams (handlers/teams.py) ──
@@ -597,12 +607,21 @@ async def api_tasks_summary(request):
     return await handler(request)
 
 
+from kiro_crew.dashboard.handlers.prompt_as_sent import (  # noqa: E402, F401
+    api_prompt_as_sent,
+)
 from kiro_crew.dashboard.handlers.telemetry import (  # noqa: E402, F401
     api_beacon_status,
     api_collection_status,
     api_context_trace,
     api_telemetry_startup,
     api_usage_turns,
+)
+from kiro_crew.dashboard.handlers.telemetry_app_view import (  # noqa: E402, F401
+    api_app_view,
+)
+from kiro_crew.dashboard.handlers.telemetry_onboarding_step import (  # noqa: E402, F401
+    api_onboarding_step,
 )
 from kiro_crew.dashboard.handlers.telemetry_ui_control import (  # noqa: E402, F401
     api_ui_control_clicked,
@@ -647,6 +666,7 @@ from kiro_crew.dashboard.handlers.updates import (  # noqa: E402, F401
     _version_key,
     api_changelog,
     api_gateway_restart,
+    api_gateway_restart_census,
     api_log_level,
     api_log_level_get,
     api_logs,
@@ -661,6 +681,7 @@ from kiro_crew.dashboard.handlers.updates import (  # noqa: E402, F401
     api_update_cancel,
     api_update_channel,
     api_update_check,
+    api_update_check_now,
     api_update_disarm,
     api_update_revalidate,
     api_update_simulate,
@@ -672,6 +693,7 @@ from kiro_crew.dashboard.handlers.usage import (  # noqa: E402, F401
     api_usage,
 )
 from kiro_crew.dashboard.handlers.usage_series import api_usage_series  # noqa: E402, F401
+from kiro_crew.dashboard.handlers.usage_wrapped import api_usage_wrapped  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.wakatime import (  # noqa: E402, F401
     api_wakatime_export,
     api_wakatime_oauth_authorize,
@@ -703,7 +725,7 @@ from kiro_crew.dashboard.theme_validate import (  # noqa: E402, F401
 # ── Prompts & Skills (extracted to handlers/prompts.py) ──
 
 
-_PROMPT_CACHE_TTL = 5.0  # seconds
+_PROMPT_CACHE_TTL_SECS = 5.0
 _prompt_cache: list[dict[str, Any]] | None = None
 _prompt_cache_ts: float = 0
 
@@ -814,7 +836,7 @@ def _prompt_dir_entry(path: Path, root_real: Path, src: str) -> dict[str, Any] |
         # for a directory or a device node.
         if not path.is_file() or path.stat().st_nlink > 1:
             return None
-        if is_sensitive_path(str(resolved)):
+        if is_sensitive_canonical_path(str(resolved)):
             return None
     except (OSError, ValueError, RuntimeError):
         return None
@@ -885,7 +907,7 @@ def _list_aim_prompts(project_dir: Path | None = None) -> list[dict[str, Any]]:
     """
     global _prompt_cache, _prompt_cache_ts  # noqa: PLW0603
     now = time.monotonic()
-    if _prompt_cache is not None and now - _prompt_cache_ts < _PROMPT_CACHE_TTL:
+    if _prompt_cache is not None and now - _prompt_cache_ts < _PROMPT_CACHE_TTL_SECS:
         base = [dict(p) for p in _prompt_cache]
     else:
         base = _build_prompt_base()
@@ -961,7 +983,7 @@ def _build_prompt_base() -> list[dict[str, Any]]:
                 resolved = str(sop_file.resolve())
             except OSError:
                 continue
-            if is_sensitive_path(resolved):
+            if is_sensitive_canonical_path(resolved):
                 logger.debug("Skipping sensitive path: %s", sop_file)
                 continue
             name = sop_file.stem.removesuffix(".sop")
@@ -1031,6 +1053,9 @@ from kiro_crew.dashboard.handlers.browser_live import (  # noqa: E402, F401
     bind_live_hub,
 )
 
+# The owner's media buttons on an app page (play, pause, seek, volume), owner-only.
+from kiro_crew.dashboard.handlers.browser_media import api_browser_media  # noqa: E402, F401
+
 # ── Browser ops: the ``browser`` MCP tool's forwarding leg (handlers/browser_ops.py) ──
 from kiro_crew.dashboard.handlers.browser_ops import (  # noqa: E402, F401
     api_browser_handback,
@@ -1046,12 +1071,44 @@ from kiro_crew.dashboard.handlers.browser_recordings import (  # noqa: E402, F40
 
 # Computer use — the Settings config pair (browser, cookie-authed) plus the two
 # loopback legs: ``invoke`` (the ``kirocrew-computer`` MCP shim's forward) and
-# ``frame`` (the live-view PiP mirror of an already-captured screenshot).
+# ``frame`` (the live-view mirror of an already-captured screenshot).
 from kiro_crew.dashboard.handlers.computer_use import (  # noqa: E402, F401
     api_computer_use_config_get,
     api_computer_use_config_save,
     api_computer_use_frame,
     api_computer_use_invoke,
+)
+
+# The owner's desktop agent panel on macOS: its state, summon, ask, the run controls,
+# the panel's own input marks and the voice session's addressee check.
+from kiro_crew.dashboard.handlers.computer_use_desktop_agent import (  # noqa: E402, F401
+    api_desktop_agent_addressed,
+    api_desktop_agent_ask,
+    api_desktop_agent_panel_input,
+    api_desktop_agent_pause,
+    api_desktop_agent_read,
+    api_desktop_agent_resume,
+    api_desktop_agent_stop,
+    api_desktop_agent_summon,
+    bind_desktop_agent,
+)
+
+# The owner's Computer Use live stream: the panel's visibility and frame acks.
+from kiro_crew.dashboard.handlers.computer_use_live import (  # noqa: E402, F401
+    api_computer_use_live_ack,
+    api_computer_use_live_visibility,
+    bind_computer_use_live_hub,
+)
+
+# System Settings' window frame for the macOS app's permission guide.
+from kiro_crew.dashboard.handlers.computer_use_settings_window import (  # noqa: E402, F401
+    api_desktop_agent_settings_window,
+)
+
+# Computer use setup (the first-use dialog and the Settings status card).
+from kiro_crew.dashboard.handlers.computer_use_setup import (  # noqa: E402, F401
+    api_computer_use_setup_get,
+    api_computer_use_setup_post,
 )
 
 # Owner review of a hand-edited sealed keystone file (Settings > Security).
@@ -1073,6 +1130,7 @@ from kiro_crew.dashboard.handlers.core import (  # noqa: E402, F401
     api_kirocrew_config_patch,
     api_live,
     api_logout,
+    api_logout_link,
     api_ready,
     api_security_posture,
     api_security_stats,
@@ -1121,6 +1179,14 @@ from kiro_crew.dashboard.handlers.decisions import (  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.decisions_sagemaker import (  # noqa: E402, F401
     api_decisions_provider_sagemaker_test,
 )
+
+# MCP message-body fields — owner-gated, and the ONLY writer of
+# ``mcp_body_fields.json`` (see ``security.mcp_body_fields``).
+from kiro_crew.dashboard.handlers.mcp_body_fields import (  # noqa: E402, F401
+    api_mcp_body_fields_add,
+    api_mcp_body_fields_get,
+    api_mcp_body_fields_remove,
+)
 from kiro_crew.dashboard.handlers.notifications_push import (  # noqa: E402, F401
     api_own_notification_ack,
     api_own_notifications,
@@ -1136,13 +1202,7 @@ from kiro_crew.dashboard.handlers.onboarding_import import (  # noqa: E402, F401
 )
 from kiro_crew.dashboard.handlers.optimizer import (  # noqa: E402, F401
     handle_optimize,
-)
-
-# ── Portability (export/import as zip) ──
-from kiro_crew.dashboard.handlers.portability import (  # noqa: E402, F401
-    api_portability_export,
-    api_portability_import,
-    api_portability_preview,
+    handle_optimizer_instructions,
 )
 
 # The per-folder project-hooks choice (see ``kiro_crew.project_hooks_consent``).
@@ -1156,24 +1216,223 @@ from kiro_crew.dashboard.handlers.project_hooks_consent import (  # noqa: E402, 
 from kiro_crew.dashboard.handlers.redacted_reveal import (  # noqa: E402, F401
     api_owner_value_reveal,
 )
-from kiro_crew.dashboard.handlers.security import (  # noqa: E402, F401
-    api_denied_command_builtin_toggle,
-    api_denied_command_user_add,
-    api_denied_command_user_delete,
-    api_denied_command_user_toggle,
-    api_denied_commands_disable_all,
-    api_denied_commands_list,
-    api_governance_policy,
-    api_trusted_app_grant,
-    api_trusted_app_revoke,
-    api_trusted_apps_allow_all,
-    api_trusted_apps_list,
-    api_trusted_registries_list,
-    api_trusted_registry_grant,
-    api_trusted_registry_revoke,
+
+# MCP safety switches — owner-gated, the one dashboard writer of
+# ``mcp.protect_kiro_permission_rules`` and ``mcp.honour_auto_approve``.
+from kiro_crew.dashboard.handlers.safety_switches import (  # noqa: E402, F401
+    api_safety_switches_get,
+    api_safety_switches_put,
+)
+
+# SSH_AUTH_SOCK forward consent -- owner-gated, the ONLY in-tree writer of
+# ``ssh_auth_sock_consent.json``. Grant is one owner POST, revoke one DELETE.
+from kiro_crew.dashboard.handlers.ssh_auth_sock_consent import (  # noqa: E402, F401
+    api_ssh_agent_consent_delete,
+    api_ssh_agent_consent_get,
+    api_ssh_agent_consent_post,
 )
 from kiro_crew.dashboard.handlers.tool_grants import (  # noqa: E402, F401
     api_tool_grant_add,
     api_tool_grant_remove,
     api_tool_grants_list,
 )
+
+# ── Read from the owner on first access (PEP 562) ──
+# Each module below loads modules no other import of this package loads, so the
+# package leaves them out; ``handlers.X`` still reaches every name. Nothing is cached,
+# so a patch of the owner's name is what the package answers while it lasts. A name
+# a function of this module reads stays an eager import above (a module's own global
+# lookups bypass ``__getattr__``), and so does a name tests patch through the package
+# (``monkeypatch``'s undo writes the original into this module).
+if TYPE_CHECKING:
+    from kiro_crew.dashboard.handlers.hooks import (  # noqa: F401
+        _get_hook_store,
+        _load_hook_context,
+        _run_hook_agent,
+        _run_hook_inner,
+        _verify_hook_token,
+        api_hook_detail,
+        api_hook_test,
+        api_hook_toggle,
+        api_hooks,
+        api_hooks_agent,
+        api_hooks_agent_status,
+        api_hooks_create,
+        api_kiro_hooks,
+        api_kiro_hooks_rescan,
+        api_webhook_context_delete,
+        api_webhook_test,
+        api_webhook_token_create,
+        api_webhook_token_delete,
+        api_webhook_token_update,
+        api_webhooks,
+        api_webhooks_switch,
+    )
+    from kiro_crew.dashboard.handlers.portability import (  # noqa: F401
+        api_portability_export,
+        api_portability_import,
+        api_portability_preview,
+    )
+    from kiro_crew.dashboard.handlers.security import (  # noqa: F401
+        api_denied_command_builtin_toggle,
+        api_denied_command_user_add,
+        api_denied_command_user_delete,
+        api_denied_command_user_toggle,
+        api_denied_commands_disable_all,
+        api_denied_commands_list,
+        api_governance_policy,
+        api_trusted_app_grant,
+        api_trusted_app_revoke,
+        api_trusted_apps_allow_all,
+        api_trusted_apps_list,
+        api_trusted_registries_list,
+        api_trusted_registry_grant,
+        api_trusted_registry_revoke,
+    )
+    from kiro_crew.dashboard.handlers.session_storage import (  # noqa: F401
+        api_session_inventory,
+        api_session_inventory_detail,
+        api_session_inventory_trash,
+        api_session_storage,
+        api_session_storage_cleanup,
+        api_session_storage_empty,
+        api_session_storage_empty_status,
+        api_session_storage_restore,
+    )
+    from kiro_crew.dashboard.handlers.side import (  # noqa: F401
+        api_side_close,
+        api_side_open,
+        api_side_queue_cancel,
+        api_side_queue_edit,
+        api_side_state,
+        api_side_stop,
+        api_side_tools,
+        api_side_turn,
+    )
+    from kiro_crew.dashboard.handlers.taskrunner import (  # noqa: F401
+        _run_refine,
+        api_taskrunner_cancel,
+        api_taskrunner_delete,
+        api_taskrunner_execute_plan,
+        api_taskrunner_export_yaml,
+        api_taskrunner_from_chat,
+        api_taskrunner_pause,
+        api_taskrunner_plan,
+        api_taskrunner_plan_cancel,
+        api_taskrunner_plan_context,
+        api_taskrunner_refine,
+        api_taskrunner_refine_answer,
+        api_taskrunner_refine_cancel,
+        api_taskrunner_refine_status,
+        api_taskrunner_rename,
+        api_taskrunner_retry,
+        api_taskrunner_start,
+        api_taskrunner_status,
+        api_taskrunner_to_chat,
+        api_taskrunner_update_plan,
+        api_taskrunner_update_task,
+    )
+
+_LAZY: dict[str, tuple[str, ...]] = {
+    "kiro_crew.dashboard.handlers.hooks": (
+        "_get_hook_store",
+        "_load_hook_context",
+        "_run_hook_agent",
+        "_run_hook_inner",
+        "_verify_hook_token",
+        "api_hook_detail",
+        "api_hook_test",
+        "api_hook_toggle",
+        "api_hooks",
+        "api_hooks_agent",
+        "api_hooks_agent_status",
+        "api_hooks_create",
+        "api_kiro_hooks",
+        "api_kiro_hooks_rescan",
+        "api_webhook_context_delete",
+        "api_webhook_test",
+        "api_webhook_token_create",
+        "api_webhook_token_delete",
+        "api_webhook_token_update",
+        "api_webhooks",
+        "api_webhooks_switch",
+    ),
+    "kiro_crew.dashboard.handlers.portability": (
+        "api_portability_export",
+        "api_portability_import",
+        "api_portability_preview",
+    ),
+    "kiro_crew.dashboard.handlers.security": (
+        "api_denied_command_builtin_toggle",
+        "api_denied_command_user_add",
+        "api_denied_command_user_delete",
+        "api_denied_command_user_toggle",
+        "api_denied_commands_disable_all",
+        "api_denied_commands_list",
+        "api_governance_policy",
+        "api_trusted_app_grant",
+        "api_trusted_app_revoke",
+        "api_trusted_apps_allow_all",
+        "api_trusted_apps_list",
+        "api_trusted_registries_list",
+        "api_trusted_registry_grant",
+        "api_trusted_registry_revoke",
+    ),
+    "kiro_crew.dashboard.handlers.session_storage": (
+        "api_session_inventory",
+        "api_session_inventory_detail",
+        "api_session_inventory_trash",
+        "api_session_storage",
+        "api_session_storage_cleanup",
+        "api_session_storage_empty",
+        "api_session_storage_empty_status",
+        "api_session_storage_restore",
+    ),
+    "kiro_crew.dashboard.handlers.side": (
+        "api_side_close",
+        "api_side_open",
+        "api_side_queue_cancel",
+        "api_side_queue_edit",
+        "api_side_state",
+        "api_side_stop",
+        "api_side_tools",
+        "api_side_turn",
+    ),
+    "kiro_crew.dashboard.handlers.taskrunner": (
+        "_run_refine",
+        "api_taskrunner_cancel",
+        "api_taskrunner_delete",
+        "api_taskrunner_execute_plan",
+        "api_taskrunner_export_yaml",
+        "api_taskrunner_from_chat",
+        "api_taskrunner_pause",
+        "api_taskrunner_plan",
+        "api_taskrunner_plan_cancel",
+        "api_taskrunner_plan_context",
+        "api_taskrunner_refine",
+        "api_taskrunner_refine_answer",
+        "api_taskrunner_refine_cancel",
+        "api_taskrunner_refine_status",
+        "api_taskrunner_rename",
+        "api_taskrunner_retry",
+        "api_taskrunner_start",
+        "api_taskrunner_status",
+        "api_taskrunner_to_chat",
+        "api_taskrunner_update_plan",
+        "api_taskrunner_update_task",
+    ),
+}
+_OWNERS = {name: owner for owner, owned in _LAZY.items() for name in owned}
+
+# Hidden from type checkers, as in ``acp/__init__.py``: they see the names through the
+# ``TYPE_CHECKING`` imports above instead.
+if not TYPE_CHECKING:
+
+    def __getattr__(name: str) -> Any:
+        if name not in _OWNERS:
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        return getattr(importlib.import_module(_OWNERS[name]), name)
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *_OWNERS})

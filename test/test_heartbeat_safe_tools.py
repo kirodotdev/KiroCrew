@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import re
 from unittest.mock import MagicMock
 
 import pytest
@@ -216,6 +217,26 @@ class TestHeartbeatSafeTools:
 
         for name in ["Read", "Grep", "Glob", "WorkspaceSearch"]:
             assert name not in _HEARTBEAT_SAFE_CORE_MCP_TOOLS, name
+
+    def test_the_charter_lists_what_the_gate_approves(self) -> None:
+        """A tool the charter leaves out is one the agent says it does not have, and one
+        it lists wrongly costs a refused call."""
+        from kiro_crew.agent import _HEARTBEAT_SYSTEM_PROMPT
+        from kiro_crew.slack.gateway import _HEARTBEAT_SAFE_CORE_MCP_TOOLS
+
+        tools = _HEARTBEAT_SYSTEM_PROMPT.partition("## Tools")[2]
+        _, _lead, listed, rest = tools.split("\n\n")
+        commands = {"cat", "ls", "df"}
+        assert set(re.findall(r"`(\w+)`", listed)) == (
+            _HEARTBEAT_SAFE_CORE_MCP_TOOLS | commands | {"git"}
+        )
+        for command in commands:
+            assert _is_heartbeat_safe_tool(_shell(f"{command} notes.txt")), command
+        assert not _is_heartbeat_safe_tool(_shell("git log"))
+        left_out = re.findall(r"`(\w+)`", rest.partition("are not on this list")[0])
+        assert left_out == ["memory_recall", "skill_search", "nothing_to_do"]
+        for name in left_out:
+            assert not _is_heartbeat_safe_tool(_mcp("kirocrew-core", name)), name
 
 
 # ── _is_heartbeat_safe_tool ──
@@ -877,7 +898,10 @@ class TestHeartbeatHooks:
         from kiro_crew.hooks import TOOL_DENY
         from kiro_crew.slack.gateway import _build_heartbeat_hooks
 
-        hb = _build_heartbeat_hooks(self._user_hooks())
+        # The owner turned the row on; the heartbeat manager keeps it on.
+        hb = _build_heartbeat_hooks(
+            self._user_hooks(denied_commands_enabled_ids=["local-destructive-rm-rf-root"])
+        )
         assert (
             hb.on_tool_call(
                 "Running: rm -rf /", tool_kind="execute", is_shell=True, command="rm -rf /"
@@ -1009,3 +1033,36 @@ class TestRecordedWire:
         )
         messages = [r.getMessage() for r in caplog.records]
         assert any("published no trusted tool identity" in m for m in messages), messages
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edition", ["lts", "oss"])
+@pytest.mark.parametrize(
+    "tool_name, tool_id", [("web_fetch", "web_fetch"), ("fs_read", "read_file")]
+)
+async def test_an_org_ask_on_a_kas_web_call_is_refused_by_the_heartbeat(
+    orchestrator, monkeypatch, edition, tool_name, tool_id
+) -> None:
+    """``web_ask_rule``: the heartbeat has nobody to ask, so in LTS it refuses KAS's
+    ask on an organisation's web rule; an ``oss`` build approves it as before."""
+    from types import SimpleNamespace
+
+    from kiro_crew import web_ask_rule
+
+    monkeypatch.setattr(web_ask_rule, "edition", SimpleNamespace(is_lts=lambda: edition == "lts"))
+    sel_mock = MagicMock()
+    monkeypatch.setattr("kiro_crew.slack.gateway.sel", lambda: sel_mock)
+    event = dataclasses.replace(
+        _builtin(tool_name, title="Fetching https://example.com"),
+        harness_tool_id=tool_id,
+        kas_builtin_ids=True,
+        kas_managed_ask=True,
+    )
+    approved = await orchestrator._heartbeat_approval(event)
+    kwargs = sel_mock.log_tool_invocation.call_args.kwargs
+    if edition == "lts":
+        assert approved is False
+        assert kwargs["outcome"] == "denied"
+        assert kwargs["metadata"]["reason"] == "web_ask_rule"
+    else:
+        assert approved is True

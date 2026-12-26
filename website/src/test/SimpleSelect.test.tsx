@@ -2,6 +2,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent, within } from '@testing-library/react'
 import SimpleSelect from '../components/SimpleSelect'
 import * as touch from '../utils/isTouchDevice'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 /**
  * SimpleSelect — the shared Radix Select wrapper that replaced StyledSelect
@@ -47,6 +48,7 @@ describe('SimpleSelect', () => {
     expect(within(writer).queryByRole('img')).toBeNull()
     fireEvent.click(writer)
     expect(onChange).toHaveBeenCalledWith('writer')
+    await waitForMenuFocusRestore()
   })
 
   it('fires onChange with the selected value and shows it in the trigger', async () => {
@@ -61,6 +63,7 @@ describe('SimpleSelect', () => {
     expect(onChange).toHaveBeenCalledWith('fullstack')
     rerender(<SimpleSelect options={['static', 'fullstack']} value="fullstack" onChange={onChange} aria-label="Policy tier" />)
     expect(trigger).toHaveTextContent('fullstack')
+    await waitForMenuFocusRestore()
   })
 
   it('clearLabel renders as a selectable top row that clears to empty string', async () => {
@@ -71,6 +74,7 @@ describe('SimpleSelect', () => {
     fireEvent.click(screen.getByRole('combobox', { name: 'Copy from' }))
     fireEvent.click(await screen.findByRole('option', { name: '— none —' }))
     expect(onChange).toHaveBeenCalledWith('')
+    await waitForMenuFocusRestore()
   })
 
   it('shows clearLabel in the trigger while value is empty', () => {
@@ -96,6 +100,7 @@ describe('SimpleSelect', () => {
     } finally {
       window.removeEventListener('keydown', handler)
     }
+    await waitForMenuFocusRestore()
   })
 
   it('action row fires onSelect instead of onChange', async () => {    const onChange = vi.fn()
@@ -110,5 +115,39 @@ describe('SimpleSelect', () => {
     fireEvent.click(await screen.findByRole('option', { name: '+ New workspace…' }))
     expect(onSelect).toHaveBeenCalledTimes(1)
     expect(onChange).not.toHaveBeenCalled()
+    await waitForMenuFocusRestore()
+  })
+
+  it('truncateLabels keeps each row on one line with its full name on hover and as its name', async () => {
+    const long = 'a-very-long-machine-name.ec2.internal.example.test'
+    const view = (value: string) => (
+      <SimpleSelect options={['all', 'p1']} optionLabels={['All sessions', long]} value={value} onChange={() => {}} truncateLabels aria-label="Show" />
+    )
+    const { rerender } = render(view('all'))
+    const trigger = screen.getByRole('combobox', { name: 'Show' })
+    // The trigger's copy of the selected text takes no pointer events, so the
+    // trigger itself carries the full selected label for hover.
+    expect(trigger).toHaveAttribute('title', 'All sessions')
+    fireEvent.click(trigger)
+    const row = await screen.findByRole('option', { name: long })
+    const text = within(row).getByTitle(long)
+    expect(text).toHaveClass('truncate')
+    expect(text).toHaveTextContent(long)
+    expect(within(screen.getByRole('option', { name: 'All sessions' })).getByTitle('All sessions')).toHaveClass('truncate')
+    fireEvent.keyDown(document.activeElement || document.body, { key: 'Escape' })
+    rerender(view('p1'))
+    expect(screen.getByRole('combobox', { name: 'Show' })).toHaveAttribute('title', long)
+    await waitForMenuFocusRestore()
+  })
+
+  it('leaves plain rows and the trigger untouched without truncateLabels', async () => {
+    render(<SimpleSelect options={['a', 'b']} value="a" onChange={() => {}} aria-label="Plain" />)
+    const trigger = screen.getByRole('combobox', { name: 'Plain' })
+    expect(trigger).not.toHaveAttribute('title')
+    fireEvent.click(trigger)
+    const row = await screen.findByRole('option', { name: 'b' })
+    expect(row.querySelector('[title]')).toBeNull()
+    expect(row.querySelector('.truncate')).toBeNull()
+    expect(row.className).not.toContain('min-w-0')
   })
 })

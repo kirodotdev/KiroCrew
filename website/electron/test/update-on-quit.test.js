@@ -1,3 +1,4 @@
+const { readFileSync: readSource } = require("./source-with-owners");
 // Updates install on the user's quit, never while the app runs (D-a to D-d, and
 // the public lane). A click ARMS; the apply runs in Electron main after the
 // gateway has fully stopped; the app then exits without relaunching; an apply
@@ -340,6 +341,87 @@ test("D-c: with no arm, or an arm for the version already running, nothing runs"
   assert.strictEqual((await startupApply({ app: notManaged.app, store: notManaged.store, managed: null, managedPath: () => "", log: notManaged.log })).outcome, "none");
 });
 
+// The update command's child stays open until the test releases it, so what
+// happens WHILE it runs can be observed. Every other command exits 1 at once.
+// `restore` closes a child still held, so a failed assertion cannot leave the
+// executor's apply timeout keeping the run alive.
+function heldUpdateSpawn() {
+  const commands = [];
+  const orig = cp.spawn;
+  let held = null;
+  const release = (code) => {
+    const child = held;
+    held = null;
+    if (child) child.emit("close", code, null);
+  };
+  cp.spawn = (command) => {
+    commands.push(command);
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    if (command === MANAGED.updateCommand) held = child;
+    else setImmediate(() => child.emit("close", 1, null));
+    return child;
+  };
+  return { commands, release, restore: () => { release(1); cp.spawn = orig; } };
+}
+
+function showApplyingSpy(events) {
+  return (version) => {
+    events.push(`show:${version}`);
+    return () => events.push("hide");
+  };
+}
+
+for (const { code, outcome, after } of [
+  { code: 0, outcome: "relaunching", after: ["hide", "relaunch", "exit:0"] },
+  { code: 1, outcome: "failed", after: ["hide"] },
+]) {
+  test(`D-c: the install window shows while the update command runs and is taken down when it exits ${code}`, async (t) => {
+    const f = startFixture();
+    f.sp.restore();
+    const held = heldUpdateSpawn();
+    t.after(held.restore);
+    let settled = false;
+    const run = startupApply({
+      app: f.app, store: f.store, managed: MANAGED, managedPath: () => "/usr/bin", log: f.log,
+      showApplying: showApplyingSpy(f.events),
+    }).then((r) => { settled = true; return r; });
+    await drainTurns();
+    assert.deepStrictEqual(held.commands, [MANAGED.updateCommand], "the update command is running");
+    assert.strictEqual(settled, false);
+    assert.deepStrictEqual(f.events, ["show:2.0.0"], "shown with the armed version before the command ends");
+    held.release(code);
+    const r = await run;
+    assert.strictEqual(r.outcome, outcome);
+    assert.deepStrictEqual(f.events, ["show:2.0.0", ...after]);
+  });
+}
+
+test("D-c: no install window when nothing is applied: no arm, governed, a gateway running, or already installed", async (t) => {
+  const events = [];
+  const showApplying = showApplyingSpy(events);
+  const noArm = startFixture();
+  t.after(noArm.sp.restore);
+  noArm.arm.clear();
+  const base = (f) => ({ app: f.app, store: f.store, managed: MANAGED, managedPath: () => "", log: f.log, showApplying });
+  assert.strictEqual((await startupApply(base(noArm))).outcome, "none");
+  const governed = startFixture();
+  t.after(governed.sp.restore);
+  assert.strictEqual((await runStartupApply({ ...base(governed), readGovernance: () => "governed" })).outcome, "governed");
+  const running = startFixture();
+  t.after(running.sp.restore);
+  assert.strictEqual(
+    (await startupApply({ ...base(running), probeGateway: async () => ({ running: true }) })).outcome,
+    "gateway-running",
+  );
+  const same = startFixture();
+  t.after(same.sp.restore);
+  same.app.getVersion = () => "2.0.0";
+  assert.strictEqual((await startupApply(base(same))).outcome, "already-installed");
+  assert.deepStrictEqual(events, []);
+});
+
 test("D-c: with no arm the start path probes nothing, reads no policy and never holds the gateway start", async (t) => {
   const calls = [];
   const spy = {
@@ -360,7 +442,7 @@ test("D-c: with no arm the start path probes nothing, reads no policy and never 
 
 test("D-c: the start-time port probe only reads listeners; it never binds or listens on a port", () => {
   for (const file of ["gateway-probe.js", "policy-source.js"]) {
-    const source = fs.readFileSync(path.join(__dirname, "..", "runtime", "update", file), "utf8");
+    const source = readSource(path.join(__dirname, "..", "runtime", "update", file), "utf8");
     assert.doesNotMatch(source, /\b(?:createServer|listen|bind)\s*\(|require\("net"\)/, file);
   }
 });
@@ -387,9 +469,9 @@ test("D-d: relaunch() quits and relaunches without running any update command", 
 });
 
 test("D-d: the preload bridge and IPC registrar expose relaunch", () => {
-  const preload = fs.readFileSync(path.join(__dirname, "..", "preload.js"), "utf8");
+  const preload = readSource(path.join(__dirname, "..", "preload.js"), "utf8");
   assert.match(preload, /relaunch: \(\) => ipcRenderer\.invoke\("update:relaunch"\)/);
-  const registrar = fs.readFileSync(path.join(__dirname, "..", "ipc-registrar.js"), "utf8");
+  const registrar = readSource(path.join(__dirname, "..", "ipc-registrar.js"), "utf8");
   assert.match(registrar, /ipcMain\.handle\("update:relaunch"/);
 });
 
@@ -397,11 +479,20 @@ test("D-d: the preload bridge and IPC registrar expose relaunch", () => {
 // The public (electron-updater) lane: download only, install on quit.
 // ---------------------------------------------------------------------------
 
-function feedFixture({ autoDownload = false, osPlatform = null } = {}) {
+function feedFixture({ autoDownload = false, osPlatform = null, linuxInstall = null } = {}) {
   const { deps, calls, emit, states } = makeDeps();
   if (osPlatform) deps.osPlatform = osPlatform;
+  if (linuxInstall) {
+    deps.linuxInstall = linuxInstall;
+    // About the install, not the download's signature (linux-manifest.test.js).
+    deps.verifyLinuxUpdate = async () => ({ ok: true });
+  }
   const notifications = [];
   deps.Notification = function Notification(options) { notifications.push(options); return { show: () => {} }; };
+  const shownDialogs = [];
+  deps.dialog = { showMessageBox: async (options) => { shownDialogs.push(options); return { response: 0 }; } };
+  const logs = [];
+  deps.log = { info: (m) => logs.push(String(m)), warn: () => {}, error: () => {} };
   const quitHandlers = [];
   const events = [];
   deps.app.once = (ev, fn) => { if (ev === "before-quit") quitHandlers.push(fn); };
@@ -422,7 +513,7 @@ function feedFixture({ autoDownload = false, osPlatform = null } = {}) {
     fn({ preventDefault: () => { prevented = true; } });
     return { prevented };
   };
-  return { u, deps, calls, emit, states, events, fireQuit, notifications, settle: drainTurns };
+  return { u, deps, calls, emit, states, events, fireQuit, notifications, shownDialogs, logs, settle: drainTurns };
 }
 
 test("public lane: a click never stops the gateway or calls quitAndInstall; it arms", async () => {
@@ -482,6 +573,41 @@ test("public lane: a plain quit whose install fails does not relaunch", async ()
   f.emit("error", new Error("installer rejected the stage"));
   assert.ok(!f.events.includes("relaunch"), "no Restart now was asked for");
   assert.strictEqual(f.events[f.events.length - 1], "quit");
+});
+
+// A .deb or .rpm whose pkexec could not elevate: no dialog and no notification;
+// the log names the command that installs the staged package by hand, and the
+// quit finishes.
+for (const [format, command] of [["deb", "sudo dpkg -i"], ["rpm", "sudo rpm -U"]]) {
+  test(`public lane: a ${format} install that fails on quit logs the manual command and quits silently`, async () => {
+    const f = feedFixture({ osPlatform: "linux", linuxInstall: { kind: "package", format, appImagePath: "" } });
+    const file = `/home/u/.cache/kirocrew-desktop-updater/pending/KiroCrew-x86_64.${format}`;
+    f.emit("update-downloaded", { version: "9.9.9", downloadedFile: file });
+    await f.settle();
+    await f.u.install();
+    f.fireQuit();
+    await f.settle();
+    f.emit("error", new Error("Command pkexec exited with code 127"));
+    await f.settle();
+    assert.deepStrictEqual(f.shownDialogs, [], "updates are silent: no dialog");
+    assert.strictEqual(f.notifications.length, 0, "updates are silent: no OS notification");
+    assert.ok(f.logs.some((m) => m.includes(`${command} '${file}'`)), f.logs.join("\n"));
+    assert.strictEqual(f.events.at(-1), "quit");
+  });
+}
+
+test("public lane: the logged manual command quotes a package path that has an apostrophe", async () => {
+  const f = feedFixture({ osPlatform: "linux", linuxInstall: { kind: "package", format: "deb", appImagePath: "" } });
+  const file = "/home/o'brien/.cache/kirocrew-desktop-updater/pending/KiroCrew-x86_64.deb";
+  f.emit("update-downloaded", { version: "9.9.9", downloadedFile: file });
+  await f.settle();
+  await f.u.install();
+  f.fireQuit();
+  await f.settle();
+  f.emit("error", new Error("Command pkexec exited with code 127"));
+  await f.settle();
+  const expected = "sudo dpkg -i '/home/o'\\''brien/.cache/kirocrew-desktop-updater/pending/KiroCrew-x86_64.deb'";
+  assert.ok(f.logs.some((m) => m.endsWith(expected)), f.logs.join("\n"));
 });
 
 // ---------------------------------------------------------------------------
@@ -950,7 +1076,7 @@ test("D-c: an unidentified gateway on a busy port defers the apply; a free port 
     });
     assert.strictEqual(r.outcome, outcome, binding);
     if (outcome === "gateway-running") {
-      assert.strictEqual(r.stopCommand, "kirocrew stop --port 18800");
+      assert.strictEqual(r.stopCommand, "", "an unidentified holder gets no stop command");
       assert.deepStrictEqual(f.sp.commands, [], "no update command ran");
       assert.strictEqual(f.arm.read().version, "2.0.0", "the arm stays");
     }
@@ -987,13 +1113,49 @@ test("a free port with the home lock held or unreadable keeps the arm; a free lo
     });
     assert.strictEqual(r.outcome, outcome, what);
     if (outcome === "gateway-running") {
+      assert.strictEqual(r.stopCommand, "", `${what}: an unidentified holder gets no stop command`);
       assert.deepStrictEqual(f.sp.commands, [], `${what}: no update command ran`);
       assert.strictEqual(f.arm.read().version, "2.0.0", `${what}: the arm stays`);
     }
   }
 });
 
-test("public lane: on Windows, Restart now says the app reopens itself and a plain quit names the Start menu", async () => {
+test("D-c: an unidentified port holder is named as unidentified, with no stop command; this bundle's gateway keeps it", async (t) => {
+  const f = startFixture();
+  t.after(f.sp.restore);
+  const lines = [];
+  const r = await startupApply({
+    app: f.app, store: f.store, managed: MANAGED, managedPath: () => "/usr/bin",
+    log: { info: (m) => lines.push(m), error: () => {} },
+    probeGateway: createStartupGatewayProbe({
+      isCurrentBundleGateway: async () => false,
+      probePortBinding: async () => "bound",
+      stopCommand: "kirocrew stop --port 18800",
+    }),
+  });
+  assert.strictEqual(r.outcome, "gateway-running");
+  const deferral = lines.find((m) => m.includes("not applied at start"));
+  assert.match(deferral, /could not identify/);
+  assert.doesNotMatch(deferral, /this app's bundle/);
+
+  // This bundle's own gateway still gets the command that stops it.
+  const own = startFixture();
+  t.after(own.sp.restore);
+  const ownLines = [];
+  const ownResult = await startupApply({
+    app: own.app, store: own.store, managed: MANAGED, managedPath: () => "/usr/bin",
+    log: { info: (m) => ownLines.push(m), error: () => {} },
+    probeGateway: createStartupGatewayProbe({
+      isCurrentBundleGateway: async () => true,
+      probePortBinding: async () => "bound",
+      stopCommand: "kirocrew stop --port 18800",
+    }),
+  });
+  assert.strictEqual(ownResult.stopCommand, "kirocrew stop --port 18800");
+  assert.match(ownLines.find((m) => m.includes("not applied at start")), /this app's bundle/);
+});
+
+test("public lane: on Windows, Restart now and a plain quit both install without a notification", async () => {
   for (const restart of [true, false]) {
     const f = feedFixture({ osPlatform: "win32" });
     f.emit("update-downloaded", { version: "9.9.9" });
@@ -1001,12 +1163,6 @@ test("public lane: on Windows, Restart now says the app reopens itself and a pla
     if (restart) f.u.relaunch();
     f.fireQuit();
     await f.settle();
-    assert.strictEqual(f.notifications.length, 1);
-    if (restart) {
-      assert.match(f.notifications[0].body, /will reopen after installing/i);
-      assert.doesNotMatch(f.notifications[0].body, /Start menu/i);
-    } else {
-      assert.match(f.notifications[0].body, /Start menu/i);
-    }
+    assert.strictEqual(f.notifications.length, 0, `restart=${restart}: updates are silent`);
   }
 });

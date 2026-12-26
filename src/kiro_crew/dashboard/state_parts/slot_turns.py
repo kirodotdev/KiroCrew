@@ -7,11 +7,12 @@ and trust scope, question state and the stop machine fields.
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
-``_approval_instances``, ``_approval_stopped``, ``_buffers``, ``_chunk_seq``,
+``_approval_instances``, ``_approval_stopped``, ``_background_waits``, ``_buffers``,
+``_chunk_seq``,
 ``_close_recorded``,
 ``_closing``, ``_compacting``, ``_coordinator_approvals``, ``_cycle_reached_provider``,
 ``_dashboard_card_exempt``, ``_dashboard_card_identity``, ``_deferred_notes``,
-``_dropped_note_ids``, ``_embed_question_polled_at``, ``_file_changes``,
+``_dropped_note_ids``, ``_embed_question_polled_at``, ``_file_changes``, ``_full_chat_waits``,
 ``_git_repo_touch_overflow``, ``_git_repo_touch_pending``, ``_git_repo_touch_terminal``,
 ``_git_repo_walk_pending``, ``_git_repo_walk_task``, ``_git_repos``, ``_git_repos_evicted``,
 ``_git_repos_evicted_overflow``, ``_git_repos_incomplete``, ``_git_repos_seeded``,
@@ -24,14 +25,14 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_pending_context``, ``_pending_release_deferred``, ``_pending_variants``,
 ``_question_pending``, ``_queue``, ``_queue_persist_inflight``, ``_queue_persist_owed``,
 ``_queue_persisted_sig``, ``_queue_repository``, ``_regenerate_target``,
-``_rejection_reasons``, ``_responsive``, ``_side``,
-``_restored_turn_marker``, ``_run_started_at``, ``_run_started_turns``,
+``_rejection_reasons``, ``_replaced_turn_started_wall``, ``_responsive``, ``_side``,
+``_restored_turn_marker``, ``_run_started_at``, ``_run_started_turns``, ``_run_started_wall``,
 ``_stop_declined_at``, ``_stop_escalated_card_id``, ``_stop_event_id``,
 ``_stop_generation``, ``_stop_state_raw``, ``_subagent_delivery_pending``, ``_swap_in_flight``,
-``_synthesis_recheck``, ``_task``, ``_task_started_at``, ``_trust``, ``_trust_reads``, ``_trust_scope``,
-``_trusted_pattern_deadlines``, ``_trusted_patterns``, ``_turn_admission_reserved``,
+``_synthesis_recheck``, ``_task``, ``_task_started_at``, ``_task_started_wall``, ``_trust``,
+``_trust_reads``, ``_trust_scope``, ``_trusted_pattern_deadlines``, ``_trusted_patterns``, ``_turn_admission_reserved``,
 ``_turn_generation``, ``_turn_in_flight_generation``, ``_turn_in_flight_prompt``, ``_turn_lineage``,
-``_turn_reply_mids``, ``_turns_started``, ``_unsent_resends``, ``_unstarted_generation``,
+``_turn_project_pin``, ``_turn_reply_mids``, ``_turns_started``, ``_unsent_resends``, ``_unstarted_generation``,
 ``_wake_starting_task``,
 ``_window_swap_applying``, ``_window_swap_epoch``, ``credential_evidence``,
 ``event``,
@@ -47,22 +48,25 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import logging
 import time
 import traceback
 import uuid
-from collections.abc import Iterator
+from collections.abc import Coroutine, Iterator
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple
 
 from kiro_crew.dashboard.slot_buffers import SlotBufferCoordinator
 from kiro_crew.dashboard.slot_queue_repository import EMPTY_QUEUE_SIGNATURE, SlotQueueRepository
 from kiro_crew.dashboard.state_parts.transcript_rows import row_mid
+from kiro_crew.external_message_contract import is_out_of_memory, with_out_of_memory
 from kiro_crew.security.credential_sources import CredentialEvidence
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
+    from kiro_crew.dashboard.state_parts.dashboard_state import DashboardState
     from kiro_crew.subagent import SubagentDelivery
 
 logger = logging.getLogger("kiro_crew.dashboard.state")
@@ -239,14 +243,14 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # The current segment's text as the model wrote it, before any
     # redaction. The run loop redacts each streamed delta on its own, which
     # can leave pieces of a value a delta boundary cut; the flush saves THIS
-    # copy redacted as one text instead (``chat_runner._redact_segment``).
+    # copy redacted as one text instead (``chat_turn.segment_flush._redact_segment``).
     # Memory only, never persisted, dropped at each flush.
     self.segment_raw_text = ""
     # The hash of the same segment as it streamed (each delta after its own
     # redaction), and each value that redaction replaced, with its tag. The
     # flush saves the raw copy redacted as one text only when the hash
     # proves it is the copy of the streamed text, and withholds it when it
-    # still holds one of these values (``chat_runner._redact_segment``). Memory only,
+    # still holds one of these values (``chat_turn.segment_flush._redact_segment``). Memory only,
     # dropped with the raw copy.
     self.segment_shown_sha = hashlib.sha256()
     self.segment_removed = {}
@@ -265,11 +269,18 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # between runs. Stamped by the ``task`` setter, cleared by the run's final
     # ``chat_done``.
     self._run_started_at = None
+    # ``run_clock.wall_now()`` read with that stamp; None while unstamped.
+    self._run_started_wall = None
     # ``_turns_started`` at that stamp; -1 (never equal to it) while unstamped.
     self._run_started_turns = -1
     # When the task holding the slot was set (``run_clock.now()``); None while
     # none is. A person's message restamps the run from it at the dispatch gates.
     self._task_started_at = None
+    # ``run_clock.wall_now()`` read with that stamp; None while none is.
+    self._task_started_wall = None
+    # The start of the turn the task the ``task`` setter last replaced ran, which
+    # that turn's own retry keeps (``_ChatSlot.turn_started_wall``).
+    self._replaced_turn_started_wall = None
     # ``(generation, first generation)`` of the latest dispatch that was a turn's
     # own retry (``queue_drain``), so it counts as that turn, not a new one.
     self._turn_lineage = (0, 0)
@@ -279,6 +290,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # (``chat_turn.queue_cycle._hand_off_unstarted_turn``). -1: none, since a
     # published ``task`` is generation 1 or later.
     self._unstarted_generation = -1
+    # Waits for a background-turn permit in flight on this slot
+    # (``DashboardState.run_background_turn``); the row's ``background_queued``.
+    self._background_waits = 0
     # The ``_turn_generation`` of the turn that last opened its stream to the
     # engine (-1: none has, for the same reason as above), and the future the
     # session's background helpers wait on until the running turn does
@@ -296,6 +310,11 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # says it. A refused wake leaves its finished task here, which matches no
     # later ``task``.
     self._wake_starting_task = None
+    # The directory the running turn's process works in, with the
+    # ``_turn_generation`` it belongs to. A project pick made mid-reply moves
+    # ``project`` at once, so the summary's ``turn_project`` reads this
+    # instead; a pin from an earlier generation names no running turn.
+    self._turn_project_pin = None
     # Wire seq of the newest chat_chunk this slot has emitted, across turns:
     # the counter never restarts, so a client's replay floor (the seq its
     # transcript already holds) orders every later chunk above it without
@@ -312,6 +331,10 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # purge never runs again for that slot, so the rows it declined to drop
     # outlive every consumer and the leak survives its own fix.
     self._pending_release_deferred = False
+    # Which stream reads ``_pending`` now, and, by epoch, what each replaced
+    # stream's turn left for it (``slot_buffers.drain_stale_pending``).
+    self._stream_epoch = 0
+    self._stream_handoffs = {}
     self._queue = []  # [{"id": uuid, "content": str}, ...]
     # Signature of the durable queue value this slot's last committed save
     # wrote (see slot_queue_repository.queue_persist_signature). Drift
@@ -347,12 +370,23 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # to the exact future it answered, so a reused id cannot inherit it. Written
     # where the rejection is accepted and taken where the runner reads it.
     self._rejection_reasons = {}
+    # Open cards whose turn went on, by request id, and the answers that came after
+    # it, by the call they are for. In memory only (``dashboard/deferred_approvals``).
+    self._deferred_approvals = {}
+    self._late_answers = {}
     self._trust = False  # auto-approve tools for this slot
     # True when ``_trust`` came from a Crew Mode conductor's approval card
-    # ("Trust this crew member"). That grant covers this slot and the subagents it
-    # spawns; the sessions and forks it creates later are born asking
-    # (``approval_posture.trust_carries``). Any direct trust of this slot clears it.
+    # ("Trust this crew member"). It covers what any Trust does, the sessions this slot
+    # creates included (``approval_posture.trust_carries``); the mark keeps it out of
+    # the modes a restart restores. Any direct trust of this slot clears it.
     self._trust_card_scoped = False
+    # True only while ``_trust`` is the one the machine owner set from their own
+    # dashboard (mode picker or a card's Trust press). Every other writer of
+    # ``_trust`` (an app, a cron, a teammate, inheritance) leaves it False. A restart
+    # restores only the owner's own Trust, and keeps it (``chat_trust_restart``).
+    self._trust_owner_set = False
+    # The mode is the chat's own pick, not All chats (the chats record keeps an own Normal).
+    self._mode_own_pick = False
     # SafetyOverride scope key holding an EXPIRING, SEL-audited auto-approve
     # grant, for an unattended app worker with no human present to click
     # "trust this session". Empty on an ordinary session, and empty is what
@@ -380,13 +414,20 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # only, never persisted and never written to ``denied_commands.json``: it
     # ends with this slot or a gateway restart.
     self._deny_waivers = set()
+    # The kinds of card a person said yes to under Trust, for the rest of the session
+    # (``kiro_crew.dashboard.session_approvals``). In memory only, as those keys are.
+    self._session_approvals = set()
     # Depth of the current unbroken Stop-hook continuation run: 0 on a normal
     # turn, incremented on each consecutive hook-continuation turn, reset by
     # any turn that is not a hook continuation. Surfaced to Stop hooks as
     # `hook_continuation_count` for diagnostics or stricter hook-owned limits.
     self._hook_continuation_depth = 0
+    # Depth of the current unbroken run of tool-refusal recovery turns, counted
+    # like ``_hook_continuation_depth``. Bounds the recoveries a transport-made
+    # refusal is owed (``chat_turn.tool_approval._fold_host_refusals``).
+    self._refusal_recovery_depth = 0
     # Callback for broadcasting messages via global SSE
-    self._on_message = None  # Callable[[str, dict], None] | None
+    self._on_message = None
     # Every appended row, RECORDED rather than rendered: Callable[[str,
     # dict], None] | None, wired by DashboardState like _on_message. Kept
     # apart from it deliberately — _on_message is the SSE delivery hook and
@@ -413,6 +454,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # registry, never on _approval_futures, so the projection has to ask
     # the state to learn that this slot is waiting.
     self._coordinator_approvals = None
+    # ``full_chat_waits.needs_full_chat`` bound to the state, wired like
+    # _coordinator_approvals: the cards, guides and asks it reads are not on the slot.
+    self._full_chat_waits = None
     # The linked session's turn-lease probe (``SessionManager.is_busy``), wired
     # by DashboardState like _coordinator_approvals. A channel-born slot's
     # turns usually run on the channel path, which holds that lease and never
@@ -475,6 +519,13 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # and summarize, however many local commands or cancelled replays it
     # also ran.
     self._cycle_reached_provider = False
+    # The exit record (``_TurnExit``) of the dashboard runner, set by its exit
+    # guard for the runner's whole turn and compare-and-cleared there, so an
+    # older runner cannot clear a successor's. A Stop that finds no provider
+    # turn to cancel reads the record's ``reached_provider`` to tell a turn
+    # still preparing from a dispatched one, and ends only the former
+    # (``turn_stop._cancel_preparing_runner``), clearing the record first.
+    self._preparing_turn = None
     # Queued sub-agent completions whose delivery tombstone is still owed:
     # queue-id -> the agent ids whose ``result.txt`` that row promises. A
     # completion routed into a BUSY slot is queued, so the parent's context
@@ -551,6 +602,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # lifecycle owner (installed once the turn is committed, cleared after
     # its session is released).
     self._active_turn_session_key = ""
+    # The TRANSCRIPT this turn authorized, captured beside the identity above:
+    # an unbound channel slot resolves a different key on each side.
+    self._active_turn_history_key = ""
     # Process-local human priority; queue/history metadata cannot restore it.
     self._responsive = None
     self._side = None
@@ -727,22 +781,62 @@ def deferred_context_count(self: _ChatSlot) -> int:
 
 
 def flush_deferred_notes(
-    self: _ChatSlot, *, broadcast: bool = True, retain: bool | None = None
+    self: _ChatSlot,
+    *,
+    markers_only: bool,
+    hold_markers: bool = False,
+    broadcast: bool = True,
+    retain: bool | None = None,
 ) -> int:
-    """Flush held notes in order, restoring the unwritten suffix on failure."""
+    """Flush held notes in order, restoring the unwritten suffix on failure.
+
+    ``markers_only`` has no default ON PURPOSE: the hold carries two element
+    classes with opposite release policies, and neither wrong choice fails
+    visibly, so a new seam must state which class it releases.
+    """
     return self._buffers.flush_deferred_notes(
-        self, logger=logger, broadcast=broadcast, retain=retain
+        self,
+        logger=logger,
+        markers_only=markers_only,
+        hold_markers=hold_markers,
+        broadcast=broadcast,
+        retain=retain,
     )
 
 
 def register_approval(
     self: _ChatSlot, request_id: str, future: asyncio.Future[str], permission_row: dict
 ) -> None:
+    from kiro_crew.dashboard import deferred_approvals  # circular: reads through state
+
+    if request_id in self._approval_futures:
+        deferred_approvals.retire(self, request_id)
     self._approval_futures[request_id] = future
     self._approval_instances.pop(request_id, None)
     mid = row_mid(permission_row)
     if mid:
         self._approval_instances[request_id] = (future, mid)
+    # A code-channel conductor's worker: its channel's work board shows the wait
+    # while it lasts and clears it when answered (one dict lookup otherwise). The
+    # board is a bystander here: nothing it does may fail the registration, so a
+    # future without done-callbacks (a test double) only skips the clearing hop.
+    from kiro_crew.slack.code_channels.board import note_session_turn
+
+    note_session_turn(self.key)
+    # A code channel's own session: the channel shows suspended while it waits.
+    # A bystander as well: nothing it does may fail the registration.
+    try:
+        from kiro_crew.slack.code_channels.status import note_approval as _note
+    except Exception:  # pragma: no cover - a broken install must not block approvals
+        _note = None  # type: ignore[assignment]
+    note_approval = _note
+    if note_approval is not None:
+        note_approval(self.key, pending=True, request_id=request_id)
+    add_done = getattr(future, "add_done_callback", None)
+    if callable(add_done):
+        add_done(lambda _done: note_session_turn(self.key))
+        if note_approval is not None:
+            add_done(lambda _done: note_approval(self.key, pending=False, request_id=request_id))
 
 
 def approval_instance(self: _ChatSlot, request_id: str, message: dict | None = None) -> str | None:
@@ -791,6 +885,186 @@ def mark_permission_resolved(self: _ChatSlot, approval_id: str, decision: str = 
 # ── Queue helpers (dict-based queue items) ──
 
 
+def enqueue_or_run_prompt(
+    self: _ChatSlot,
+    prompt: str,
+    run_chat_coro: Callable[..., Coroutine[Any, Any, None]],
+    state: DashboardState,
+    *,
+    extra_meta: dict[str, Any] | None = None,
+    relay_meta: dict[str, Any] | None = None,
+    author: dict[str, Any] | None = None,
+    gateway_prompt_kind: str = "",
+    at_head: bool = False,
+    behind_waiting: bool = False,
+) -> bool:
+    """Queue *prompt* if busy, otherwise start an agent turn.
+
+    Encapsulates the queue-vs-run decision so callers don't need to
+    touch ``_queue``, ``task``, or ``_background_tasks`` directly.
+    Always registers :func:`_log_task_exception` to prevent silent failures.
+
+    Returns ``True`` if the prompt started an agent turn, ``False`` if
+    it was queued. Lets callers gate UI-visible side-effects (notifications,
+    SSE pushes) on whether the prompt actually ran.
+
+    *extra_meta* is merged onto the queued entry's ``meta`` beside the
+    containment stamp, for a producer that must record something about the
+    ADMISSION for the drain to read later -- ``session_control.send_to_target``
+    stamps the sending session there (``send_origin_meta``) so a drop can be
+    reported back to it. Ignored on the run arm: a prompt that starts its turn
+    immediately has no queue entry and no later drain to tell anything to. The three
+    exceptions are the Dashboard card mark (``card_send.CARD_ORIGIN_META_KEY``): the
+    row carries it on either arm, so a regenerate or continue of that row stays
+    an untrusted turn; the delivery id
+    (``session_deliver.DELIVERY_ID_META_KEY``), which a second delivery looks for; and
+    the out-of-memory mark of a *gateway_prompt_kind* prompt, which its row carries on
+    either arm. The
+    containment keys win a collision, since the drain's own authorization
+    decision must not be overwritable by a caller's extra fields.
+
+    *author* is the server-derived author of a relay row, or who started the turn a
+    late approval is passed on for. It reaches the queued
+    entry for the drain and the direct row, so busy state does not change
+    attribution.
+
+    *gateway_prompt_kind* (a key of ``GATEWAY_PROMPT_INJECT_KINDS``: a
+    workflow follow-up, a heartbeat prompt) marks *prompt* as the gateway's
+    own words: queued under that kind, or appended directly as the ``inject``
+    row that kind drains to, so neither arm draws it as the person's bubble.
+    The caller hands a *run_chat_coro* that runs it as a synthetic payload
+    with ``_text_injected`` and takes the row as ``_current_message``; the queued entry carries ``TEXT_INJECTED_META_KEY``.
+
+    *at_head* queues the entry at the HEAD instead of the tail, for a held
+    peer steer its turn outlived: steers outrank queued messages, as the
+    unconsumed-steer requeue (``_requeue_unconsumed_steers``) has them.
+    Ignored on the run arm.
+
+    *behind_waiting* also queues *prompt* on an idle slot whose queue already
+    holds entries (a held queue, or a held steer a failed turn handed on), so it
+    never runs ahead of them. The caller then starts the queue's drain.
+
+    Concurrency: the check (``self.running``) and mutation (``self.task = ...``)
+    run synchronously on the asyncio event loop with no ``await`` between them,
+    so two concurrent callers targeting the same slot cannot both observe
+    ``running == False`` within a single loop iteration.
+    """
+    # A conductor mode "Pause all" holds this session: queue, never start.
+    from kiro_crew import crew_pause
+
+    # circular import: chat_utils_injected_rows imports through state.
+    from kiro_crew.dashboard.chat_utils_injected_rows import (
+        GATEWAY_PROMPT_INJECT_KINDS,
+        TEXT_INJECTED_META_KEY,
+    )
+    from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
+
+    # Checked before either arm, so an unknown kind fails the same way
+    # whether the slot is idle or busy.
+    if gateway_prompt_kind and gateway_prompt_kind not in GATEWAY_PROMPT_INJECT_KINDS:
+        raise ValueError(f"unknown gateway prompt kind: {gateway_prompt_kind!r}")
+    if self.running or crew_pause.holds_slot(self) or (behind_waiting and self._queue):
+        # circular import: session_control imports this module at module level.
+        from kiro_crew.dashboard.chat_delivery import start_queue_persist
+        from kiro_crew.dashboard.session_control import containment_meta
+
+        # Stamp the containment constraints holding at ADMISSION, so the
+        # queue drain can re-assert them at delivery: a target
+        # that gains a channel/mirror link while this prompt waits must not
+        # execute it under the weaker constraints that admitted it.
+        #
+        # *extra_meta* rides alongside, applied FIRST so the containment keys
+        # win a collision: a caller's extra fields are descriptive, and the
+        # drain's authorization input must not be replaceable from here.
+        _meta: dict[str, Any] = dict(extra_meta or {})
+        # The gateway-set cross-session sender (``meta.relay``) rides the queue
+        # entry so the drain unions it onto the row it later appends — the one
+        # path a queued peer send reaches the transcript. Descriptive, applied
+        # before the containment update so an authorization key still wins.
+        if relay_meta:
+            _meta["relay"] = dict(relay_meta)
+        if author:
+            _meta[MESSAGE_AUTHOR_META_KEY] = dict(author)
+        _meta.update(containment_meta(state, self))
+        if gateway_prompt_kind:
+            _meta[TEXT_INJECTED_META_KEY] = True
+        if at_head:
+            from kiro_crew.tracing import steps as trace_steps
+
+            # Its queue wait is timed as an appended entry's is.
+            trace_steps.note_queued(
+                self.queue_insert(0, prompt, kind=gateway_prompt_kind, meta=_meta)
+            )
+        else:
+            self.queue_append(prompt, kind=gateway_prompt_kind, meta=_meta)
+        # Returning False IS the receipt that the prompt was accepted onto the
+        # queue, and until the drain writes its transcript row the queue is the
+        # prompt's only record -- so a restart inside the periodic flush
+        # interval loses a prompt the caller was told had landed.
+        # ``start_queue_persist``'s own contract is that every place a prompt is
+        # accepted onto a slot queue starts the write that makes it durable,
+        # "a receipt from one path and a write from only the other" being the
+        # asymmetry it exists to prevent. This admission point is one of those
+        # places. Started, not awaited, and self-limiting: it is skipped unless
+        # the slot is dirty or its queue drifted from disk, and it is
+        # single-flight per slot, so a burst of queued prompts is not a burst of
+        # transcript rewrites.
+        start_queue_persist(state, self)
+        return False
+    # Function-local, as this function's other dashboard imports are.
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+
+    from_card = (extra_meta or {}).get(CARD_ORIGIN_META_KEY) is True
+    if gateway_prompt_kind:
+        # Named to the turn, as the drain names its row: a person's can land below it
+        # before the turn starts.
+        row = self.append(
+            "inject",
+            prompt,
+            "msg msg-inject",
+            meta={
+                "injectKind": GATEWAY_PROMPT_INJECT_KINDS[gateway_prompt_kind],
+                **({CARD_ORIGIN_META_KEY: True} if from_card else {}),
+                **({MESSAGE_AUTHOR_META_KEY: dict(author)} if author else {}),
+                **(with_out_of_memory(None) if is_out_of_memory({"meta": extra_meta}) else {}),
+            },
+        )
+        run_chat_coro = functools.partial(run_chat_coro, _current_message=row)
+    else:
+        # The run arm has no queue entry, so the relay facts are applied directly
+        # to the user row it appends (``extra_meta`` is queue-only).
+        row_meta: dict[str, Any] = {}
+        # Function-local, as this function's other dashboard imports are.
+        from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
+
+        if from_card:
+            row_meta[CARD_ORIGIN_META_KEY] = True
+        if delivery_id := (extra_meta or {}).get(DELIVERY_ID_META_KEY):
+            row_meta[DELIVERY_ID_META_KEY] = delivery_id
+        if relay_meta:
+            row_meta["relay"] = dict(relay_meta)
+        if author:
+            row_meta[MESSAGE_AUTHOR_META_KEY] = dict(author)
+        self.append("user", prompt, "msg msg-u", meta=row_meta or None)
+    task = asyncio.create_task(run_chat_coro(state, self, prompt))
+    self.task = task
+    state._background_tasks.add(task)
+    task.add_done_callback(state._background_tasks.discard)
+    task.add_done_callback(_log_task_exception)
+    return True
+
+
+def _retry_meta(slot: _ChatSlot, kind: str, meta: dict | None) -> dict | None:
+    """*meta* of an entry about to join the queue: a retry of a turn that may save nothing
+    to memory carries that on (``external_message_contract``), for it is the same turn."""
+    if not slot._turn_out_of_memory:
+        return meta
+    # circular import: the queue kinds' module reads the state facade
+    from kiro_crew.dashboard.chat_utils_injected_rows import is_synthetic_recovery_item
+
+    return with_out_of_memory(meta) if is_synthetic_recovery_item({"kind": kind}) else meta
+
+
 def queue_append(
     self: _ChatSlot,
     content: str,
@@ -800,7 +1074,9 @@ def queue_append(
     directive_user_origin: bool = False,
     directive_channel_origin: bool = False,
     directive_owner_origin: bool = False,
+    source_channels: tuple[str, ...] = (),
 ) -> str:
+    meta = _retry_meta(self, kind, meta)
     return self._queue_repository.queue_append(
         self,
         content,
@@ -809,6 +1085,7 @@ def queue_append(
         directive_user_origin=directive_user_origin,
         directive_channel_origin=directive_channel_origin,
         directive_owner_origin=directive_owner_origin,
+        source_channels=source_channels,
     )
 
 
@@ -828,7 +1105,9 @@ def queue_insert(
     directive_user_origin: bool = False,
     directive_channel_origin: bool = False,
     directive_owner_origin: bool = False,
+    source_channels: tuple[str, ...] = (),
 ) -> str:
+    meta = _retry_meta(self, kind, meta)
     return self._queue_repository.queue_insert(
         self,
         index,
@@ -841,11 +1120,16 @@ def queue_insert(
         directive_user_origin,
         directive_channel_origin,
         directive_owner_origin,
+        source_channels,
     )
 
 
 def queue_pop(self: _ChatSlot, index: int = 0) -> dict[str, Any]:
     return self._queue_repository.queue_pop(self, index)
+
+
+def queue_restore(self: _ChatSlot, items: list[dict[str, Any]]) -> int:
+    return self._queue_repository.queue_restore(self, items)
 
 
 def note_pending_subagent_delivery(

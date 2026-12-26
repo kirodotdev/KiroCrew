@@ -11,7 +11,7 @@ Requires one optional dependency, installed into the environment that runs the
 gateway:
 
 ```bash
-pip install "neonize==0.4.3.post0"
+pip install "neonize==0.12.4"
 ```
 
 ## Risks — read before enabling
@@ -176,18 +176,32 @@ them to a family group:
 Here `447700900111` can use the agent in Work only; Family uses the global list.
 An empty list (`"allowed_wa_ids": []`) admits nobody but you in that group, even
 if the global list has numbers, and so does a value that is not a list. Numbers
-are digits only, with the country code and no `+`; anything else is ignored.
+are digits only, with the country code and no `+`; anything else in
+`config.json` is ignored. The Settings panel's save (`PUT /api/whatsapp/config`)
+stores a number typed with its `+`, spaces, dashes or brackets, or as a
+`<number>@s.whatsapp.net` JID, as its digits, in the global list and in any
+group's own list the request carries, and refuses an entry that is still not a
+number (`invalid WhatsApp number: …`).
 Attachments follow the same answer: files are downloaded only for numbers that
 group admits.
 
 A turn from anyone other than you runs with no tools at all, and only the default
-`kiro-cli` backend and `kas` can run such a turn. On any other
+`kas` backend can run such a turn. On any other
 `agent.acp_backend`, every message from someone else is refused with "This
 account cannot answer you on its current setup. Ask its owner." The gateway warns
 about this at startup when your settings admit other people. It also warns when
 a configured group's allowlist is empty (its own `allowed_wa_ids`, or the global
 one for a group without its own list), since then only you can make the agent
 reply there.
+
+The agent answers a group without your memory, lessons, chat folder, board tags or the
+output of the hooks on your Hooks page, also when you write in the group's tab on the
+dashboard. A project you pick for that tab still applies. The output of the agent's own
+hooks reaches it when you write in the group, not when you write in the tab. When a hook
+refuses a call, the agent is told the reason in the group, and in the tab only that a hook
+refused it. What the engine loads by itself applies there as in every chat: with Kiro the
+rules in `~/.kiro/steering`, with Claude Code your `~/.claude/CLAUDE.md` and your Claude Code
+hooks. Keep nothing private in those.
 
 Groups are configured from **Settings → Messaging Channels → WhatsApp → Groups** rather
 than by hand. The picker lists the groups the linked account has joined, which the
@@ -239,13 +253,17 @@ and exact, so `/stop the presses` reaches the agent as a sentence.
   message instead.
 - **Tool approval arrives as a numbered question**: the agent does not use tappable
   buttons here, so it asks and you reply `1` (approve), `2` (deny) or
-  `3` (trust this session). No reply within five minutes denies. Only the linked
+  `3` (trust this session). A trusted session still asks about each cloud command
+  that cannot be undone. No reply within five minutes denies. Only the linked
   account can answer, so an allow-listed peer or a group member cannot approve
   anything.
-- **Photos, voice notes and documents work in both directions**: send one and the
-  agent reads it (a voice note is transcribed); when the agent produces an image
-  it arrives as a picture rather than a file path. Anything that cannot be read
-  (a location, a poll, a contact card) is acknowledged rather than ignored.
+- **Photos, voice notes and documents you send are read** (a voice note is
+  transcribed), and when a reply references a local image it arrives as a picture
+  rather than a file path. The `file_send` tool has no WhatsApp leg: a file it
+  sends does not arrive in the chat, but on the dashboard card and, when Slack is
+  connected, in Slack (the session's linked thread, else your DM with the bot).
+  Anything that cannot be
+  read (a location, a poll, a contact card) is acknowledged rather than ignored.
 - **A voice note can be answered with a voice note**: set
   `whatsapp.auto_reply_to_voice` to `true` and the agent speaks its answer as a
   voice note after the text, using your `voice_reply` settings. It needs
@@ -317,9 +335,9 @@ and exact, so `/stop the presses` reaches the agent as a sentence.
 - **Not sure whether the channel can run at all** - run `kirocrew doctor`. Its
   **WhatsApp Integration** section reports whether the `whatsapp` extra is
   installed (a missing extra is a hard failure) and whether the linked-device
-  session store exists at `~/.kiro/crew/whatsapp/session.db`. An unpaired store is
-  a warning, not a failure: you pair from the dashboard with the gateway running,
-  so a channel you just enabled is expected to report it.
+  session store at `~/.kiro/crew/whatsapp/session.db` holds a paired device. An
+  unpaired store is a warning, not a failure: you pair from the dashboard with the
+  gateway running, so a channel you just enabled is expected to report it.
 - **A configured group is ignored** - check the gateway log at startup for a line
   naming configured groups that are not groups this account is in. A JID copied by
   hand is the usual cause; the group picker writes the exact form the gate matches.

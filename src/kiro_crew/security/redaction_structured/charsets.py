@@ -10,10 +10,15 @@ import string
 from collections.abc import Callable
 from typing import Any
 
+from kiro_crew.default_ignorable import DEFAULT_IGNORABLE
+
 DIGITS = string.digits
 UPPER = string.ascii_uppercase
 LOWER = string.ascii_lowercase
 ALNUM = UPPER + LOWER + DIGITS
+#: The characters and the longest length of a known key's name.
+KEY_CHARS = ALNUM + "_-."
+KEY_MAX = 64
 
 ALPHABETS: dict[str, str] = {
     "base62": DIGITS + UPPER + LOWER,
@@ -38,6 +43,9 @@ BOUNDARIES: dict[str, str] = {
     "b64std_pad": ALNUM + "+/=",
     "b64url": ALNUM + "-_",
     "b64url_dot": ALNUM + "-_.",
+    # Before a Telegram bot id: a digit (the id would be longer), and the ``:`` or ``/``
+    # that ends an ARN's account or resource field.
+    "telegram_left": DIGITS + ":/",
 }
 
 B64STD = ALPHABETS["b64std"]
@@ -48,7 +56,11 @@ B64URL_DOT = B64URL + "."
 B64URL_DOT_SET = frozenset(B64URL_DOT)
 WORD_DASH_SET = frozenset(BOUNDARIES["word_dash"])
 
-_ASCII_LOWER = str.maketrans(UPPER, LOWER)
+#: Non-ASCII letters that case-insensitive matching equates with an ASCII one (dotted
+#: and dotless i, long s, Kelvin sign): a name spelled with one reads as the ASCII name,
+#: so ``Author\u0131zation`` cannot hide a header. Each folds to ONE character.
+_ASCII_FOLDS = {"\u0130": "i", "\u0131": "i", "\u017f": "s", "\u212a": "k"}
+_ASCII_LOWER = str.maketrans({**dict(zip(UPPER, LOWER, strict=True)), **_ASCII_FOLDS})
 
 # Lookups derived from a rows tuple, built once per (rows, builder) and reused on every
 # call; keyed by identity and checked against the rows object itself.
@@ -84,12 +96,68 @@ def _cached(rows: object, build: Callable[[Any], Any]) -> Any:
     return value
 
 
+#: ``A``-``Z`` to ``a``-``z`` over UTF-8 bytes. A byte below 0x80 is only ever an ASCII
+#: character there, so no byte of a wider character is changed.
+_ASCII_LOWER_BYTES = bytes.maketrans(UPPER.encode(), LOWER.encode())
+
+
 def ascii_lower(text: str) -> str:
-    """Lower ASCII letters only, so every index of the copy matches the original."""
+    """Lower ASCII letters (and :data:`_ASCII_FOLDS`), so every index of the copy
+    matches the original."""
     if text.isascii():
         # Same result for ASCII text, without a per-character table lookup.
         return text.lower()
-    return text.translate(_ASCII_LOWER)
+    # ``text.translate(_ASCII_LOWER)`` looks each character up one at a time outside
+    # ASCII. The same copy, in C: the letters lowered over the UTF-8 bytes, then
+    # each fold (one character for one) replaced where it occurs.
+    raw = text.encode("utf-8", "surrogatepass").translate(_ASCII_LOWER_BYTES)
+    text = raw.decode("utf-8", "surrogatepass")
+    for fold, ascii_char in _ASCII_FOLDS.items():
+        if fold in text:
+            text = text.replace(fold, ascii_char)
+    return text
+
+
+#: The full-width forms block (``！`` to ``～``) and the ideographic space, mapped to the
+#: ASCII character NFKC gives each: one character for one, so indices are kept.
+_WIDE_FOLD = {**{c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)}, 0x3000: 0x20}
+#: The UTF-8 lead pairs of ``U+FF00``-``U+FF3F`` and ``U+FF40``-``U+FF7F``: every
+#: full-width form :data:`_WIDE_FOLD` changes starts with one of them.
+_WIDE_LEADS = (b"\xef\xbc", b"\xef\xbd")
+
+
+def _may_fold_wide(text: str) -> bool:
+    """Whether *text* may hold a character :data:`_WIDE_FOLD` changes (a C scan)."""
+    if "\u3000" in text:
+        return True
+    raw = text.encode("utf-8", "surrogatepass")
+    return any(lead in raw for lead in _WIDE_LEADS)
+
+
+def fold_wide(text: str) -> str:
+    """*text* with full-width ASCII forms (``ｐａｓｓｗｏｒｄ``, ``：``, ``＝``) read as
+    ASCII, so every index of the copy matches the original."""
+    if text.isascii() or not _may_fold_wide(text):
+        return text
+    return text.translate(_WIDE_FOLD)
+
+
+def breaks_word(c: str) -> bool:
+    """Whether the non-ASCII character *c* separates words the way a blank does.
+
+    Chinese and Japanese text, and its punctuation, sit where English puts a blank;
+    every anchor literal and credential is ASCII, so such a character cannot be inside
+    one. A character a label match reads as an ASCII letter or digit stays inside the
+    word: ``ſ`` (``s`` under :func:`ascii_lower` and a case-blind regex) and a full-width
+    letter (:func:`fold_wide`). So does a default-ignorable character (``U+200B``): it
+    renders as nothing, and the credential plan reads a token through it.
+    """
+    if c.isascii() or ord(c) in DEFAULT_IGNORABLE:
+        return False
+    wide = fold_wide(c)
+    if wide.isascii():
+        return not (wide.isalnum() or wide == "_")
+    return not any(f.isascii() for f in (ascii_lower(c), c.casefold(), c.lower(), c.upper()))
 
 
 def run_end(text: str, start: int, chars: str, cap: int | None = None) -> int:
@@ -112,6 +180,42 @@ def run_start(text: str, end: int, chars: str, cap: int) -> int:
     lo = max(0, end - cap)
     chunk = text[lo:end]
     return end - (len(chunk) - len(chunk.rstrip(chars)))
+
+
+_HEX = frozenset(ALPHABETS["hex_any"])
+# The backslashes before an escape are counted up to this odd number, which the
+# stream's look-behind holds, so a stream reads a longer run as whole text does.
+BACKSLASHES_MAX = 63
+
+
+def _odd_run(text: str, b: int) -> bool:
+    """Whether ``text[b]`` ends an odd run of backslashes, a run of ``BACKSLASHES_MAX``
+    or more counting as odd: the next character is escaped."""
+    j = b
+    while j > b - BACKSLASHES_MAX and j >= 0 and text[j] == "\\":
+        j -= 1
+    return (b - j) % 2 == 1
+
+
+def open_json_escape(text: str) -> int:
+    """Where *text* ends in what may still become a JSON string escape whose letters
+    have not arrived, its backslash: an odd run of backslashes, alone or then ``u`` and
+    fewer than four hex digits. ``len(text)`` when it ends in none."""
+    b = text.rfind("\\", max(0, len(text) - 5))
+    if b == -1:
+        return len(text)
+    rest = text[b + 1 :]
+    may = rest[:1] in ("", "u") and all(c in _HEX for c in rest[1:])
+    return b if may and _odd_run(text, b) else len(text)
+
+
+def _even_run_before(text: str, i: int) -> bool:
+    """Whether the run of backslashes right before ``text[i]`` is even (none counts),
+    counted whole: a quote after it ends a JSON string."""
+    j = i - 1
+    while j >= 0 and text[j] == "\\":
+        j -= 1
+    return (i - 1 - j) % 2 == 0
 
 
 class StopScanner:

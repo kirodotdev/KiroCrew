@@ -17,7 +17,6 @@ import pytest
 from redaction_structured_cases import github_classic
 
 from kiro_crew import memory_edit
-from kiro_crew.dashboard.handlers import _shared
 from kiro_crew.dashboard.handlers._shared import _UNSCANNABLE_JSON, _redact_memory_field
 from kiro_crew.terminal_safe import normalize_for_scanning
 
@@ -80,9 +79,8 @@ INVISIBLE_SEPARATORS = [
     pytest.param("\u17b4", id="khmer-inherent-vowel"),
 ]
 
-#: Complete sequences, whose printable payload is content and survives. The token stays
-#: split around that payload, which is safe because the output carries no invisible
-#: character for a consumer to act on.
+#: Complete sequences. In text with no credential the printable payload is content and
+#: survives; a credential read with one inside it is replaced together with it.
 PAYLOAD_SEPARATORS = [
     pytest.param(b"\x1b[0m", id="csi-sgr-reset"),
     pytest.param(b"\x9b0m", id="csi-8bit-with-parameters"),
@@ -104,8 +102,8 @@ ALL_SEPARATORS = (
     CONTROL_ONLY_SEPARATORS + INVISIBLE_SEPARATORS + PAYLOAD_SEPARATORS + CONTENT_SEPARATORS
 )
 
-#: Every separator whose removal rejoins the token, so the credential is matched.
-REJOINING_SEPARATORS = CONTROL_ONLY_SEPARATORS + INVISIBLE_SEPARATORS
+#: Every separator the scan reads past, so the credential is matched.
+REJOINING_SEPARATORS = CONTROL_ONLY_SEPARATORS + INVISIBLE_SEPARATORS + PAYLOAD_SEPARATORS
 
 
 def _split_credential(separator: bytes | str) -> str:
@@ -206,20 +204,25 @@ def test_a_sequence_payload_survives_as_text(separator: bytes) -> None:
 
     Consuming them would mean deleting however much visible text sits between an
     introducer and the next terminator, which loses a user's stored note instead of
-    sanitising it. The token stays split around the payload, and safely so: the bytes
-    that would have told a terminal to hide it are gone.
+    sanitising it. Only the control characters go.
+    """
+    text = separator.decode("latin-1")
+    printable = "".join(ch for ch in text if ch not in INVISIBLE_CHARACTERS)
+
+    assert _redact_memory_field(f"never commit{text} to main") == f"never commit{printable} to main"
+
+
+@pytest.mark.parametrize("separator", PAYLOAD_SEPARATORS)
+def test_a_credential_holding_a_whole_sequence_is_redacted(separator: bytes) -> None:
+    """A credential read with a complete sequence inside it goes together with it.
+
+    The scan reads past the whole sequence and maps the value it finds back onto the
+    stored text, so the tag replaces the value and the sequence inside it, and nothing
+    of either is left beside the tag.
     """
     redacted = _redact_memory_field(f"never commit {_split_credential(separator)}")
-    printable = [ch for ch in separator.decode("latin-1") if ch not in INVISIBLE_CHARACTERS]
 
-    if all(ch.isalnum() for ch in printable):
-        # A payload of letters and digits joins the token's own run once the control
-        # bytes go, and that run is redacted as one credential.
-        assert "[REDACTED" in redacted
-        assert CREDENTIAL[4:] not in redacted
-        return
-    for character in printable:
-        assert character in redacted
+    assert redacted == "never commit [REDACTED: credential]"
 
 
 def test_visible_text_between_an_introducer_and_a_terminator_is_kept() -> None:
@@ -780,43 +783,6 @@ def test_find_and_replace_stays_available_when_a_proposal_is_hidden() -> None:
     assert "keep this tidy" in after["value_json"]
 
 
-@pytest.fixture
-def _structured_detectors_off():
-    from kiro_crew.security.redaction_structured import compat
-
-    before = compat.use_rule_table()
-    compat.publish_use_rule_table(False)
-    yield
-    compat.publish_use_rule_table(before)
-
-
-@pytest.mark.usefixtures("_structured_detectors_off")
-def test_a_document_the_scrub_itself_breaks_is_withheld() -> None:
-    """The parser must judge the STORED bytes, because the scrub can break the document.
-
-    A credential-assignment pattern spans a name, its colon and its value, so splicing one
-    out of a JSON document leaves text that does not parse. Judging JSON-ness on that text
-    calls a real document prose and hands it back unscanned, and the escaped control-split
-    credential beside it never reaches the descent.
-
-    Covers the plan with the structured detectors off: the splice that breaks the
-    document comes from main's pass-1 AWS label branch.
-    """
-    escaped = f"{CREDENTIAL[:8]}\\u0001{CREDENTIAL[8:]}"
-    stored = '{"aws_secret_access_key": "x", "d": "never commit ' + escaped + '"}'
-
-    assert json.loads(stored)["d"]
-    spliced = _shared._scrub_text(stored)
-    with pytest.raises(json.JSONDecodeError):
-        json.loads(spliced)
-
-    out = _redact_memory_field({"value_json": stored})["value_json"]
-
-    assert json.loads(out) == _UNSCANNABLE_JSON
-    assert escaped not in out
-    assert CREDENTIAL not in normalize_for_scanning(out)
-
-
 def test_text_that_was_never_a_document_still_passes_through_after_scrubbing() -> None:
     """Withholding is for a document the scrub broke, not for prose it rewrote."""
     prose = f"aws_secret_access_key = {CREDENTIAL}"
@@ -871,31 +837,3 @@ def test_keeping_the_current_value_passes_the_proposal_bar_too() -> None:
 
     assert after is not None
     assert after["value_json"] == row["value_json"]
-
-
-@pytest.mark.usefixtures("_structured_detectors_off")
-def test_a_nested_document_the_leaf_scrub_breaks_is_withheld_too() -> None:
-    """The stored-bytes test belongs at every level, not only the outermost field.
-
-    A revision snapshot is a document carried inside a document. The outer text can survive
-    the scrub untouched while the inner one, once decoded and scanned, is spliced apart by a
-    credential-assignment match. Judging the inner level on its scrubbed form hands the leaf
-    back with its own payload unwalked.
-
-    Covers the plan with the structured detectors off: the splice that breaks the
-    document comes from main's pass-1 AWS label branch.
-    """
-    escaped = f"{CREDENTIAL[:8]}\\u0001{CREDENTIAL[8:]}"
-    inner = '{"aws_secret_access_key": "x", "d": "never commit ' + escaped + '"}'
-    stored = json.dumps({"snapshot": inner})
-
-    assert _shared._scrub_text(stored) == stored
-    with pytest.raises(json.JSONDecodeError):
-        json.loads(_shared._scrub_text(inner))
-
-    out = _redact_memory_field({"value_json": stored})["value_json"]
-
-    leaf = json.loads(out)["snapshot"]
-    assert json.loads(leaf) == _UNSCANNABLE_JSON
-    assert escaped not in out
-    assert CREDENTIAL not in normalize_for_scanning(out)

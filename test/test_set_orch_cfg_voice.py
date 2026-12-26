@@ -56,11 +56,10 @@ def test_set_orch_cfg_auto_speak_defaults_false_when_missing(tmp_path, monkeypat
     assert _vc.auto_speak is False
 
 
-def test_set_orch_cfg_reads_auto_speak_from_raw(tmp_path, monkeypatch):
-    # Ensure disk fallback isn't used when cfg.raw is present.
-    _cfg_file(tmp_path, monkeypatch, {"auto_speak": False})
-    cfg = SimpleNamespace(raw={"voice_reply": {"auto_speak": True}})
-    set_orch_cfg(cfg)
+def test_set_orch_cfg_reads_auto_speak_from_the_files(tmp_path, monkeypatch):
+    # The files are read even when a config object is supplied.
+    _cfg_file(tmp_path, monkeypatch, {"auto_speak": True})
+    set_orch_cfg(SimpleNamespace(to_dict=lambda: {"voice_reply": {"auto_speak": False}}))
     assert _vc.auto_speak is True
 
 
@@ -240,9 +239,14 @@ def test_string_path_and_voice_values_are_preserved(tmp_path, monkeypatch):
 def test_load_voice_reply_config_restores_from_disk_without_cfg(tmp_path, monkeypatch):
     """A gateway with no Slack tokens never calls set_orch_cfg, so the
     loader must be callable with no config object and fall back to disk."""
-    _cfg_file(tmp_path, monkeypatch, {"enabled": True, "auto_speak": True})
+    _cfg_file(
+        tmp_path,
+        monkeypatch,
+        {"enabled": True, "auto_speak": True, "auto_speak_after_dictation": True},
+    )
     load_voice_reply_config()
     assert _vc.auto_speak is True
+    assert _vc.auto_speak_after_dictation is True
     assert _vc.global_enabled is True
     assert _vc.auto_reply_to_voice is True
 
@@ -251,12 +255,13 @@ def test_load_voice_reply_config_keeps_defaults_when_config_missing(tmp_path, mo
     monkeypatch.setattr(handler_mod, "config_path", lambda: tmp_path / "missing.json")
     load_voice_reply_config()
     assert _vc.auto_speak is False
+    assert _vc.auto_speak_after_dictation is False
     assert _vc.global_enabled is False
 
 
-def test_load_voice_reply_config_prefers_cfg_raw_over_disk(tmp_path, monkeypatch):
-    _cfg_file(tmp_path, monkeypatch, {"auto_speak": False})
-    load_voice_reply_config(SimpleNamespace(raw={"voice_reply": {"auto_speak": True}}))
+def test_load_voice_reply_config_reads_the_files_not_the_config_object(tmp_path, monkeypatch):
+    _cfg_file(tmp_path, monkeypatch, {"auto_speak": True})
+    load_voice_reply_config(SimpleNamespace(to_dict=lambda: {"voice_reply": {"auto_speak": False}}))
     assert _vc.auto_speak is True
 
 

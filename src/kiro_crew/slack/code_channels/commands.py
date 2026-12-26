@@ -19,9 +19,11 @@ changed.
 **What an invocation does.** Each command becomes a prompt for the bound
 session, delivered the way a message typed in the channel is: the sender is
 authorized against the channel's ORIGIN conversation first (allowed user, origin
-still admits the bot), and every decision is SEL-audited. ``/wrap-up`` also
-arms the wrap-up fallback (:mod:`.wrapup`). Slack may deliver one invocation
-twice; a repeat (same ``trigger_id``) is dropped with no side effect.
+still admits the bot), then the edition's message gate is asked
+(:func:`~kiro_crew.slack.message_gate.turn_admitted`), and every decision is
+SEL-audited. ``/wrap-up`` also arms the wrap-up fallback (:mod:`.wrapup`). Slack
+may deliver one invocation twice; a repeat (same ``trigger_id``) is dropped with
+no side effect.
 
 ``/kirocrew agent [<name>]`` and ``/kirocrew approval [<normal|reads|trust>]`` -- the
 app's manifest command, typed in a code channel -- arrive here too and are
@@ -37,15 +39,19 @@ import json
 import logging
 import os
 import time
+import weakref
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from kiro_crew.slack.code_channels import surface
+from kiro_crew import slack_manifest
+from kiro_crew.slack.code_channels import notices, surface, tabs
 from kiro_crew.slack.code_channels.binding import code_channels_on, live_config
 from kiro_crew.slack.code_channels.models import UNAVAILABLE_ERRORS, CodeChannelApiError
 from kiro_crew.slack.code_channels.store import Binding, store
 from kiro_crew.slack.code_channels.surface_store import get_async as surface_get
 from kiro_crew.slack.code_channels.surface_store import update_async as surface_update
+from kiro_crew.slack.code_channels.workspace import core, publishing
+from kiro_crew.slack.message_gate import turn_admitted
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +97,8 @@ _GH_OK_TTL = 600.0
 _GH_FAIL_TTL = 120.0
 _gh_cache: dict[str, tuple[bool, float]] = {}
 
-_locks: dict[str, asyncio.Lock] = {}
+#: Weak: a lock goes once nobody holds or awaits it.
+_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 _tasks: set[asyncio.Future[Any]] = set()
 
 _seen: Any = None
@@ -113,6 +120,8 @@ ACK_TEXT = "Running `/{name}`…"
 WRAP_UP_FAILED_TEXT = (
     "I couldn't start `/wrap-up` just now. Nothing was run; try again in a moment."
 )
+#: How the prompt names a command the context bar ran.
+ACTION_LABELS = {CREATE_PR: "Create PR"}
 
 
 def _lock(channel_id: str) -> asyncio.Lock:
@@ -130,8 +139,10 @@ def _spawn(coro: Awaitable[Any]) -> None:
 
 async def drain() -> None:
     """Wait for background command syncs (tests, shutdown)."""
-    while _tasks:
-        await asyncio.gather(*list(_tasks), return_exceptions=True)
+    # Only the running tasks: a finished one leaves the set on a later loop pass,
+    # and gathering only finished tasks never yields (3.12+), so this would spin.
+    while pending := [task for task in _tasks if not task.done()]:
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 # ── Capability ────────────────────────────────────────────────────────────
@@ -233,12 +244,21 @@ async def sync_commands(binding: Binding) -> None:
             client = surface.client()
             if client is None:
                 return
+            if await surface.write_refusal(channel, binding, activation=True):
+                return  # refused right before the write; the next turn start re-syncs
             try:
-                await client.set_commands(channel, commands)
+                # Asked again at the client's commit point, after its own await.
+                with surface.send_fence(
+                    lambda: surface.write_refusal_now(channel, binding, activation=True)
+                ):
+                    await client.set_commands(channel, commands)
             except CodeChannelApiError as exc:
                 if exc.code in _DISABLING and surface.commit_if_not_stopped(channel):
                     await surface_update(channel, commands_off=exc.code)
                     logger.info("code channel %s: commands off (%s)", channel, exc.code)
+                    from kiro_crew.slack.code_channels.notices import notify_refusal
+
+                    await notify_refusal(channel, exc.code, session_key=binding.session_key)
                 else:
                     logger.info("code channel %s: commands not set: %s", channel, exc.code)
                 return
@@ -249,6 +269,33 @@ async def sync_commands(binding: Binding) -> None:
         logger.warning("code channel %s: command sync failed", channel, exc_info=True)
     finally:
         surface.release(token)
+
+
+async def forget_refusals(team_id: str, channel: str, *, required: bool) -> None:
+    """Drop what Slack refused a channel that is about to be adopted (again).
+
+    The refusals were about the binding the channel lost, so the next sync and the
+    next context bar ask Slack once more, and a channel still refused stores its
+    code (and tells its people) again. Under the locks the writers of those codes
+    hold. *required* (all but a channel we just opened): a failure raises, so the bind is
+    not written over a kept refusal and the next message tries again. Else it is logged.
+    """
+    try:
+        # First: it waits out a bar write under way, whose notice then goes below.
+        if (service := core.service()) is not None:
+            await publishing.forget_refusal(service, team_id, channel)
+        tabs.forget(channel)  # the watch may never have seen the channel unbound
+        async with _lock(channel), notices.lock(channel):
+            record = await surface_get(channel)
+            stored = record is not None and (
+                record.commands_off or record.commands_digest or record.notices
+            )
+            if stored and surface.commit_if_not_stopped(channel):
+                await surface_update(channel, commands_off="", commands_digest="", notices=())
+    except Exception:
+        if required:
+            raise
+        logger.warning("code channel %s: refusals not cleared", channel, exc_info=True)
 
 
 async def on_turn_start(binding: Binding, _event: Any) -> None:
@@ -263,8 +310,8 @@ def _first_delivery(payload: dict[str, Any]) -> bool:
     """False for a repeat of an invocation already handled."""
     key = str(payload.get("trigger_id") or "")
     if not key:
-        parts = [str(payload.get(k) or "") for k in ("channel_id", "user_id", "command", "text")]
-        key = "nt:" + hashlib.sha256("\0".join(parts).encode()).hexdigest()
+        # No id: a redelivery cannot be told from a deliberate repeat, so run it.
+        return True
     global _seen
     if _seen is None:
         from kiro_crew.slack.events import SeenCache
@@ -288,9 +335,19 @@ async def _pr_target(binding: Binding) -> tuple[str, str]:
 
 
 def _prompt(
-    name: str, user: str, text: str, *, worktree: str = "", branch: str = "", tag: str = ""
+    name: str,
+    user: str,
+    text: str,
+    *,
+    worktree: str = "",
+    branch: str = "",
+    tag: str = "",
+    via: str = "command",
 ) -> str:
-    asked = f"<@{user}> ran /{name} in this Slack code channel."
+    if via == "action":
+        asked = f"<@{user}> pressed {ACTION_LABELS.get(name, name)} on this Slack code channel's context bar."
+    else:
+        asked = f"<@{user}> ran /{name} in this Slack code channel."
     if tag:
         asked += f" ({tag})"
     extra = f"\nThey added: {text}" if text else ""
@@ -344,7 +401,14 @@ async def handle_slash(
     """
     command = str(payload.get("command") or "").strip().lower().lstrip("/")
     text = str(payload.get("text") or "").strip()
-    if command == str(getattr(orch, "slack_command", "") or "kirocrew").lower():
+    configured = getattr(getattr(live_config(orch), "slack", None), "command", "")
+    # The app's own command: the configured or shown name, or any
+    # /kirocrew[-<alias>] the manifest registers (what ``events._handle_slash`` answers).
+    app_command = ""
+    if slack_manifest.is_app_command(
+        f"/{command}", str(getattr(orch, "slack_command", "") or "").lower(), configured
+    ):
+        app_command = command
         # The same split ``events._handle_slash`` routes sub-commands by.
         parts = text.split(maxsplit=1)
         if not parts or parts[0].lower() not in _APP_SUBCOMMANDS:
@@ -362,17 +426,52 @@ async def handle_slash(
         # `/kirocrew agent` / `approval` anywhere but a code channel is the app's
         # own command: left to it, before any gate or side effect here.
         return False
-    operation = "slack.code_channel.command"
-    resources = f"channel={channel} command=/{command}"
     if not _first_delivery(payload):
         logger.info("code channel command /%s redelivered in %s; ignored", command, channel)
         return True
-    team = str(payload.get("team_id") or "")
+    await run_command(
+        orch,
+        command=command,
+        channel=channel,
+        user=user,
+        team=str(payload.get("team_id") or ""),
+        text=text,
+        respond=respond,
+        app_command=app_command,
+    )
+    return True
+
+
+async def run_command(
+    orch: Any,
+    *,
+    command: str,
+    channel: str,
+    user: str,
+    team: str,
+    text: str,
+    respond: Callable[[str], Awaitable[None]],
+    via: str = "command",
+    app_command: str = "",
+) -> None:
+    """Every gate and effect of one channel command, after its de-duplication.
+
+    *app_command* is the app's own slash command the owner typed (empty for a
+    runtime command or an action); once authorized it becomes the shown name.
+
+    The context bar's Create PR action (:mod:`.actions`) runs this same function
+    with ``via="action"``, so a click is authorized, audited and delivered exactly
+    as ``/create-pr`` is.
+    """
+    operation = "slack.code_channel.command"
+    resources = f"channel={channel} command=/{command}" + (
+        "" if via == "command" else f" via={via}"
+    )
     if not surface.workspace_admitted(team):
         surface.audit(
             user, operation, "denied", f"{resources} team_id={team}", "enterprise_origin_mismatch"
         )
-        return True
+        return
     from kiro_crew.messaging.identity import channel_inbound_permitted
     from kiro_crew.slack.channel_policy import channel_refusal
 
@@ -386,12 +485,12 @@ async def handle_slash(
         # Dropped without a reply, as every other inbound gate drops: the
         # response_url is Slack egress, and the transport may be the one refused.
         surface.audit(user, operation, "denied", resources, "channels governance policy")
-        return True
+        return
     binding = await asyncio.to_thread(store().get_binding, channel) if channel else None
     if binding is None:
         surface.audit(user, operation, "denied", resources, "not a bound code channel")
         await respond(NOT_A_CODE_CHANNEL_TEXT)
-        return True
+        return
     if command in _APP_SUBCOMMANDS:
         # `/kirocrew agent` and `/kirocrew approval`: one owner gate, one handler
         # shape (``authorize`` / ``handle_command``), each module's own audit.
@@ -399,19 +498,23 @@ async def handle_slash(
 
         picker = agent_picker if command == AGENT else approval_picker
         refusal = await picker.authorize(
-            orch, binding, user, team, f"channel={channel} user={user} via=command"
+            orch, binding, user, team, f"channel={channel} user={user} via={via}"
         )
         if refusal is not None:
             surface.audit(user, operation, "denied", resources, _REFUSED_REASON[command])
             if refusal:
                 await respond(refusal)
-            return True
+            return
         surface.audit(user, operation, "allowed", resources)
+        if app_command:
+            # The owner typed a name this app registered: shown from now on
+            # (``events._handle_slash`` does the same).
+            orch.slack_command = app_command
         if command == AGENT:
             await agent_picker.handle_command(orch, binding, user, text, respond, team=team)
         else:
             await approval_picker.handle_command(orch, binding, user, text, respond, team=team)
-        return True
+        return
     from kiro_crew.slack.code_channels.routing import (
         Gate,
         InboundResult,
@@ -424,7 +527,7 @@ async def handle_slash(
     if not is_allowed_user(user):
         surface.audit(user, operation, "denied", resources, "unauthorized sender")
         await respond(NOT_AUTHORIZED_TEXT)
-        return True
+        return
     origin = _origin_of(channel, binding, None)
     # The code channel's own activation applies on top of its origin's, exactly
     # as on the message path (routing.inbound_gate).
@@ -437,27 +540,64 @@ async def handle_slash(
             "channel or origin does not admit the bot",
         )
         await respond(NOT_AUTHORIZED_TEXT)
-        return True
+        return
     if await surface.is_archived(binding):
         surface.audit(user, operation, "denied", resources, "archived")
         await respond(ARCHIVED_TEXT)
-        return True
+        return
     target = ("", "")
     if command == CREATE_PR:
         can_pr, reason = await pr_capability(binding)
         if not can_pr:
             surface.audit(user, operation, "allowed", f"{resources} result={reason}")
-            _spawn(sync_commands(binding))  # the set offered /create-pr: correct it
+            from kiro_crew.slack.code_channels.comments import _idle
+
+            # The set offered /create-pr: correct it. After Slack's Stop only once
+            # that turn is over (the slot idle), as a pass of its own a later Stop
+            # still holds back; while it unwinds, the next turn start re-syncs.
+            if not surface.channel_stopped(binding.channel_id):
+                _spawn(sync_commands(binding))
+            elif _idle(binding):
+                with surface.own_pass():
+                    _spawn(sync_commands(binding))
             await respond(NO_PR_TEXT.get(reason, NO_PR_TEXT["not_a_repo"]))
-            return True
+            return
         target = await _pr_target(binding)
     if surface.channel_policy_refusal(channel, operation=operation, caller=user):
         # Again at the commit point: the policy may have changed during the
         # awaits above, and nothing is armed or run until it still admits.
         await respond(NOT_AUTHORIZED_TEXT)
-        return True
+        return
+    # Before the wrap-up is armed and the reply is sent, so a refused command can be repeated.
+    entry = f"/{command}" if via == "command" else f"{via}:{command}"
+    if not turn_admitted(orch, channel=channel, sender_id=user, thread_ts=None, entry=entry):
+        return
     surface.audit(user, operation, "allowed", resources)
     from kiro_crew.slack.code_channels import wrapup
+
+    # The gates above were read before awaits (the archive read, the PR check,
+    # the reply): asked again live right before each act. A person's command is
+    # not held back by Slack's Stop (it starts the next turn).
+    refusals: list[str] = []
+
+    async def admit(current: Binding | None) -> str:
+        # deliver_directed asks it right before the route, after its own awaits
+        # (a rebind, the session window's read), on the binding it routes to.
+        code = await surface.act_refusal(channel, current, team=team, stop=False)
+        if code:
+            refusals.append(code)
+        return code
+
+    async def tell_refused(refusal: str, *, armed: bool) -> None:
+        if armed:
+            # This call's own request (its tag), before the reply's await: never
+            # one another /wrap-up armed meanwhile.
+            wrapup._forget_request(channel, tag)
+        surface.audit(user, operation, "denied", resources, f"refused: {refusal}")
+        if refusal == "channel_off":
+            await respond(NOT_AUTHORIZED_TEXT)
+        elif refusal == "archived":
+            await respond(ARCHIVED_TEXT)
 
     delivered = False
     # This request's own tag, minted before any await: every cancel below
@@ -465,6 +605,10 @@ async def handle_slash(
     tag = wrapup.new_request_tag() if command == WRAP_UP else ""
     try:
         if command == WRAP_UP:
+            refusal = await surface.act_refusal(channel, binding, team=team, stop=False)
+            if refusal:
+                await tell_refused(refusal, armed=False)
+                return
             # Armed before delivery: the turn it starts may begin before the call returns.
             try:
                 await wrapup.request_wrap_up(channel, user, tag)
@@ -473,16 +617,23 @@ async def handle_slash(
                 logger.warning("code channel %s: /wrap-up not armed", channel, exc_info=True)
                 surface.audit(user, operation, "error", resources, "wrap-up not recorded")
                 await respond(WRAP_UP_FAILED_TEXT)
-                return True
-        await respond(ACK_TEXT.format(name=command))
+                return
+        if via == "action":
+            await respond(f"Running {ACTION_LABELS.get(command, command)}…")
+        else:
+            await respond(ACK_TEXT.format(name=command))
         event = {"channel": channel, "team": binding.team_id}
         delivered = await deliver_directed(
             orch,
             InboundResult(Gate.DIRECTED, binding=binding),
             event,
-            _prompt(command, user, text, worktree=target[0], branch=target[1], tag=tag),
+            _prompt(command, user, text, worktree=target[0], branch=target[1], tag=tag, via=via),
             user,
+            admit=admit,
         )
+        if refusals:
+            # Refused: nothing was delivered, and an armed wrap-up is disarmed below.
+            await tell_refused(refusals[-1], armed=command == WRAP_UP)
     except BaseException:
         # A raise or a cancel must not leave the request armed: the next
         # ordinary turn end would post a wrap-up nobody asked for.
@@ -494,4 +645,3 @@ async def handle_slash(
         raise
     if command == WRAP_UP and not delivered:
         await wrapup.cancel_wrap_up(channel, tag)
-    return True

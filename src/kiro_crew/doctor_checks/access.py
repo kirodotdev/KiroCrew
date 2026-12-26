@@ -168,7 +168,8 @@ def _doctor_name_grant_platform_scope() -> None:
             "This is the platform's scope, not your configuration. Windows could "
             "not report where the user's Documents folder is, so this check cannot "
             "tell whether a PowerShell profile runs before each command and "
-            "declines every name grant. Hooks that auto-approve on macOS and "
+            "declines every name grant, except in chats whose agent shell is known "
+            "to start without loading a profile. Hooks that auto-approve on macOS and "
             "Linux go to the approval card instead."
         )
         return
@@ -179,16 +180,61 @@ def _doctor_name_grant_platform_scope() -> None:
         # word. The others -- a relative `PATH` entry, an inherited `BASH_ENV`
         # or exported shell functions -- are named in the detail, which says
         # which one it is; a generic sentence there beats naming the wrong file.
+        # Exported functions are then listed by name, so a user can find what set them.
+        keep: tuple[str, ...] = ()
         if cli_doctor.platform_compat.IS_WINDOWS and refusal.code == name_grant.AMBIGUOUS_ENV:
-            remedy = "remove or rename the profile to restore them."
+            remedy = (
+                "chats whose agent shell is known to start without loading a profile "
+                "are not refused for it; elsewhere, remove or rename the profile to "
+                "restore them."
+            )
+            # The detail names the profile to remove, and a Documents folder can hold
+            # a space (OneDrive's "OneDrive - <Org>"), so its path prints whole.
+            keep = cli_doctor.platform_compat.windows_powershell_profile_paths() or ()
         else:
             remedy = "clear the environment state named above to restore them."
+            if refusal.code == name_grant.AMBIGUOUS_ENV:
+                remedy += _exported_functions_note()
+                keep = ("unset -f which",)
         render._print_wrapped(
             refusal.detail + ". Hooks that would auto-approve go to the approval "
-            "card while this holds; " + remedy
+            "card while this holds; " + remedy,
+            keep=keep,
         )
         return
     print("  hook auto-approve:  ✅ name grants can be satisfied on this platform")
+
+
+def _exported_functions_note() -> str:
+    """The exported shell functions this environment holds, as a sentence for the row.
+
+    The refusal detail names only the family, ``BASH_FUNC_*``, because it also reaches
+    the log and the approval card. Here the user reads it in their own terminal and has
+    to find what set it, so each function is named -- when its name is a plain shell
+    identifier, since the environment chose it and it is printed as is. ``which`` also
+    gets its usual source: the stock ``/etc/profile.d/which2.sh`` exports it into every
+    login shell on RHEL-family systems, with nothing done by the user.
+    """
+
+    from kiro_crew import name_grant
+
+    prefix = name_grant._BASH_FUNC_KEY_PREFIX
+    stems = (
+        key.removeprefix(prefix).removesuffix("%%").removesuffix("()")
+        for key in cli_doctor.os.environ
+        if key.startswith(prefix)
+    )
+    names = sorted(name for name in stems if name.isascii() and name.isidentifier())
+    if not names:
+        return ""
+    note = f" Exported shell functions: {', '.join(names)}."
+    if "which" in names:
+        note += (
+            " On RHEL-family systems such as Rocky Linux 9 and Amazon Linux 2023, the stock "
+            "/etc/profile.d/which2.sh exports `which` into every login shell; run "
+            "`unset -f which` in the shell you start Kiro Crew from."
+        )
+    return note
 
 
 #: Where an operator can actually READ the packaged blocked-commands doc.
@@ -224,14 +270,28 @@ def _doctor_credentials(issues: list[str]) -> None:
     del issues  # advisory-only diagnostic; keeps the call-site signature uniform
     print("\nCredentials")
     aws_dir = Path.home() / ".aws"
-    has_config = (aws_dir / "config").is_file()
-    has_creds = (aws_dir / "credentials").is_file()
-    if not has_config and not has_creds:
+    # A sandbox tier that hides ``~/.aws`` refuses the ``stat``, see ``_probe_file``.
+    has_config, config_refused = render._probe_file(aws_dir / "config")
+    has_creds, creds_refused = render._probe_file(aws_dir / "credentials")
+    # A file that answered decides the section; a refusal alone leaves the setup unknown.
+    refused = None if has_config or has_creds else config_refused or creds_refused
+    if refused is not None:
+        print(
+            f"  aws:         ⚠️  could not check ~/.aws "
+            f"({refused.strerror or type(refused).__name__})"
+        )
+        render._print_wrapped(
+            "If this shell runs inside an agent sandbox, the sandbox can hide ~/.aws: run "
+            "`kirocrew doctor` from your own terminal to see the AWS setup. Otherwise check "
+            "the ownership and permissions of ~/.aws."
+        )
+    elif not has_config and not has_creds:
         print("  aws:         ⏹ no ~/.aws config")
         render._print_wrapped(
             "Once you configure one, the SDK resolves credentials itself, so the agent "
-            "never needs to read the files. If you use AWS, run `aws configure sso` or "
-            "`aws configure` in your own terminal."
+            "never needs to read the files. If you use AWS, run `aws configure sso`, "
+            "`aws login` (for a project of the new AWS experience) or `aws configure` "
+            "in your own terminal."
         )
     else:
         # Resolved once and shared by the "could not ask" branches below: the
@@ -299,12 +359,12 @@ def _doctor_credentials(issues: list[str]) -> None:
             print("  profiles:    ✅ default (from ~/.aws/credentials)")
         else:
             print("  profiles:    ⚠️  ~/.aws present but `aws configure` lists no profile")
-        # credential_process is the setup worth calling out: it vends short-lived
-        # credentials on demand, so the agent's AWS calls keep working across a
-        # token expiry without anyone re-running a login.
+        # Reported as a fact about the profile in use, with no mark either way: a
+        # credential_process is one way to refresh credentials, not the setup to
+        # have, and a profile without one (SSO, a signed-in session) is not a fault.
         refreshes = cli_doctor._aws_auto_refreshes()
         if refreshes:
-            print("  refresh:     ✅ credential_process configured (auto-refreshing)")
+            print("  refresh:     ℹ  credential_process configured for the profile in use")
         elif refreshes is None:
             # Nothing here establishes whether credentials expire. Printing the ⏹
             # line anyway told operators with a working credential_process that
@@ -324,7 +384,7 @@ def _doctor_credentials(issues: list[str]) -> None:
             else:
                 print("  refresh:     ℹ️  install the AWS CLI to check for credential_process")
         else:
-            print("  refresh:     ⏹ no credential_process — credentials may expire mid-task")
+            print("  refresh:     ℹ  no credential_process for the profile in use")
     vendor = cli_doctor._credential_vendor_line()
     if vendor:
         print("  vending MCP: ✅ available")
@@ -345,7 +405,7 @@ def _doctor_credentials(issues: list[str]) -> None:
         # cannot copy back out intact — a broken link is barely better than the
         # dead pointer this replaced.
         print(f"    {_BLOCKED_COMMANDS_DOC_URL}")
-    else:
+    elif refused is None:
         render._print_wrapped(
             "With nothing configured, an agent reporting no AWS access is reporting "
             "the truth — configure a profile first, then re-run this check."

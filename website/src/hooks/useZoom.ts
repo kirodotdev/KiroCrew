@@ -1,16 +1,16 @@
 import { useState, useEffect, useCallback } from 'react'
-import { safeSetItem } from '../utils/safeStorage'
-import { OPENDYSLEXIC_BODY_STACK, OPENDYSLEXIC_MONO_STACK } from '../utils/fontFamilyOptions'
+import { safeGetItem, safeSetItem } from '../utils/safeStorage'
+import { OPENDYSLEXIC_BODY_STACK, OPENDYSLEXIC_MONO_STACK, ATKINSON_BODY_STACK, ATKINSON_MONO_STACK } from '../utils/fontFamilyOptions'
 import { resolveCustomFontFamily, CUSTOM_FONT_STORAGE_KEY, CUSTOM_FONT_LIGATURES_STORAGE_KEY } from '../utils/customFont'
 
-export type FontFamily = 'sans' | 'mono' | 'system' | 'opendyslexic' | 'custom'
+export type FontFamily = 'sans' | 'mono' | 'system' | 'opendyslexic' | 'atkinson' | 'custom'
 
-// The keyboard font-cycle rotates only the four presets — 'custom' is excluded
+// The keyboard font-cycle rotates only the five presets — 'custom' is excluded
 // on purpose: it is meaningless without a font chosen in the picker (it would
 // land on a Sans look-alike dead stop), mirroring the DisplayTab quick-toggle
 // filter. Cycling while family === 'custom' falls through to 'sans' (indexOf
 // returns -1), a sensible exit back to the presets.
-const FAMILIES: Exclude<FontFamily, 'custom'>[] = ['sans', 'mono', 'system', 'opendyslexic']
+const FAMILIES: Exclude<FontFamily, 'custom'>[] = ['sans', 'mono', 'system', 'opendyslexic', 'atkinson']
 // The two theme-able options read a role token an installed pack can fill, so a
 // pack's proportional face reaches Sans and its monospace face reaches Mono. An
 // unfilled token falls through to Kiro Crew's own stack, which is what leaves a
@@ -29,6 +29,7 @@ const FAMILY_MAP: Record<Exclude<FontFamily, 'custom'>, string> = {
   mono: "var(--theme-font-mono, var(--script-fallbacks-mono),'JetBrains Mono',ui-monospace,SFMono-Regular,monospace)",
   system: "var(--script-fallbacks),-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
   opendyslexic: OPENDYSLEXIC_BODY_STACK,
+  atkinson: ATKINSON_BODY_STACK,
 }
 
 // Native zoom bridge exposed by electron/preload.js. Chromium's per-origin
@@ -47,8 +48,8 @@ const zoomAPI = (): ZoomAPI | undefined => window.zoomAPI
 const LEGACY_ZOOM_KEY = 'mc-zoom'
 const LEGACY_FONT_SCALE_KEY = 'mc-font-scale'
 function migrateLegacyScale(api: ZoomAPI | undefined) {
-  const zoomRaw = localStorage.getItem(LEGACY_ZOOM_KEY)
-  const fontRaw = localStorage.getItem(LEGACY_FONT_SCALE_KEY)
+  const zoomRaw = safeGetItem(LEGACY_ZOOM_KEY)
+  const fontRaw = safeGetItem(LEGACY_FONT_SCALE_KEY)
   if (zoomRaw === null && fontRaw === null) return
   localStorage.removeItem(LEGACY_ZOOM_KEY)
   localStorage.removeItem(LEGACY_FONT_SCALE_KEY)
@@ -68,18 +69,18 @@ export function useZoom() {
   const [zoom, setZoomPct] = useState(100)
   const zoomSupported = !!zoomAPI()
   const [family, setFamily] = useState<FontFamily>(
-    () => (localStorage.getItem('mc-font-family') as FontFamily) || 'sans'
+    () => (safeGetItem('mc-font-family') as FontFamily) || 'sans'
   )
   // The family named by the 'custom' option. Persisted separately so switching
   // Custom → Sans → Custom keeps the typed family, and applied to --font-body
   // only while `family === 'custom'`.
   const [customFontFamily, setCustom] = useState<string>(
-    () => localStorage.getItem(CUSTOM_FONT_STORAGE_KEY) || ''
+    () => safeGetItem(CUSTOM_FONT_STORAGE_KEY) || ''
   )
   // Whether the Custom font shows ligatures. Default on (only the explicit
   // string 'false' disables), so existing custom users keep today's behaviour.
   const [customFontLigatures, setLigatures] = useState<boolean>(
-    () => localStorage.getItem(CUSTOM_FONT_LIGATURES_STORAGE_KEY) !== 'false'
+    () => safeGetItem(CUSTOM_FONT_LIGATURES_STORAGE_KEY) !== 'false'
   )
 
   useEffect(() => {
@@ -147,6 +148,7 @@ export function useZoom() {
       const isDefaultFamily = family === 'sans'
       const cliDefaultAutoMono = ui === 'cli' && isDefaultFamily
       const cliOpenDyslexicMono = ui === 'cli' && family === 'opendyslexic'
+      const cliAtkinsonMono = ui === 'cli' && family === 'atkinson'
 
       let bodyStack: string
       if (family === 'custom') {
@@ -158,6 +160,8 @@ export function useZoom() {
         bodyStack = FAMILY_MAP.mono
       } else if (cliOpenDyslexicMono) {
         bodyStack = OPENDYSLEXIC_MONO_STACK
+      } else if (cliAtkinsonMono) {
+        bodyStack = ATKINSON_MONO_STACK
       } else {
         bodyStack = FAMILY_MAP[family]
       }
@@ -176,13 +180,14 @@ export function useZoom() {
       // data-font-family="custom", so it only takes effect in Custom mode.
       html.dataset.customLigatures = customFontLigatures ? 'on' : 'off'
 
-      // Apply or clear the --mono inline override. Only opendyslexic overrides
-      // today, so the branch is explicit rather than table-driven — a future
-      // a11y font with its own mono variant becomes a second `||` in the
-      // condition. Removing the inline value on switch-away lets the CSS :root
-      // default (JetBrains Mono) take over again.
-      if (family === 'opendyslexic') {
-        html.style.setProperty('--mono', OPENDYSLEXIC_MONO_STACK)
+      // Apply or clear the --mono inline override. opendyslexic and atkinson
+      // override --mono to their own monospace face so code blocks, inline
+      // code, and the diff viewer render in the a11y font; leaving either
+      // removes the inline override so the CSS :root default (JetBrains Mono)
+      // takes over again. Explicit `||` rather than a lookup table because
+      // only these a11y fonts carry their own mono variant.
+      if (family === 'opendyslexic' || family === 'atkinson') {
+        html.style.setProperty('--mono', family === 'opendyslexic' ? OPENDYSLEXIC_MONO_STACK : ATKINSON_MONO_STACK)
       } else {
         html.style.removeProperty('--mono')
       }

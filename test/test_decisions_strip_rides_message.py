@@ -35,6 +35,7 @@ from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.decisions import outcomes
 from kiro_crew.history import ConversationLog
 from kiro_crew.providers.base import LLMEvent
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 STRIP = {
     "turn_id": "turn-7",
@@ -58,6 +59,20 @@ def clean_registry():
     outcomes.reset()
     yield
     outcomes.reset()
+
+
+@pytest.fixture
+def generous_decision_log_append(monkeypatch):
+    """Lift the decision-log append deadline for tests that read a published strip.
+
+    ``model_route`` publishes a strip row only after ``decisions.log.append`` wrote
+    it, and that append gives up after ``_APPEND_TIMEOUT_SECONDS`` (0.5 s). On a
+    loaded Windows runner the lock wait outlasts it, the row is dropped, and the
+    test reads a strip missing a turn. Raised to a lost-run bound, not removed.
+    """
+    from kiro_crew import platform_log_append
+
+    monkeypatch.setattr(platform_log_append, "_APPEND_TIMEOUT_SECONDS", FALLBACK_TIMEOUT_SECS)
 
 
 def _slot(key: str = "chat-strip-1") -> _ChatSlot:
@@ -372,3 +387,42 @@ class TestConsumedOnce:
         assert len(rows) == 2
         assert _strip_of(rows[0]) == [STRIP]
         assert _strip_of(rows[1]) is None
+
+
+class TestARowTheRetiredToolRiskPointStamped:
+    """A tool row an older build stamped with ``meta.decisions_tool_risk`` still loads.
+
+    Nothing reads or writes that key now; the transcript keeps what it holds, and the
+    client draws no badge for it. The line is written as the older build wrote it, so
+    the read is the one a person reopening that chat gets.
+    """
+
+    _OLD_META = {
+        "tool_call_id": "tc-1",
+        "decisions_tool_risk": {
+            "point": "tool.risk",
+            "tier": "risky",
+            "p": 0.88,
+            "tool": "bash",
+            "flagged": True,
+        },
+    }
+
+    def test_the_old_line_reads_back_as_the_tool_row_it_was(self, tmp_path):
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("dashboard:chat-1", "user", "clean up /data")
+        transcript = next(tmp_path.rglob("*.jsonl"))
+        line = {"role": "tool", "content": "bash", "ts": "", "meta": self._OLD_META}
+        with transcript.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(line) + "\n")
+
+        rows = ConversationLog(base_dir=tmp_path).read_messages("dashboard:chat-1")
+        tool = [r for r in rows if r.get("role") == "tool"]
+        assert len(tool) == 1 and tool[0]["content"] == "bash"
+        assert tool[0]["meta"]["tool_call_id"] == "tc-1"
+
+    def test_saving_the_old_row_again_does_not_fail(self):
+        entry = _build_message_entry_uncached(
+            {"role": "tool", "content": "bash", "meta": dict(self._OLD_META)}
+        )
+        assert entry is not None and entry["content"] == "bash"

@@ -120,12 +120,12 @@ def admission_source() -> CapabilityContribution:
 def admission_usage() -> Mapping[str, Mapping[str, int]]:
     """``principal id -> {"active", "queued"}`` from the fair scheduler.
 
-    Raises when admission is off, so the People page reports usage as
-    unavailable rather than as zero.
+    Raises ``people.UsageOff`` when admission is off, so the People page reports
+    usage as not counted rather than as zero or as a failure.
     """
     service = admission_gate.installed_service()
     if service is None or not service.enabled:
-        raise LookupError("fair admission is off")
+        raise people.UsageOff("fair admission is off")
     snap = service.scheduler.snapshot()
     principals = snap.get("principals")
     out: dict[str, dict[str, int]] = {}
@@ -142,14 +142,17 @@ def admission_usage() -> Mapping[str, Mapping[str, int]]:
 def work_broadcaster(state: Any) -> Callable[[AcceptedWork], None]:
     """A work-store listener that pushes each record to the dashboard's sockets.
 
-    The frame names the tab showing the session (``dashboard_slot_key``) so the
-    work list, which reads by tab key, receives it.
+    The frame names the tab showing the session (``dashboard_tab_name``, else the
+    key folded by ``dashboard_slot_key``) so the work list, which reads by tab
+    key, receives it. A Task Runner result chat and a workflow result tab are
+    found by the published tab name.
     """
     from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+    from kiro_crew.session_surface import dashboard_tab_name
 
     def broadcast(work: AcceptedWork) -> None:
         try:
-            slot_key = dashboard_slot_key(work.session_key)
+            slot_key = dashboard_tab_name(work.session_key) or dashboard_slot_key(work.session_key)
         except Exception:  # noqa: BLE001 -- an unresolvable key still sends the frame
             slot_key = ""
         frame = work_frame(work, slot_key=slot_key)

@@ -153,6 +153,42 @@ def test_private_policy_delete_refuses_standing_lesson(tmp_path, monkeypatch, ap
         store.close()
 
 
+@pytest.mark.parametrize(
+    ("source", "proposes"), [("user_explicit", False), ("consolidation", True)]
+)
+def test_private_policy_delete_follows_the_writer_rule(
+    tmp_path, monkeypatch, source, proposes
+) -> None:
+    """On the private-policy (``propose_semantic_delete``) branch the writer rule decides
+    whether a finding's delete is proposed.
+
+    A finding a person saved raises no proposal, as a standing rule does not; one an
+    automatic writer stored is still proposed to the owner as before.
+    """
+    store = _v2_store(tmp_path, monkeypatch)
+    try:
+        rule = "in repo foo the flaky timing test needs a wider bound"
+        assert store.write_lesson(rule, "knowledge", source=source, applies=LESSON_APPLIES_ON_TOPIC)
+        key = _lesson_key(rule)
+        assert _row_alive(store, key), "precondition: the finding is stored"
+
+        proposed: list[str] = []
+        original = store.propose_semantic_delete
+
+        def _record(k, src):
+            proposed.append(k)
+            return original(k, src)
+
+        monkeypatch.setattr(store, "propose_semantic_delete", _record)
+
+        _consolidator(store)._write_structured_memory(_delete_result(key), key="s1")
+
+        assert proposed == ([key] if proposes else [])
+        assert _row_alive(store, key), "a v2 delete is a proposal, never a tombstone"
+    finally:
+        store.close()
+
+
 def test_allowed_delete_compare_and_deletes_against_the_checked_body(
     tmp_path, monkeypatch, caplog
 ) -> None:
@@ -172,9 +208,10 @@ def test_allowed_delete_compare_and_deletes_against_the_checked_body(
     store = _v1_store(tmp_path)
     try:
         rule = "always keep one commit per PR"
-        # The row the store actually holds is a STANDING rule.
+        # The row the store actually holds is a STANDING rule, written by an automatic
+        # writer: a person's row is refused by its writer before the compare is reached.
         assert store.write_lesson(
-            rule, "preference", source="user_explicit", applies=LESSON_APPLIES_ALWAYS
+            rule, "preference", source="consolidation", applies=LESSON_APPLIES_ALWAYS
         )
         key = _lesson_key(rule)
         assert _row_alive(store, key)

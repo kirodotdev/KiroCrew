@@ -1,42 +1,30 @@
-"""The structured detectors in front of the credential plan, behind an internal switch.
+"""The rule table as the credential plan, and its stream side.
 
 :func:`kiro_crew.security.redaction._credential_redaction_plan` is the one plan
 every credential entry point splices (``redact_credentials``,
-``redact_credentials_with_records``, ``pass_compose``). With the internal switch
-(:func:`use_rule_table`) ON it calls :func:`credential_plan_via_table`:
+``redact_credentials_with_records``, ``pass_compose``). It calls
+:func:`credential_plan`:
 
 1. the structured detectors (:mod:`.engine`) read the text and resolve their hits;
-2. each Secret hit is replaced by
-   :data:`~kiro_crew.security.redaction.REDACTED_CREDENTIAL_TAG`, and each
-   Identifier value (:func:`.protection.masks_for`) by as many :data:`PLACEHOLDER`
-   characters, which no pass reads as part of a credential;
-3. the plan's own passes run on that text: pass 1 without the branches the
-   detectors cover (:func:`residual_matches`), then passes 2-4 unchanged;
-4. their spans are moved back onto the original text (a span edge inside a tag
-   widens to the whole hit the tag replaced) and merged with the Secret hits. An
-   Identifier value is restored as it was unless a pass's span covers it.
+2. a ``token`` URL parameter value that only the ``url.token_param.token`` row reads
+   stays where the owner's companion URL prefixes exempt it
+   (``redaction._exempt_token_values``);
+3. each other Secret hit becomes a span replaced by
+   :data:`~kiro_crew.security.redaction.REDACTED_CREDENTIAL_TAG` (a base64 or hex
+   run whose decoded text holds a secret by
+   ``[REDACTED: encoded credential]``); only the value is replaced, the label,
+   header name or URL around it stays.
 
-With the switch OFF nothing here runs and the plan is unchanged.
-
-Pass 1 without the covered branches
------------------------------------
-With the switch on, pass 1 does not report a match whose rule is in
-:data:`COVERED_RULES` (the detectors read those formats), nor a bare AWS key ID
-(an Identifier), nor a labelled ``AccessKeyId`` whose value holds a
-:data:`PLACEHOLDER` (a protected key ID). Every other branch runs as before,
-including the URL userinfo branch; passes 2-4 are not narrowed. The stream's
-pass-1 holds read the same matches (:func:`kiro_crew.security.redaction._pass1_matches`).
+Nothing else decides: a value no row reads is left as written. Identifier hits are
+never replaced.
 
 Shapes kept
 -----------
 * spans are ``(start, end, tag)``, sorted and disjoint;
-* one ``Redacted credential pattern (N chars)`` warning per Secret hit, in text
-  order, before the passes' own warnings; a pass-1 warning gives the length of
-  its span on the original text;
+* one warning per Secret hit, in text order;
 * ``rules`` maps each span's start to ``(rule, label)``. A Secret hit carries the
-  old pass-1 rule name for its format (``github_token``, ``aws_secret_access_key``,
-  ...), because the source cards read those names; its label is ``""`` and the
-  field name before the value stays visible.
+  older rule name for its format (``github_token``, ``aws_secret_access_key``, ...),
+  because the source cards read those names; its label is ``""``.
 
 Fail-closed
 -----------
@@ -45,43 +33,66 @@ over the WHOLE text with
 :data:`~kiro_crew.security.redaction.REDACTION_UNAVAILABLE_TAG`, one value-free
 warning, rule :data:`~kiro_crew.security.redaction.REDACTION_UNAVAILABLE_RULE`, a
 log line naming only the error's type, and one count on
-:data:`FAIL_CLOSED_METRIC`. It never raises and never returns the raw text.
+:data:`FAIL_CLOSED_METRIC`. It never raises and never returns the raw text. Where the
+joined-token reading leaves a candidate unread (one that overlaps a joined candidate),
+the same span covers only that candidate's stretch, and the rest of the text keeps its plan.
 
 Streaming
 ---------
 ``StreamRedactor`` asks :func:`stream_read` where the detectors need a buffer held:
 the start of any unit still undecided at the buffer's end, of any hit that would
 be cut, and the last :data:`~.stream.TAIL` characters, so a partial anchor is
-never committed. A unit decided while still running (a private-key block with no
+never committed. The joined-token parser (:func:`.readings.joined_candidates`) holds
+a candidate still open across blanks, line breaks and string joins, and keeps a cut
+outside complete candidates. The mapped NFKC reading (:func:`.readings.nfkc_candidates`)
+holds a folded ``eyJ`` run to its end or :data:`.readings._MAX_SPAN` raw characters.
+At that bound it masks the run and drops only its token-character continuation:
+other credential detectors can still mask a run past the link-token payload limit.
+A joined candidate is held only while the whole text could read it as a token,
+to its span bound. Other held text is committed through the credential plan.
+A unit decided while still running (a private-key block with no
 END past its bound) is replaced and the stream drops input to that unit's end
-(:func:`discard_run`). Each committed window is read after the raw text that
-preceded it (:func:`look_behind`), as the whole text reads it.
-
-The switch reads the owner's engine selector (``engine`` in the credential-redaction
-record, :func:`kiro_crew.security.redaction_switch.read_engine`) once per process;
-the dashboard handler republishes it on a change (:func:`publish_use_rule_table`).
-It is ON (structured) unless the owner chose ``legacy``.
+(:func:`discard_run`). A header, cookie or command-line value still running past its
+hold bound is replaced too, and the stream drops the rest of its line (one the decoded
+reading holds to its decoded line end or its JSON string's closing quote, an escaped
+member's value to that quote: ``stream.discard``), or the rest of the text once what it
+drops names a private-key block (:func:`line_drop_tail`). From such a drop on the stream
+also keeps its look-behind as the whole text is read (:func:`stream_left`), and every
+read of a window is joined with a read of it after that one, so a value paired with the
+end of the dropped text is masked. Each
+committed window is read after the raw text that
+preceded it and before the raw text after it (:func:`look_behind`), as the whole text
+reads it. A read that fails
+while the detectors can still load holds the whole buffer, never a cut chosen
+without them.
 """
 
 from __future__ import annotations
 
-import base64
-import binascii
 import bisect
 import contextlib
-import itertools
+import functools
 import logging
 import threading
-from collections.abc import Callable, Collection, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Pattern
 
 import kiro_crew.security.redaction as redaction
+from kiro_crew.default_ignorable import DEFAULT_IGNORABLE, DEFAULT_IGNORABLE_RUN_RE
+from kiro_crew.security.redaction_structured import charsets, encoded
+from kiro_crew.security.redaction_structured.readings import (
+    _MAX_SPAN,
+    _is_token_char,
+    folds_to_token_char,
+    joined_candidates,
+    nfkc_candidates,
+)
+from kiro_crew.terminal_safe import holds_control
 
 if TYPE_CHECKING:
     from kiro_crew.security.redaction_structured.model import Hit
-    from kiro_crew.security.redaction_structured.protection import Mask
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +123,14 @@ _OLD_RULE: dict[str, str] = {
     "aws.session_token.label": "aws_session_token",
     "pem.private_key": "private_key",
     "pgp.private_key": "private_key",
+    "encoded_credential": "encoded_credential",
+    "url.userinfo_password": "url_userinfo",
+    "telegram.bot_token": "telegram_bot_token",
+    "discord.bot_token": "discord_bot_token",
+    "openai.project_key": "openai_key",
+    "npm.token": "npm_token",
+    "pypi.token": "pypi_token",
+    "url.token_param.token": "token_parameter",
 }
 
 
@@ -120,221 +139,85 @@ def old_rule(rule_id: str) -> str:
     return _OLD_RULE.get(rule_id, "credential_pattern")
 
 
-#: Pass-1 rules whose formats the detectors read; pass 1 does not report them
-#: with the switch on. The URL userinfo branch and the vendor rows the detectors
-#: have no row for are not here and keep running.
-COVERED_RULES = frozenset({"private_key", "jwt", "aws_secret_access_key", "aws_session_token"})
-
-#: What a protected Identifier value is written as while the passes read the
-#: text: one private-use character per original character. No pass reads it as
-#: a word, a base64 or hex character, a separator or white space.
-PLACEHOLDER = "\U000f0000"
-#: What a :data:`PLACEHOLDER` the input itself carries is read as by the passes: the
-#: next private-use character, the same to every pass, so only a mask the plan wrote
-#: is a placeholder (a typed one beside a labelled secret would otherwise exempt it).
-_INPUT_PLACEHOLDER = "\U000f0001"
-
-
-def _passes_view(text: str) -> str:
-    """``text`` as the passes read it: same length, no input-borne :data:`PLACEHOLDER`."""
-    return text.replace(PLACEHOLDER, _INPUT_PLACEHOLDER) if PLACEHOLDER in text else text
-
-
-_KEY_ID_RULE = "aws_access_key_id"
-_JWT_RULE = "jwt"
-#: The Identifier row for the key ID and secret published in the AWS documentation.
-_DOC_EXAMPLE_RULE = "aws.doc_example"
-
-
-def _jose_refusal_ruled(text: str, m: Any) -> bool:
-    """Whether a pass-1 ``jwt`` match is one the detectors refuse by design.
-
-    The plan's passes read text whose detector Secret hits are already tags, so a
-    ``jwt`` match left there is a token the detectors refused. One refusal is by
-    design and stays visible: a first segment that decodes to no JSON object, an
-    ``eyJ`` run that is not a token. Every other refusal leaves the match to pass
-    1, as with the switch off: a signed token whose header names no ``alg`` (a
-    Flask or itsdangerous session cookie), ``alg: none``, a token glued to a
-    base64url character on its left (``session_<jwt>``), a trailing segment such
-    as ``.json``, a segment past a row's length bound, a payload that is not an
-    object.
-    """
-    from kiro_crew.jwt_header import is_jwt_header
-    from kiro_crew.security.redaction_structured.checks import _DECODE_CAP, b64url_json_object
-
-    head = m.group().split(".", 1)[0]
-    if len(head) > _DECODE_CAP:
-        return False
-    # A header Python cannot parse (an integer past its digit limit, nesting too
-    # deep) is still a JSON object to ``is_jwt_header``, which fails closed.
-    return b64url_json_object(head) is None and not is_jwt_header(head)
-
-
-#: Covered pass-1 rules that read a value after an AWS label. The detectors read
-#: that label only in the inputs they parse, so pass 1 keeps every match whose
-#: value the detectors have not ruled on (:func:`_labelled_value_ruled`).
-_LABELLED_RULES = frozenset({"aws_secret_access_key", "aws_session_token"})
-
-
-#: What may follow a protected Identifier inside a labelled value for the value to stay
-#: ruled on: a character that ends the value (a query separator, a quote, a blank). Any
-#: other follower (``.``, a letter, a digit, ``/``, ``+``, ``=``, ``-``, ``_``) glues more
-#: of a value to the protected part, and that tail is still a credential pass 1 removes.
-_VALUE_ENDERS = frozenset("&;,|)]}\"' \t\r\n")
-
-
-def _wholly_protected(value: str) -> bool:
-    """Whether ``value`` is a :data:`PLACEHOLDER` run (an Identifier mask) and nothing glued on.
-
-    A labelled value that starts with a protected Identifier and then continues
-    (a documentation example key, then ``.`` and a real secret) is not ruled on. What
-    follows the protected run may only be a character that ends the value, as the
-    ``&token=`` of a query string does: pass 4 judges that part on its own.
-    """
-    rest = value.lstrip(PLACEHOLDER)
-    return len(rest) < len(value) and (not rest or rest[0] in _VALUE_ENDERS)
-
-
-def _labelled_value_ruled(text: str, m: Any, rule: str, label: str) -> bool:
-    """Whether the detectors already ruled on a labelled AWS match's value.
-
-    They did only when the value is their tag (a Secret hit), is wholly
-    :data:`PLACEHOLDER` (a protected Identifier), or is a placeholder they keep
-    visible by design. A value they refused for its shape (an S3-compatible
-    secret that is not 40 characters, a session token under their length floor)
-    or one in a place they never read (mid-line after a word, past a newline,
-    past a wide separator) is kept, and pass 1 removes it as with the switch off.
-    """
-    from kiro_crew.security.redaction_structured.checks import is_placeholder
-
-    if not label:
-        return False
-    vs = m.start() + len(label)
-    if any(text.startswith(tag, vs) for tag in redaction.CREDENTIAL_REDACTION_TAGS):
-        return True
-    value = m.group()[len(label) :].strip("\"'")
-    return _wholly_protected(value) or is_placeholder(value)
-
-
-def residual_matches(text: str) -> Iterator[Any]:
-    """Pass 1's matches (``re.Match`` objects) over ``text`` without the covered branches.
-
-    Dropped: a match whose rule is in :data:`COVERED_RULES`, a bare AWS key ID
-    (an Identifier the detectors keep visible), and a labelled ``AccessKeyId``
-    whose value is wholly :data:`PLACEHOLDER` (its key ID is protected).
-    A ``jwt`` match is dropped only for a refusal the detectors make by design
-    (:func:`_jose_refusal_ruled`), and a labelled AWS secret or session token only
-    when the detectors ruled on its value (:func:`_labelled_value_ruled`); pass 1
-    still removes every other one.
-    """
-    for m in redaction._credential_matches(text):
-        rule, label = redaction._pass1_rule(m.group())
-        if rule in _LABELLED_RULES:
-            if _labelled_value_ruled(text, m, rule, label):
-                continue
-        elif rule in COVERED_RULES and (rule != _JWT_RULE or _jose_refusal_ruled(text, m)):
-            continue
-        if rule == _KEY_ID_RULE and (
-            not label or _wholly_protected(m.group()[len(label) :].strip("\"'"))
-        ):
-            continue
-        yield m
-
-
-# ── Switch ──
-
-#: The engine in force: None until this process first reads the owner's selector.
-_USE_RULE_TABLE: bool | None = None
-#: Bumped on every publish, under the lock, so a reader can tell a round trip
-#: (structured -> legacy -> structured) from no change: the answer is the same,
-#: the generation is not.
-_ENGINE_GENERATION = 0
-_PUBLISH_LOCK = threading.Lock()
-
-
-def publish_use_rule_table(enabled: bool) -> None:
-    """Set what :func:`use_rule_table` answers: the dashboard handler on a change, and tests."""
-    global _USE_RULE_TABLE, _ENGINE_GENERATION
-    with _PUBLISH_LOCK:
-        _USE_RULE_TABLE = bool(enabled)
-        _ENGINE_GENERATION += 1
-
-
-def engine_generation() -> int:
-    """How many times the engine was published in this process; any change, even back."""
-    return _ENGINE_GENERATION
-
-
-def _selected() -> bool:
-    """Whether the owner's record selects the structured engine; any failure reads True."""
-    try:
-        from kiro_crew.security import redaction_switch
-
-        return redaction_switch.read_engine() != redaction_switch.ENGINE_LEGACY
-    except Exception:
-        logger.warning("could not read the redaction engine selector; the structured engine runs")
-        return True
-
-
-def reload_engine_choice() -> bool:
-    """Read the owner's selector now and publish it; returns what :func:`use_rule_table` answers."""
-    enabled = _selected()
-    publish_use_rule_table(enabled)
-    return enabled
-
-
-def use_rule_table() -> bool:
-    """Whether the credential plan reads the structured detectors first (True) or not.
-
-    The first call in a process reads the owner's selector; later calls answer from memory.
-    """
-    global _USE_RULE_TABLE
-    enabled = _USE_RULE_TABLE
-    if enabled is None:
-        selected = _selected()
-        with _PUBLISH_LOCK:
-            if _USE_RULE_TABLE is None:
-                _USE_RULE_TABLE = selected
-            enabled = _USE_RULE_TABLE
-    return enabled
-
-
 # ── Detectors ──
 
 #: Set once a load fails, so a broken table costs one failed import per process
-#: rather than one per call; every plan then fails closed.
+#: rather than one per call; every plan then fails closed. A ``RecursionError``
+#: or ``MemoryError`` does not set it: that is the caller's exhausted stack or
+#: heap at that one call, not the table.
 _LOAD_FAILED = False
+
+#: Serializes the first load. Redaction's first call can come from two threads
+#: at once (the SEL writer thread redacts rows while the loop thread redacts
+#: an alert), and the fail-closed flag must never be set by that race.
+_LOAD_LOCK = threading.Lock()
 
 
 def _load() -> None:
-    """Import the detectors and build their table; raises if that ever failed."""
+    """Import the detectors and build their table; raises if that ever failed.
+
+    Race-safe by construction, in two parts. The modules come through
+    ``importlib.import_module``, which waits on the per-module import lock
+    until a module another thread is mid-importing has finished — a
+    ``from package import engine`` would instead resolve the PARENT'S
+    attribute, which can name a partially-initialized module while that
+    import is in flight, and ``engine.scan`` then raises on a module that is
+    fine. And the whole load holds ``_LOAD_LOCK``, so two first-callers
+    cannot interleave and ``_LOAD_FAILED`` is only ever set by a load that
+    genuinely failed (a bad table), never by concurrency — once set it
+    poisons every later plan fail-closed for the life of the process, which
+    is exactly right for a broken table and exactly wrong for a lost race.
+    """
     global _LOAD_FAILED
     if _LOAD_FAILED:
         raise RuntimeError("structured credential detectors unavailable")
-    try:
-        from kiro_crew.security.redaction_structured import engine, table
+    with _LOAD_LOCK:
+        if _LOAD_FAILED:
+            raise RuntimeError("structured credential detectors unavailable")
+        try:
+            import importlib
 
-        table.TABLE  # noqa: B018 - built at import; a bad row raises there
-        engine.scan  # noqa: B018
-    except Exception:
-        _LOAD_FAILED = True
-        raise
+            engine = importlib.import_module("kiro_crew.security.redaction_structured.engine")
+            table = importlib.import_module("kiro_crew.security.redaction_structured.table")
+
+            table.TABLE  # noqa: B018 - built at import; a bad row raises there
+            engine.scan  # noqa: B018
+        except (RecursionError, MemoryError):
+            # The caller's stack or heap ran out at this call, which says
+            # nothing about the table: this plan fails closed, the next one
+            # loads again. A table whose own import recursed without end
+            # would be retried, and fail closed, on every plan.
+            raise
+        except Exception:
+            _LOAD_FAILED = True
+            raise
 
 
-#: ``(context, window)`` a stream sets while it redacts one committed window.
-_LOOK_BEHIND: ContextVar[tuple[str, str] | None] = ContextVar(
+#: ``(context, window, armour_from, ahead, kept)`` a stream sets while it redacts one window.
+_LOOK_BEHIND: ContextVar[tuple[str, str, int, str, str] | None] = ContextVar(
     "kirocrew_structured_look_behind", default=None
 )
 
 
 @contextlib.contextmanager
-def look_behind(context: str, window: str) -> Iterator[None]:
-    """Read ``window`` after ``context`` (raw text already emitted) while inside.
+def look_behind(
+    context: str, window: str, armour_from: int = 0, ahead: str = "", kept: str = ""
+) -> Iterator[None]:
+    """Read ``window`` after ``context`` (raw text already emitted) and before ``ahead``
+    (raw text after it, held or dropped) while inside; only Secret hits that start in
+    ``window`` are kept, cut at its end. With ``kept`` (a stream's look-behind as the
+    whole text is read, :func:`stream_left`) the credential plan reads ``window`` after
+    it too and adds what that read masks.
 
     Only a plan over exactly ``window`` uses it; a plan over any other text (a
     URL the outbound check reads, a rewritten copy) reads that text alone.
+    ``armour_from`` (an offset in ``window``, negative inside ``context``) is where
+    the last committed private-key block's END line ends: the scan for private-key
+    blocks starts there, as whole text resumes it.
     """
-    token = _LOOK_BEHIND.set((context, window) if context else None)
+    token = _LOOK_BEHIND.set(
+        (context, window, armour_from, ahead, kept) if context or ahead or kept else None
+    )
     try:
         yield
     finally:
@@ -343,31 +226,40 @@ def look_behind(context: str, window: str) -> Iterator[None]:
 
 @dataclass(frozen=True, slots=True)
 class _Read:
-    """One detector read of ``context + text``; offsets in that window."""
+    """One detector read of ``context + text + ahead``; offsets in that window, where
+    ``text`` runs from ``base`` to ``end``."""
 
     window: str
     hits: list[Hit]
     resolved: list[Hit]
     open_from: int | None
     base: int
+    end: int
+    replace_open_from: int | None = None
+    armour_blocks: tuple[tuple[int, int], ...] = ()
 
 
 def _read(text: str, final: bool = True) -> _Read:
     from kiro_crew.security.redaction_structured.engine import resolve, scan
 
-    pair = _LOOK_BEHIND.get()
-    context = pair[0] if pair is not None and pair[1] == text else ""
+    look = _LOOK_BEHIND.get()
+    context, armour_from, ahead = (
+        (look[0], look[2], look[3]) if look is not None and look[1] == text else ("", 0, "")
+    )
     base = len(context)
-    window = context + text
-    result = scan(window, final=final, origin=base)
+    window = context + text + ahead
+    result = scan(window, final=final, origin=base, armour_from=max(0, base + armour_from))
     hits = [h for h in result.hits if h.start >= base]
-    return _Read(window, hits, resolve(hits), result.open_from, base)
-
-
-def _resolved(text: str, final: bool = True) -> tuple[list[Hit], int | None, int]:
-    """``(resolved hits, open_from, base)`` over ``context + text``; offsets in that window."""
-    read = _read(text, final)
-    return read.resolved, read.open_from, read.base
+    return _Read(
+        window,
+        hits,
+        resolve(hits),
+        result.open_from,
+        base,
+        base + len(text),
+        result.replace_open_from,
+        result.armour_blocks,
+    )
 
 
 def _secrets_of(read: _Read) -> list[Hit]:
@@ -375,31 +267,17 @@ def _secrets_of(read: _Read) -> list[Hit]:
 
     from kiro_crew.security.redaction_structured.model import SECRET
 
-    base = read.base
+    base, end = read.base, read.end
     return [
-        replace(h, start=h.start - base, end=h.end - base) if base else h
+        replace(h, start=h.start - base, end=min(h.end, end) - base) if base or h.end > end else h
         for h in read.resolved
-        if h.tier == SECRET
+        if h.tier == SECRET and h.start < end
     ]
-
-
-def _masks_of(read: _Read) -> list[Mask]:
-    """The protected Identifier values in ``text`` offsets (none in the look-behind)."""
-    from kiro_crew.security.redaction_structured.protection import masks_for
-
-    base = read.base
-    masks = masks_for(read.window, read.hits, read.resolved)
-    return [(s - base, e - base, r) for s, e, r in masks if s >= base]
 
 
 def secret_hits(text: str) -> list[Hit]:
     """The resolved Secret hits over ``text``, in text order, in ``text`` offsets."""
     return _secrets_of(_read(text))
-
-
-def protected_values(text: str) -> list[Mask]:
-    """The Identifier values the plan protects in ``text``, as ``(start, end, rule_id)``."""
-    return _masks_of(_read(text))
 
 
 # ── Plan ──
@@ -427,492 +305,111 @@ def _count_fail_closed() -> None:
         _counting.active = False
 
 
-def _fail_closed(text: str, exc: BaseException) -> _Plan:
+def _fail_closed(text: str, exc: BaseException, at: int = 0, stop: int | None = None) -> _Plan:
+    """The plan that replaces *text* from offset *at* (the whole text at 0) to *stop*
+    (its end when None)."""
+    stop = len(text) if stop is None else stop
     # A handler that redacts the warning below (the live log stream) fails the same
     # way; that nested failure still replaces its text but reports nothing more, so
     # one failure is one warning and one count.
+    what = "whole text" if (at, stop) == (0, len(text)) else "part of text"
     if not getattr(_reporting, "active", False):
         _reporting.active = True
         try:
             # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure -- logs the exception type only, never the text or a value
             logger.warning(
-                "credential redaction failed (%s); whole text replaced", type(exc).__name__
+                "credential redaction failed (%s); %s replaced", type(exc).__name__, what
             )
             _count_fail_closed()
         finally:
             _reporting.active = False
     return (
-        [(0, len(text), redaction.REDACTION_UNAVAILABLE_TAG)],
-        ["Redaction unavailable: whole text replaced"],
-        {0: redaction.REDACTION_UNAVAILABLE_RECORD},
+        [(at, stop, redaction.REDACTION_UNAVAILABLE_TAG)],
+        [f"Redaction unavailable: {what} replaced"],
+        {at: redaction.REDACTION_UNAVAILABLE_RECORD},
     )
 
 
-def _merge(engine: list[_Span], passes: list[_Span]) -> list[_Span]:
-    """Sorted, disjoint union of two span lists; an overlap keeps the earlier span's tag."""
-    out: list[_Span] = []
-    for start, end, tag in sorted(engine + passes, key=lambda s: (s[0], -s[1])):
-        if out and start < out[-1][1]:
-            if end > out[-1][1]:
-                out[-1] = (out[-1][0], end, out[-1][2])
-            continue
-        out.append((start, end, tag))
-    return out
+#: The table rule that reports a base64 or hex run whose decoded text holds a secret.
+_ENCODED_RULE = "encoded_credential"
 
 
-def _with_placeholders(text: str, masks: list[Mask]) -> str:
-    """``text`` with each mask's characters written as :data:`PLACEHOLDER`; same length.
+def _tag(rule_id: str) -> str:
+    """The placeholder a Secret hit of ``rule_id`` is replaced by."""
+    if rule_id == _ENCODED_RULE:
+        return redaction._REDACTED_ENCODED_CREDENTIAL_TAG
+    return redaction.REDACTED_CREDENTIAL_TAG
 
-    An input :data:`PLACEHOLDER` is read as :data:`_INPUT_PLACEHOLDER` (:func:`_passes_view`),
-    so every :data:`PLACEHOLDER` the passes see is a mask this plan wrote.
+
+#: The table row that reads a URL's ``token`` parameter.
+_TOKEN_PARAM_RULE = "url.token_param.token"
+
+
+def _warning(rule_id: str, length: int) -> str:
+    if rule_id == _ENCODED_RULE:
+        return f"Redacted base64-encoded credential ({length} chars)"
+    if rule_id == _TOKEN_PARAM_RULE:
+        return f"Redacted token parameter value ({length} chars)"
+    return f"Redacted credential pattern ({length} chars)"
+
+
+def _exempting_tokens(
+    read: _Read, defer_token_param: bool, token_param_prefixes: tuple[str, ...] | None
+) -> _Read:
+    """*read* without each ``token`` parameter hit the owner's companion URLs keep.
+
+    Only a value no other Secret hit touches is the exemption's to judge
+    (``redaction._exempt_token_values``); a value another row reads is masked.
     """
-    text = _passes_view(text)
-    parts: list[str] = []
-    cursor = 0
-    for start, end, _rule in masks:
-        parts.append(text[cursor:start])
-        parts.append(PLACEHOLDER * (end - start))
-        cursor = end
-    parts.append(text[cursor:])
-    return "".join(parts)
+    tokens = [h for h in read.hits if h.rule_id == _TOKEN_PARAM_RULE]
+    if not tokens:
+        return read
+    from dataclasses import replace
 
+    from kiro_crew.security.redaction_structured.engine import resolve
+    from kiro_crew.security.redaction_structured.model import SECRET
 
-def _padded(chunk: str) -> str:
-    """``chunk`` with the ``=`` padding a base64 run may have left off.
-
-    The bitmap check (:func:`well_formed_bitmap_head`) pads before it decodes, so a
-    payload with its padding omitted still reads as a whole picture and keeps its
-    mask. The credential checks beside it must read the run the same way, or a key in
-    that picture's metadata stays hidden under the mask.
-    """
-    return chunk + "=" * (-len(chunk) % 4)
-
-
-def _decodes_to_bare_secret(chunk: str) -> bool:
-    """Whether ``chunk``'s decoded bytes hold an unlabelled 40-character AWS secret.
-
-    Image bytes almost never carry 40 base64-alphabet bytes in a row, so a run that
-    does (text metadata such as a PNG ``tEXt`` chunk) is judged like any text.
-    """
-    import base64
-    import binascii
-
-    try:
-        raw = base64.b64decode(_padded(chunk), validate=True)
-    except (binascii.Error, ValueError):
-        return False
-    return redaction._text_contains_bare_secret(raw.decode("latin-1"))
-
-
-#: The Identifier rows whose mask is a bitmap's base64 payload.
-_IMAGE_MASKS = frozenset({"data_uri", "image.base64"})
-#: Rows whose genuine values never read as a bare secret (a macOS temp id is 28 to
-#: 30 characters of ``[a-z0-9_]``), so a mask over one that does is a typed key.
-_NEVER_BARE_MASKS = frozenset({"macos.temp_path"})
-#: An ``x-amz-id-2`` or ``HostId`` AWS issues is whole-byte base64 of at least 56
-#: characters (40 bytes or more), and an OpenSSH ``SHA256:`` fingerprint is the
-#: unpadded base64 of 32 bytes: both canonical (zero padding bits). A value of
-#: another shape that reads as a bare secret (a 40-character key, alone or glued to
-#: a few characters) is not one, so its mask is dropped and the passes judge it.
-_SHAPED_ID_MIN = {"aws.x_amz_id_2": 56, "ssh.fingerprint": 43}
-
-
-def _issued_id(rule: str, value: str) -> bool:
-    """Whether *value* has the shape the row *rule* names in :data:`_SHAPED_ID_MIN`."""
-    import base64
-    import binascii
-
-    padded = value + "=" * (-len(value) % 4)
-    if len(value) < _SHAPED_ID_MIN[rule] or (rule == "aws.x_amz_id_2" and padded != value):
-        return False
-    try:
-        return base64.b64encode(base64.b64decode(padded, validate=True)).decode() == padded
-    except (binascii.Error, ValueError):
-        return False
-
-
-def _temp_id(span: str) -> str:
-    """The ``<id>`` of a masked ``[/private]/var/folders/<b>/<id>/<T|C|0>``; the whole span
-    is one run of the bare-secret alphabet (``/`` is in it), so only the id is judged."""
-    from kiro_crew.security.redaction_structured.identifier_values import _TMP_PREFIX
-
-    _head, _sep, rest = span.partition(_TMP_PREFIX)
-    _bucket, _sep, rest = rest.partition("/")
-    return rest.partition("/")[0]
-
-
-def _temp_id_is_credential(temp_id: str) -> bool:
-    """Whether a temp-path ``<id>`` reads as a bare secret or decodes to a credential.
-
-    The encoded-credential walk reads the run from ``/var`` with the id inside it,
-    which decodes to nothing, so an encoded credential typed as the id is decoded
-    here on its own. A genuine id (28 to 30 characters of ``[a-z0-9_]``) does neither.
-    """
-    return (
-        redaction._text_contains_bare_secret(temp_id)
-        or bool(redaction._decode_b64_chunk(temp_id))
-        or _decodes_to_bare_secret(temp_id)
-    )
-
-
-def _unmask_encoded_credentials(text: str, masks: list[Mask]) -> list[Mask]:
-    """``masks`` without each one that touches a base64 run decoding to a credential.
-
-    The encoded-credential pass reads the text after the masks are written, so a
-    mask over such a run (an image payload with a key in its metadata, a request id
-    that decodes to one) would hide it. Each run a mask touches is decoded here on
-    the original text; a mask over a credential is dropped, and the pass then reads
-    and removes that run as it does with the switch off. ``masks`` are sorted and
-    disjoint, so one walk serves every run.
-    """
-    if not masks:
-        return masks
-    from kiro_crew.security.redaction_structured.protection import well_formed_bitmap_head
-
-    # A bitmap payload whose bytes do not open with that format's header (no file
-    # signature, or a signature typed in front of other bytes) that reads as a bare
-    # secret is a secret behind an image media type, however long it is padded.
-    dropped: set[int] = {
-        k
-        for k, (s, e, rule) in enumerate(masks)
-        if (
-            rule in _IMAGE_MASKS
-            and not well_formed_bitmap_head(text, s, e)
-            and redaction._text_contains_bare_secret(text[s:e])
-        )
-        or (rule in _NEVER_BARE_MASKS and _temp_id_is_credential(_temp_id(text[s:e])))
-        or (
-            rule in _SHAPED_ID_MIN
-            and not _issued_id(rule, text[s:e])
-            and redaction._text_contains_bare_secret(text[s:e])
-        )
-    }
-    i = 0
-    for m in redaction._B64_CHUNK_RE.finditer(text):
-        while i < len(masks) and masks[i][1] <= m.start():
-            i += 1
-        j = i
-        while j < len(masks) and masks[j][0] < m.end():
-            j += 1
-        if j > i:
-            run = _padded(m.group())
-            if redaction._decode_b64_chunk(run) or _decodes_to_bare_secret(run):
-                dropped.update(range(i, j))
-    return [mask for k, mask in enumerate(masks) if k not in dropped]
-
-
-def _unmask_credential_matches(text: str, masks: list[Mask]) -> list[Mask]:
-    """``masks`` without each one that overlaps a pass-1 match pass 1 still reports.
-
-    A value inside a credential (a hex ``Bearer`` token, a vendor token's hex body)
-    can also read as an Identifier such as a git object name. Hiding it would stop
-    pass 1 from matching the credential, so such a mask is dropped and pass 1
-    removes the credential as with the switch off. The same holds for the value
-    after an AWS secret or session-token label (a 64-character hex S3-compatible
-    secret reads as a git object name), except the published AWS example secret.
-    Matches for the other branches the detectors cover, and an AWS key ID match,
-    keep their masks, except a ``jwt`` match pass 1 keeps (one the detectors
-    refused, :func:`_jose_refusal_ruled`): a mask over it would hide the token.
-    """
-    if not masks:
-        return masks
-    skipped = (COVERED_RULES - _LABELLED_RULES) | {_KEY_ID_RULE}
-    spans: list[tuple[int, int, bool]] = []
-    for m in redaction._credential_matches(text):
-        rule = redaction._pass1_rule(m.group())[0]
-        if rule not in skipped or (rule == _JWT_RULE and not _jose_refusal_ruled(text, m)):
-            spans.append((m.start(), m.end(), rule in _LABELLED_RULES))
-    if not spans:
-        return masks
-    starts = [s for s, _e, _l in spans]
-    out: list[Mask] = []
-    for mask in masks:
-        i = bisect.bisect_right(starts, mask[1] - 1) - 1
-        # Pass-1 matches are disjoint and in order, so only the last one starting
-        # before the mask's end can overlap it.
-        if i >= 0 and spans[i][1] > mask[0]:
-            if not (spans[i][2] and mask[2] == _DOC_EXAMPLE_RULE):
-                continue
-        out.append(mask)
-    return out
-
-
-class _Covered(NamedTuple):
-    """A span a replacement covers that is not a detector hit (a presigned URL's signature)."""
-
-    start: int
-    end: int
-
-
-def _hit_probe(hits: Sequence[Any]) -> Callable[[int, int], bool]:
-    """A test for "does any hit overlap ``[start, end)``", in log time per call.
-
-    Hits may overlap one another, so the test keeps the furthest end reached by
-    the hits that start at or before each one: some hit starting before ``end``
-    overlaps the range exactly when that furthest end passes ``start``.
-    """
-    ordered = sorted((h.start, h.end) for h in hits)
-    starts = [s for s, _e in ordered]
-    reach = list(itertools.accumulate((e for _s, e in ordered), max))
-
-    def touches(start: int, end: int) -> bool:
-        i = bisect.bisect_left(starts, end) - 1
-        return i >= 0 and reach[i] > start
-
-    return touches
-
-
-def _token_param_gaps(
-    plain: str, hits: list[Hit], spans: list[_Span]
-) -> tuple[list[_Span], list[str]]:
-    """The parts of a ``token=`` value a detector hit only partly covers, still in clear.
-
-    The passes read the text with each hit replaced by the tag, so a value that
-    starts with a hit reads to the token parameter pass as already redacted and
-    is skipped. Main's pass redacts such a value now, gaps and all; this does the
-    same for every value a hit touches. ``plain`` is the text with only the masks
-    written (same length as the input).
-    """
-    tag = redaction.REDACTED_CREDENTIAL_TAG
-    out: list[_Span] = []
-    warnings: list[str] = []
-    touches = _hit_probe(hits)
-    for m in redaction._TOKEN_PARAM_RE.finditer(plain):
-        vs, ve = m.start(1), m.end(1)
-        if not touches(vs, ve):
-            continue
-        gaps = redaction._uncovered(vs, ve, spans)
-        if gaps:
-            out += [(s, e, tag) for s, e in gaps]
-            warnings.append(f"Redacted token parameter value ({ve - vs} chars)")
-    return out, warnings
-
-
-#: A SigV4 query signature is hex; the shortest real one (a SHA-256 HMAC) is 64 digits.
-_SIGV4_MIN_HEX = 32
-_SIGV4_PARAM = "x-amz-signature="
-_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
-
-
-def _sigv4_signature_spans(text: str, hits: list[Hit]) -> list[tuple[int, int]]:
-    """The ``X-Amz-Signature=`` values of presigned URLs, as ``(start, end)`` spans.
-
-    A presigned URL is a bearer link keyed on its signature, not on the key ID it
-    carries (the recorded decision "redaction classifies by what a value can do").
-    The key ID stays readable here, so the signature is what must go; left alone it
-    reads as a git object name (an Identifier) and the URL would stay usable until it
-    expires. A span a detector hit already covers is left to that hit.
-    """
-    lowered = text.lower()
-    out: list[tuple[int, int]] = []
-    touches = _hit_probe(hits)
-    at = lowered.find(_SIGV4_PARAM)
-    while at >= 0:
-        start = at + len(_SIGV4_PARAM)
-        end = start
-        while end < len(text) and text[end] in _HEX_DIGITS:
-            end += 1
-        if end - start >= _SIGV4_MIN_HEX and not touches(start, end):
-            out.append((start, end))
-        at = lowered.find(_SIGV4_PARAM, end)
-    return out
-
-
-def _encoded_secret_spans(text: str, masks: list[Mask], hits: list[Hit]) -> list[tuple[int, int]]:
-    """The base64 runs under an Identifier mask whose decoded bytes hold a structured Secret.
-
-    The encoded-credential check that drops a mask reads the decoded text with main's
-    patterns, which lack some structured detectors (a Google API key). A run whose
-    decode one of those detectors reads is claimed whole, since dropping its mask
-    alone would leave the run to a pass that cannot decode it to a credential.
-    """
-    if not masks:
-        return []
-    under_mask = _hit_probe([_Covered(a, b) for a, b, _rule in masks])
-    touches = _hit_probe(hits)
-    out: list[tuple[int, int]] = []
-    for m in redaction._B64_CHUNK_RE.finditer(text):
-        start, end = m.span()
-        if not under_mask(start, end) or touches(start, end):
-            continue
-        try:
-            raw = base64.b64decode(_padded(m.group()), validate=True)
-        except (binascii.Error, ValueError):
-            continue
-        if secret_hits(raw.decode("latin-1")):
-            out.append((start, end))
-    return out
-
-
-def _bearer_gaps(plain: str, hits: list[Hit], spans: list[_Span]) -> list[_Span]:
-    """The parts of an ``Authorization: Bearer`` value a detector hit only partly covers.
-
-    The passes read the text with each hit already a tag, which the Bearer branch
-    does not read as a value, so what follows the hit in the same value (a
-    selective-disclosure JWT's ``~`` disclosures) would stay in clear. Main's
-    branch removes the whole value; this claims the rest of every value a hit
-    touches. No warning is added: the hit's own warning names the value.
-    """
-    tag = redaction.REDACTED_CREDENTIAL_TAG
-    out: list[_Span] = []
-    touches = _hit_probe(hits)
-    for m in redaction._credential_matches(plain):
-        vs = m.end("bearer_prefix")
-        if vs < 0:
-            continue
-        ve = m.end()
-        if touches(vs, ve):
-            out += [(s, e, tag) for s, e in redaction._uncovered(vs, ve, spans)]
-    return out
-
-
-def _labelled_gaps(plain: str, hits: list[Hit], spans: list[_Span]) -> list[_Span]:
-    """The parts of a labelled AWS secret or session-token value a detector hit only partly covers.
-
-    A hit can cover just the first base64 run of a longer value (``%2F`` and more token
-    characters follow). The passes read the text with the hit already a tag, and the
-    labelled branch stops at the tag's blank, so the rest would stay in clear. Main's
-    branch removes the whole value; this claims the rest of every value a hit touches.
-    """
-    tag = redaction.REDACTED_CREDENTIAL_TAG
-    out: list[_Span] = []
-    touches = _hit_probe(hits)
-    for m in redaction._credential_matches(plain):
-        rule, label = redaction._pass1_rule(m.group())
-        if rule not in _LABELLED_RULES or not label:
-            continue
-        vs, ve = m.start() + len(label), m.end()
-        if touches(vs, ve):
-            out += [(s, e, tag) for s, e in redaction._uncovered(vs, ve, spans)]
-    return out
-
-
-def _joined(spans: list[_Span], extra: list[_Span]) -> list[_Span]:
-    """``spans`` with each ``extra`` span added, joined to a span it touches.
-
-    A Bearer value's rest shares one tag with the hit it follows, as main's single
-    match does. ``spans`` are sorted and disjoint; ``extra`` spans lie in their gaps.
-    """
-    if not extra:
-        return spans
-    added = set(extra)
-    out: list[_Span] = []
-    for start, end, tag in sorted(spans + extra):
-        if out and start <= out[-1][1] and ((start, end, tag) in added or out[-1] in added):
-            out[-1] = (out[-1][0], max(end, out[-1][1]), out[-1][2])
-            continue
-        out.append((start, end, tag))
-    return out
-
-
-def _combine(
-    text: str,
-    hits: list[Hit],
-    masks: list[Mask],
-    defer_token_param: bool,
-    judged_sri_values: Collection[str],
-    token_param_prefixes: tuple[str, ...] | None = None,
-) -> _Plan:
-    """Run the plan's passes with each hit tagged and each mask hidden; merge onto ``text``.
-
-    A mask never overlaps a hit (:func:`.protection.masks_for`), and writing it keeps
-    the text's length, so the hits' offsets hold on the masked text.
-    """
-    from kiro_crew.security.pass_compose import _map_back, _splice
-
-    tag = redaction.REDACTED_CREDENTIAL_TAG
-    hit_spans = [(h.start, h.end, tag) for h in hits]
-    # A presigned URL's signature is claimed like a hit; its Identifier mask is dropped.
-    signatures = sorted(
-        {*_sigv4_signature_spans(text, hits), *_encoded_secret_spans(text, masks, hits)}
-    )
-    if signatures:
-        hit_spans = sorted(hit_spans + [(s, e, tag) for s, e in signatures])
-        sig_starts = [s for s, _e in signatures]
-        sig_ends = [e for _s, e in signatures]
-
-        def _claimed(a: int, b: int) -> bool:
-            # Signatures are disjoint and sorted: the first one ending after ``a``
-            # overlaps ``[a, b)`` exactly when it starts before ``b``.
-            i = bisect.bisect_right(sig_ends, a)
-            return i < len(sig_starts) and sig_starts[i] < b
-
-        masks = [m for m in masks if not _claimed(m[0], m[1])]
-    masks = _unmask_credential_matches(text, _unmask_encoded_credentials(text, masks))
-    plain = _with_placeholders(text, masks)
-    # A ``token=`` value a hit touches is claimed here, gaps and all, before the
-    # passes read it: they would see it as tags and clear text mixed and size its
-    # warning on that. Its gaps are spliced like hits, so the token parameter
-    # pass skips the value and its one warning is the one written below.
-    # A signature tag is a replacement like a hit, so the value that encloses it
-    # (``token=X-Amz-Signature=<hex>.<rest>``) is claimed whole too.
-    covering: list[Any] = [*hits, *(_Covered(a, b) for a, b in signatures)]
-    gap_spans, gap_warnings = _token_param_gaps(plain, covering, hit_spans)
-    base = sorted(hit_spans + gap_spans)
-    tails = _bearer_gaps(plain, covering, base) + _labelled_gaps(plain, covering, base)
-    claimed = _joined(base, sorted(set(tails)))
-    masked, rows = _splice(plain, claimed)
-    pass_warnings: list[str] = []
-    pass_rules: dict[int, tuple[str, str]] = {}
-    pass1 = redaction._pattern_pass(masked, pass_warnings, pass_rules, True)
-    # A pass-1 warning gives its span's length on the original text.
-    pass_warnings = [
-        f"Redacted credential pattern ({end - start} chars)"
-        for start, end, _t in _map_back(pass1, rows)
+    taken = [
+        h
+        for h in resolve([h for h in read.hits if h.rule_id != _TOKEN_PARAM_RULE])
+        if h.tier == SECRET
     ]
-    found, pass_warnings, pass_rules = redaction._later_passes(
-        masked,
-        list(pass1),
-        pass_warnings,
-        pass_rules,
-        defer_token_param,
-        judged_sri_values,
-        token_param_prefixes,
+    starts = [h.start for h in taken]
+
+    def touched(h: Hit) -> bool:
+        i = bisect.bisect_left(starts, h.end) - 1
+        return i >= 0 and taken[i].end > h.start
+
+    whole = sorted((h.start, h.end) for h in tokens if not touched(h))
+    kept = redaction._exempt_token_values(
+        read.window, whole, defer_token_param, token_param_prefixes
     )
-    moved = _map_back(found, rows)
-    spans = _merge(claimed, moved)
-    pass_warnings += gap_warnings
-
-    rules: dict[int, tuple[str, str]] = {}
-    for (m_start, _m_end, _t), (start, _end, _tag) in zip(found, moved, strict=True):
-        rules.setdefault(start, pass_rules.get(m_start, ("credential_pattern", "")))
-    for start, _end, _tag in gap_spans:
-        rules.setdefault(start, ("token_parameter", ""))
-    for h in hits:
-        rules[h.start] = (old_rule(h.rule_id), "")
-    kept = {s for s, _e, _t in spans}
-    rules = {s: r for s, r in rules.items() if s in kept}
-    for s in kept - rules.keys():
-        rules[s] = ("credential_pattern", "")
-    warnings = [f"Redacted credential pattern ({h.end - h.start} chars)" for h in hits]
-    warnings += [f"Redacted credential pattern ({e - s} chars)" for s, e in signatures]
-    return spans, warnings + pass_warnings, rules
+    if not kept:
+        return read
+    hits = [h for h in read.hits if h.rule_id != _TOKEN_PARAM_RULE or (h.start, h.end) not in kept]
+    return replace(read, hits=hits, resolved=resolve(hits))
 
 
-def credential_plan_via_table(
+def credential_plan(
     text: str,
     defer_token_param: bool = False,
-    judged_sri_values: Collection[str] = (),
     token_param_prefixes: tuple[str, ...] | None = None,
 ) -> _Plan:
-    """The credential plan with the structured detectors read first. Never raises.
+    """The credential plan: the rule table's Secret hits (module docstring).
 
-    Arguments and result are ``redaction._credential_redaction_plan``'s; the
-    owner-view bypass is decided by that caller before this runs.
+    Arguments and result are ``redaction._credential_redaction_plan``'s; the owner's
+    bypass is decided by that caller before this runs. Never raises.
     """
     try:
         if not isinstance(text, str):
             raise TypeError("text must be a str")
         _load()
-        read = _read(text)
-        hits, masks = _secrets_of(read), _masks_of(read)
-        if not hits and not masks:
-            return redaction._main_plan(
-                _passes_view(text), defer_token_param, judged_sri_values, token_param_prefixes, True
-            )
-        return _combine(
-            text, hits, masks, defer_token_param, judged_sri_values, token_param_prefixes
-        )
+        read = _exempting_tokens(_read(text), defer_token_param, token_param_prefixes)
+        hits = _secrets_of(read)
+        spans = [(h.start, h.end, h.quote + _tag(h.rule_id) + h.quote) for h in hits]
+        warnings = [_warning(h.rule_id, h.end - h.start) for h in hits]
+        rules = {h.start: (old_rule(h.rule_id), "") for h in hits}
+        return spans, warnings, rules
     except Exception as exc:
         return _fail_closed(text if isinstance(text, str) else "", exc)
 
@@ -926,7 +423,7 @@ class StreamRead:
 
     ``cut`` is the furthest the buffer may be committed. When ``tail`` is set, a
     Secret unit starting at ``cut`` is decided while still running to the
-    buffer's end: the stream replaces it and drops input to its end.
+    buffer's end: the stream replaces it with ``tag`` and drops input to its end.
     ``undecided`` is set when ``cut`` stops at a unit the detectors have not
     decided yet (an open unit, or a hit the cut would split), rather than only
     at the anchor-prefix margin.
@@ -935,21 +432,115 @@ class StreamRead:
     cut: int
     tail: str = ""
     undecided: bool = False
+    tag: str = redaction.REDACTED_CREDENTIAL_TAG
+    #: ``(BEGIN, END line end)`` of each private-key block that ended, in buffer
+    #: offsets: once a BEGIN is committed, its end is the stream's next ``armour_from``.
+    armour_blocks: tuple[tuple[int, int], ...] = ()
+    #: ``(start, end)`` of each Secret hit the read decided, in buffer offsets.
+    secrets: tuple[tuple[int, int], ...] = ()
+    #: The drop is that of a value replaced at its hold bound (``model.HELD_TAILS``: a
+    #: header, cookie or command-line value's line, ``headers._held``, or a JSON string
+    #: value's rest), and nothing that runs further: never set with a drop to the end of
+    #: the text. ``seen`` is what that drop has read so far for :func:`line_drop_tail`.
+    held: bool = False
+    seen: str = ""
 
 
 #: How every credential placeholder starts (``[REDACTED: credential]`` and the rest).
 _TAG_HEAD = "[REDACTED"
+#: A folded token run withheld at its raw span bound; only its continuation is dropped.
+_TAIL_NFKC = "nfkc-token"
+
+
+@functools.lru_cache(maxsize=4096)
+def ends_word(c: str) -> bool:
+    """Whether *c* ends a word for the stream's holds: a blank, or a non-ASCII
+    character that no reader folds onto ASCII. Every anchor literal and credential
+    is ASCII, so a CJK character, which writing in those scripts puts where English
+    puts a blank, cannot sit inside one. A character a label match folds onto an
+    ASCII letter (``ſ`` reads as ``s`` under :func:`.charsets.ascii_lower` and a
+    case-blind regex) can, so it stays inside the word. So does a default-ignorable
+    character (``U+200B``): it renders as nothing, and the credential plan reads a
+    token through it."""
+    if c.isspace():
+        return True
+    if c.isascii() or ord(c) in DEFAULT_IGNORABLE:
+        return False
+    folds = (charsets.ascii_lower(c), c.casefold(), c.lower(), c.upper())
+    # A character the plan's NFKC reading takes for token characters (a full-width,
+    # math-bold or superscript letter or digit) can sit inside a credential too, so the
+    # stream holds the run until a blank or a character that folds to nothing ends it.
+    return not (any(f.isascii() for f in folds) or folds_to_token_char(c))
+
+
+def word_start(buf: str, pos: int) -> int:
+    """*pos* moved back to the start of the word it falls in (see :func:`ends_word`).
+
+    The stream snaps the detectors' fixed tail hold back to here. Snapping to a
+    blank alone held a whole Chinese or Japanese paragraph back from the live chat,
+    since that prose has none."""
+    return _last_word_end(buf, pos) + 1
+
+
+def closer_end(buf: str, end: int) -> int:
+    """Where the closer after a value that ends at *end* ends, or *end* when none follows:
+    the quote, escaped quote or ``</key>`` tag the known-key reader closes it on (full-width
+    quotes, and a tag's full-width rest after its ``<``, too). A window that ends before it
+    reads no closed value, so a stream commits it with the value."""
+    head = charsets.fold_wide(buf[end : end + 2])
+    if head[:1] in ("'", '"'):
+        return end + 1
+    if head == '\\"':
+        return end + 2
+    if buf.startswith("<", end) and head == "</":
+        tag = charsets.fold_wide(buf[end : end + charsets.KEY_MAX + 4])
+        close = charsets.run_end(tag, 2, charsets.KEY_CHARS, charsets.KEY_MAX + 1)
+        if tag.startswith(">", close):
+            return end + close + 1
+    return end
+
+
+#: Every ASCII character :func:`ends_word` accepts (each one ``str.isspace`` accepts).
+#: Any other ASCII character stays inside a word.
+_ASCII_BLANKS = " \n\t\r\x0b\x0c\x1c\x1d\x1e\x1f"
+
+
+def _last_word_end(buf: str, end: int | None = None) -> int:
+    """The index of the last character of ``buf[:end]`` that :func:`ends_word`, or -1.
+
+    The stream asks this of its whole buffer on every feed, and a long run with no
+    blank (a key body, a base64 line) is common, so no character is checked one at
+    a time. ``str.rfind`` finds the last ASCII blank. After it only a non-ASCII
+    character can end a word, so windows that double backwards from ``end`` skip any
+    slice ``str.isascii`` accepts. In any other slice each distinct character is
+    checked once, and ``str.rfind`` finds the last of those that end a word: the work
+    stays linear in the distance walked back, with a per-character cost in C."""
+    hi = len(buf) if end is None else end
+    blank = -1
+    for c in _ASCII_BLANKS:
+        blank = max(blank, buf.rfind(c, blank + 1, hi))
+    size = 64
+    while hi > blank + 1:
+        lo = max(blank + 1, hi - size)
+        window = buf[lo:hi]
+        if not window.isascii():
+            enders = [c for c in set(window) if ends_word(c)]
+            if enders:
+                return lo + max(window.rfind(c) for c in enders)
+        hi, size = lo, size * 2
+    return blank
 
 
 def _tail_cut(buf: str, base: int, cut: int) -> int:
-    """The fixed tail hold, ending at the last word: ``cut`` moved up past the last blank.
+    """The fixed tail hold, ending at the last word: ``cut`` moved up past the last
+    character that ends a word (:func:`ends_word`).
 
     A partial anchor literal is one word (``ghp_``, ``eyJ``, ``https://``, a key
     spelling); an anchor that spans a blank (a private-key header, a labelled key
     and its value) is a unit the detectors report undecided, or one the passes'
     own stream holds keep. So only the last word needs holding.
     """
-    blank = max(buf.rfind(c) for c in " \t\r\n")
+    blank = _last_word_end(buf)
     if blank == -1:
         return cut
     # A redaction tag holds a blank; a cut inside one would hand half a tag to a
@@ -960,32 +551,113 @@ def _tail_cut(buf: str, base: int, cut: int) -> int:
     return max(cut, base + blank + 1)
 
 
-def stream_read(context: str, buf: str, *, boundary: bool = False) -> StreamRead | None:
-    """The detectors' hold on ``buf`` read after ``context``; None with the switch off.
+def stream_read(
+    context: str,
+    buf: str,
+    *,
+    boundary: bool = False,
+    armour_from: int = 0,
+    as_written: bool = False,
+    kept: str = "",
+    after_kept: bool = False,
+) -> StreamRead | None:
+    """The detectors' hold on ``buf`` read after ``context``.
 
-    None also when the detectors cannot load: the batch plan fails closed on the
-    same error, so there is nothing to hold for.
+    None only once a load has failed for good (``_LOAD_FAILED``): every later batch
+    plan fails closed over its whole window, so there is nothing to hold for. Any
+    other failure to read (a ``RecursionError`` or ``MemoryError`` that left the
+    detectors loadable, or an error inside the read itself) holds the whole buffer
+    as undecided: the next batch plan may succeed, and a cut chosen without the
+    detectors could split a credential and stream its unanchored tail as written.
+    shortcut: while reads keep failing, nothing with no credential anchor is
+    committed until a read succeeds or the stream flushes (whose batch plan fails
+    closed on a failure); bound the hold if a read can fail for a whole long turn.
+
+    When ``context`` or ``buf`` holds a default-ignorable character, the text with them
+    removed is read too (:func:`_joined_stream_read`) and the smaller cut wins; so is that
+    text after ``kept``, the stream's look-behind as the whole text is read
+    (:func:`stream_left`), when it differs from ``context``; and when ``buf`` holds a
+    control character, ``buf`` in each reading of control codes after ``context`` in the
+    same reading (``redaction._CONTROL_READERS``), or, when ``context`` alone holds one, in
+    each reading whose code ``context`` ends in. ``as_written`` reads only the text as
+    written, after ``context``; ``after_kept`` says that ``context`` is that look-behind, so
+    a unit that began in it does not hold the blanks and line breaks the buffer starts with
+    (:func:`.stream.open_after_runs`).
 
     With ``boundary`` (a display boundary: a tool call, a prompt, the turn's end)
     the fixed :data:`~.stream.TAIL` hold is skipped; every unit still undecided and
     every hit the cut would split is held as before.
+
+    Only what can change the text written is held: a unit or hit that an
+    Identifier-value row alone reads (a data URI payload, a request id) replaces
+    nothing and overrides no Secret hit, so the committed text is the same wherever
+    the cut falls in it, and it is not held.
     """
-    if not use_rule_table():
-        return None
+    if not as_written:
+        ignorable = not (context.isascii() and buf.isascii()) and bool(
+            DEFAULT_IGNORABLE_RUN_RE.search(context) or DEFAULT_IGNORABLE_RUN_RE.search(buf)
+        )
+        if ignorable or (kept and kept != context) or holds_control(buf) or holds_control(context):
+            return _joined_stream_read(context, buf, boundary, armour_from, kept)
     try:
         _load()
-        from kiro_crew.security.redaction_structured.model import SECRET
-        from kiro_crew.security.redaction_structured.stream import TAIL
+        from kiro_crew.security.redaction_structured.model import HELD_TAILS, IDENTIFIER, SECRET
+        from kiro_crew.security.redaction_structured.stream import (
+            TAIL,
+            kept_from,
+            open_after_runs,
+            span_tail,
+        )
 
-        with look_behind(context, buf):
-            resolved, open_from, base = _resolved(buf, final=False)
+        with look_behind(context, buf, armour_from):
+            read = _read(buf, final=False)
     except Exception:
-        return None
+        if _LOAD_FAILED:
+            return None
+        return StreamRead(0, undecided=True)
+    base, open_from = read.base, read.replace_open_from
+    if after_kept:
+        open_from = open_after_runs(read.window, base, open_from)
+    blocks = tuple((begin - base, end - base) for begin, end in read.armour_blocks)
+    # An Identifier-value hit (a structure reading that is not structural).
+    resolved = [
+        h
+        for h in read.resolved
+        if not (h.tier == IDENTIFIER and h.detector == "structure" and not h.structural)
+    ]
+    secrets = tuple((h.start - base, h.end - base) for h in resolved if h.tier == SECRET)
     n = base + len(buf)
+    # Link-token candidates of the joined and NFKC readings: one still open at the end
+    # is held from its start, and no cut falls inside one.
+    joined = [(start, end) for start, end, _ in joined_candidates(read.window, final=False)]
+    folded = list(nfkc_candidates(read.window))
+    joined.extend(folded)
+    for start, end in joined:
+        if end == n:
+            open_from = start if open_from is None else min(open_from, start)
+    for start, end in folded:
+        if end - start >= _MAX_SPAN and (open_from is None or start <= open_from):
+            return StreamRead(
+                max(0, start - base),
+                _TAIL_NFKC,
+                tag=redaction.REDACTION_UNAVAILABLE_TAG,
+                armour_blocks=blocks,
+                secrets=secrets,
+            )
     tail_hit = next((h for h in resolved if h.tier == SECRET and h.tail and h.end == n), None)
     if tail_hit is not None and (open_from is None or open_from >= tail_hit.start):
-        return StreamRead(tail_hit.start - base, tail_hit.tail)
-    cut = n if boundary else _tail_cut(buf, base, n - TAIL)
+        tail, seen = span_tail(read.hits, tail_hit, read.window)
+        tail = encoded.overflow_tail(tail, read.window, tail_hit.start, tail_hit.end)
+        return StreamRead(
+            tail_hit.start - base,
+            tail,
+            tag=_tag(tail_hit.rule_id),
+            armour_blocks=blocks,
+            secrets=secrets,
+            held=tail in HELD_TAILS,
+            seen=seen,
+        )
+    cut = n if boundary else _tail_cut(buf, base, kept_from(read.window, TAIL))
     undecided = open_from is not None
     if open_from is not None:
         cut = min(cut, open_from)
@@ -993,39 +665,332 @@ def stream_read(context: str, buf: str, *, boundary: bool = False) -> StreamRead
     moved = True
     while moved:
         moved = False
+        for start, end in joined:
+            if start < cut < end and max(base, start) < cut:
+                cut = max(base, start)
+                moved = undecided = True
         for h in resolved:
             # A hit not committed yet keeps the text it was decided from (its
             # anchor) buffered, so the window that commits it decides it alike.
+            # A cut inside its closer (:func:`closer_end`), or right at its end with more
+            # text after it, would commit the hit without what it was decided by.
             first = h.start if h.anchor < 0 else min(h.start, h.anchor)
-            if first < cut < h.end:
+            # Retreat only while the cut moves back; a hit decided from emitted
+            # text (anchor below base) holds the buffer whole, undecided.
+            if (first < cut < closer_end(read.window, h.end) or first < cut == h.end < n) and max(
+                base, first
+            ) < cut:
                 cut = max(base, first)
                 moved = undecided = True
-    return StreamRead(cut - base, undecided=undecided)
+            elif first < cut < h.end:
+                undecided = True
+    return StreamRead(cut - base, undecided=undecided, armour_blocks=blocks, secrets=secrets)
+
+
+def _joined_stream_read(
+    context: str, buf: str, boundary: bool, armour_from: int, kept: str = ""
+) -> StreamRead | None:
+    """:func:`stream_read` of ``buf`` as written, joined with each other read of it
+    (:func:`_join`): without its ignorable runs after ``context`` without its own, and
+    without them after ``kept`` (the stream's look-behind as the whole text is read,
+    :func:`stream_left`) when that is another look-behind, and in each reading of control
+    codes that changes it.
+    """
+    read = stream_read(context, buf, boundary=boundary, armour_from=armour_from, as_written=True)
+    # Default-ignorable characters are outside ASCII, so an ASCII text is its own view.
+    ascii = context.isascii() and buf.isascii()
+    view_context, view_buf, view_armour_from = (
+        (context, buf, max(armour_from, -len(context)))
+        if ascii
+        else redaction._ignorable_view(context, buf, armour_from)
+    )
+    behinds = [] if (view_context, view_buf) == (context, buf) else [view_context]
+    if kept and kept != view_context:
+        behinds.append(kept)
+    to_text = redaction._runs_to_text(()) if ascii else redaction._view_to_text(context + buf)
+
+    def on_buf(offset: int) -> int:
+        # A view offset, negative inside the context, as an offset in ``buf``.
+        return to_text(len(view_context) + offset) - len(context)
+
+    for behind in behinds:
+        if read is None:
+            return None
+        from kiro_crew.security.redaction_structured.headers import RAW_OFFSETS
+
+        # The Cookie separator bound is counted in the raw offsets the look-behind keeps;
+        # only the read after the view of ``context`` maps onto them.
+        raw_offsets = (view_context + view_buf, to_text) if behind is view_context else None
+        token = RAW_OFFSETS.set(raw_offsets)
+        try:
+            view = stream_read(
+                behind,
+                view_buf,
+                boundary=boundary,
+                armour_from=view_armour_from,
+                as_written=True,
+                after_kept=behind is not view_context,
+            )
+        finally:
+            RAW_OFFSETS.reset(token)
+        if view is None:
+            return None
+        read = _join(context, buf, armour_from, kept, read, view, on_buf)
+    seen = {(context, buf)}
+    # The terminal's reading, which takes the longest codes, comes last: its cut stands.
+    for reader in (
+        reversed(redaction._CONTROL_READERS) if holds_control(buf) or holds_control(context) else ()
+    ):
+        if not (holds_control(buf) or _reads_to_end(reader, context)):
+            continue
+        view_context, reading, view_armour_from, _ = redaction._control_view(
+            reader, context, buf, armour_from
+        )
+        if read is None or (view_context, reading.view) in seen:
+            continue
+        seen.add((view_context, reading.view))
+        view = stream_read(
+            view_context,
+            reading.view,
+            boundary=boundary,
+            armour_from=view_armour_from,
+            as_written=True,
+        )
+        if view is None:
+            return None
+        # This reading sees nothing of ``buf`` from the read's cut on (a code it reads past
+        # runs to the end): a unit the read drops there, or a code longer than the
+        # look-behind keeps, is left to the other reads.
+        seen_to = reading.to_text(len(reading.view) - 1) + 1 if reading.view else 0
+        if not view.tail and seen_to <= read.cut:
+            if read.tail or len(buf) - seen_to > stream_context_max():
+                continue
+        read = _join(context, buf, armour_from, kept, read, view, reading.to_text, reader)
+    return read
+
+
+def _reads_to_end(reader: Pattern[str], context: str) -> bool:
+    """Whether a code *reader* reads past runs to the end of a look-behind, so the text
+    after it reads differently in that reading."""
+    run = None
+    for run in reader.finditer(context):
+        pass
+    return run is not None and run.end() == len(context)
+
+
+def _join(
+    context: str,
+    buf: str,
+    armour_from: int,
+    kept: str,
+    raw: StreamRead,
+    view: StreamRead,
+    on_buf: Callable[[int], int],
+    reader: Pattern[str] | None = None,
+) -> StreamRead:
+    """``raw`` (a read of ``buf``, in its offsets) joined with ``view`` (a read of
+    ``buf`` without its ignorable runs, whose offsets ``on_buf`` maps back onto ``buf``).
+
+    A tail of either read that starts
+    at or before the other read's cut is dropped from there (the view's on a tie), so a
+    unit the view reads from an earlier start never streams its head, and one only the
+    view decides is dropped rather than held growing. Otherwise the smaller cut wins,
+    undecided while either read reports a tail, so the floor never commits into it. When
+    the cuts differ, a Secret hit either read decided that starts before the cut but
+    that the window read alone does not redact (its key ID comes later) moves the
+    cut back to its start, undecided. Every private-key block either read ended is kept,
+    so the floor repair and the stream's resume point see a block whose header only the
+    view reads. A cut inside a block moves back to its BEGIN, undecided, so the resume
+    point never skips a body not yet committed; when that BEGIN falls inside another
+    block, to that one's too. A held cut that leaves more of ``buf`` than the longest
+    private-key block drops from there, as a key with no END does, when it was walked
+    back (blocks the readings split differently can chain) or when more ignorable
+    characters than that are held (the view counts its own bounds without them). Any
+    other hold is bounded by its own unit. When ``view`` is ``reader``'s reading of
+    control codes, a cut it holds right after codes it reads past lands before them, so
+    the codes in front of a held unit stay buffered with it, unless they are longer than
+    that block; no cut falls inside a code
+    it reads past, or right after one that ends ``buf`` (the next chunk may go on with
+    it), unless the code is longer than that block; and when more characters than that
+    block it reads past are held while it holds a unit it has not decided, the read drops
+    from the cut when the armour reader, reading that reading of the held stretch as it
+    reads a stream's buffer, finds a private key in it (key material before its END line,
+    or past the block bound, as a key with no END is dropped), holds while a header or
+    its END line may still be arriving, and drops, as a key with no END, once more than
+    twice that block has arrived from that header's BEGIN on, and otherwise it is left
+    out of the join and the other reads' cut stands, so a long code is held, within that
+    bound, or streamed, dropped only with a private-key header it reads in.
+    """
+    view_blocks = {(on_buf(begin), on_buf(end - 1) + 1) for begin, end in view.armour_blocks}
+    blocks = tuple(sorted(view_blocks.union(raw.armour_blocks)))
+    view_cut = on_buf(view.cut)
+    for cut, read, other in ((view_cut, view, raw.cut), (raw.cut, raw, view_cut)):
+        if read.tail and cut <= other:
+            return StreamRead(
+                cut,
+                read.tail,
+                tag=read.tag,
+                armour_blocks=blocks,
+                held=read.held,
+                seen=read.seen,
+            )
+    longest = _longest_block()
+    if reader is not None and view_cut < len(buf):
+        back = on_buf(view.cut - 1) + 1 if view.cut else 0
+        view_cut = back if view_cut - back <= longest else view_cut
+    cut = min(raw.cut, view_cut)
+    if reader is not None:
+        run = next((r for r in reader.finditer(buf) if r.end() > cut or r.end() == len(buf)), None)
+        if run and run.start() < cut and run.end() - run.start() <= longest:
+            cut = run.start()
+    undecided = raw.undecided or view.undecided or bool(raw.tail or view.tail)
+    hits = raw.secrets + tuple((on_buf(s), on_buf(e - 1) + 1) for s, e in view.secrets)
+    if raw.cut != view_cut:
+        # A Secret hit the higher read decided can rest on text past the lower cut (a
+        # key ID after its secret), which this read of the window alone does not see.
+        if any(start < cut for start, _ in hits):
+            window = buf[:cut]
+            # Read as the stream reads its window, at any length.
+            suspension = redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.set(True)
+            try:
+                with look_behind(context, window, armour_from, kept=kept):
+                    spans = redaction._credential_redaction_plan(window, token_param_prefixes=())[0]
+            finally:
+                redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.reset(suspension)
+            # The plan's spans are sorted and disjoint: only the last one starting at or
+            # before a hit can cover it.
+            starts = [a for a, _, _ in spans]
+
+            def covered(start: int, end: int) -> bool:
+                i = bisect.bisect_right(starts, start) - 1
+                return i >= 0 and spans[i][1] >= end
+
+            missed = [start for start, end in hits if start < cut and not covered(start, end)]
+            if missed:
+                cut, undecided = min(missed), True
+    # One walk from the last BEGIN back: a move only lowers the cut, to a BEGIN.
+    moved = False
+    for begin, end in reversed(blocks):
+        if begin < cut < end:
+            cut, moved = max(begin, 0), True
+    if len(buf) - cut > longest:
+        from kiro_crew.security.redaction_structured.armour import detect_armour
+        from kiro_crew.security.redaction_structured.model import TAIL_ALL
+        from kiro_crew.security.redaction_structured.table import TABLE
+
+        held = buf[cut:]
+        strip = reader or DEFAULT_IGNORABLE_RUN_RE
+        seen = strip.sub("", held)
+        over = len(held) - len(seen) > longest
+        if moved or (reader is None and over):
+            return StreamRead(cut, TAIL_ALL, armour_blocks=blocks)
+        if over and view.undecided:
+            keys, opens, _ = detect_armour(seen, TABLE.armour, final=False)
+            if opens:
+                # Where the open's BEGIN is in the held stretch: past every code before it.
+                at = opens[0]
+                for run in strip.finditer(held):
+                    if run.start() > at:
+                        break
+                    at += run.end() - run.start()
+                if len(held) - at > 2 * longest:
+                    return StreamRead(cut, TAIL_ALL, armour_blocks=blocks)
+            if keys:
+                return StreamRead(cut, TAIL_ALL, armour_blocks=blocks)
+            if not opens:
+                return raw
+    return StreamRead(cut, undecided=undecided or moved, armour_blocks=blocks, secrets=hits)
+
+
+def _longest_block() -> int:
+    """The BEGIN line, body bound and END line of the longest block the reader reports."""
+    # The table loads with the detectors (:func:`_load`), never at this module's import.
+    from kiro_crew.security.redaction_structured.table import TABLE
+
+    return max(
+        len(row.begin) + len(row.end) + 2 * (row.type_max + len(row.suffix)) + row.max_block
+        for row in TABLE.armour
+    )
 
 
 def discard_run(tail: str, pad: int, buf: str) -> tuple[int, int, bool]:
     """``(dropped, pad, done)`` for a dropped unit's continuation in ``buf``.
 
-    ``tail`` is :data:`~.model.TAIL_ALL` (the unit runs to the end of the text:
-    drop everything) or :data:`~.model.TAIL_B64RUN` (drop the rest of a base64
-    run and at most two ``=`` after it). ``pad`` counts the ``=`` already dropped.
+    The structured stream drops with :func:`.stream.discard`; a hex overflow drops
+    only hex digits and no padding, and a folded run drops characters that NFKC maps
+    onto token characters. A run
+    reads on through default-ignorable characters and control codes, as the credential
+    plan reads it (each of ``redaction._CONTROL_READERS``, whose page reading takes the
+    ignorable ones), so one inside a later chunk does not end the drop and stream the
+    rest of the run: the drop goes on to the furthest point the run reaches after the
+    stretch any one reader reads past. A stretch one of them reads to the end of ``buf``
+    stays buffered until the next chunk shows whether the run goes on after it, up to the
+    longest block; a longer one streams as written. A stretch of default-ignorable
+    characters alone at the end of ``buf`` is dropped and the drop goes on.
     """
-    from kiro_crew.security.redaction_structured.charsets import B64STD
-    from kiro_crew.security.redaction_structured.model import TAIL_ALL
+    from kiro_crew.security.redaction_structured.stream import discard as structured_discard
 
-    if tail == TAIL_ALL:
-        return len(buf), pad, False
-    i = 0
-    if pad == 0:
-        i = len(buf) - len(buf.lstrip(B64STD))
-    while i < len(buf) and buf[i] == "=" and pad < 2:
-        pad += 1
-        i += 1
-    return i, pad, not (i == len(buf) and pad < 2)
+    def discard(tail: str, pad: int, text: str) -> tuple[int, int, bool]:
+        if tail == encoded.TAIL_HEXRUN:
+            return encoded.discard_hex(text)
+        if tail != _TAIL_NFKC:
+            return structured_discard(tail, pad, text)
+        end = 0
+        while end < len(text) and _is_token_char(text[end]):
+            end += 1
+        return end, 0, end < len(text)
+
+    dropped, pad, done = discard(tail, pad, buf)
+    n = len(buf)
+    while done and pad == 0 and dropped < n:
+        if DEFAULT_IGNORABLE_RUN_RE.fullmatch(buf, dropped):
+            return n, 0, False
+        skips = set()
+        for reader in redaction._CONTROL_READERS:
+            skip = dropped
+            while run := reader.match(buf, skip):
+                skip = run.end()
+            skips.add(skip)
+        # The furthest the run goes on after the stretch any one reader reads past.
+        more = [(skip + d[0], *d[1:]) for skip in skips if (d := discard(tail, 0, buf[skip:]))[0]]
+        if not more:
+            if n in skips:
+                return dropped, 0, n - dropped > _longest_block()
+            # The run ended before these characters, which stay as written.
+            return dropped, 0, True
+        dropped, pad, done = max(more)
+    return dropped, pad, done
+
+
+def line_drop_tail(tail: str, seen: str, buf: str) -> tuple[str, str]:
+    """``(tail, seen)`` for the next :func:`discard_run` over ``buf``: a held value's drop
+    (a line drop, or one to the end of its JSON string) takes the rest of the text once
+    the text it drops names a private-key block (:func:`.stream.line_tail`, which *seen*
+    belongs to); any other tail stays."""
+    from kiro_crew.security.redaction_structured.model import HELD_TAILS
+    from kiro_crew.security.redaction_structured.stream import discard, line_tail
+
+    if tail not in HELD_TAILS:
+        return tail, seen
+    return line_tail(seen, buf[: discard(tail, 0, buf)[0]], tail)
+
+
+def stream_left(
+    context: str, kept: str, room: int, raw: str, tail: str = ""
+) -> tuple[str, str, int]:
+    """``(context, kept, room)`` once ``raw`` has left a stream's buffer, sent or dropped
+    as ``tail``: the look-behind as written, the look-behind as the whole text is read,
+    which a line drop starts, and how much more that one takes before it is empty again
+    (:func:`.stream.left`). The structured stream keeps the same three."""
+    from kiro_crew.security.redaction_structured.stream import left
+
+    return left(context, kept, room, raw, tail)
 
 
 def stream_context_max() -> int:
-    """How much raw emitted text a stream keeps for :func:`look_behind`."""
+    """The least raw emitted text a stream keeps for :func:`look_behind`: it keeps
+    ``stream.CONTEXT`` characters as its JSON strings decode (``stream.kept_from``),
+    which is at least as many as written."""
     from kiro_crew.security.redaction_structured.stream import CONTEXT
 
     return CONTEXT

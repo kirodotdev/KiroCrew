@@ -34,7 +34,8 @@ vi.mock('../api/client', () => ({
     monitorsList: vi.fn().mockResolvedValue({ enabled: false, monitors: [] }),
     pendingQuestions: vi.fn().mockResolvedValue([]),
     workflowRuns: vi.fn().mockResolvedValue({ runs: [] }),
-    credentialRedaction: vi.fn().mockResolvedValue({ enabled: true, changed_at: '' }),
+    // The shipped default (OFF, never flipped): the reconnect heal purges nothing.
+    credentialRedaction: vi.fn().mockResolvedValue({ enabled: false, changed_at: '', locked_by_policy: false }),
     sessions: vi.fn().mockResolvedValue({ sessions: [], has_more: false }),
   },
 }))
@@ -117,6 +118,27 @@ describe('slot list rows signal app embeds', () => {
     const otherMoved = busy.map(s => s.key === 'other' ? { ...s, messages: 5 } : s)
     act(() => { ws.frame({ type: 'slots', data: otherMoved }) })
     expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('under slots:user, signals a listed user-origin row and not a cron-origin one, read from the store', async () => {
+    const ws = await mountOpen()
+    const rows = [
+      ...IDLE,
+      { key: 'user-tab', title: 'Mine', last_ts: TS, origin: 'user', messages: 0, running: false, queue_depth: 0 },
+      { key: 'cron-tab', title: 'Job', last_ts: TS, origin: 'cron', messages: 0, running: false, queue_depth: 0 },
+    ] as unknown as ChatSlot[]
+    act(() => { ws.frame({ type: 'slots', data: rows }) })
+    const push = createAppSlotPush('watcher-app', ['slots:user'])
+    const userTab = vi.fn()
+    const cronTab = vi.fn()
+    push.watch('user-tab', { onChange: userTab, onConnection: vi.fn() })
+    push.watch('cron-tab', { onChange: cronTab, onConnection: vi.fn() })
+    const moved = rows.map(s => (s.key === 'user-tab' || s.key === 'cron-tab') ? { ...s, messages: 1 } : s)
+    act(() => { ws.frame({ type: 'slots', data: moved }) })
+    expect(userTab).toHaveBeenCalledTimes(1)
+    expect(cronTab).not.toHaveBeenCalled()
+    expect(push.connected('user-tab')).toBe(true)
+    expect(push.connected('cron-tab')).toBe(false)
   })
 
   it('a slot_patch row reaches the signal, which moves only on a watched field', async () => {

@@ -132,8 +132,8 @@ as above; the list adds to it.
 | `enabled` | no | `false` turns the entry off. A disabled entry is not checked. |
 | `headers_env` | no | Header name -> environment variable name. The value is read from the gateway's environment when the exporter is built, so a secret is never in `config.json`. If the variable is unset or blank, that entry sends nothing and a warning names the variable. There is no key for a literal header value: an entry with a `headers` key is skipped with a warning that points here. |
 | `temporality` | no | `""` (the default described in [Temporality](#temporality-the-setting-that-decides-whether-your-backend-accepts-the-data)), `"cumulative"` or `"delta"`. A value here pins every instrument kind for this entry only, and `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` does not move it. `"delta"` is the OpenTelemetry delta preset: counters and histograms delta, up-down counters cumulative. |
-| `allow` | no | A list of full metric names, or the preset name `"PRODUCT_METRICS"` (the reviewed list in `src/kiro_crew/metrics/product_metrics.py`). Without it the entry gets every metric. An unknown preset name refuses the entry rather than sending everything. |
-| `point_attributes` | no | Fixed labels added to every data point of this entry. Keys come from a reviewed set (`ClientType` today); values are short constants (letters, digits, `.`, `_`, `-`). |
+| `allow` | no | A list of full metric names, or the preset name `"PRODUCT_METRICS"` (the reviewed list in `src/kiro_crew/metrics/product_metrics.py`). Without it the entry gets every metric except a held one: a name in `HELD_FROM_EXPORT` (`src/kiro_crew/metrics/product_metrics.py`) reaches no destination, whatever its `allow` says. An unknown preset name refuses the entry rather than sending everything. |
+| `point_attributes` | no | Fixed labels added to every data point of this entry. Keys come from a reviewed set (`ClientType` and `machineId` today); values are short constants (letters, digits, `.`, `_`, `-`). |
 | `resource_allow` | no | Keep only these resource keys on this entry's batches. |
 
 An entry sends only the headers it names in `headers_env`. The process-wide
@@ -162,7 +162,7 @@ are ignored. The admin's security policy names the collector instead, as
 `capabilities.telemetry.otlp_endpoint`, and metrics go there (still only while
 collection is on). With no endpoint in the policy, no metrics leave the machine.
 The LTS build also sends no daily heartbeat, install receipt or
-feedback survey, and does not show the first-run Privacy chapter.
+feedback survey.
 
 #### Collectors a build ships
 
@@ -190,35 +190,35 @@ list to the Kiro telemetry endpoint (`https://telemetry.us-east-1.kiro.dev/v1/me
 next to any collector of your own. It is listed as `kiro-telemetry` in Settings ->
 Privacy and in `kirocrew telemetry status`.
 
-Unlike your own collectors, it exports while recording is on by default: no
-`"enabled": true` has to be written. It waits for one thing first: the privacy
-notice that names it has been shown. That is the dashboard's Privacy chapter at
-notice version 3 showing the line that names it (Keep on, or
-`kirocrew telemetry enable`, records `dashboard.kiro_telemetry_ack_version`), or
-the one-line notice that names it, printed on a terminal by a start with no
-dashboard (`gateway --no-dashboard`, `run`, `chat`). A line that goes to a log or
-a pipe does not count, and neither does a notice from before version 3, which
-said metrics stay on this machine.
+Unlike your own collectors, it exports whenever recording is on, by default or
+by choice: no `"enabled": true` has to be written, and nothing waits for a notice
+to be acknowledged. The data points carry a hash of the install id and nothing
+that names you (see below). Settings -> Privacy shows that it is on, and a start
+prints one line saying so, once per notice version.
 
-Because the notice names it, it does not stop the Settings switch or
-`kirocrew telemetry enable` from turning recording on. Only your own collectors
-do that.
+It does not stop the Settings switch or `kirocrew telemetry enable` from turning
+recording on. Only your own collectors do that.
 
 | Host | Sent? |
 |---|---|
-| Recording on (by default or by choice), notice version 3 shown | Yes |
-| Recording on, notice version 3 not shown yet | No |
-| A dashboard gateway nobody opens (its stderr line goes to a log and does not count) | No, until someone clicks Keep on |
+| Recording on (by default or by choice) | Yes |
 | An upgrade that had turned the heartbeat off, `"enabled": false` or a non-bool value, `kirocrew telemetry disable`, `KIROCREW_TELEMETRY=0`, or `DO_NOT_TRACK=1` | No: recording is off |
 | A policy's `otlp_hosts` list that does not permit `telemetry.us-east-1.kiro.dev` | No |
 | LTS build (the policy names the collector, or none) | No: not part of that build's list |
-| CI runner (`CI`, `GITHUB_ACTIONS`, ...) or a non-default `KIROCREW_HOME` | No: not listed, same rule as the daily heartbeat |
+| CI runner (`CI`, `GITHUB_ACTIONS`, ...) | No: not listed, same rule as the daily heartbeat |
+| A non-default `KIROCREW_HOME` (a dev home, a pod, a worktree preview) | Yes, by the same rules as any other home; the daily heartbeat still skips it |
 
-Each data point carries `ClientType=kiro-crew`. The batch's resource keeps
+A written `"enabled": false` stays off, including the one builds before recording
+was on by default wrote into every new config. Kiro Crew does not ask about it
+again; turn recording on in Settings -> Privacy or with `kirocrew telemetry enable`.
+
+Each data point carries `ClientType=kiro-crew` and `machineId`, the same
+SHA-256 of the install id that every request carries as `x-kiro-machineid`
+(the endpoint does not copy the header onto the points it stores, and a point
+with no identity is dropped before product analytics). The batch's resource keeps
 only service name and version, Python runtime, `kirocrew.harness` and
-`kirocrew.process.role`: no install id, no pid, no OS type, nothing under `host.*`. Every
-request carries `x-kiro-machineid`, a SHA-256 of the install id, and no sign-in
-token or other credential. The process-wide `OTEL_EXPORTER_OTLP_*` header,
+`kirocrew.process.role`: no install id, no pid, no OS type, nothing under `host.*`.
+No sign-in token or other credential is sent. The process-wide `OTEL_EXPORTER_OTLP_*` header,
 credential and certificate variables are never applied to it.
 
 ### Other settings worth knowing
@@ -457,15 +457,28 @@ is what this guide is about.
 A destination is also allowed to receive only PART of that. `OtlpDestination`
 carries three optional fields. An `otlp_endpoints` entry sets them with the keys
 of the same names, and a build that assembles its own destination can set them
-too:
+too (a build can also set a fourth, `named_entity_namespaces`, below):
 
 - `allow` -- only metrics whose name is in this set are sent. Unset means
   everything, which is what your endpoint gets.
 - `point_attributes` -- fixed key/value pairs added to every data point of that
-  destination. The one reviewed key today is `ClientType`.
+  destination. The reviewed keys today are `ClientType` and `machineId`.
 - `resource_allow` -- that destination's batches carry a resource reduced to these
   keys, so a destination that may see only `service.name` and `service.version`
   does not receive `service.instance.id`.
+
+A build can name the apps of a registry it ships, as `<namespace>.<name>` in `Entity`.
+A destination receives those values only when it lists the namespace in
+`named_entity_namespaces`; a destination that says nothing is sent `private`. Your
+`otlp_endpoints` entries and the local JSONL sink see every name. Nothing is named
+unless the build declares the registry.
+
+A personal app (one with no store id) is `private` too, unless the build's own
+destination lists `personal` in `named_entity_namespaces`. Then that destination,
+and only that one, receives `personal.<16 hex>`: a random id made on your machine
+the first time the app is seen, never derived from its name, path or URL. Your
+`otlp_endpoints` entries get `private`. At most 50 ids a day are sent; the rest are
+`personal.other`. Turn it off with `telemetry.personal_app_ids: false`.
 
 Three things to take from this if you operate a collector:
 
@@ -491,29 +504,85 @@ every attribute value on it comes from a closed set. Histograms,
 | Sessions and turns | `session.started`, `session.idle_expired`, `subagent.spawned`, `subagent.completed`, `context.compactions`, `turn.completed`, `turn.timeout.cause` |
 | Crew sessions | `crew.session.started`, `crew.turn.started`, `crew.session.tree.depth`, `crew.session.tree.child`, `crew.session_control.calls` |
 | Work ledger and conductor mode | `work.created`, `work.item_closed`, `work.dispatches`, `work.reports`, `crew_mode.turned_on`, `crew_mode.new_chats`, `crew_mode.runs_finished`, `crew_mode.steers_per_run`, `crew_mode.worker_waits` |
-| Features | `cron.fires`, `artifact.created`, `workflow.runs`, `approval.decisions`, `autonudge.loops.started`, `autonudge.loops.stopped`, `autonudge.ticks`, `monitor.decisions`, `webhook.requests`, `memory.recalled`, `lesson.injected`, `skill.lazy_load.count`, `app.task.completed`, `channel.message.received`, `ui.control.clicked` |
+| Features | `cron.fires`, `artifact.created`, `workflow.runs`, `approval.decisions`, `autonudge.loops.started`, `autonudge.loops.stopped`, `autonudge.ticks`, `monitor.decisions`, `webhook.requests`, `memory.recalled`, `lesson.injected`, `skill.lazy_load.count`, `app.installed`, `app.updated`, `app.uninstalled`, `app.session_started`, `app.run_time`, `app.credits`, `app.present`, `app.opened`, `app.foreground_time`, `channel.message.received`, `approval_mode.turns`, `ui.control.clicked`, `onboarding.step`, `feature.used` |
 | Inventory (gauges) | `inventory.crons.active`, `inventory.monitor_loops.active`, `inventory.skills.installed`, `inventory.memory.migrated`, `inventory.knowledge.documents`, `inventory.lessons`, `inventory.mcp.servers`, `inventory.config.toggle`, `inventory.probe.failures`, `inventory.members`, `inventory.voice.provider` |
 | Voice | `voice.stt.started`, `voice.stt.ended`, `voice.stt.errors`, `voice.unavailable`, `voice.tts.replies` |
-| Recommendations | `tips.feedback`, `feature_video.status`, `milestone.panel_opened`, `milestone.starter_clicked`, `milestone.reached`, `milestone.skipped`, `milestone.mark_all_done`, `milestone.notice_shown`, `milestone.features_completed` |
+| Recommendations | `tips.feedback`, `tips.context_pick`, `tips.arm`, `feature_video.status`, `milestone.panel_opened`, `milestone.starter_clicked`, `milestone.reached`, `milestone.skipped`, `milestone.mark_all_done`, `milestone.notice_shown`, `milestone.features_completed` |
+| Chat runtime sharing | `chat_runtime_share.toggled`, `chat_runtime_share.placed`, `chat_runtime_share.processes`, `chat_runtime_share.tenants`, `chat_runtime_share.rss_sampled`, `chat_runtime_share.reclaimed`, `chat_runtime_share.process_died`, `chat_runtime_share.turn_started`, `chat_runtime_share.turn_ended`, `chat_runtime_share.kas_queued`, `kas.engine_install` |
+| Decision calls | `decisions.calls`, `decisions.burst` |
+
+`feature.used` counts days of use, not uses: at most one point per home, per
+feature, per local day, with `feature` (one of the counted features, `install`
+once for a new home, or `other`), `use` (`first` / `again`), `age` (the home's
+age at the use, in buckets, or `unknown`) and `days_28` (days of use in the 28
+ending today, in buckets, or `unknown`) ([metrics spec](../system-specs/modules/metrics.md#feature-days)).
+
+Retired: `app.task.completed` (Papyrus compiles) is not sent. Its manifest row
+stays, marked `deprecated`, and the name is not reused; a collector can still
+receive it from an older build.
 
 `PRODUCT_METRICS` groups its names by the question they answer. One group covers
 in-product recommendations (feature tips, the Explore panel, feature videos):
 
 | Metric | Attributes |
 |---|---|
-| `kirocrew.tips.feedback` | `Feature` = `tips`, `Activity` (the action: `shown` / `ack` / `dismiss` / `snooze` / `helpful` / `optout` / `optin` / `other`), `Entity` (a shipped curated tip id, a shipped feature doc name, or `other`), `source` (`curated` / `catalog` / `generated` / `other`) |
+| `kirocrew.tips.feedback` | `Feature` = `tips`, `Activity` (the action: `shown` / `ack` / `dismiss` / `snooze` / `helpful` / `expanded` / `optout` / `optin` / `other`), `Entity` (a shipped curated or exploratory tip id, an exploratory tip id the edition pool serves, an edition tip id the edition lists in `TipsPool.metric_tip_ids`, a shipped feature doc name, or `other`), `source` (`curated` / `catalog` / `generated` / `exploratory` / `other`), `pick` (`context` / `rotation` / `holdout` / `other`: how the tip was chosen; `holdout` for a card tip picked on an install kept out of the tip rotation; `other` while contextual tips are off, and for a tip offered before a gateway restart), `arm` (`treatment` / `holdout` / `other`: the install's tip-rotation arm when the reaction is saved, `other` for the one-line tips and for an install with the rotation off or no install id) |
+| `kirocrew.tips.context_pick` | `placement` (`card` / `thinking` / `other`), `signal` (`first_use` / `not_used` / `rate_limited` / `turn_draft` / `none` / `other`), `result` (`matched` / `no_match` / `other`). One point per new pick made with `dashboard.tips_contextual` on; none while it is off |
+| `kirocrew.tips.arm` | `arm` (`treatment` / `holdout` / `other`). At least one point per install per UTC day (sent with the app rows of the daily app-presence pass), shown a tip or not: `holdout` is the 20% of installs, chosen by a fixed hash of the install id, that keep the weighted-random card pick; `treatment` rotates the card tips; `other` is `dashboard.tips_rotation` off or an install with no id. It is the count of installs per arm that the tip reactions are divided by |
 | `kirocrew.feature_video.status` | `Feature` = `feature_video`, `Activity` (the status: `seen` / `dismissed` / `other`), `Entity` (a shipped feature key or `other`) |
 | `kirocrew.milestone.starter_clicked`, `.skipped` | `Feature` = `milestone`, `Activity` = the last name segment, `Entity` (a catalog milestone id, `all` or `other`), `surface`, and `send` on `starter_clicked` |
 | `kirocrew.milestone.reached` | `Feature` = `milestone`, `Activity` = `reached`, `Entity` (a catalog milestone id), `group`, `via`, `recommended_by` (`tip` / `explore` / `video` / `several` / `none`) |
 | `kirocrew.milestone.panel_opened`, `.mark_all_done`, `.notice_shown`, `.features_completed` | `Feature` = `milestone`, `Activity` = the last name segment, plus `group` on `notice_shown` and `via` on `features_completed` |
 
-These nine are the behavioral metrics (`BEHAVIORAL_METRICS` in
-`src/kiro_crew/metrics/behavioral_metrics.py`): each records one thing a person
-did. They are exported under the instrumentation scope `kiro.crew`, so a
+`kirocrew.tips.context_pick` and `kirocrew.tips.arm` are plain counters on the `kiro_crew` scope, with their attributes as listed. The other nine are the behavioral metrics (`BEHAVIORAL_METRICS` in
+`src/kiro_crew/metrics/behavioral_metrics.py`), with nine more from the features
+group, `kirocrew.app.installed`, `kirocrew.app.updated`,
+`kirocrew.app.uninstalled`, `kirocrew.app.session_started`, `kirocrew.app.run_time`,
+`kirocrew.app.credits`, `kirocrew.app.present`, `kirocrew.app.opened` and `kirocrew.app.foreground_time`: `Feature` = `app`, `Activity` = the last name segment,
+`Entity` (a shipped built-in's or a store app's name, `<namespace>.<name>` for an app from a registry the build names, else `private`),
+`entity_version` (that app's version when it is `N.N.N`, `other` for a pre-release
+or build suffix, `private` for a private app), and `via` (`store` / `default` /
+`other`) on `installed` and `updated`, `keep_data` (`true` / `false`) on
+`uninstalled`, `kind` (the session's `session_kind`) on `session_started`, counted
+beside `kirocrew.session.started` when the session's provider is owned by an app.
+`run_time` (unit `s`) adds each finished turn's wall seconds,
+rounded up, in a session an app owns, with `duration`, that turn's bucket
+(`le_10s` / `le_1m` / `le_5m` / `le_15m` / `le_1h` / `le_4h` / `gt_4h` /
+`other`); a turn with no duration adds nothing. `credits` (unit `credit`) adds
+each finished turn's credits in a session an app owns, with no other
+attribute; a turn that billed no credits (zero, or a backend that bills in
+dollars) adds nothing. `present` counts each installed
+app once per UTC day, with `status` (`enabled` / `disabled` / `other`) and
+`backend` (`none` / `running` / `stopped` / `other`). `opened` carries `surface` (`page` / `popout` / `desktop` / `shortcut` / `other`), and
+`surface` (`page` / `popout` / `other`) and `duration` (`le_10s`, `le_1m`, `le_5m`,
+`le_15m`, `le_1h`, `le_4h`, `gt_4h`, `other`) on `foreground_time`, whose value is
+the seconds an app page was visible (unit `s`, spans under 1 s not counted, one
+span cut to 24 h). `opened` and `foreground_time` count **owner views only**: the
+dashboard sends them (and the desktop app sends `opened` for a press of an app's
+desktop shortcut) through the owner-only `POST /api/telemetry/app-view`, so a
+non-owner's or a Shared Crew teammate's tabs add nothing, while `session.started` and the turn metrics count
+every session. Do not divide one population by the other. Each records one thing a person
+or an app did. They are exported under the instrumentation scope `kiro.crew`, so a
 collector can admit user behavior by scope without taking the inventory gauges.
 Every other metric uses the scope `kiro_crew`. `Feature` and `Activity` are
 constants or values the emit site already closed; `Entity` carries the closed
 target id that earlier releases sent as `feature` or `milestone`.
+
+`kirocrew.onboarding.step`, from the features group, is a behavioral metric too.
+It counts each first-run step a person finished: `Feature` = `onboarding`,
+`Entity` (the step: `start` / `import` / `tour` / `first_message` / `other`) and
+`Activity` (how it ended: `sign_in` / `kiro_cli` / `own_harness` / `skip` on
+`start`; `done` / `skip` on `import` and `tour`; `done` on `first_message`; else
+`other`). On `import`, `done` means the person ran an import, whatever it brought
+in, and `skip` means they left without running one. `start` is first run's first page, shown only where first run asks for
+a sign-in or a harness. The dashboard owner's tab reports the first three steps
+through the owner-only `POST /api/telemetry/onboarding-step`, and the gateway
+counts `first_message` when the install's first message is sent, except where a
+policy denies `capabilities.milestones`. An Import setup that passes by itself
+because nothing was found to import is not counted. Each step is counted once per
+install, with one exception: a skipped first page saves nothing, so it is asked
+again on the next load and counted again until first run is finished. Like every
+metric here it is recorded only while recording is on.
 
 The voice group (`src/kiro_crew/metrics/voice.py`) answers what a speech
 provider's own backend cannot: which provider each install uses, and how
@@ -535,27 +604,121 @@ answers whether the `chat_runtime_sharing` preview is ready to be on by default:
 who turned it on, what it saved, whether a shared chat's turn starts later, and
 how many chats one crash takes down. Adoption is
 `kirocrew.inventory.config.toggle{key=preview_chat_runtime_sharing}`. `tenants` is
-the chat lease count on the process (`0` / `1` / `2` / `3` / `4+`); `2` and up is
-a shared process.
+the chat lease count on the process (`0` / `1` / `2` / `3` / `4-7` / `8-10` /
+`11+`; `8-10` holds the default per-process cap of 10); `2` and up is a shared
+process. Releases before this split reported every count from 4 up as `4+`.
 
 | Metric | Attributes |
 |---|---|
 | `kirocrew.chat_runtime_share.toggled` | `state` (`on` / `off`) |
-| `kirocrew.chat_runtime_share.placed` | `outcome` (`spawned` / `joined` / `refused`), `reason` (a refusal branch name or `none`), `tenants` (after the placement, or `none` on a refusal) |
+| `kirocrew.chat_runtime_share.placed` | `outcome` (`spawned` / `joined` / `refused`), `reason` (a refusal branch name or `none`), `tenants` (after the placement, or `none` on a refusal), `tree` (`chat` / `bot`, or `none` on a refusal), `harness` (the chat's harness; `reason=harness_switched_off` is that harness's own switch off; `reason=auto_permission_mode` is a claude chat in Auto permission mode, kept on its own process) |
 | `kirocrew.chat_runtime_share.processes`, `.tenants` | none; gauges over live processes placed by sharing, so `tenants - processes` is processes saved |
 | `kirocrew.chat_runtime_share.rss_sampled` | `tenants`, `rss` (`le_512m` … `gt_8g`); one per shared process per RSS watchdog tick |
 | `kirocrew.chat_runtime_share.reclaimed` | `reason` (`rss`) |
 | `kirocrew.chat_runtime_share.process_died` | `expected` (`true` / `false`), `tenants` |
-| `kirocrew.chat_runtime_share.turn_started` | `tenants`, `delay` (`le_1s` … `gt_60s`, prompt written to first event), `harness` |
+| `kirocrew.chat_runtime_share.turn_started` | `tenants`, `delay` (`le_1s` … `gt_60s`, prompt written to first event), `shared` (`true` / `false`: whether the process was placed by sharing; every unshared turn, preview off included, reads `false`), `harness` |
 | `kirocrew.chat_runtime_share.turn_ended` | `tenants`, `outcome` (the `kirocrew.turn.completed` outcome set), `harness` |
 | `kirocrew.chat_runtime_share.kas_queued` | `tenants` |
-| `kirocrew.kas.engine_install` | `outcome` (`installed` / `failed` / `host_unsupported`), `caller` (`spawn` / `dashboard` / `other`) |
+| `kirocrew.kas.engine_install` | `outcome` (`installed` / `failed` / `host_unsupported`), `caller` (`spawn` / `dashboard` / `startup` / `other`) |
 
 None carries a tip id, a video id, a timestamp or tip text. `recommended_by` is
 computed on the machine from a 14-day local record and only the label is sent;
 the record itself stays in the owner-only milestones state file. The rules are
 in [`../system-specs/modules/metrics.md`](../system-specs/modules/metrics.md),
 "Recommendation attribution".
+
+The decision calls group (`src/kiro_crew/metrics/decision_calls.py`) gives a
+hosted decision provider what it needs to size per-user capacity: the sustained
+call rate, the peak one-second rate, and how calls end. `decisions.calls` counts
+every decision call that reaches the gate's log write, the row the local
+decision log records, counted before the append: a row the log drops (its daily
+size cap, a write error) still counts, and a refusal that returns before the
+write counts nothing. `decisions.burst` counts the seconds in which at least N calls started.
+Each point marks one threshold crossed: some one-second window reached N
+attempts. Take the increase of each `at_least` series over an interval (for a
+delta counter, the sample itself; for a cumulative counter, a reset-aware
+increase such as PromQL `increase()`, because a recorder rebuild, for example
+after a retention change, starts the counters again from zero). Prefer delta
+export for burst queries: a series is first exported at its first crossing, with
+no zero point before it, so a cumulative backend that does not ingest the
+series' start time as a zero (Prometheus without created-timestamp zero
+ingestion, for one) reads that first crossing as the baseline, and `increase()`
+reports no crossing until a second one arrives. The increase of a series counts thresholds crossed during the interval; the
+window that crossed one can include attempts that started just before the
+interval began, because a window does not split at a collection. So the highest
+`at_least` with a non-zero increase is a lower bound on the peak one-second attempt
+rate reached around that interval: twelve attempts in one second cross `ge_10`
+but not `ge_20`, and `ge_50` has no upper bound. It can also miss attempts: a
+burst that straddles a second boundary splits across two windows, attempts made
+while the recorder is being rebuilt, or before anything in the process has built
+it (the gateway builds it at boot), are skipped, and a retry a provider makes
+inside its own call is never counted. Read it as a lower bound on how bursty an
+install's decisions are, not as a quota: size a provider's limits from the
+provider's own request telemetry. Only attempts made while telemetry is on count
+toward a window. Call latency is the histogram
+`kirocrew.decisions.latency`, which is not in the preset.
+
+| Metric | Attributes |
+|---|---|
+| `kirocrew.decisions.calls` | `point` (a decision point this build ships, or `other`), `lane` (`endpoint` / `llm` / `other`), `provider_kind` (`hosted` / `local` / `session_llm` / `edition` / `other`), `outcome` (`ok` / `timeout` / `provider` / `refused` / `scrubbed` / `invalid` / `other`) |
+| `kirocrew.decisions.burst` | `provider_kind`, `at_least` (`ge_1` / `ge_2` / `ge_5` / `ge_10` / `ge_20` / `ge_50`) |
+
+Neither carries a session, a model id, an endpoint address, a provider's refusal
+reason or any decision text.
+
+### Metric schema contract
+
+Dashboards and queries downstream are built on the names, units and attribute
+values above, and they keep reading data from older releases. So the exported
+schema is append-only: a metric, an attribute key or an attribute value can be
+added, but never removed, renamed or given a new meaning. A metric's kind,
+unit, instrumentation scope and temporality never change either. To change one
+of those, add a metric under a new name and deprecate the old one.
+
+`src/kiro_crew/metrics/schema_manifest.json` lists every metric in
+`PRODUCT_METRICS`: its kind, unit, scope, temporality, attribute keys and, where
+the code closes them, the allowed attribute values. A key with no `values` list
+is pinned as a key, but its values come from a catalog or a bucket function
+rather than a closed list in code. The file is generated from the code; do not
+edit values by hand.
+
+Two tests in `test/metrics/test_metrics_schema.py` enforce the rule:
+
+- The code must match the manifest. A metric, key or value the code adds without
+  a manifest update fails, so every addition shows up in review. A metric, key
+  or value the code stops sending fails until it is marked deprecated.
+- The manifest must only grow against its copy at the base commit. A removed or
+  renamed row, a removed key or value, or a changed kind, unit, scope or
+  temporality fails, even when the manifest was regenerated.
+
+CI also runs `scripts/check_metrics_schema_history.py` in its own job, Metric
+Schema Only Grows. It applies the same only-grows rule against the manifest at the pull
+request's merge base, with no package install, so the check does not depend on
+the test run finding a base commit. It loads the rule from the base commit, so
+a change cannot loosen the rule and drop a row at once. To run it locally:
+
+```bash
+METRICS_SCHEMA_BASE="$(git merge-base HEAD origin/main)" \
+  python3 scripts/check_metrics_schema_history.py
+```
+
+To add a metric, key or value: change the code, then regenerate the manifest
+and commit it in the same pull request.
+
+```bash
+python test/metrics_schema_helpers.py --write
+```
+
+To retire something, stop sending it and mark it in the manifest. The generator
+keeps these marks when it regenerates:
+
+| Retiring | Mark |
+|---|---|
+| A metric | set the row's `"status"` to `"deprecated"` |
+| An attribute key | add `"status": "deprecated"` to the key's entry |
+| An attribute value | move it from the key's `values` to its `deprecated_values` |
+
+A deprecated name, key or value is never used again for something else.
 
 ### Before you build a per-host dashboard
 
@@ -664,7 +827,9 @@ interval, and read what arrived. Expect the `kirocrew.process.*` and
 recorded since start, and the resource attributes described above.
 
 Some instruments are legitimately absent and their silence is not a failure: the
-Linux-only thread and file-descriptor gauges on macOS, and the knowledge, MCP, and
+Linux-only OS thread gauge `kirocrew.process.threads.os` on macOS and Windows
+(`kirocrew.process.open_fds` is present on all three, a descriptor count on Linux
+and macOS and a handle count on Windows), and the knowledge, MCP, and
 monitor-loop gauges on an install that has never ingested a document, configured a
 server, or armed a loop. `kirocrew.inventory.probe.failures` is the series that
 distinguishes a probe that broke from a source that is simply not there.

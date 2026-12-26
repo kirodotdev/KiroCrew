@@ -2,7 +2,8 @@
  * SourcesPopover — the gear affordance on the Apps page header.
  *
  * Houses the store's supply-side controls, out of the shopper flow: external
- * registry management (add/remove/sync) and the
+ * registry management (add/remove/sync), the Kiro Space stores the build
+ * offers (MarketRegistryManager, absent when it offers none), and the
  * developer Install-from-Path escape hatch. Controlled open state so the
  * rail's "Add source" button can open it programmatically.
  */
@@ -14,12 +15,13 @@ import { recordEvent } from '../../rum'
 import { Btn, Input, IconButton } from '../ui'
 import { Popover, PopoverTrigger, PopoverContent } from '../ui/popover'
 import RegistryManager from '../RegistryManager'
+import MarketRegistryManager from './MarketRegistryManager'
 import { backendRefusedNotice } from './backendRefused'
 
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { useImeGuard } from '../../hooks/useImeGuard'
-import { useConnected } from '../../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 export default function SourcesPopover({ open, onOpenChange, onError, onInstalled }: {
   open: boolean
@@ -36,6 +38,7 @@ export default function SourcesPopover({ open, onOpenChange, onError, onInstalle
   // Install writes to the gateway, so it is refused while the gateway is
   // offline (offlineProps names why), as on the Discover page around it.
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
 
   const handleInstall = async () => {
     if (!installPath.trim() || installing || !connected) return
@@ -69,6 +72,7 @@ export default function SourcesPopover({ open, onOpenChange, onError, onInstalle
       </PopoverTrigger>
       <PopoverContent align="end" className="w-[480px] max-w-[92vw] max-h-[70vh] overflow-y-auto">
         <RegistryManager bare />
+        <MarketRegistryManager />
         <div className="border-t border-border mt-4 pt-4">
           <div className="text-sm font-semibold tracking-tight text-text-strong mb-2 flex items-center gap-2">
             {i18nT('components.appstore.sourcesPopover.install_from_path')}
@@ -94,7 +98,7 @@ export default function SourcesPopover({ open, onOpenChange, onError, onInstalle
             <Btn
               onClick={handleInstall}
               disabled={installing || !installPath.trim() || !connected}
-              {...offlineProps(connected, i18nT('utils.offline.manage_apps'), i18nT('components.appstore.sourcesPopover.install'))}
+              {...offlineProps(connected, i18nT('utils.offline.manage_apps'), i18nT('components.appstore.sourcesPopover.install'), connecting)}
             >
               {installing ? i18nT('components.appstore.sourcesPopover.installing') : i18nT('components.appstore.sourcesPopover.install')}
             </Btn>

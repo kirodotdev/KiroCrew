@@ -8,7 +8,9 @@ the row id KAS reports as a ``user_message_id_assigned`` session_info_update.
 
 These pin the verb and its params, and every case where the handle must send
 nothing: not KAS, no checkpoints capability, a later turn already started, a steer
-landed after the prompt, a second call.
+landed after the prompt, the engine already answered the prompt, its consumer left
+the turn, a second call. A rewind also gives back the job-end notices a failed turn
+left owed that the dropped prompt carried, so the prompt sent again carries them.
 """
 
 from __future__ import annotations
@@ -22,9 +24,16 @@ import pytest
 
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.session_handle import AcpSessionHandle
+from kiro_crew.acp.session_handle_agent_turns import KasJobsFrameQueue
 from kiro_crew.acp.session_provider import AcpSessionProvider
-from kiro_crew.acp.types import METHOD_PROMPT, METHOD_SESSION_UPDATE, JsonRpcMessage
+from kiro_crew.acp.types import (
+    EVENT_THINKING_CHUNK,
+    METHOD_PROMPT,
+    METHOD_SESSION_UPDATE,
+    JsonRpcMessage,
+)
 from kiro_crew.acp_backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+from kiro_crew.agent_sdk import held_job_notices
 from kiro_crew.providers.acp import AcpProvider
 
 # The engine's wire name, spelled out: a rename on Crew's side must not move it.
@@ -58,6 +67,48 @@ def _row_assigned(row_id: str) -> JsonRpcMessage:
     return _info("user_message_id_assigned", userMessageId=row_id)
 
 
+def _update(update: dict[str, Any]) -> JsonRpcMessage:
+    return JsonRpcMessage(
+        method=METHOD_SESSION_UPDATE, params={"sessionId": _SID, "update": update}
+    )
+
+
+_TEXT = _update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}})
+_THOUGHT = _update(
+    {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hmm"}}
+)
+_TOOL = _update(
+    {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "t1",
+        "title": "Read",
+        "kind": "read",
+        "status": "pending",
+    }
+)
+# KAS's own sub-agent dispatch: the roster's frame, never an ordinary tool call.
+_SUBAGENT = _update(
+    {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "invoke_subagent_st-1",
+        "title": "Sub-agent: helper",
+        "status": "in_progress",
+        "_meta": {"kiro": {"agentSubtaskId": "st-1", "kind": "agent-subtask"}},
+    }
+)
+# That sub-agent's own nested call: only its activity reaches the parent's turn.
+_SUBAGENT_TOOL = _update(
+    {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "st-1-t1",
+        "title": "Write",
+        "kind": "edit",
+        "status": "pending",
+        "_meta": {"kiro": {"agentSubtaskId": "st-1"}},
+    }
+)
+
+
 class _Runtime:
     """Answers each request with the next scripted (frames, result, error) step."""
 
@@ -84,8 +135,16 @@ class _Runtime:
     def mark_turn_active(self, session_id: str, active: bool) -> None:
         pass
 
+    def session_activity_at(self, session_id: str) -> float | None:
+        return None
+
     async def send_request(
-        self, method: str, params: dict, *, on_reserved: Callable[[int], None] | None = None
+        self,
+        method: str,
+        params: dict,
+        *,
+        on_reserved: Callable[[int], None] | None = None,
+        **_kwargs: object,
     ) -> int:
         self._next_id += 1
         req_id = self._next_id
@@ -99,14 +158,20 @@ class _Runtime:
         return req_id
 
 
-def _make(steps, **runtime_kw) -> tuple[AcpSessionHandle, _Runtime]:
-    queue: asyncio.Queue = asyncio.Queue()
+def _make(
+    steps, queue: asyncio.Queue | None = None, **runtime_kw
+) -> tuple[AcpSessionHandle, _Runtime]:
+    queue = asyncio.Queue() if queue is None else queue
     runtime = _Runtime(queue, steps, **runtime_kw)
     return AcpSessionHandle(_SID, queue, runtime), runtime
 
 
+def _stream(handle: AcpSessionHandle, text: str):
+    return handle.prompt(text, timeout=5.0)
+
+
 async def _prompt(handle: AcpSessionHandle, text: str) -> None:
-    async for _event in handle.prompt(text, timeout=5.0):
+    async for _event in _stream(handle, text):
         pass
 
 
@@ -139,13 +204,68 @@ async def test_rewind_is_one_shot() -> None:
     assert len(runtime.requests) == sent
 
 
+_NOTICE = {"type": "text", "text": "[JOB NOTIFICATION] A background job you started has ended."}
+
+
+def _owe_a_job_notice() -> None:
+    """A job ended during a turn that then failed: KAS cleared its notice unread."""
+    held_job_notices.note_held(_SID, "notify-job-j1", "j1", _NOTICE["text"])
+    held_job_notices.note_turn_end(_SID, held_job_notices.STOP_FAILED)
+    held_job_notices.note_cleared(_SID, ["notify-job-j1"])
+
+
 @pytest.mark.asyncio
-async def test_a_refused_revert_reads_false() -> None:
+@pytest.mark.parametrize("rewound", [True, False], ids=["rewound", "refused"])
+async def test_the_prompt_sent_again_carries_the_job_notice_the_rewind_dropped(
+    rewound: bool,
+) -> None:
+    refused = ([], {"success": False}, None)
+    handle, runtime = _make(
+        [
+            ([_row_assigned("row-1")], None, _THROTTLE),
+            _REVERTED if rewound else refused,
+            ([], {"stopReason": "end_turn"}, None),
+        ],
+        KasJobsFrameQueue(),
+    )
+    _owe_a_job_notice()
+    await _throttled_prompt(handle)
+    # The frame observer saw the prompt's turn start: KAS keeps the prompt.
+    held_job_notices.note_turn_start(_SID, prompt=True)
+    if rewound:
+        assert await handle.discard_unanswered_prompt() is True
+    else:
+        with pytest.raises(AcpError):
+            await handle.discard_unanswered_prompt()
+    await _prompt(handle, "hello")
+
+    first, _revert, again = (params for _method, params in runtime.requests)
+    assert first["prompt"][0] == _NOTICE
+    assert (again["prompt"][0] == _NOTICE) is rewound
+
+
+@pytest.mark.asyncio
+async def test_a_jobs_off_prompts_rewind_leaves_a_notice_an_earlier_prompt_sent() -> None:
+    """Only a jobs queue's prompt carries a notice, so only its rewind owes one again."""
+    handle, _runtime = _make([([_row_assigned("row-1")], None, _THROTTLE), _REVERTED])
+    _owe_a_job_notice()
+    assert held_job_notices.carry_owed(_SID) == [_NOTICE["text"]]
+    held_job_notices.note_turn_start(_SID, prompt=True)
+    await _throttled_prompt(handle)
+
+    assert await handle.discard_unanswered_prompt() is True
+    assert held_job_notices.carry_owed(_SID) == []
+
+
+@pytest.mark.asyncio
+async def test_a_refused_revert_raises() -> None:
+    """The failed copy stays, which a caller must be able to tell from "no row"."""
     not_found = ([], {"success": False, "error": 'Message "row-1" not found'}, None)
     handle, _runtime = _make([([_row_assigned("row-1")], None, _THROTTLE), not_found])
     await _throttled_prompt(handle)
 
-    assert await handle.discard_unanswered_prompt() is False
+    with pytest.raises(AcpError, match="keeps the failed prompt"):
+        await handle.discard_unanswered_prompt()
 
 
 @pytest.mark.asyncio
@@ -165,6 +285,57 @@ async def test_no_rewind_once_a_later_turn_started() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("frames", "result", "error"),
+    [
+        ([], {"stopReason": "end_turn"}, None),
+        ([_TEXT], None, _THROTTLE),
+        ([_TOOL], None, _THROTTLE),
+        ([_SUBAGENT], None, _THROTTLE),
+        ([_SUBAGENT_TOOL], None, _THROTTLE),
+    ],
+    ids=[
+        "answered",
+        "text-then-error",
+        "tool-call-then-error",
+        "sub-agent-then-error",
+        "sub-agent-activity-then-error",
+    ],
+)
+async def test_no_rewind_once_the_engine_answered_the_prompt(frames, result, error) -> None:
+    """A retry can fail before its own prompt goes out (a control-plane timeout).
+
+    The handle then still holds the last turn's row and ordinal; rewinding to it would
+    drop that turn's reply and restore the files its tools changed.
+    """
+    handle, runtime = _make([([_row_assigned("row-1"), *frames], result, error)])
+    if error is None:
+        await _prompt(handle, "hello")
+    else:
+        with pytest.raises(AcpError):
+            await _prompt(handle, "hello")
+
+    assert await handle.discard_unanswered_prompt() is False
+    assert [method for method, _ in runtime.requests] == [METHOD_PROMPT]
+
+
+@pytest.mark.asyncio
+async def test_no_rewind_of_a_turn_its_consumer_left() -> None:
+    """A turn cut before its answer reached the consumer may still be answered unseen."""
+    handle, runtime = _make(
+        [([_row_assigned("row-1"), _THOUGHT], {"stopReason": "end_turn"}, None)]
+    )
+    stream = _stream(handle, "hello")
+    async for event in stream:
+        assert event.kind == EVENT_THINKING_CHUNK
+        break
+    await stream.aclose()
+
+    assert await handle.discard_unanswered_prompt() is False
+    assert [method for method, _ in runtime.requests] == [METHOD_PROMPT]
+
+
+@pytest.mark.asyncio
 async def test_no_rewind_after_a_steer_landed_in_the_turn() -> None:
     """A steer sits in history after the prompt row, so a rewind would drop it too."""
     steered = [_row_assigned("row-1"), _info("steering_injected", content="also do X")]
@@ -180,12 +351,17 @@ async def test_no_rewind_after_a_steer_landed_in_the_turn() -> None:
     "runtime_kw", [{"checkpoints": False}, {"acp_backend": ACP_BACKEND_KIRO}], ids=str
 )
 async def test_no_rewind_without_checkpoints_or_off_kas(runtime_kw: dict) -> None:
-    """Off KAS no row is recorded at all, so the capability flag alone never sends."""
+    """Off KAS no row is recorded at all, so the capability flag alone never sends.
+    On KAS the recorded row stays, which raises."""
     handle, runtime = _make([([_row_assigned("row-1")], None, _THROTTLE)], **runtime_kw)
     with pytest.raises(AcpError):
         await _prompt(handle, "hello")
 
-    assert await handle.discard_unanswered_prompt() is False
+    if "checkpoints" in runtime_kw:
+        with pytest.raises(AcpError, match="keeps the failed prompt"):
+            await handle.discard_unanswered_prompt()
+    else:
+        assert await handle.discard_unanswered_prompt() is False
     assert [method for method, _ in runtime.requests] == [METHOD_PROMPT]
 
 

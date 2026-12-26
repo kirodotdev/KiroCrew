@@ -83,21 +83,30 @@ class SectionReader:
         result = coerce(value, default, *bounds, **options)
         plain = unclamped or (coerce if bounds or options else None)
         if plain is not None and key in self._data and result != plain(value, default):
-            seen = (self._dto, key, repr(value))
-            if seen not in _REPORTED_CLAMPS:
-                _REPORTED_CLAMPS.add(seen)
-                logger.warning(
-                    "Config: %s.%s = %r is outside its allowed range; using %r",
-                    self._dto.__name__,
-                    key,
-                    value,
-                    result,
-                )
+            _report_clamp(self._dto, key, value, result)
         return result
 
 
+def _report_clamp(dto: type, key: str, stored: Any, used: Any) -> None:
+    """Warn, once per disk read of the config files, that *stored* loads as *used*.
+
+    The one wording of a clamp report, for ``SectionReader.read`` and for a value that
+    is not a section key (an entry of a list) and so is clamped outside ``read``.
+    """
+    seen = (dto, key, repr(stored))
+    if seen not in _REPORTED_CLAMPS:
+        _REPORTED_CLAMPS.add(seen)
+        logger.warning(
+            "Config: %s.%s = %r is outside its allowed range; using %r",
+            dto.__name__,
+            key,
+            stored,
+            used,
+        )
+
+
 DEFAULT_MODEL = "auto"
-DEFAULT_SESSION_TIMEOUT = 3600  # 60 min
+DEFAULT_SESSION_TIMEOUT = 60 * 60
 # ``session.harness_background_hold_secs``: how long after a harness launches
 # background work the idle sweep and the RSS recycle still keep its session.
 DEFAULT_HARNESS_BACKGROUND_HOLD_SECS = 3600
@@ -172,6 +181,18 @@ DEFAULT_WATCHDOG_RSS_MAX_MB = 4096
 # process holds. Measured on such a host: 250-504 unowned pids per pass against 4
 # genuine strays in 6.5 hours. Setting 0 takes the reading without the signal.
 DEFAULT_RECONCILE_MAX_KILLS = 5
+# session.compaction_method: which compaction the coordinator runs when the
+# auto-compact threshold fires. ``native`` is the agent runtime's own in-place
+# summarization (one model call over the whole window); ``soft`` recycles the
+# session on purpose and seeds the successor from the transcript tail, no model
+# call. The rotation needs a dashboard tab holding the transcript; when it cannot
+# run, or would not free enough context, ``native`` runs. A name outside this
+# tuple falls back to the default at load. Default is ``native``, so nothing
+# changes for a config that never set the key.
+COMPACTION_METHOD_NATIVE = "native"
+COMPACTION_METHOD_SOFT = "soft"
+COMPACTION_METHODS: tuple[str, ...] = (COMPACTION_METHOD_NATIVE, COMPACTION_METHOD_SOFT)
+DEFAULT_COMPACTION_METHOD = COMPACTION_METHOD_NATIVE
 # session.search_scan_window -- how many of the most recently changed transcripts
 # a session search reads. The fold and snippet memos are
 # capped in bytes, so the count bounds per-search I/O, not memory; this default

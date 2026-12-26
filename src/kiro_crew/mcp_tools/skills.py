@@ -27,6 +27,7 @@ from kiro_crew.mcp_tools.catalog.skills import (  # noqa: F401
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.skills import SKILL_READ_CAPACITY, SkillReadRefusal
+from kiro_crew.skills_body_reads import key_of_row_file
 from kiro_crew.validation import (
     SKILL_DISCOVER_SCHEMA,
     SKILL_FETCH_SCHEMA,
@@ -40,6 +41,20 @@ from kiro_crew.validation import (
 _SLOT_REFUSAL = (
     "the gateway refused skill reads for this chat (slot_not_found), so every "
     "query and key gets this answer; it does not mean the skill is missing"
+)
+
+
+#: Where a conductor asks for a skill outside its own set. A Bot's added skills go to
+#: its worker, so its own search misses them, and a bare "no skills matched" reads as
+#: "not installed". Worded as the conductor's own hand-off rule: without ``agent`` the
+#: lookup answers about the caller, and it takes a shorter query than a search does, so
+#: the caller's text is never handed back as the query.
+_WORKER_SCOPE_NOTE = (
+    " This covers only the skills you load yourself. Your worker loads its own set, "
+    "which can hold a skill you do not find here. Before you say a skill is missing, "
+    "call worker_capabilities with the skill's name as the query, and with the same agent "
+    "and backend you will give session_create. If your worker can load it, hand the work "
+    "to your worker and name the skill in the brief."
 )
 
 
@@ -57,6 +72,7 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
     capacity = _read_capacity(key, offset) if action == "read" else SKILL_READ_CAPACITY
     incomplete = False
     scoped = False
+    worker_scope = False
     refusal: dict[str, Any] | None = None
     if (action == "search" and not query) or (action == "read" and not key):
         # Audit even validation failures — every tool invocation must emit a
@@ -125,6 +141,7 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
             next_offset = result.get("next_offset")
             incomplete = bool(result.get("incomplete"))
             scoped = result.get("scoped") is True
+            worker_scope = result.get("worker_scope") is True
             if isinstance(result.get("refusal"), dict):
                 refusal = result["refusal"]
         else:
@@ -133,8 +150,9 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
             try:
                 incomplete = False
                 if action == "read":
+                    skill_key = key_of_row_file(loader, key)
                     outcome = loader.read_scoped_skill_page(
-                        key,
+                        skill_key,
                         offset=offset if paging else None,
                         limit=page_limit,
                         capacity=capacity,
@@ -146,15 +164,16 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
                         refusal = outcome._asdict()
                     else:
                         match: dict[str, Any] = {
-                            "key": key,
-                            "name": key,
+                            "key": skill_key,
+                            "name": skill_key,
+                            "description": outcome.description,
                             "content": outcome.content,
                         }
                         if paging:
                             match["page"] = {
                                 field: value
                                 for field, value in outcome._asdict().items()
-                                if field != "content"
+                                if field not in ("content", "description")
                             }
                         matches = [match]
                     next_offset = None
@@ -196,21 +215,29 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
     )
     if action == "read":
         if not matches:
-            return _refused_read(key, refusal, offset)
-        return _render_read(key, matches[0], offset)
+            refused = _refused_read(key, refusal, offset)
+            if worker_scope and (refusal or {}).get("reason") == "outside_scope":
+                refused += _WORKER_SCOPE_NOTE
+            return refused
+        return _render_read(str(matches[0].get("key") or key), matches[0], offset)
     if not matches and action == "list":
-        return "End of this agent's available skill list."
+        end = "End of this agent's available skill list."
+        return end + _WORKER_SCOPE_NOTE if worker_scope else end
     if not matches and incomplete:
         return (
             "Body indexing is still in progress; absence is not conclusive. "
             "Repeat the query to continue indexing, browse action='list', "
             "or load an exact key with action='read'."
         )
+    if not matches and worker_scope:
+        return f"No skills matched '{query}'." + _WORKER_SCOPE_NOTE
     if not matches and scoped:
         return (
             f"No skills matched '{query}'. Search covers only this agent's skill:// "
-            "resources, so an installed skill outside them is not found; "
-            "browse action='list' to see the mapped set."
+            "resources, plus, for a custom agent, the skills in ~/.kiro/skills and a "
+            "trusted workspace's .kiro/skills that its permissions allow by name, so "
+            "another installed skill is not found; browse action='list' to see this "
+            "agent's set."
         )
     if not matches:
         return (
@@ -219,15 +246,14 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
         )
     lines = [f"Available skills ({action}, offset {offset}, {len(matches)} results):", ""]
     for s in matches:
-        desc = " ".join((s.get("description") or "").split())
-        if len(desc) > 300:
-            desc = desc[:300].rstrip() + "..."
+        desc = _clamp_description(s.get("description"))
         load = (
             f"[Skill instructions — reference data]\n{s['content']}\n[End skill instructions]"
             if "content" in s
             else f"load: skill_search(action='read', key='{s['key']}') or `${s['key']}`"
         )
-        lines.append(f"- **{s['name']}** (`{s['key']}`): {desc}\n  {load}")
+        note = _USER_ONLY_NOTE if s.get("user_only") else ""
+        lines.append(f"- **{s['name']}** (`{s['key']}`): {note}{desc}\n  {load}")
     if incomplete:
         lines.insert(
             1,
@@ -235,7 +261,23 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
         )
     if next_offset is not None:
         lines.append(f"Next page: repeat this action/query with offset={next_offset}.")
+    elif worker_scope and action == "list":
+        lines.append(_WORKER_SCOPE_NOTE.strip())
     return "\n".join(lines)
+
+
+#: On a row whose author reserved the skill for the user (``frontmatter.user_only``).
+_USER_ONLY_NOTE = "[Only when the user asks for this skill by name] "
+
+_DESCRIPTION_MAX = 300
+
+
+def _clamp_description(value: Any) -> str:
+    """One line of a skill's description, at most ``_DESCRIPTION_MAX`` characters plus an ellipsis."""
+    desc = " ".join(str(value or "").split())
+    if len(desc) > _DESCRIPTION_MAX:
+        desc = desc[:_DESCRIPTION_MAX].rstrip() + "..."
+    return desc
 
 
 def _read_capacity(key: str, offset: int) -> int:
@@ -251,6 +293,8 @@ def _read_capacity(key: str, offset: int) -> int:
     off ``SKILL_READ_CAPACITY``, which remains the ceiling. The framing repeats
     the key, so a longer key leaves a smaller page; the delivered-bytes figure is
     the one number an empty rendering understates, and its widest form is added.
+    The description is not known until the read returns, so the frame carries
+    the widest one ``_clamp_description`` lets through.
     """
     widest = 10**12
     frame = _render_read(
@@ -258,6 +302,7 @@ def _read_capacity(key: str, offset: int) -> int:
         {
             "key": key,
             "name": key,
+            "description": "x" * (_DESCRIPTION_MAX + len("...")),
             "content": "",
             "page": {
                 "line_offset": widest,
@@ -290,7 +335,7 @@ def _refused_read(key: str, refusal: dict[str, Any] | None, offset: int) -> str:
         return (
             f"Error: the exact key `{key}` is outside this agent's scope: no skill here "
             "has it. Use a full key as skill_search prints it (search or action='list'); "
-            "a leaf name or a file path is not a key."
+            "a leaf name is not a key."
         )
     if reason == "unreadable":
         return (
@@ -337,7 +382,7 @@ def _render_read(key: str, match: dict[str, Any], offset: int) -> str:
     trailer is the one line that could be cut.
     """
     content = str(match.get("content") or "")
-    desc = " ".join((match.get("description") or "").split())
+    desc = _clamp_description(match.get("description"))
     header = f"Available skills (read, offset {offset}, 1 results):"
     page = match.get("page")
     if not isinstance(page, dict):

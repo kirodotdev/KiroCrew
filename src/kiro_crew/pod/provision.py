@@ -52,7 +52,7 @@ _STEPERR_DRAIN_S = 5.0
 
 #: The Dev Fleet gateway reads this process's merged output with
 #: ``asyncio.StreamReader.readline()``, whose limit is 64 KiB of BYTES
-#: (``dev_fleet/runtime.py``). A line past it raises there, and that handler
+#: (Dev Fleet's ``runtime.py``). A line past it raises there, and that handler
 #: reaps the whole process tree -- so the ceiling forwarded under is not ours to
 #: pick.
 _GATEWAY_LINE_BYTES = 64 * 1024
@@ -90,6 +90,12 @@ _STEP_INDEX = itertools.count()
 #: --group dev`` and ``npm ci`` each fall back to a second command, and a
 #: recovered failure must not be named as the reason provisioning failed.
 _last_failed_step: tuple[int, list[str]] | None = None
+
+
+#: Set by the gateway on the pod CLI child it runs for an app (``apps/pods_cli.py``): that
+#: ``pod up`` refuses a checkout without a current venv instead of building one, so a
+#: checkout's build hooks run only in the app's own sandbox.
+NO_BUILD_ENV = "KIROCREW_POD_NO_BUILD"
 
 
 def _say(msg: str) -> None:
@@ -143,7 +149,8 @@ def _find_python_via_launcher(version: str) -> str | None:
 
 
 #: The interpreter floor, ``requires-python`` in ``pyproject.toml`` (pinned by
-#: ``test_pod``). A worktree venv on any newer minor is as valid as one on this.
+#: ``test_pod_provision.py::test_min_python_is_pyproject_requires_python``). A worktree
+#: venv on any newer minor is as valid as one on this.
 MIN_PYTHON = (3, 12)
 
 #: Minor versions asked for by name (``python3.N``), after the gateway's own.
@@ -161,11 +168,14 @@ _PROBE_TIMEOUT_S = 60
 #: and the provision steps do not carry one.
 _PROBE_DROPPED_ENV = ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH")
 
-#: Runs INSIDE the throwaway venv: the version floor, and ``ensurepip``, which
+#: Runs INSIDE the throwaway venv: the version floor, ``ensurepip``, which
 #: the pip path needs and a stripped bundled interpreter (the desktop app's)
-#: does not ship.
+#: does not ship, and the C extensions the gateway imports at boot. Those link
+#: libraries outside libpython (``libffi``, ``libssl``, ``libsqlite3``) that a
+#: relocatable build may find only through its launcher's library path.
 _PROBE_SNIPPET = (
-    "import sys, ensurepip; " f"sys.exit(0 if sys.version_info[:2] >= {MIN_PYTHON!r} else 3)"
+    "import sys, ensurepip, ctypes, ssl, sqlite3; "
+    f"sys.exit(0 if sys.version_info[:2] >= {MIN_PYTHON!r} else 3)"
 )
 
 
@@ -616,6 +626,67 @@ def has_dist(checkout: Path) -> bool:
     return built[0] == want
 
 
+def _website_dirty(checkout: Path) -> bool:
+    """Whether ``website/`` has uncommitted or untracked changes in *checkout*.
+
+    False when git cannot answer (no trusted git, not a checkout): the caller
+    then has nothing to compare and keeps what is there. True, without running
+    git status, when the checkout names a ``filter.<name>.clean`` driver that
+    status would execute: the rebuild direction, as
+    ``frontend._write_build_source_fingerprint`` takes for the same probe."""
+    from kiro_crew.platform.update_governance import repo_exec_driver_reason
+
+    git = _git_exe()
+    if not git:
+        return False
+    if repo_exec_driver_reason(str(checkout), git=git):
+        return True
+    try:
+        out = subprocess.run(  # nosec B603 - trusted absolute git, argv list, no shell
+            [
+                git,
+                "-C",
+                str(checkout),
+                "status",
+                "--porcelain",
+                # A repo-local status.showUntrackedFiles=no would hide a new file.
+                "--untracked-files=normal",
+                "--",
+                "website",
+            ],
+            capture_output=True,
+            timeout=10,
+            env=hardened_git_env(),
+            **UTF8_TEXT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.returncode == 0 and bool(out.stdout.strip())
+
+
+def _dist_serves_current_source(checkout: Path) -> bool:
+    """Whether provision may keep the staged dist instead of rebuilding it.
+
+    Stricter than :func:`has_dist`, which reports a dist it cannot verify as
+    built so the Fleet view never hides one. Provision is the explicit request
+    to bring the bundle up to date, so it also rebuilds when the dist cannot
+    carry the source a pod would run: ``website/`` has uncommitted edits (the
+    stamp names HEAD, not the working tree), or the dist's ``build-id.json``
+    carries no tree id because Vite built it from a dirty tree. With no
+    resolvable ``HEAD:website`` (no trusted git, not a checkout) there is
+    nothing to compare, so it keeps the dist, as ``has_dist`` does."""
+    from kiro_crew.dashboard.stale_bundle_guard import read_dist_tree
+
+    if not has_dist(checkout):
+        return False
+    if _resolve_oid(checkout, "website") is None:
+        return True
+    if _website_dirty(checkout):
+        return False
+    dist = dist_dir(checkout)
+    return not ((dist / "build-id.json").is_file() and read_dist_tree(dist) is None)
+
+
 def _pump(stream, tail: "collections.deque[str] | None") -> None:
     """Relay one of a step's streams to our stderr, optionally keeping its tail.
 
@@ -704,6 +775,8 @@ def _run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> int:
         # one open.
         for pump in pumps:
             pump.join(timeout=_STEPERR_DRAIN_S)
+        if any(pump.is_alive() for pump in pumps):
+            _say(f"  step pid={proc.pid} exited rc={rc}, output pipe still held")
     except BaseException:
         # An interrupt (Ctrl-C on a long pip/npm step, a shutdown signal)
         # unwinds this frame; without this the step keeps mutating the
@@ -712,6 +785,7 @@ def _run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> int:
         # callers, kept here because the relay took over its spawn.
         proc.kill()
         proc.wait()
+        _say(f"  step pid={proc.pid} killed on interrupt")
         raise
     if rc != 0:
         _last_failed_step = (idx, list(tail))
@@ -800,8 +874,8 @@ def _find_uv() -> str | None:
 
     Resolution is :func:`kiro_crew.env.resolve_uv` — ``uv`` is a declared
     dependency shipped as a wheel, located through ``uv.find_uv_bin()`` and then
-    ``PATH`` — the same ladder the pptx-maker engine uses. ``None`` is a
-    reportable condition (the pip path runs), never an exception.
+    ``PATH`` — the same ladder the backend SDK's ``uv_executable`` answers. ``None``
+    is a reportable condition (the pip path runs), never an exception.
     """
     if not env_flag_enabled(USE_UV_ENV):
         return None
@@ -1059,7 +1133,7 @@ def build_dist(checkout: Path) -> bool:
     """Build the worktree's SPA dist (the slow step): ``npm run build`` in
     ``website/`` (→ ``website/dist``), then stage it into the served
     ``src/kiro_crew/static/dist``. Returns True if the dist exists afterward."""
-    if has_dist(checkout):
+    if _dist_serves_current_source(checkout):
         return True
     website = checkout / "website"
     if not website.is_dir():
@@ -1088,7 +1162,7 @@ def build_dist(checkout: Path) -> bool:
     dst.parent.mkdir(parents=True, exist_ok=True)
     # A LINK is checked before is_dir()/is_file() so a DANGLING one is still
     # replaced -- and via is_link_or_junction because this very path is
-    # published as a link by `frontend._ensure_tree_dist`, through
+    # published as a link by `frontend.ensure_dev_dist_symlink`, through
     # `platform_compat.symlink_or_junction`, which falls back to a directory
     # JUNCTION on Windows (a directory symlink there needs
     # SeCreateSymbolicLinkPrivilege). A dangling junction answers False to

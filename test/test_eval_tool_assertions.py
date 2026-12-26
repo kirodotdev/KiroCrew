@@ -47,6 +47,7 @@ from kiro_crew.providers.base import (
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_CALL,
 )
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 T = AssertionType
 
@@ -629,7 +630,7 @@ class TestRecordedFrames:
 #: credential-shaped literal.
 _CANARY = "opaque-eval-" + "canary-0123456789"
 _BEARER = "Authorization: " + "Bearer " + _CANARY
-_TOKEN = "gh" + "p_" + ("aB3dE5fG7h" * 4)[:36]
+_TOKEN = github_classic(seed=174)
 
 
 def _codex_shell_call(command: str) -> LLMEvent:
@@ -685,6 +686,23 @@ class TestReport:
         report = format_results([result])
         assert _TOKEN not in report
         assert "Tools: lookup_" in report
+
+    @pytest.mark.asyncio
+    async def test_a_tool_name_is_scanned_again_as_it_is_printed(self) -> None:
+        # The report's renderer drops a carriage return, which the scan reads as content.
+        name = _TOKEN[:20] + "\r" + _TOKEN[20:]
+        result, _turn = await _run([_call(name)])
+        report = format_results([result])
+        assert _TOKEN not in report
+        assert "Tools: [REDACTED" in report
+
+    @pytest.mark.asyncio
+    async def test_an_assertion_label_is_scanned_again_as_it_is_printed(self) -> None:
+        value = _TOKEN[:20] + "\r" + _TOKEN[20:]
+        result, _turn = await _run([_call("grep")], Assertion(T.TOOL_CALLED, value))
+        report = format_results([result])
+        assert _TOKEN not in report
+        assert "tool_called: `[REDACTED" in report
 
     @pytest.mark.asyncio
     async def test_an_unnamed_call_prints_the_placeholder_and_the_reason(self) -> None:

@@ -208,26 +208,6 @@ def is_edit_call(tool_kind: str, diff_path: str = "") -> bool:
     return (isinstance(tool_kind, str) and tool_kind in WRITE_PLANE_KINDS) or bool(diff_path)
 
 
-def is_workspace_edit_call(tool_kind: str, diff_path: str = "") -> bool:
-    """Whether a tool call is a plain file EDIT -- the ``edit`` kind or a diff
-    content block -- and NOT a delete.
-
-    :func:`is_edit_call` is the WRITE-PLANE routing predicate and, since
-    ``delete`` joined :data:`WRITE_PLANE_KINDS`, answers True for a deletion too:
-    the right reading for the gates, which must fence what a delete removes
-    exactly as they fence what an edit overwrites. It is the wrong reading for
-    the ``tool.risk`` ``caution``-badge carve-out, whose ground is that a
-    workspace edit is "easy to put back"; a deletion is not, so the badge must
-    keep printing on one. This predicate is that narrower reading, so the badge
-    consumer does not carry a private notion of an edit keyed on the ``kind``
-    alone (the diff block still routes a kindless edit here) and the gates keep
-    theirs. Two readings, one module, both named for what they decide. A
-    ``delete`` or ``move`` that ALSO carries a diff block (Copilot CLI's per-file
-    write prompt names one) is still not "easy to put back", so its kind wins.
-    """
-    return tool_kind == "edit" or (bool(diff_path) and tool_kind not in ("delete", "move"))
-
-
 def _is_literal_absolute(path: str) -> bool:
     """Whether a patch header *path*, read as the literal string the applier
     resolves, is absolute.
@@ -428,13 +408,23 @@ def _is_anchored(path: str, *, require_drive: bool = False, pathmod: ModuleType 
     different files, and it is not anchored there. ``pathmod`` is the path module
     the check reads (``os.path`` in production; a test passes ``ntpath`` to pin
     the Windows reading on any host).
+
+    Every reading must be anchored: this host's, and the tool's, which keeps a
+    Windows ``%VAR%`` literal (``paths_resolver._tool_expandvars``). A
+    ``%USERPROFILE%\\..\\x`` the host reads as absolute is relative to the tool,
+    which writes it under the session's cwd, a file no gate here judges.
     """
-    expanded = pathmod.expanduser(pathmod.expandvars(path))
-    if not pathmod.isabs(expanded):
-        return False
-    if require_drive and pathmod is ntpath:
-        drive, _ = ntpath.splitdrive(expanded)
-        return bool(drive)
+    from kiro_crew.security.paths_resolver import _tool_expandvars
+
+    for expand in (pathmod.expandvars, _tool_expandvars):
+        expanded = pathmod.expanduser(expand(path))
+        # ``ntpath.isabs`` counts a rooted path with no drive up to Python 3.12 only, so
+        # the root is read here: *require_drive* decides about the drive, not the interpreter.
+        rooted = pathmod is ntpath and expanded[:1] in ("\\", "/")
+        if not rooted and not pathmod.isabs(expanded):
+            return False
+        if require_drive and pathmod is ntpath and not ntpath.splitdrive(expanded)[0]:
+            return False
     return True
 
 
@@ -547,6 +537,8 @@ def is_document_writing_tool(tool_name: str | None, mcp_server_name: str | None)
 #: * ``learn_add`` ``rule`` / ``negative`` are stored lesson text that later
 #:   turns read as prompt context; ``learn_update`` ``rule`` is that same text,
 #:   naming the lesson whose tier changes.
+#: * ``pinned_memory`` ``content`` is a memory ``remember_and_pin`` saves, which
+#:   later turns read as prompt context, as a lesson's rule is.
 #: * ``artifact_post_comment`` / ``artifact_reply_comment`` ``text`` is a
 #:   stored comment. Artifact ``content`` is NOT listed: a webapp artifact's
 #:   content is deployable code.
@@ -577,9 +569,22 @@ MCP_DOCUMENT_BODY_FIELDS: Mapping[tuple[str, str], frozenset[str]] = MappingProx
         ("kirocrew-core", "monitor_update"): frozenset({"message"}),
         ("kirocrew-core", "learn_add"): frozenset({"rule", "negative"}),
         ("kirocrew-core", "learn_update"): frozenset({"rule"}),
+        ("kirocrew-core", "pinned_memory"): frozenset({"content"}),
         ("kirocrew-core", "artifact_post_comment"): frozenset({"text"}),
         ("kirocrew-core", "artifact_reply_comment"): frozenset({"text"}),
     }
+)
+
+#: Top-level arguments of a proven web fetch, besides its ``url``, that are never
+#: opened as a local file, by ``harness_tool_id``. A row is added only for an
+#: argument set a captured frame vets: claude's WebFetch sends exactly ``url`` and
+#: ``prompt`` (``test/fixtures/acp_frames/claude/builtins-bash-edit-webfetch-live.jsonl``,
+#: its ``session/request_permission`` frame), and the prompt goes to a model that
+#: answers over the fetched page (the ``toolResponse`` on the frame after it). The
+#: resolver reads a row only once ``hooks.proven_fetch_url`` proves the call. Additive
+#: only: a fetch with no row spares its ``url`` alone.
+FETCH_PATH_FREE_FIELDS: Mapping[str, frozenset[str]] = MappingProxyType(
+    {"claude#WebFetch": frozenset({"prompt"})}
 )
 
 #: The path step that means "each item of the list under the previous key".
@@ -589,6 +594,19 @@ _EACH_ITEM = "[]"
 #: qualified tool id: kiro-cli spells ``<server>___<tool>``, the canonical MCP
 #: prefix form is ``mcp__<server>__<tool>``.
 _MCP_QUALIFIER_SEPARATOR_RE = re.compile(r"_{2,}")
+
+
+def strip_server_qualifier(tool_name: str, mcp_server_name: str) -> str | None:
+    """*tool_name* without a qualifier that names *mcp_server_name*, else ``None``.
+
+    ``<server>___<tool>`` and ``mcp__<server>__<tool>`` resolve to ``<tool>`` only
+    when the qualifier is that same server; a bare name, or a qualifier naming
+    another server, gives ``None``.
+    """
+    parts = _MCP_QUALIFIER_SEPARATOR_RE.split(tool_name)
+    if len(parts) >= 2 and parts[-2] == mcp_server_name:
+        return parts[-1]
+    return None
 
 
 def mcp_document_body_keys(
@@ -615,9 +633,9 @@ def mcp_document_body_keys(
     bare = tool_name
     keys = MCP_DOCUMENT_BODY_FIELDS.get((mcp_server_name, tool_name))
     if keys is None:
-        parts = _MCP_QUALIFIER_SEPARATOR_RE.split(tool_name)
-        if len(parts) >= 2 and parts[-2] == mcp_server_name:
-            bare = parts[-1]
+        stripped = strip_server_qualifier(tool_name, mcp_server_name)
+        if stripped is not None:
+            bare = stripped
             keys = MCP_DOCUMENT_BODY_FIELDS.get((mcp_server_name, bare))
     if not keys:
         return frozenset()

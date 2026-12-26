@@ -14,7 +14,6 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
-import { turnOnCrewModePreview } from './crewModePreview'
 import { _laneScrollAnchor, _resetLaneScrollMemory } from '../hooks/useLaneScrollMemory'
 
 const { searchReply, sessionsSearchMock } = vi.hoisted(() => {
@@ -145,7 +144,6 @@ describe('the sidebar while a search is active', () => {
   })
 
   it('shows the snippet on an idle Crew Mode root, whose usual tail is its last message', async () => {
-    turnOnCrewModePreview()
     SLOTS_OVERRIDE.current = SLOTS.map(s => (s.key === 'k-write' ? { ...s, crew_mode_root: true } : s))
     renderSidebar()
     search('memory')
@@ -198,13 +196,23 @@ describe('the sidebar while a search is active', () => {
     expect(screen.queryByTestId('sidebar-search-clear-filters')).toBeNull()
   })
 
-  it('clears the filters hiding hits but keeps the query', async () => {
-    // The Pinned chip on: only the pinned hit passes.
+  it('a status chip hides no hit while searching, so it offers no Clear filters', async () => {
+    // The search pauses the status chips: the Pinned chip on still yields every hit.
     localStorage.setItem('mc-session-pinned-only', '1')
     renderSidebar()
     search('memory')
-    await waitFor(() => expect(drawnKeys()).toEqual(['k-write']))
-    expect(screen.getByTestId('sidebar-search-count').textContent).toBe('1 match, best first')
+    await waitFor(() => expect(drawnKeys()).toEqual(['k-prog', 'k-write', 'k-dev', 'k-title']))
+    expect(screen.getByTestId('sidebar-search-count').textContent).toBe('4 matches, best first')
+    expect(screen.queryByTestId('sidebar-search-clear-filters')).toBeNull()
+  })
+
+  it('clears the filters hiding hits but keeps the query', async () => {
+    // A status hide still narrows during a search: hiding pinned drops the pinned hit.
+    localStorage.setItem('mc-session-pinned-hidden', '1')
+    renderSidebar()
+    search('memory')
+    await waitFor(() => expect(drawnKeys()).toEqual(['k-prog', 'k-dev', 'k-title']))
+    expect(screen.getByTestId('sidebar-search-count').textContent).toBe('3 matches, best first')
     fireEvent.click(screen.getByTestId('sidebar-search-clear-filters'))
     await waitFor(() => expect(drawnKeys()).toEqual(['k-prog', 'k-write', 'k-dev', 'k-title']))
     expect((screen.getByPlaceholderText(/search sessions/i) as HTMLInputElement).value).toBe('memory')
@@ -212,10 +220,9 @@ describe('the sidebar while a search is active', () => {
   })
 
   it('offers Clear filters when the filters hide every hit', async () => {
-    // The In progress chip on: no session is running, so nothing passes. No row is
-    // pinned here, since a pinned row passes the status chips whatever they say.
-    localStorage.setItem('mc-session-running-only', '1')
-    SLOTS_OVERRIDE.current = SLOTS.map(s => ({ ...s, pinned: false }))
+    // Every session is running and the In progress hide is on, so nothing passes.
+    localStorage.setItem('mc-session-running-hidden', '1')
+    SLOTS_OVERRIDE.current = SLOTS.map(s => ({ ...s, running: true }))
     renderSidebar()
     search('memory')
     await waitFor(() => expect(screen.getByTestId('sidebar-search-count').textContent).toBe('0 matches, best first'))

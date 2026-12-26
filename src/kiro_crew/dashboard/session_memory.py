@@ -42,6 +42,7 @@ from kiro_crew import resource_status
 from kiro_crew.acp.runtime import _get_rss_tree_mb, _iter_descendant_pids
 from kiro_crew.dashboard import creator_titles, memory_breakdown
 from kiro_crew.dashboard.handlers_system import _get_static_system_info
+from kiro_crew.dashboard.nest_parent import NEST_VIA
 from kiro_crew.dashboard.state import NEW_SESSION_TITLE
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_gateway import STUB_MODULE
@@ -331,12 +332,25 @@ def lineage_parents(
 
     An empty *nodes* means the crew log is off, or nothing on disk cites a creator,
     and the storage package stays UNIMPORTED on that path: ``parent_payload`` is
-    imported below the early return, so a flag-off boot never loads it. Existing tests
-    pin that. The mint fallback is not reached there either, and that is the right
+    imported below the early return, so a flag-off boot never loads it. The boot probe in
+    ``test_crew_log_emit_redaction_and_flag.py`` pins only the import-time half; no test
+    calls this with an empty *nodes* and checks the package stays unloaded. The mint
+    fallback is not reached there either, and that is the right
     answer rather than a gap: with no folded node anywhere, a creator row would have
     nothing for the child to nest UNDER.
+
+    One rule comes after the creator edges: a row with NO creator edge -- no node with
+    a ``parent_slot`` and no witnessed ``created_by`` -- that carries ``nest_parent``
+    (the open tab the host owner named as its parent when this process minted it, the
+    only value a row carries) nests there, through the same :func:`parent_payload`,
+    and its payload adds ``via: "nest"`` so a surface can tell a display nesting from a
+    creator one. ``via`` is omitted otherwise, so every other payload is unchanged. A
+    creator edge always wins. The rule is checked before the empty-*nodes* return, so a
+    nested tab with no crew-log record yet still nests; *nodes* is still what lets a
+    closed nest parent's own creator chain place the row (``ancestor: true``). The edge
+    grants nothing: no reader of ``_created_by`` sees it.
     """
-    if not nodes:
+    if not nodes and not any(_nest_node(row, row.get("key")) is not None for row in rows):
         return {}
     from kiro_crew.crew_log.session_tree import parent_payload
 
@@ -368,11 +382,39 @@ def lineage_parents(
         node = next((nodes[s] for s in slot_spellings(key) if s in nodes), None)
         if node is None:
             node = _minted_node(row, key)
+        nested = False
+        if node is None or node.parent_slot is None:
+            nest = _nest_node(row, key)
+            if nest is not None:
+                node, nested = nest, True
         payload = parent_payload(node, live_key_of, key, nodes)
         if payload is not None:
             _name_closed_creator(payload, live_key_of)
+            if nested:
+                payload["via"] = NEST_VIA
         out[key] = payload
     return out
+
+
+def _nest_node(row: Mapping[str, object], key: object) -> "TreeNode | None":
+    """A stand-in node from the row's ``nest_parent``, or ``None``.
+
+    A slot row carries ``nest_parent`` only when this process set it at mint
+    (``nest_parent.witnessed_nest_parent``), so a value read back from an
+    agent-editable metadata line after a restart is never here. A row naming itself
+    is not an edge.
+    """
+    if not isinstance(key, str) or not key:
+        return None
+    parent = row.get("nest_parent")
+    if not isinstance(parent, str) or not parent or parent == key:
+        return None
+    from kiro_crew.crew_log.session_tree import TreeNode as _TreeNode
+
+    # ``cycle`` is false for the reason ``_minted_node`` gives. A loop through live
+    # rows (a parent's key reused after it closed) is refused by the sidebar's
+    # ``nestsUnder``, which detaches every row that sees its own key come back.
+    return _TreeNode(slot=key, parent_slot=parent, cycle=False)
 
 
 def _name_closed_creator(payload: dict[str, Any], live_key_of: Mapping[str, str]) -> None:
@@ -507,6 +549,25 @@ def session_title(key: str, get_slot: Callable[[str], object]) -> dict[str, obje
     title, _ = redact_exfiltration_urls(title)
     title, _ = redact_credentials(title)
     return {"title": title, "slot_key": slot_key, "untitled": untitled}
+
+
+def _config_mcp_names(value: object, more: object) -> tuple[list[str], int]:
+    """A runtime row's own-config MCP server names, and how many more it starts.
+
+    The harness keeps both bounded where it records them (``bound_config_mcp_names``
+    in the harness base). A project's ``.codex/config.toml`` arrives with a cloned
+    repository, so each name is text nobody on this host wrote: it is scanned here
+    as the titles are.
+    """
+    names: list[str] = []
+    if isinstance(value, (list, tuple)):
+        for name in value:
+            if isinstance(name, str) and name:
+                name, _ = redact_exfiltration_urls(name)
+                name, _ = redact_credentials(name)
+                names.append(name)
+    count = more if isinstance(more, int) and not isinstance(more, bool) and more > 0 else 0
+    return names, count
 
 
 #: Consecutive faulted samples before the ownership SLI calls a fault confirmed.
@@ -715,8 +776,9 @@ class SessionMemorySampler:
         The crew log is optional behind ``KIROCREW_CREW_LOG`` and this module is on
         the dashboard's boot path, so the projection is imported here, lazily, and
         only once the flag says there is a store to read -- the same split the
-        emitter and the crew-log routes keep, pinned by the tests that launch with
-        the flag off and assert the package never loaded. Asking the emitter is
+        emitter and the crew-log routes keep. The flag-off boot probe in
+        ``test_crew_log_emit_redaction_and_flag.py`` pins only the import-time half;
+        no test calls this method with the flag off. Asking the emitter is
         the one import that is safe: it is pure glue and loads nothing until a write
         or a read reaches storage.
         """
@@ -1125,6 +1187,9 @@ class SessionMemorySampler:
                 if isinstance(key, str)
                 else {"title": key, "slot_key": "", "untitled": False}
             )
+            config_mcp, config_mcp_more = _config_mcp_names(
+                row.get("config_mcp"), row.get("config_mcp_more")
+            )
             sessions_out.append(
                 {
                     "key": key,
@@ -1156,6 +1221,11 @@ class SessionMemorySampler:
                     # lets a consumer add it once per runtime.
                     "procs": (sample or {}).get("procs"),
                     "mcp": (sample or {}).get("mcp"),
+                    # The servers the harness starts from its own config beside
+                    # Crew's (codex's config.toml), by name; ``procs`` and the
+                    # memory figure already count them.
+                    "config_mcp": config_mcp,
+                    "config_mcp_more": config_mcp_more,
                     "cpu_cores": cpu_row,
                     # Cumulative over the credits window, not a rate: credits are
                     # only known per completed turn. null means this slot has no

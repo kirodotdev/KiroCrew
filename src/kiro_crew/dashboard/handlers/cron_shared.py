@@ -15,7 +15,7 @@ import logging
 
 from aiohttp import web
 
-from kiro_crew.cron import CronStoreUnreadable
+from kiro_crew.cron import CronStoreBusy, CronStoreUnreadable
 from kiro_crew.dashboard.handlers._shared import _owner_denial_response
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -152,19 +152,41 @@ def _audit_app_cron(app: str, operation: str, outcome: str, resources: str) -> N
         logger.debug("SEL audit for app cron %s failed", operation, exc_info=True)
 
 
+# The gate operations whose requests the cron MCP server sends with the calling
+# session named (trigger and the per-job history read). Only these admit a job by
+# its session_key; every other operation needs the app's created_by stamp.
+_OWN_SESSION_OPERATIONS = frozenset({"crons.run", "crons.history"})
+
+
 async def _refuse_foreign_app_job(
     request: web.Request, state: DashboardState, job_ids: list[str], operation: str
 ) -> web.Response | None:
     """Refuse an APP caller acting on any cron job it does not own.
 
     ``app == ""`` callers are ruled on by ``require_owner_dashboard_request``
-    already, and an internal-secret caller carries no app claim; both skip
-    this. An app token may reach these routes (``docs/app-kit/api-reference.md``
-    lists them), but only for its OWN jobs: the ones whose host-written
-    ``created_by`` is its ``app:<name>`` stamp. A job without that stamp -- the
-    person's, another app's, or one that does not exist -- is refused with the
-    owner gate's own 403 (``_owner_denial_response``), so a missing id reads the
-    same as a foreign one.
+    already, and an internal-secret caller whose session no app owns carries no
+    app claim; both skip this. An app token may reach these routes
+    (``docs/app-kit/api-reference.md`` lists them), but only for its OWN jobs:
+    the ones whose host-written ``created_by`` is its ``app:<name>`` stamp. A job
+    without that stamp -- the person's, another app's, or one that does not
+    exist -- is refused with the owner gate's own 403 (``_owner_denial_response``),
+    so a missing id reads the same as a foreign one.
+
+    An internal-secret caller from an app-owned session is the one other shape,
+    and it also owns the jobs its own session created: the cron MCP server's
+    ``cron_add`` stores the calling session as the job's ``session_key`` and
+    stamps no ``created_by``, and it names that same session on the trigger and
+    history requests. On those two operations only (``_OWN_SESSION_OPERATIONS``)
+    such a job is admitted when its ``session_key`` is the key the request names.
+    Declaring that key is what derived the app claim in the first place, so this
+    admits nothing the key did not already reach. The key is the raw header: on
+    TCP loopback it is refused as unattested only when
+    ``dashboard.unattested_session_keys`` is ``enforce`` (default ``log``).
+
+    When the store cannot confirm the current owner, the call gets a 409 and an
+    ``error`` SEL row, not an admit: the retryable busy answer for
+    ``CronStoreBusy``, the non-retryable unreadable answer for
+    ``CronStoreUnreadable``.
 
     Both outcomes are SEL-audited under ``app:<name>``, the caller that actually
     decided the outcome. ``require_owner_dashboard_request`` is not reused for
@@ -172,8 +194,12 @@ async def _refuse_foreign_app_job(
     person the token was minted for, not the app acting.
 
     Every id is checked before the caller acts on any, so a batch that names one
-    foreign job changes nothing. The lookup is cache-only: ``created_by`` never
-    changes after creation, and a stale miss can only refuse, never allow.
+    foreign job changes nothing. The stamp lookup is cache-only: ``created_by``
+    never changes after creation, and a stale miss can only refuse, never allow.
+    The own-session check always reads the current store, because another
+    process can create or transfer a job before the cache sees it.
+    A job released from an app's job keeps that app only in
+    ``released_app_origin``, which the stamp check does not read.
     """
     app = _app_caller(request)
     if not app:
@@ -182,14 +208,44 @@ async def _refuse_foreign_app_job(
     # ``kiro_crew.apps.cron_sdk`` runs ``kiro_crew.apps.__init__`` and its cycle.
     from kiro_crew.apps.cron_sdk import app_owner_name
 
-    refused = next(
-        (
-            job_id
-            for job_id in job_ids
-            if app_owner_name(getattr(state.crons.get_job(job_id), "created_by", None)) != app
-        ),
-        None,
+    own_session = (
+        request.headers.get("X-Session-Key", "").strip()
+        if request.get("internal_auth") is True and operation in _OWN_SESSION_OPERATIONS
+        else ""
     )
+
+    async def _owned(job_id: str) -> bool:
+        job = state.crons.get_job(job_id)
+        if app_owner_name(getattr(job, "created_by", None)) == app:
+            return True
+        if not own_session:
+            return False
+        # CronStoreBusy and CronStoreUnreadable propagate: the store could not
+        # confirm the current owner, and a cache another process's adopt may have
+        # made stale is not trusted.
+        job = await state.crons.get_job_async(job_id, strict=True)
+        return getattr(job, "session_key", None) == own_session
+
+    refused = None
+    for job_id in job_ids:
+        try:
+            owned = await _owned(job_id)
+        except CronStoreBusy:
+            _audit_app_cron(app, operation, "error", job_id)
+            return web.json_response(
+                {
+                    "error": _CRON_BUSY_BODY["error"],
+                    "retryable": True,
+                    "code": "cron_store_busy",
+                },
+                status=409,
+            )
+        except CronStoreUnreadable as exc:
+            _audit_app_cron(app, operation, "error", job_id)
+            return _cron_unreadable_response(exc)
+        if not owned:
+            refused = job_id
+            break
     # One SEL row per decision, allow and deny alike.
     _audit_app_cron(
         app,

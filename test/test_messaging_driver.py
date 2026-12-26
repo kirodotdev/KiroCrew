@@ -9,6 +9,7 @@ approve_tool/reject_tool correctly.
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 from redaction_structured_cases import aws_secret, github_classic
@@ -470,11 +471,12 @@ class TestTurnDriverTranslation:
         assert out == text
         assert "[OPTIONS: Continue | Stop]" in out
 
-    def test_compaction_summary_body_becomes_terse_notice(self):
+    @pytest.mark.parametrize("lead", ["\u2705 ", ""], ids=["saved-glyph", "plain"])
+    def test_compaction_summary_body_becomes_terse_notice(self, lead):
         r = _RecordingRenderer()
         p = _ScriptedProvider(
             [
-                AcpEvent(kind=EVENT_TEXT_CHUNK, text="✅ Conversation comp"),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text=lead + "Conversation comp"),
                 AcpEvent(
                     kind=EVENT_TEXT_CHUNK,
                     text="acted: ## OBJECTIVE\ninternal operating instructions",
@@ -484,7 +486,7 @@ class TestTurnDriverTranslation:
         )
         out = _run(p, r)
         emitted = "".join(e[1] for e in r.events if e[0] == "text_chunk")
-        assert out == emitted == "✅ Context compacted."
+        assert out == emitted == "Context compacted."
         assert "OBJECTIVE" not in emitted
         assert "operating instructions" not in emitted
 
@@ -630,6 +632,100 @@ class TestApprovalLadder:
         _run(p, r, approval_mode=APPROVAL_INTERACTIVE, decider=decider)
         assert p.approved == ["rq1"]
 
+    @pytest.mark.parametrize(
+        "rung",
+        [
+            {"approval_mode": APPROVAL_AUTO},
+            {"approval_mode": APPROVAL_INTERACTIVE, "tool_gate": lambda ev: "auto_approve"},
+            {"approval_mode": APPROVAL_INTERACTIVE, "auto_approve_tool": lambda ev: True},
+            {"approval_mode": APPROVAL_INTERACTIVE, "auto_approve_session": lambda: True},
+        ],
+        ids=["auto", "gate-name-grant", "auto-approve-tool", "session-trust"],
+    )
+    @pytest.mark.parametrize("held", [True, False])
+    def test_a_held_bot_limit_asks_the_decider_on_every_auto_rung(self, monkeypatch, held, rung):
+        """A call under a moved Bot's held limit is never auto-approved (``mate_held_rules``)."""
+        from kiro_crew import mate_held_rules
+        from kiro_crew.messaging import driver as driver_mod
+
+        monkeypatch.setattr(
+            mate_held_rules, "held_for", lambda *a, **k: ["deny shell"] if held else []
+        )
+        monkeypatch.setattr(
+            driver_mod.name_grant, "refusal_for_event", AsyncMock(return_value=None)
+        )
+        asked: list = []
+        seen: list = []
+
+        async def decider(event):
+            asked.append(event.request_id)
+            seen.append(mate_held_rules.call_is_held())
+            return False
+
+        r = _RecordingRenderer()
+        p = _ScriptedProvider(self._perm_script())
+        _run(p, r, decider=decider, **rung)
+        if held:
+            # Marked held, so YOLO or an auto source in the decider cannot answer it.
+            assert asked == ["rq1"] and p.approved == [] and p.rejected == ["rq1"]
+            assert seen == [True]
+        else:
+            assert asked == [] and p.approved == ["rq1"]
+
+    @pytest.mark.parametrize(
+        "rung",
+        [
+            {"approval_mode": APPROVAL_AUTO},
+            {"approval_mode": APPROVAL_INTERACTIVE, "auto_approve_tool": lambda ev: True},
+            {"approval_mode": APPROVAL_INTERACTIVE, "auto_approve_session": lambda: True},
+        ],
+        ids=["auto", "auto-approve-tool", "session-trust"],
+    )
+    @pytest.mark.parametrize("decided", [True, False], ids=["decider", "no-decider"])
+    @pytest.mark.parametrize("edition", ["lts", "oss"])
+    @pytest.mark.parametrize("tool_id", ["web_fetch", "disclose_context"])
+    def test_an_org_ask_on_a_kas_web_call_is_never_auto_approved(
+        self, monkeypatch, rung, decided, edition, tool_id
+    ):
+        """``web_ask_rule``: in LTS no auto rung answers KAS's ask on an organisation's
+        web rule. A decider is asked as a person's; with none the call is refused. An
+        ``oss`` build approves it on that rung as before."""
+        from types import SimpleNamespace
+
+        from kiro_crew import mate_held_rules, web_ask_rule
+
+        monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: [])
+        monkeypatch.setattr(
+            web_ask_rule, "edition", SimpleNamespace(is_lts=lambda: edition == "lts")
+        )
+        asked: list = []
+        seen: list = []
+
+        async def decider(event):
+            asked.append(event.request_id)
+            seen.append(mate_held_rules.call_is_held())
+            return False
+
+        script = [
+            AcpEvent(
+                kind=EVENT_PERMISSION_REQUEST,
+                request_id="rq1",
+                options=[{"id": "approve"}],
+                harness_tool_id=tool_id,
+                kas_builtin_ids=True,
+                kas_managed_ask=True,
+            ),
+            AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+        ]
+        p = _ScriptedProvider(script)
+        _run(p, _RecordingRenderer(), decider=decider if decided else None, **rung)
+        if edition == "oss":
+            assert asked == [] and p.approved == ["rq1"]
+        elif decided:
+            assert asked == ["rq1"] and seen == [True] and p.approved == []
+        else:
+            assert p.approved == [] and p.rejected == ["rq1"]
+
 
 class _SteerRecordingProvider(_ScriptedProvider):
     """A provider that can be steered; records every wire call in order."""
@@ -642,7 +738,7 @@ class _SteerRecordingProvider(_ScriptedProvider):
         self.calls: list[tuple[str, str]] = []
         self._steer_exc = steer_exc
 
-    async def steer(self, message):
+    async def steer(self, message, *, origin: str = "user"):
         self.calls.append(("steer", message))
         if self._steer_exc is not None:
             raise self._steer_exc
@@ -776,7 +872,7 @@ class TestApprovalTimeoutInbandNotice:
         r = _RecordingRenderer()
         p = _SteerRecordingProvider(self._perm_script())
 
-        async def _hanging_steer(message):
+        async def _hanging_steer(message, *, origin: str = "user"):
             p.calls.append(("steer", message))
             await asyncio.Event().wait()
 
@@ -808,7 +904,7 @@ class TestApprovalTimeoutInbandNotice:
         p = _SteerRecordingProvider(self._perm_script())
         parked = asyncio.Event()
 
-        async def _hanging_steer(message):
+        async def _hanging_steer(message, *, origin: str = "user"):
             p.calls.append(("steer", message))
             parked.set()
             await asyncio.Event().wait()
@@ -1270,6 +1366,59 @@ class TestHeldRunEndsThePreCallText:
         # The default continuation hook joins the run back in place.
         joined, _ = _turn_across_tool(["I looked around that time."], ["No logs."])
         assert joined == "I looked around that time.\n\nNo logs."
+
+
+_PLACEHOLDER = (
+    "(No assistant response was recorded for the preceding turn. This "
+    "placeholder was inserted automatically to preserve message "
+    "alternation \u2014 it is not a reply the assistant produced.)"
+)
+
+
+def _placeholder_turn(events: list[AcpEvent]) -> tuple[str, list[tuple], TurnDriver]:
+    r = _RecordingRenderer()
+    d = TurnDriver(
+        _ScriptedProvider([*events, AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")]), r
+    )
+    out = asyncio.run(d.run("hello"))
+    assert "".join(e[1] for e in r.events if e[0] == "text_chunk") == out
+    return out, r.events, d
+
+
+class TestAlternationPlaceholderAtTurnStart:
+    """The backend's alternation placeholder a turn opens with is never posted.
+
+    A turn that ended on a tool result leaves the backend's history with no
+    assistant message after it, and the backend fills the gap with a placeholder
+    the model then repeats as the first text of a later turn. A channel posted
+    it as the reply; the dashboard runner already held and dropped it.
+    """
+
+    def test_the_placeholder_split_across_chunks_is_dropped_and_the_reply_kept(self):
+        out, _, _ = _placeholder_turn(
+            [_text(_PLACEHOLDER[:20]), _text(_PLACEHOLDER[20:]), _text("\n\nDone.")]
+        )
+        assert out == "Done."
+
+    def test_a_turn_that_is_only_the_placeholder_takes_the_empty_reply_notice(self):
+        out, events, d = _placeholder_turn([_text(_PLACEHOLDER[:50]), _text(_PLACEHOLDER[50:])])
+        assert out == ""
+        assert [e for e in events if e[0] == "text_chunk"] == []
+        assert d.empty_turn_notice == driver.EMPTY_TURN_NOTICE
+
+    def test_a_tool_call_ends_the_placeholder_segment(self):
+        out, events, _ = _placeholder_turn([_text(_PLACEHOLDER), _tool("a"), _text("Found it.")])
+        assert out == "Found it."
+        assert [e[0] for e in events][:2] == ["tool_call", "text_chunk"]
+
+    @pytest.mark.parametrize(
+        "chunks",
+        [["(No assistant", " here, but the build passed."], ["(No assistant"]],
+        ids=["diverges", "turn-ends-on-a-prefix"],
+    )
+    def test_text_that_only_opens_like_the_placeholder_is_delivered_whole(self, chunks):
+        out, _, _ = _placeholder_turn([_text(c) for c in chunks])
+        assert out == "".join(chunks)
 
 
 class TestToolGateEnforcement:

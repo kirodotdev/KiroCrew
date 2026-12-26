@@ -4,9 +4,13 @@ kiro-cli (v2) and KAS (v3) build a session's skill catalog differently. On kiro-
 Crew's native launch turns ``chat.disableInheritingDefaultResources`` on, so the
 session loads only the skills its spec maps (or the inherited trees, served by Crew's
 ``skill_search``). KAS reads no
-``cli.json``: it loads every skill under ``~/.kiro/skills`` and the workspace's
-``.kiro/skills`` on top of the injected agent's ``resources`` (measured on kiro-cli
-2.35.1: a spec mapping 3 skills ran with 45 on KAS and with 3 through Crew's v2 path).
+``cli.json``: it loads every skill under ``~/.kiro/skills``, Kiro cloud's replica
+(:mod:`kiro_crew.kiro_cloud_skills`) and the workspace's ``.kiro/skills`` on top of
+the injected agent's ``resources`` (measured on kiro-cli 2.35.1: a spec mapping 3
+skills ran with 45 on KAS and with 3 through Crew's v2 path). A replica skill is
+offered wherever no rule narrows the catalog, where a default-tree scope is held to
+the trees Crew admits, and to an agent whose own ``permissions`` allow it by name; a
+mapped scope does not take it in, and it is never copied.
 
 The ``customAgents`` wire has no field that turns that off, but its ``permissions``
 does reach the catalog: KAS drops every skill the policy denies under the ``skill``
@@ -45,15 +49,28 @@ See ``docs/system-specs/modules/memory-skills-hooks.md`` (KAS skill scope).
 
 from __future__ import annotations
 
+import contextlib
+import fnmatch
 import functools
 import glob
 import hashlib
 import json
 import logging
-from pathlib import Path
-from typing import Any, NamedTuple
+import os
+import stat
+import time
+import weakref
+from collections.abc import Collection, Generator, Iterator
+from contextvars import ContextVar
+from pathlib import Path, PurePath
+from typing import TYPE_CHECKING, Any, NamedTuple
 
+from kiro_crew import platform_compat
+from kiro_crew.acp import skill_glob
 from kiro_crew.acp.kas_permissions import _MAX_PATTERN_LENGTH, _MAX_PATTERNS_PER_RULE
+
+if TYPE_CHECKING:
+    from kiro_crew.acp.kas_user_only_skills import SkillReach
 
 logger = logging.getLogger(__name__)
 
@@ -72,20 +89,31 @@ _PATTERN_CHARS = frozenset("*?[]{}")
 
 
 def _skill_name(path: Path) -> str | None:
-    """The skill's frontmatter ``name``, else its directory's name. KAS has no such
+    """The skill's frontmatter ``name`` as KAS reads it (:func:`_kas_reading`), else
+    as Crew's own reader reads it, else its directory's name. KAS has no such
     fallback and drops a skill without a name; :func:`refused_skill_copies` gives
     that skill a copy KAS loads."""
-    from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
     from kiro_crew.hooks import safe_read_prefix
 
     # A ``skill://`` path comes from a spec, which may point anywhere: the read
     # goes through the sensitive-path fence and refuses a credential store.
-    raw = safe_read_prefix(str(path), _FRONTMATTER_BYTES)
+    raw = safe_read_prefix(_share_as_drive(str(path)), _FRONTMATTER_BYTES)
     if raw is None:
         return None
+    return _name_in(raw, path)
+
+
+def _name_in(raw: bytes, path: Path) -> str | None:
+    """The name :func:`_skill_name` gives the skill file *path* whose first bytes are
+    *raw*. It reads at most :data:`_FRONTMATTER_BYTES` of *raw*."""
+    from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
+
     # ``utf-8-sig``, as every SKILL.md reader decodes: a BOM would hide the fence.
-    head = raw.decode("utf-8-sig", errors="replace")
-    name = (parse_frontmatter(head, SKILL_LOADER).get("name") or "").strip()
+    head = raw[:_FRONTMATTER_BYTES].decode("utf-8-sig", errors="replace")
+    name = (_kas_reading(head).name or "").strip()
+    if not name:
+        name = (parse_frontmatter(head, SKILL_LOADER).get("name") or "").strip()
     if not name:
         name = path.parent.name if path.name == "SKILL.md" else path.stem
     return name or None
@@ -96,37 +124,563 @@ def _literal(name: str) -> bool:
     return len(name) <= _MAX_PATTERN_LENGTH and not (_PATTERN_CHARS & set(name))
 
 
+#: Whether :func:`_matches` screens each link it meets. True on Windows only, where a
+#: link can point at a network share and a stat through it opens an SMB connection.
+_SCREENS_WINDOWS_LINKS = os.name == "nt"
+
+
+def _matches(pattern: str) -> Iterator[tuple[str, str]]:
+    """Each path that *pattern* matches, as ``glob.iglob(pattern)`` finds it, paired
+    with the path to probe it by. That call reads a ``**`` part as ``*``, so the part
+    matches one name. *pattern* must end in a name. The Windows walk does not read a
+    final separator or ``.`` part as glob does.
+
+    On POSIX the two are the same. On Windows the walk passes a symbolic link or a junction only
+    after :func:`_admitted` vets it, before anything is listed or stat-ed through it. The path to
+    probe names the vetted target, so no probe runs through the link itself. A link that the check
+    refuses is left out with everything below it. Each match is still spelled through the link, as
+    the pattern names it.
+    """
+    if not _SCREENS_WINDOWS_LINKS:
+        return ((match, match) for match in glob.iglob(pattern))
+    return _screened_matches(pattern)
+
+
+def _admitted(path: str) -> str | None:
+    """*path* as the Windows checks of ``hooks.screen_file_path`` admit it, with each
+    link on it replaced by the target that the checks vetted, or ``None``.
+
+    The checks run in the order that function runs them, without its sensitive-path
+    fence. The path must be one the OS can represent. An extended-length local
+    spelling (``\\\\?\\C:\\...``) is folded to its plain form. A network share outside
+    the folders this gateway writes to (``hooks.unc_probe_allowed``) is refused, as
+    spelled and again as an absolute path. The shared link screen
+    (``hooks._screen_windows_links``) then refuses a link whose target it refuses,
+    such as a share. The screen reads each link's own target and resolves nothing
+    through a link.
+    """
+    from kiro_crew import hooks
+
+    if not hooks._is_representable_path(path):
+        return None
+    folded = hooks._fold_extended_length_local(path)
+    if hooks.is_unc_shape(folded) and not hooks.unc_probe_allowed(folded):
+        return None
+    target = os.path.abspath(folded)
+    if hooks.is_unc_shape(target) and not hooks.unc_probe_allowed(target):
+        return None
+    return hooks._screen_windows_links(target)
+
+
+def _literal_count(pattern: PurePath) -> int:
+    """How many of the parts of *pattern* come before its first wildcard part.
+
+    The drive and root count as literal, as glob counts them. The ``?`` of an
+    extended-length drive (``\\\\?\\C:\\``) is therefore not a wildcard.
+    """
+    parts = pattern.parts
+    literal = 1 if pattern.anchor else 0
+    while literal < len(parts) and not glob.has_magic(parts[literal]):
+        literal += 1
+    return literal
+
+
+def _screened_matches(pattern: str) -> Iterator[tuple[str, str]]:
+    """:func:`_matches` on Windows, starting at the pattern's literal prefix. The walk
+    spells that prefix as :class:`pathlib.Path` spells it."""
+    path = Path(pattern)
+    parts = path.parts
+    literal = _literal_count(path)
+    spelled = os.path.join(*parts[:literal]) if literal else ""
+    probe = _admitted(spelled or os.curdir)
+    if probe is not None:
+        yield from _descend(spelled, probe, parts[literal:])
+
+
+def _descend(spelled: str, probe: str, rest: tuple[str, ...]) -> Iterator[tuple[str, str]]:
+    """The matches of the pattern parts *rest* below the folder *spelled*, which
+    *probe* names with no link on it, as glob reads each kind of part.
+
+    A literal part that the OS cannot represent (``hooks._is_representable_path``)
+    matches nothing, as in glob.
+    """
+    from kiro_crew import hooks
+    from kiro_crew.platform_compat_links import is_link_or_junction
+
+    if not rest:
+        if os.path.lexists(probe):
+            yield spelled, probe
+        return
+    part, tail = rest[0], rest[1:]
+    if glob.has_magic(part):
+        entries = _folder_entries(probe, folders_only=bool(tail), hidden=part.startswith("."))
+        for name, child in entries:
+            if fnmatch.fnmatch(name, part):
+                yield from _descend(os.path.join(spelled, name), child, tail)
+        return
+    child = os.path.join(probe, part)
+    if not hooks._is_representable_path(child) or not os.path.lexists(child):
+        return
+    target = _admitted(child) if is_link_or_junction(child) else child
+    if target is not None:
+        yield from _descend(os.path.join(spelled, part), target, tail)
+
+
+def _folder_entries(folder: str, *, folders_only: bool, hidden: bool) -> Iterator[tuple[str, str]]:
+    """The name of each entry of *folder*, with the path to probe it by.
+
+    A name that starts with "." is left out unless *hidden* is true. With *folders_only*, an entry
+    that is not a folder is left out. A link stands for the target :func:`_admitted` vets, and one
+    it refuses is left out. Only with *folders_only* does the walk stat a link's target. A folder
+    that cannot be listed has no entries, as glob treats it.
+    """
+    try:
+        with os.scandir(folder) as scan:
+            entries = list(scan)
+    except OSError:
+        return
+    for entry in entries:
+        if not hidden and entry.name.startswith("."):
+            continue
+        try:
+            is_link = _is_link_entry(entry)
+        except OSError:
+            continue
+        if not is_link:
+            if not folders_only or entry.is_dir(follow_symlinks=False):
+                yield entry.name, entry.path
+            continue
+        target = _admitted(entry.path)
+        if target is not None and (not folders_only or os.path.isdir(target)):
+            yield entry.name, target
+
+
+def _skill_files(
+    globs: list[str], *, skip: Collection[str] = (), screen_links: bool = False
+) -> tuple[dict[str, str | None], bool]:
+    """Each skill file *globs* match, as its path mapped to its :func:`_skill_name`,
+    and whether the walk read every match.
+
+    A file two globs match is read and counted once. A path in *skip* counts
+    without being read. A match whose ``stat`` fails, such as one behind a folder
+    the process may not search, counts as no file. The walk stops past
+    :data:`_MAX_SKILL_FILES` files and then answers ``False``. ``skill_glob`` lists each
+    pattern whole, ``**`` read recursively, and its matches are read in sorted order.
+    With *screen_links*, :func:`_matches` lists it instead, so on Windows a link is
+    checked before anything is listed or stat-ed through it.
+    """
+    names: dict[str, str | None] = {}
+    counted: set[str] = set()
+    for pattern in globs:
+        if screen_links:
+            matches = _matches(pattern)
+        else:
+            matches = skill_glob.matches(pattern)
+        for match, probe in sorted(matches):
+            if match in counted or not os.path.isfile(probe):
+                continue
+            counted.add(match)
+            if len(counted) > _MAX_SKILL_FILES:
+                return names, False
+            if match not in skip:
+                names[match] = _skill_name(Path(match))
+    return names, True
+
+
 def skill_names(globs: list[str]) -> set[str]:
     """The names of the skill files *globs* match, bounded by :data:`_MAX_SKILL_FILES`."""
-    names: set[str] = set()
-    seen = 0
-    for pattern in globs:
-        for match in sorted(glob.glob(pattern, recursive=True)):
-            path = Path(match)
-            if not path.is_file():
-                continue
-            seen += 1
-            if seen > _MAX_SKILL_FILES:
-                logger.warning(
-                    "KAS skill scope: more than %d skill files matched; the rest are left out",
-                    _MAX_SKILL_FILES,
-                )
-                return names
-            name = _skill_name(path)
-            if name:
-                names.add(name)
-    return names
+    names, complete = _skill_files(globs)
+    if not complete:
+        logger.warning(
+            "KAS skill scope: more than %d skill files matched; the rest are left out",
+            _MAX_SKILL_FILES,
+        )
+    return {name for name in names.values() if name}
 
 
-def _default_tree_globs(work_dir: str | Path | None) -> list[str]:
-    """The skill trees KAS loads for every session, whatever the agent maps."""
+def _default_tree_globs(work_dir: str | Path | None, *, replica: bool = True) -> list[str]:
+    """The skill trees KAS loads for every session, whatever the agent maps, as far
+    as Crew admits them: ``~/.kiro/skills``, Kiro cloud's replica
+    (:mod:`kiro_crew.kiro_cloud_skills`) and, only for a project trust admits, the
+    workspace's ``.kiro/skills`` (KAS loads that one either way). With *replica*
+    false, the replica is left out. Each root is escaped, so a folder name holding
+    ``[`` matches itself."""
     from kiro_crew.config import paths
+    from kiro_crew.kiro_cloud_skills import replica_skill_globs
     from kiro_crew.skills import project_skill_tree_present
 
-    globs = [str(paths.kiro_home() / "skills" / "*" / "SKILL.md")]
+    def tree(root: Path) -> str:
+        return str(Path(glob.escape(str(root))) / "*" / "SKILL.md")
+
+    globs = [tree(paths.kiro_home() / "skills"), *(replica_skill_globs() if replica else [])]
     if work_dir and project_skill_tree_present(work_dir):
-        globs.append(str(Path(work_dir) / ".kiro" / "skills" / "*" / "SKILL.md"))
+        globs.append(tree(Path(work_dir) / ".kiro" / "skills"))
     return globs
+
+
+def default_tree_skill_names(work_dir: str | Path | None) -> set[str]:
+    """The names KAS gives the skills it loads by itself for a session no rule
+    narrows: the trees of :func:`_default_tree_globs`, read as :func:`skill_names`
+    reads them. Blocking."""
+    return skill_names(_default_tree_globs(work_dir))
+
+
+class WorkspaceSkillCensusIncomplete(RuntimeError):
+    """The workspace's skills could not all be named, so a deny list built from them
+    would leave the rest offered. :func:`skill_scope_rules` lets it propagate so the
+    caller denies every skill instead, except where it narrows a default-tree scope
+    (:func:`_unadmitted_workspace_skills`)."""
+
+
+def _workspace_skill_files(root: Path) -> list[tuple[str, Path]]:
+    """``(folder, SKILL.md)`` for each skill file KAS reads in *root*'s ``.kiro/skills``.
+
+    KAS (``scanSkillsDirectory``) reads ``<entry>/SKILL.md`` for every top-level
+    entry that is a directory or a link, whatever its name (a dot folder or
+    ``node_modules`` too), following a link anywhere on that path. Crew follows no
+    link here, so anything on that path it cannot see as KAS does raises
+    :class:`WorkspaceSkillCensusIncomplete`: a link, a directory it cannot open or
+    list, or a ``SKILL.md`` that is not a regular file. Only absence is no skill: no
+    tree, a folder without ``SKILL.md``, or an entry that is neither a directory nor
+    a link, which KAS never opens.
+    """
+    from kiro_crew.skills import _open_project_dir_chain
+
+    base = root / ".kiro" / "skills"
+    for part in (root / ".kiro", base):
+        try:
+            mode = os.lstat(part).st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+        except OSError as exc:
+            raise WorkspaceSkillCensusIncomplete(
+                f"workspace {os.fspath(part)!r} could not be read"
+            ) from exc
+        if stat.S_ISLNK(mode):
+            raise WorkspaceSkillCensusIncomplete(
+                f"workspace {os.fspath(part)!r} is a link KAS follows"
+            )
+        if not stat.S_ISDIR(mode):
+            return []
+    fd = _open_project_dir_chain(base)
+    if fd is None:
+        raise WorkspaceSkillCensusIncomplete(f"workspace {os.fspath(base)!r} could not be opened")
+    files: list[tuple[str, Path]] = []
+    try:
+        # Streamed: only a folder or link is kept, and the cap is enforced on the
+        # first one past it, so a huge listing is neither held nor read to its end.
+        folders: list[tuple[str, bool]] = []
+        with os.scandir(fd) as scan:
+            for entry in scan:
+                link = entry.is_symlink()
+                if not (link or entry.is_dir(follow_symlinks=False)):
+                    continue
+                if len(folders) >= _MAX_SKILL_FILES:
+                    raise WorkspaceSkillCensusIncomplete(
+                        f"workspace has more than {_MAX_SKILL_FILES} skill folders, the most one scope reads"
+                    )
+                folders.append((entry.name, link))
+        for name, link in sorted(folders):
+            if link:
+                raise WorkspaceSkillCensusIncomplete(
+                    f"workspace skill {name!r} is a link KAS follows"
+                )
+            try:
+                skill = os.stat(f"{name}/SKILL.md", dir_fd=fd, follow_symlinks=False).st_mode
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(skill):
+                raise WorkspaceSkillCensusIncomplete(
+                    f"workspace skill {name!r} has a SKILL.md that is not a regular file"
+                )
+            files.append((name, base / name / "SKILL.md"))
+    except OSError as exc:
+        raise WorkspaceSkillCensusIncomplete(
+            f"workspace {os.fspath(base)!r} could not be listed"
+        ) from exc
+    finally:
+        os.close(fd)
+    return files
+
+
+#: ``FILE_ATTRIBUTE_REPARSE_POINT``; :mod:`stat` defines it on Windows only.
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+
+def _is_link_entry(entry: os.DirEntry[str]) -> bool:
+    """Whether a listed entry is a link or any other reparse point, read from the
+    listing itself: on Windows ``DirEntry`` answers from the directory's own find
+    data and opens nothing, where ``os.lstat`` would resolve a reparse point that is
+    not a name surrogate."""
+    # shortcut: a cloud-files (OneDrive) placeholder below the cwd counts as a reparse
+    # point too, so such a project's .kiro tree still fails closed, as on main; refusing
+    # only name surrogates (st_reparse_tag) would admit it if one is ever reported.
+    if entry.is_symlink() or entry.is_junction():
+        return True
+    attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    return bool(attributes & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _windows_same_name(listed: str, name: str) -> bool:
+    """Whether Windows may open *listed* as *name*. Matched widely, through both
+    ``casefold`` and ``upper`` (NTFS folds by an upper-case table, so ``.kıro``
+    opens as ``.kiro``), since an over-match only fails closed."""
+    return listed.casefold() == name.casefold() or listed.upper() == name.upper()
+
+
+def _listed(parent: Any, name: str) -> os.DirEntry[str] | None:
+    """The entry KAS opens as *parent*/*name*, from *parent*'s listing, or ``None``.
+
+    Windows matches names case-blind, so there any entry that folds to *name* is the
+    one; two such entries (a case-sensitive folder) cannot be told apart and raise.
+    """
+    from kiro_crew.platform_compat_links import IS_POSIX
+
+    found: list[os.DirEntry[str]] = []
+    # By path on Windows, which is sound only while *parent* is pinned: its handle
+    # holds no FILE_SHARE_DELETE, so it and every folder above it cannot be renamed
+    # or replaced by a junction until the pin closes.
+    try:
+        with os.scandir(parent.fileno() if IS_POSIX else parent.path) as scan:
+            for entry in scan:
+                if entry.name == name if IS_POSIX else _windows_same_name(entry.name, name):
+                    found.append(entry)
+    except OSError as exc:
+        # A folder KAS may search but Crew cannot list fails closed here.
+        raise WorkspaceSkillCensusIncomplete(
+            f"workspace {parent.path!r} could not be listed"
+        ) from exc
+    if len(found) > 1:
+        raise WorkspaceSkillCensusIncomplete(
+            f"workspace {os.path.join(parent.path, name)!r} has more than one entry of that name"
+        )
+    return found[0] if found else None
+
+
+def _pinned_child(parent: Any, name: str) -> Any:
+    """*parent*'s child directory *name*, pinned, or ``None`` when KAS finds no
+    directory there. A link or reparse point raises: KAS follows it."""
+    entry = _listed(parent, name)
+    if entry is None:
+        return None
+    path = os.path.join(parent.path, entry.name)
+    if _is_link_entry(entry):
+        raise WorkspaceSkillCensusIncomplete(f"workspace {path!r} is a link KAS follows")
+    if not entry.is_dir(follow_symlinks=False):
+        return None
+    try:
+        # The open itself refuses a reparse point at the name (CreateFileW with
+        # FILE_FLAG_OPEN_REPARSE_POINT on Windows, O_NOFOLLOW on POSIX).
+        return parent.child(entry.name)
+    except OSError as exc:
+        raise WorkspaceSkillCensusIncomplete(f"workspace {path!r} could not be opened") from exc
+
+
+def _pinned_workspace_skill_files(root: Path) -> Generator[tuple[str, Path], None, None]:
+    """:func:`_workspace_skill_files` for a platform without descriptor-relative
+    opens (Windows), as a generator: each ``(folder, SKILL.md)`` is yielded while
+    every folder on its path is pinned (``platform_compat_links.PinnedDirectory``),
+    so the caller's read of it goes by a path nothing can re-point. The same entries
+    raise as there. *root* is already resolved; nothing below it is resolved by path
+    except through a pin.
+    """
+    from kiro_crew.platform_compat_links import IS_POSIX, PinnedDirectory, pin_directory
+
+    try:
+        # *root* is realpath's answer, so a cloud-files (OneDrive) folder is opened as
+        # the folder it is; every entry below it is still refused on any reparse point
+        # (_is_link_entry, and the pins below keep links_only off).
+        top = PinnedDirectory(pin_directory(root, links_only=True), os.fspath(root))
+    except OSError as exc:
+        raise WorkspaceSkillCensusIncomplete(
+            f"workspace {os.fspath(root)!r} could not be opened"
+        ) from exc
+    with top:
+        kiro = _pinned_child(top, ".kiro")
+        if kiro is None:
+            return
+        with kiro:
+            skills = _pinned_child(kiro, "skills")
+            if skills is None:
+                return
+            with skills:
+                folders: list[str] = []
+                try:
+                    # By path on Windows: sound only inside these pins (see _listed).
+                    with os.scandir(skills.fileno() if IS_POSIX else skills.path) as scan:
+                        for entry in scan:
+                            if _is_link_entry(entry):
+                                raise WorkspaceSkillCensusIncomplete(
+                                    f"workspace skill {entry.name!r} is a link KAS follows"
+                                )
+                            if not entry.is_dir(follow_symlinks=False):
+                                continue
+                            if len(folders) >= _MAX_SKILL_FILES:
+                                raise WorkspaceSkillCensusIncomplete(
+                                    f"workspace has more than {_MAX_SKILL_FILES} skill folders, the most one scope reads"
+                                )
+                            folders.append(entry.name)
+                except OSError as exc:
+                    raise WorkspaceSkillCensusIncomplete(
+                        f"workspace {skills.path!r} could not be listed"
+                    ) from exc
+                for name in sorted(folders):
+                    # Judged from the listing above; the open refuses a reparse point.
+                    try:
+                        folder = skills.child(name)
+                    except OSError as exc:
+                        raise WorkspaceSkillCensusIncomplete(
+                            f"workspace skill {name!r} could not be opened"
+                        ) from exc
+                    with folder:
+                        skill_md = _listed(folder, "SKILL.md")
+                        if skill_md is None:
+                            continue
+                        if _is_link_entry(skill_md) or not skill_md.is_file(follow_symlinks=False):
+                            raise WorkspaceSkillCensusIncomplete(
+                                f"workspace skill {name!r} has a SKILL.md that is not a regular file"
+                            )
+                        yield name, Path(folder.path) / skill_md.name
+
+
+#: How much of a failed census's message is kept for the later askers of a start.
+_MAX_CENSUS_MESSAGE = 1024
+
+#: The censuses of the session start in progress: a reference to its
+#: ``build_reuse.one_build`` block, and each ``cwd``'s literal names or failure message.
+_CENSUSES: ContextVar[tuple[weakref.ref[Any], dict[str, frozenset[str] | str]] | None] = ContextVar(
+    "kas_workspace_censuses", default=None
+)
+
+
+def _workspace_skill_names(work_dir: str | Path | None) -> set[str]:
+    """:func:`_census`'s literal names, taken once per session start for each *work_dir*.
+
+    The parent and each sub-agent target of one start ask about the same ``cwd``.
+    The answer is kept beside ``build_reuse``'s budget, not in it: a wide parent's
+    skill reads can fill that budget first, and each target would census again. It
+    holds at most :data:`_MAX_SKILL_FILES` names of at most ``_MAX_PATTERN_LENGTH``
+    characters; :func:`skill_scope_rules` denies no other name. Outside a
+    ``one_build`` block every call censuses. A census that raised raises again, as
+    the same message, for every asker; only the message is kept, so the error has
+    no ``__cause__``.
+    """
+    from kiro_crew import build_reuse
+
+    def census() -> frozenset[str] | str:
+        try:
+            return frozenset(filter(_literal, _census(work_dir)))
+        except WorkspaceSkillCensusIncomplete as exc:
+            return str(exc)[:_MAX_CENSUS_MESSAGE]
+
+    build = build_reuse._KEPT.get()
+    if build is None:
+        got = census()
+    else:
+        slot = _CENSUSES.get()
+        if slot is None or slot[0]() is not build:
+            # A weak reference, so the slot never keeps a finished start's answers.
+            slot = (weakref.ref(build), {})
+            _CENSUSES.set(slot)
+        cwd = os.fspath(work_dir) if work_dir else ""
+        if cwd not in slot[1]:
+            slot[1][cwd] = census()
+        got = slot[1][cwd]
+    if isinstance(got, str):
+        raise WorkspaceSkillCensusIncomplete(got)
+    return set(got)
+
+
+def _unadmitted_workspace_skills(work_dir: str | Path | None) -> bool:
+    """Whether KAS may load a skill from *work_dir*'s ``.kiro/skills`` that Crew's
+    project trust has not admitted: the census names one, or cannot tell. KAS loads
+    no workspace skill whose name is not literal, so the census's filter hides none."""
+    from kiro_crew.skills import project_skill_tree_present
+
+    if project_skill_tree_present(work_dir):
+        return False
+    try:
+        return bool(_workspace_skill_names(work_dir))
+    except WorkspaceSkillCensusIncomplete:
+        return True
+
+
+def _census(work_dir: str | Path | None) -> frozenset[str]:
+    """The names KAS may give the skills in *work_dir*'s ``.kiro/skills``, trusted or not.
+
+    KAS loads that tree for every session whatever Crew's project trust says, while
+    :func:`_default_tree_globs` lists it for a trusted project only, so the
+    deny-by-name form names its skills from here too. The tree is listed as KAS lists
+    it (:func:`_workspace_skill_files`, or :func:`_pinned_workspace_skill_files` where
+    there are no descriptor-relative opens) and each file read through the no-link
+    read. Each skill is named as KAS names it
+    (:func:`_kas_reading`), not by its folder, and every front-matter ``name`` is
+    kept, whether or not KAS would accept the rest: denying a name KAS does not
+    load costs nothing.
+
+    For a deny list a partial census leaves the skills it missed offered, so every
+    skill it cannot name raises :class:`WorkspaceSkillCensusIncomplete`: a platform
+    a *work_dir* that is not
+    verifiably the absolute directory ACP names (it is never trimmed), a tree past
+    :data:`_MAX_SKILL_FILES` folders, one Crew cannot list as KAS does, a skill file
+    the read refuses, front matter still open at :data:`_FRONTMATTER_BYTES` (KAS
+    reads the whole file), or front matter whose ``name`` only Crew's reader refuses.
+    """
+    from kiro_crew import skill_trust
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
+    from kiro_crew.hooks import safe_read_file_bytes_nolink
+
+    if not work_dir:
+        return frozenset()
+    # The cwd exactly as ACP sends it: ``skill_trust.canonical_key`` expands ``~``,
+    # which can name a different checkout than the one KAS reads.
+    raw_dir = os.fspath(work_dir)
+    try:
+        key = os.path.realpath(raw_dir) if os.path.isabs(raw_dir) else ""
+        verified = bool(key) and os.path.isdir(key)
+    except (OSError, ValueError):
+        verified = False
+    if not verified:
+        raise WorkspaceSkillCensusIncomplete(
+            f"workspace {raw_dir!r} is not a directory Crew can verify"
+        )
+    names: set[str] = set()
+    # shortcut: on Windows the cwd and the folders above it are resolved by path (the
+    # realpath above), as KAS and _skill_scope's callers already do; everything below
+    # them is pinned. A handle-relative NtCreateFile walk would close that too.
+    if skill_trust.project_skill_traversal_supported():
+        files = (f for f in _workspace_skill_files(Path(key)))
+    else:
+        files = _pinned_workspace_skill_files(Path(key))
+    with contextlib.closing(files):
+        for folder, path in files:
+            # One byte past the bound tells a file that fits from one that was cut.
+            raw = safe_read_file_bytes_nolink(
+                _share_as_drive(str(path)),
+                within_root=key,
+                max_bytes=_FRONTMATTER_BYTES + 1,
+                allow_truncate=True,
+                within_root_is_canonical=True,
+            )
+            if raw is None:
+                raise WorkspaceSkillCensusIncomplete(
+                    f"workspace skill {folder!r} could not be read"
+                )
+            reading = _kas_reading(raw.decode("utf-8", errors="replace"))
+            if reading.unclosed and len(raw) > _FRONTMATTER_BYTES:
+                raise WorkspaceSkillCensusIncomplete(
+                    f"workspace skill {folder!r} has front matter running past the "
+                    f"{_FRONTMATTER_BYTES} bytes read"
+                )
+            # Only the name is denied by, so a name read cleanly beside another field
+            # of the wrong type still counts; a name Crew could not read does not.
+            if reading.unproven and reading.name is None:
+                raise WorkspaceSkillCensusIncomplete(
+                    f"workspace skill {folder!r} has front matter Crew's reader refuses and KAS's may not"
+                )
+            if reading.name:
+                names.add(reading.name)
+    return frozenset(names)
 
 
 def _spec_globs(
@@ -169,11 +723,12 @@ def scope_globs(
     agents_dir: Path,
     work_dir: str | Path | None,
 ) -> list[str] | None:
-    """The skill globs this session loads on kiro-cli, or ``None`` when KAS needs no rule.
+    """The skill globs this session loads on kiro-cli, or ``None`` for the default trees.
 
     ``None`` is the whole catalog (an unmapped template in ``WHOLE_CATALOG_TEMPLATES``:
     ``kirocrew``, ``kirocrew-worker`` and the crewmate's conductor and worker)
-    or a scope that is exactly the default trees KAS loads by itself.
+    or a scope that is exactly the default trees KAS loads by itself, as Crew admits
+    them (:func:`skill_scope_rules`).
 
     The scope is read from *spec*, the spec this session is projected with, and
     from nothing else. Never re-resolved by name: a checkout spec that shadows a
@@ -215,27 +770,48 @@ def _authored_skill_allows(spec: dict[str, Any]) -> set[str]:
 def _allowed_default_tree_skills(spec: dict[str, Any], work_dir: str | Path | None) -> list[str]:
     """The default-tree skill files whose name *spec*'s own ``permissions`` allow.
 
-    KAS loads the default trees for every session, and the deny rule would refuse
-    a skill there that the agent's author allowed by name; the author's allow is
+    KAS loads the default trees for every session. The deny rule would refuse a
+    skill there that the agent's author allowed by name, and the author's allow is
     the narrower statement of intent, so such a skill stays in scope. Each path is
-    escaped, since :func:`skill_names` reads the list as globs.
+    escaped, because :func:`skill_names` reads the list as globs. When the trees
+    hold more skill files than one walk reads, the files found before that bound
+    still count. A warning then says that an allowed skill past the bound stays
+    denied.
+    """
+    pairs, complete = _allowed_default_tree_files(spec, work_dir)
+    if not complete:
+        logger.warning(
+            "KAS skill scope: the default skill trees hold more than %d skill files; "
+            "a skill the agent allows by name past them stays denied",
+            _MAX_SKILL_FILES,
+        )
+    return [glob.escape(path) for _name, path in pairs]
+
+
+def _allowed_default_tree_files(
+    spec: dict[str, Any],
+    work_dir: str | Path | None,
+    *,
+    skip: Collection[str] = (),
+    replica: bool = True,
+    screen_links: bool = False,
+) -> tuple[list[tuple[str, str]], bool]:
+    """The default-tree skill files whose name *spec*'s own ``permissions`` allow, as
+    ``(name, path)`` pairs, and whether the walk read every file of the trees.
+
+    The name is the one :func:`_skill_name` reads, which a plain allow rule of
+    *spec* lists (:func:`_authored_skill_allows`). The pairs come in tree order.
+    The trees are walked as :func:`_skill_files` walks them with *skip* and
+    *screen_links*. At most :data:`_MAX_SKILL_FILES` files count. With *replica*
+    false, Kiro cloud's replica is not walked. Each path is unescaped.
     """
     allowed = _authored_skill_allows(spec)
     if not allowed:
-        return []
-    paths: list[str] = []
-    seen = 0
-    for pattern in _default_tree_globs(work_dir):
-        for match in sorted(glob.glob(pattern)):
-            path = Path(match)
-            if not path.is_file():
-                continue
-            seen += 1
-            if seen > _MAX_SKILL_FILES:
-                return paths
-            if _skill_name(path) in allowed:
-                paths.append(glob.escape(match))
-    return paths
+        return [], True
+    globs = _default_tree_globs(work_dir, replica=replica)
+    names, complete = _skill_files(globs, skip=skip, screen_links=screen_links)
+    pairs = [(name, path) for path, name in names.items() if name is not None and name in allowed]
+    return pairs, complete
 
 
 def _inherits_default_trees(
@@ -270,27 +846,50 @@ def skill_scope_rules(
     *,
     work_dir: str | Path | None = None,
     also_allowed: frozenset[str] = frozenset(),
+    session_dir: str | Path | None = None,
+    reach: SkillReach | None = None,
 ) -> list[dict[str, Any]]:
     """The ``permissions`` rules that hold a KAS session to the skills *globs* match.
 
     ``None`` (:func:`scope_globs`: a whole-catalog template, or a scope that is the
-    default trees KAS already loads) adds nothing. An empty scope denies every skill.
-    *also_allowed* are names in scope that *globs* do not show: the copies
-    :func:`refused_skill_copies` made.
+    default trees KAS already loads) adds nothing, unless the session's workspace
+    holds skills trust has not admitted (:func:`_unadmitted_workspace_skills`): the
+    scope is then the default trees as Crew admits them. An empty scope denies every
+    skill. A skill only the user may start (:func:`user_only_names`) is denied in every
+    scope, the whole catalog included, where Crew can load it for the user
+    (*reach*; ``None`` reads *globs* alone). *also_allowed* are names in scope that *globs* do not
+    show: the copies :func:`refused_skill_copies` made. *session_dir* is the ``cwd`` the session
+    is created with, whose ``.kiro/skills`` KAS loads; *work_dir* when ``None``. A
+    sub-agent on its parent's runtime may run in another checkout than the
+    runtime's *work_dir*.
     """
+    from kiro_crew.acp.kas_user_only_skills import SkillReach, user_only_names
+
+    reach = reach or SkillReach(
+        scope=globs,
+        project=session_dir or work_dir,
+        workspaces=(session_dir or work_dir,),
+        resources=globs or (),
+    )
     if globs is None:
-        return []
-    names = sorted(n for n in skill_names(globs) | also_allowed if _literal(n))
+        trees = _default_tree_globs(session_dir or work_dir)
+        if not _unadmitted_workspace_skills(session_dir or work_dir):
+            # A copy may have taken the name of a skill KAS itself would drop.
+            return _denied_by_name(user_only_names(trees, reach) - also_allowed)
+        globs, held = trees, user_only_names(trees, reach)
+    else:
+        held = user_only_names(globs, reach)
+    names = sorted(n for n in (skill_names(globs) - held) | also_allowed if _literal(n))
     if not names:
         return [{"capability": SKILL_CAPABILITY, "effect": "deny"}]
     if len(names) <= _MAX_PATTERNS_PER_RULE:
         return [{"capability": SKILL_CAPABILITY, "exclude": names, "effect": "deny"}]
     in_scope = set(names)
+    workspace = _workspace_skill_names(session_dir or work_dir)
     # Only literal names become ``match`` entries: KAS reads them as globs, so a
     # name like ``*`` would deny the in-scope skills too. Such a skill stays offered.
-    outside = sorted(
-        n for n in skill_names(_default_tree_globs(work_dir)) if n not in in_scope and _literal(n)
-    )
+    loaded = skill_names(_default_tree_globs(work_dir)) | workspace
+    outside = sorted(n for n in loaded | held if n not in in_scope and _literal(n))
     logger.info(
         "KAS skill scope maps %d skills, over the %d an exclude list may hold; "
         "denying the %d default-tree skills outside it by name instead",
@@ -298,10 +897,15 @@ def skill_scope_rules(
         _MAX_PATTERNS_PER_RULE,
         len(outside),
     )
-    step = _MAX_PATTERNS_PER_RULE
+    return _denied_by_name(outside)
+
+
+def _denied_by_name(names: Collection[str]) -> list[dict[str, Any]]:
+    """Deny rules that name each of *names*, split at the length one rule may hold."""
+    listed, step = sorted(names), _MAX_PATTERNS_PER_RULE
     return [
-        {"capability": SKILL_CAPABILITY, "match": outside[i : i + step], "effect": "deny"}
-        for i in range(0, len(outside), step)
+        {"capability": SKILL_CAPABILITY, "match": listed[i : i + step], "effect": "deny"}
+        for i in range(0, len(listed), step)
     ]
 
 
@@ -435,9 +1039,33 @@ def _load_one_yaml(matter: str) -> Any:
         loader.dispose()
 
 
+class _KasReading(NamedTuple):
+    """:func:`_kas_reading`'s answer for one skill file's text."""
+
+    front: dict[str, Any] | None
+    body: str
+    #: An opening fence with no closing one: KAS reads the whole file as front matter.
+    unclosed: bool
+    #: ``front`` is ``None`` from a step where Crew's reader is not KAS's: a language
+    #: whose name Crew trims differently, a YAML or JSON error, or a field of
+    #: another type. Such a ``None`` is no evidence that KAS refuses the skill.
+    unproven: bool
+    #: The front matter's ``name`` when the document read as a mapping whose ``name``
+    #: is a string, kept even when another field fails the schema, ``None`` otherwise.
+    name: str | None
+    #: The non-empty mapping the document read as, before the skill schema judges it.
+    mapping: dict[str, Any] | None = None
+
+
 def _kas_front_matter(text: str) -> tuple[dict[str, Any] | None, str]:
     """KAS's reading of *text*: ``(front matter, body)``, the front matter ``None``
-    when KAS finds none or refuses it.
+    when KAS finds none or refuses it (:func:`_kas_reading`)."""
+    reading = _kas_reading(text)
+    return reading.front, reading.body
+
+
+def _kas_reading(text: str) -> _KasReading:
+    """KAS's reading of *text*, with what Crew cannot vouch for marked.
 
     Follows ``utils/front-matter`` (``extractFrontMatter`` and ``parseFrontMatter``
     with ``SkillFrontMatterSchema``): an opening ``---`` not followed by a fourth
@@ -450,7 +1078,7 @@ def _kas_front_matter(text: str) -> tuple[dict[str, Any] | None, str]:
 
     text = text.removeprefix("\ufeff")
     if not text.startswith("---") or text[3:4] == "-":
-        return None, text
+        return _KasReading(None, text, False, False, None)
     rest = text[3:]
     newline = rest.find("\n")
     first = rest if newline == -1 else rest[:newline].removesuffix("\r")
@@ -458,32 +1086,46 @@ def _kas_front_matter(text: str) -> tuple[dict[str, Any] | None, str]:
     if language:
         rest = rest[len(first) :]
     close = rest.find("\n---")
-    matter = rest if close == -1 else rest[:close]
+    unclosed = close == -1
+    matter = rest if unclosed else rest[:close]
     # No closing fence: KAS reads the whole text as front matter. The body is kept
     # whole for a copy, so a leading Markdown rule cannot erase the skill.
-    body = text if close == -1 else rest[close + 4 :].removeprefix("\r").removeprefix("\n")
+    body = text if unclosed else rest[close + 4 :].removeprefix("\r").removeprefix("\n")
     if _only_comments(matter):
-        return None, body
+        return _KasReading(None, body, unclosed, False, None)
     try:
         if language == "json":
             data = json.loads(matter)
         elif language in ("", "yaml", "yml"):
-            # shortcut: PyYAML reads YAML 1.1 (``yes`` is a bool) where js-yaml's
-            # CORE schema reads 1.2, and aliases are refused here; such a skill gets
-            # a copy KAS did not need. Swap in a 1.2 reader if one is reported.
+            # shortcut: PyYAML reads YAML 1.1 (``yes`` is a bool) where KAS's
+            # reader uses the 1.2 core schema, and aliases are refused here; such a
+            # skill gets a copy KAS did not need. Swap in a 1.2 reader if one is reported.
             data = _load_one_yaml(matter)
         else:
-            return None, body
-    except (ValueError, TypeError, RecursionError, yaml.YAMLError):
-        return None, body
+            # JavaScript's ``trim`` strips a U+FEFF that ``str.strip`` keeps.
+            return _KasReading(None, body, unclosed, True, None)
+    # PyYAML's constructors raise LookupError or AttributeError on a bad explicit
+    # tag (``!!int ""``, ``!!bool maybe``, ``!!timestamp x``) and OverflowError on
+    # an oversized base-60 float.
+    except (
+        ValueError,
+        TypeError,
+        LookupError,
+        AttributeError,
+        ArithmeticError,
+        RecursionError,
+        yaml.YAMLError,
+    ):
+        return _KasReading(None, body, unclosed, True, None)
     if not isinstance(data, dict) or not data:
-        return None, body
+        return _KasReading(None, body, unclosed, False, None)
+    name = data["name"] if isinstance(data.get("name"), str) else None
     if any(
         k in data and not isinstance(data[k], str)
         for k in ("name", "description", "license", "compatibility")
     ) or ("metadata" in data and not isinstance(data["metadata"], dict)):
-        return None, body
-    return data, body
+        return _KasReading(None, body, unclosed, True, name, data)
+    return _KasReading(data, body, unclosed, False, name, data)
 
 
 def _utf16_len(text: str) -> int:
@@ -662,13 +1304,13 @@ def _resource_globs(spec: dict[str, Any], spec_path: Path, work_dir: Any) -> lis
 
 
 def _matched_files(globs: list[str]) -> list[Path]:
-    """The files *globs* match, at most :data:`_MAX_SKILL_FILES`; the ones past
-    that bound are counted and named in one warning."""
+    """The files *globs* match, at most :data:`_MAX_SKILL_FILES` of them. The files
+    past that bound are counted and named in one warning."""
     files: list[Path] = []
     seen: set[Path] = set()
     left_out = 0
     for pattern in globs:
-        for match in sorted(glob.glob(pattern, recursive=True)):
+        for match, _probe in sorted(skill_glob.matches(pattern)):
             path = Path(match)
             if path in seen or not path.is_file():
                 continue
@@ -699,23 +1341,36 @@ def _kept_files(globs: list[str]) -> list[Path]:
     )
 
 
-def _kept_skill_read(path: Path) -> tuple[int, str, dict[str, Any] | None, str] | None:
-    """*path*'s size, text and KAS reading (:func:`_kas_front_matter`), read once per
-    session start (``build_reuse``); ``None`` when the screened read refuses it.
+def _kept_skill_read(
+    path: Path,
+) -> tuple[int, str, dict[str, Any] | None, str, os.stat_result, int] | None:
+    """*path*'s size, text, KAS reading (:func:`_kas_front_matter`), and its stat and
+    the clock (``time.time_ns``) just before that read, read once per session start
+    (``build_reuse``); ``None`` when the stat fails or the screened read refuses it.
 
     A copy's text reaches the model, as a file:// prompt does, so the file actually
     opened must pass the prompt fence too.
     """
     from kiro_crew.build_reuse import reuse
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
     from kiro_crew.hooks import safe_read_prefix
 
-    def read() -> tuple[int, str, dict[str, Any] | None, str] | None:
-        raw = safe_read_prefix(str(path), _MAX_COPY_BYTES + 1, refuse=_unsafe_to_copy)
+    def read() -> tuple[int, str, dict[str, Any] | None, str, os.stat_result, int] | None:
+        # Stat first: a file changed between the two is kept under its older
+        # identity, so the next start's stat differs and reads it again.
+        seen = time.time_ns()
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        raw = safe_read_prefix(
+            _share_as_drive(str(path)), _MAX_COPY_BYTES + 1, refuse=_unsafe_to_copy
+        )
         if raw is None:
             return None
         text = raw.decode("utf-8", errors="replace")
         front, body = _kas_front_matter(text)
-        return len(raw), text, front, body
+        return len(raw), text, front, body, st, seen
 
     # The body and the front matter are both read out of the text (no YAML alias
     # is accepted), so three times the text bounds all three.
@@ -726,11 +1381,93 @@ def _kept_skill_read(path: Path) -> tuple[int, str, dict[str, Any] | None, str] 
     )
 
 
+def _is_under(path: str, root: str) -> bool:
+    """Whether real path *path* is *root* or inside it."""
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:  # another drive, on Windows
+        return False
+
+
 def _unsafe_to_copy(opened: str) -> bool:
     """Whether the kernel path of an opened skill file is one a prompt may not carry."""
     from kiro_crew.acp.kas_prompt_paths import is_unsafe_prompt_path
 
     return is_unsafe_prompt_path(Path(opened))
+
+
+#: What :func:`_skill_facts` learned of each skill file, kept across session starts
+#: under the identity the file had just before it was read (:func:`_identity`), so a
+#: new chat does not screen and parse an unchanged tree again. Nothing is kept on
+#: Windows (:data:`_CTIME_IS_CREATION`).
+_SKILL_FACTS: dict[str, tuple[tuple[int, ...], SkillFacts]] = {}
+# shortcut: cleared whole when full; the next start reads every file again, never a wrong answer.
+_SKILL_FACTS_MAX = 4 * _MAX_SKILL_FILES
+#: A file changed this recently is not kept: a kernel with coarse timestamps can give
+#: a second same-size write within one tick the same identity.
+_SETTLED_NS = 2_000_000_000
+#: Windows reports creation time as ``st_ctime_ns``, so an in-place write does not move
+#: it and a same-size edit that puts the mtime back keeps the identity.
+_CTIME_IS_CREATION = platform_compat.IS_WINDOWS
+
+
+def _identity(st: os.stat_result) -> tuple[int, ...]:
+    """A file's device, inode, size, modification and change times."""
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+class SkillFacts(NamedTuple):
+    """What one read of a skill file told, without its text."""
+
+    size: int
+    #: The name KAS loads it under, or ``""`` when KAS accepts none.
+    name: str
+    loads_native: bool
+    loads_resource: bool
+    #: The name a rule would hold it by, ``None`` when no rule can name it.
+    authored: str | None
+    user_only: bool
+
+
+def _skill_facts(path: Path) -> SkillFacts | None:
+    """*path*'s facts, from :func:`_kept_skill_read`; ``None`` when the screened
+    read refuses it.
+
+    Kept across session starts while the file keeps the identity it had when it
+    was read, except on Windows, where the identity cannot see an edit. No text is
+    kept and a refusal is not kept: a copy is always made from a fresh screened read.
+    """
+    from kiro_crew.acp.kas_user_only_skills import is_user_only
+
+    try:
+        current = _identity(path.stat())
+    except OSError:
+        return None
+    kept = _SKILL_FACTS.get(str(path))
+    if kept is not None and kept[0] == current:
+        return kept[1]
+    read = _kept_skill_read(path)
+    if read is None:
+        _SKILL_FACTS.pop(str(path), None)
+        return None
+    size, text, front, _body, st, seen = read
+    native, resource = _kas_loads(front, native=True), _kas_loads(front, native=False)
+    # Only a name KAS accepts can clash with a copy's (``_free_name``), so no other is kept.
+    name = str((front or {})["name"]) if resource else ""
+    authored = name.strip() or _name_in(text[:_FRONTMATTER_BYTES].encode("utf-8"), path) or ""
+    facts = SkillFacts(
+        size,
+        name if _valid_kas_name(name) else "",
+        native,
+        resource,
+        authored if _literal(authored) else None,
+        is_user_only(text),
+    )
+    if not _CTIME_IS_CREATION and seen - max(st.st_mtime_ns, st.st_ctime_ns) >= _SETTLED_NS:
+        if len(_SKILL_FACTS) >= _SKILL_FACTS_MAX:
+            _SKILL_FACTS.clear()
+        _SKILL_FACTS[str(path)] = (_identity(st), facts)
+    return facts
 
 
 def refused_skill_copies(
@@ -740,6 +1477,7 @@ def refused_skill_copies(
     *,
     agents_dir: Path,
     work_dir: str | Path | None,
+    reach: SkillReach,
 ) -> list[SkillCopy]:
     """Copies of the in-scope skills KAS would drop, written for it to load.
 
@@ -750,33 +1488,47 @@ def refused_skill_copies(
     a name KAS accepts, unused by any skill KAS loads, and a description: the
     original's, else the first line of the body, else kiro-cli's
     "No description available", cut to 1024. Each copy is rewritten at every
-    session start, so it follows the original. A skill that cannot be read or
-    written gets no copy and stays dropped, as before.
+    session start from a fresh screened read, so it follows the original; what
+    the other files told the last start is reused while they are unchanged
+    (:func:`_skill_facts`). A skill that cannot be read or written gets no copy
+    and stays dropped, as before.
     """
+    from kiro_crew.acp.kas_user_only_skills import is_user_only
     from kiro_crew.atomic_write import atomic_write
     from kiro_crew.build_reuse import reuse
     from kiro_crew.config import paths
+    from kiro_crew.kiro_cloud_skills import replica_dir
 
     native = set(_kept_files(_default_tree_globs(work_dir)))
     resource = set(_kept_files(_resource_globs(spec, agents_dir / f"{agent}.json", work_dir)))
     in_scope = sorted(native) if globs is None else _kept_files(globs)
+    # Kiro cloud's skills are KAS's own to load: a copy would put the replica's
+    # text and path in front of the agent, so one KAS refuses stays refused. Told by
+    # where the file is, not by a second read of the replica that a sync could race.
+    replica = os.path.realpath(replica_dir())
     taken: set[str] = set()
-    refused: list[tuple[Path, dict[str, Any] | None, str, str]] = []
+    refused: list[Path] = []
     for path in sorted(native | resource | set(in_scope)):
-        read = _kept_skill_read(path)
-        if read is None:
+        facts = _skill_facts(path)
+        if facts is None:
             continue
-        size, text, front, body = read
-        loads = (path in native and _kas_loads(front, native=True)) or (
-            path in resource and _kas_loads(front, native=False)
-        )
-        if loads:
-            taken.add(str((front or {})["name"]))
-        elif path in in_scope and size <= _MAX_COPY_BYTES:
-            refused.append((path, front, body, text))
+        if (path in native and facts.loads_native) or (path in resource and facts.loads_resource):
+            taken.add(facts.name)
+        elif (
+            path in in_scope
+            and not _is_under(os.path.realpath(path), replica)
+            and facts.size <= _MAX_COPY_BYTES
+        ):
+            refused.append(path)
     copies: list[SkillCopy] = []
     root = paths.data_home() / COPY_DIR_NAME
-    for path, front, body, text in refused:
+    for path in refused:
+        read = _kept_skill_read(path)
+        if read is None or read[0] > _MAX_COPY_BYTES:
+            continue
+        _size, text, front, body, _st, _seen = read
+        if is_user_only(text) and reach.crew_loads(str(path)):
+            continue  # Crew loads it for the user, and KAS must not offer it
         # Every name a rule may have been written against: kiro-cli's (read
         # whether or not KAS accepts the front matter), the folder, the path.
         authored = {str(path), path.parent.name if path.name == "SKILL.md" else path.stem}
@@ -784,7 +1536,9 @@ def refused_skill_copies(
         if isinstance((front or {}).get("name"), str):
             authored.add(front["name"].strip())  # type: ignore[index]
         if _restricted_by_author(spec, authored):
-            logger.info("KAS skill %s is denied or asked under its own name; no copy", path)
+            logger.info(
+                "KAS skill %r is denied or asked under its own name; no copy", os.fspath(path)
+            )
             continue
         base = (
             _kas_name(str((front or {}).get("name") or ""))
@@ -811,7 +1565,9 @@ def refused_skill_copies(
                 weight=lambda _: len(str(target)) + len(written),
             )
         except OSError:
-            logger.warning("KAS skill copy of %s could not be written", path, exc_info=True)
+            logger.warning(
+                "KAS skill copy of %r could not be written", os.fspath(path), exc_info=True
+            )
             continue
         taken.add(name)
         copies.append(SkillCopy(name, f"skill://{target}"))

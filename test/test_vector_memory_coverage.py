@@ -10,8 +10,10 @@ and a deterministic embedder; no network or FAISS. More cases are in
 from __future__ import annotations
 
 import base64
+import codecs
 import gc
 import json
+import logging
 import struct
 import time
 from pathlib import Path
@@ -535,13 +537,14 @@ class TestLessonDedup:
         assert store.write_lesson("Rotate the signing key whenever a maintainer departs")
         assert len(store.get_lessons()) == 2
 
-    def test_a_space_change_mid_scan_drops_the_lazy_backfills(self, tmp_path: Path) -> None:
-        """Lazy backfills embedded before a model swap must not be committed.
+    def test_a_space_change_during_a_write_leaves_stored_lessons_unembedded(
+        self, tmp_path: Path
+    ) -> None:
+        """A model swap landing during a write must not leave a vector behind.
 
-        The dedup scan embeds legacy lessons inline, so a swap can land between
-        two entries. The blob from before the swap belongs to the old vector
-        space and has to be left NULL for the post-activation sweep instead of
-        being written behind reconcile's back.
+        The write embeds only its own rule. Stored legacy lessons stay NULL for the
+        post-activation sweep, and the submitted rule's vector, embedded before the
+        swap, is dropped rather than committed into the old space.
         """
         store = _store(tmp_path)
         assert store.write_lesson("Prefer allowlists over denylists for network egress")
@@ -551,22 +554,18 @@ class TestLessonDedup:
 
         calls: list[str] = []
 
-        def _swap_on_the_last_backfill(text: str) -> list[float] | None:
+        def _swap_after_the_embed(text: str) -> list[float] | None:
             calls.append(text)
-            # 1 = the new rule, 2 = first lazy backfill, 3 = second lazy backfill.
-            if len(calls) == 3:
-                store.begin_space_change()
-            # Distinct one-hot vectors so nothing trips the >0.85 semantic dedup.
+            store.begin_space_change()
             vec = [0.0] * _DIM
-            vec[len(calls) % _DIM] = 1.0
+            vec[0] = 1.0
             return vec
 
-        store.embed_fn = _swap_on_the_last_backfill
+        store.embed_fn = _swap_after_the_embed
         assert store.write_lesson("Verify the changelog headings render on mobile widths")
 
-        assert len(calls) == 3
-        # Neither legacy lesson kept a vector from the superseded space.
-        assert all(_raw_semantic_embedding(store, k) is None for k in keys)
+        assert calls == ["Verify the changelog headings render on mobile widths"]
+        assert all(_raw_semantic_embedding(store, e["key"]) is None for e in store.get_lessons())
 
 
 class TestFaissAbsent:
@@ -1090,6 +1089,63 @@ class TestMigrateFromMarkdown:
         assert [r["text"] for r in rows] == [
             "The consolidation pass writes semantic keys nightly"
         ]
+
+    @pytest.mark.parametrize("mark", [b"", codecs.BOM_UTF8], ids=["no-mark", "utf8-mark"])
+    def test_a_utf8_byte_order_mark_keeps_the_first_preference_and_project(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        opened: Callable[[VectorMemoryStore], VectorMemoryStore],
+        mark: bytes,
+    ) -> None:
+        """A file saved "UTF-8 with BOM" migrates the same rows as the same file without it."""
+        memory = self._home(tmp_path, monkeypatch) / "workspace" / "memory"
+        (memory / "preferences.md").write_bytes(mark + b"- editor: vim\r\n- I prefer dark mode\r\n")
+        (memory / "projects.md").write_bytes(
+            mark
+            + b"- Redwood: the ingestion rewrite\r\n"
+            + b"- The consolidation pass writes semantic keys nightly\r\n"
+        )
+        store = opened(_store(tmp_path))
+        counts = store.migrate_from_markdown()
+
+        assert counts == {"semantic": 3, "episodic": 1, "skipped": 0}
+        editor = store.get_semantic("pref.editor")
+        assert editor is not None and json.loads(editor["value_json"]) == "vim"
+        name = store.get_semantic("project.name")
+        assert name is not None and json.loads(name["value_json"]) == "Redwood"
+        rows = store.get_episodic_list(tag_filter=["redwood"])
+        assert [r["text"] for r in rows] == ["The consolidation pass writes semantic keys nightly"]
+
+    @pytest.mark.parametrize(
+        ("unreadable", "migrated_key"),
+        [("preferences.md", "project.name"), ("projects.md", "pref.editor")],
+    )
+    def test_a_utf16_file_is_skipped_by_name_and_the_other_file_migrates(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        opened: Callable[[VectorMemoryStore], VectorMemoryStore],
+        unreadable: str,
+        migrated_key: str,
+    ) -> None:
+        """A file saved as UTF-16 (PowerShell 5.1's default) costs only itself and is named."""
+        memory = self._home(tmp_path, monkeypatch) / "workspace" / "memory"
+        texts = {
+            "preferences.md": "- editor: vim\r\n",
+            "projects.md": "- Redwood: the ingestion rewrite\r\n",
+        }
+        for name, text in texts.items():
+            (memory / name).write_bytes(text.encode("utf-16" if name == unreadable else "utf-8"))
+        store = opened(_store(tmp_path))
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.vector_memory"):
+            counts = store.migrate_from_markdown()
+
+        assert counts == {"semantic": 1, "episodic": 0, "skipped": 1}
+        assert store.get_semantic(migrated_key) is not None
+        named = str(memory / unreadable)
+        assert [r for r in caplog.records if named in r.getMessage()]
 
     def test_history_directory(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         home = self._home(tmp_path, monkeypatch)

@@ -26,8 +26,8 @@ pool's decision and nobody else's.
     can still take a process out from under its tenants.
 
 :class:`PidRefcount`
-    The same rule one layer down, for the sweep shields: a pid stays shielded
-    until its LAST holder drops it.
+    The same rule one layer down, for the sweep shields and the teardown barrier:
+    a pid stays held until its LAST holder drops it.
 
 Why the gate does NOT read the sweep shield
 -------------------------------------------
@@ -252,12 +252,14 @@ class _Founding:
     one the allocator's priorities exist to avoid.
 
     ``done`` resolves when the founding ends, published or not, and only tells a
-    waiter to look again -- never what it found.
+    waiter to look again -- never what it found. ``entry`` is what it published,
+    when it did, so a woken waiter takes that entry rather than re-picking.
     """
 
     key: Hashable
     done: asyncio.Future[None]
     sessions: list[str] = field(default_factory=list)
+    entry: _Entry | None = None
 
 
 class RuntimeOwnership:
@@ -351,7 +353,15 @@ class RuntimeOwnership:
             finally:
                 if not founding.done.done():
                     founding.sessions.remove(session_key)
-
+            # What the founding published, even under another key than this one.
+            published = founding.entry
+            if (
+                published is not None
+                and any(e is published for e in self._entries)
+                and published.admits(session_key, cap=cap)
+                and self._alive(published)
+            ):
+                return self._mint(published, session_key, cap=cap, joined=True)
         founding = _Founding(
             key=key, done=asyncio.get_running_loop().create_future(), sessions=[session_key]
         )
@@ -375,6 +385,7 @@ class RuntimeOwnership:
                     _pid_of(runtime),
                 )
             self._entries.append(entry)
+            founding.entry = entry
             return self._mint(entry, session_key, cap=cap, joined=False)
         finally:
             # Every way out -- published, raised, cancelled -- clears the marker
@@ -428,6 +439,13 @@ class RuntimeOwnership:
             return None
         entry.leases.pop(lease, None)
         if entry.leases:
+            # A runtime whose departed sessions leave processes behind (codex: its
+            # per-session MCP fleet outlives ``session/close``) takes no new lease
+            # once any holder leaves, so it drains and dies with its last holder
+            # instead of collecting one leftover fleet per departure. Bounded by the
+            # cap: at most cap-1 departed fleets ever wait on one process.
+            if getattr(entry.runtime, "chat_closes_on_departure", False) is True:
+                entry.closed = True
             logger.info(
                 "runtime_ownership outcome=released pid=%s remaining_leases=%d",
                 _pid_of(entry.runtime),
@@ -481,6 +499,20 @@ class RuntimeOwnership:
             closed += 1
         if closed:
             logger.info("runtime_ownership outcome=closed_to_joins pid=%s", pid)
+        return closed
+
+    def close_runtimes_to_joins(self, match: Callable[[object], bool]) -> int:
+        """:meth:`close_to_joins` for each live runtime OBJECT *match* accepts; how many closed.
+
+        By object, not pid, for the reason :meth:`leases_on_runtime` gives.
+        """
+        closed = 0
+        for entry in self._entries:
+            if entry.closed or not match(entry.runtime) or not self._alive(entry):
+                continue
+            entry.closed = True
+            closed += 1
+            logger.info("runtime_ownership outcome=closed_to_joins pid=%s", _pid_of(entry.runtime))
         return closed
 
     def lease_keys_on_pid(self, pid: int) -> frozenset[str]:
@@ -541,6 +573,35 @@ class RuntimeOwnership:
             len(entry.leases)
             for entry in list(self._entries)
             if entry.key is not entry.runtime and entry.leases and self._alive(entry)
+        ]
+
+    def placed_by_sharing(self, runtime: object) -> bool:
+        """Whether this runtime OBJECT is live and placed under a compatibility key.
+
+        The same selection as :meth:`keyed_lease_counts` for one runtime, by
+        identity: ``True`` for a process chat runtime sharing placed (founder or
+        joiner), ``False`` for one only a registration lease names. For telemetry.
+        """
+        return any(
+            entry.runtime is runtime
+            and entry.key is not entry.runtime
+            and entry.leases
+            and self._alive(entry)
+            for entry in list(self._entries)
+        )
+
+    def live_keys(self, exclude: object = None) -> list[Hashable]:
+        """The key of each LIVE runtime placed under a compatibility key, for diagnostics.
+
+        Same selection as :meth:`keyed_lease_counts`, less the runtime *exclude*.
+        A caller logs only which fields differ from its own key, never a value.
+        """
+        return [
+            entry.key
+            for entry in list(self._entries)
+            if entry.key is not entry.runtime
+            and entry.runtime is not exclude
+            and self._alive(entry)
         ]
 
     def held_leases_on_runtime(self, runtime: object) -> int:
@@ -701,8 +762,10 @@ class RuntimeTenancy:
         #: granted, because the first signal cannot be recalled: a claim accepted
         #: after SIGTERM leaves is delivered would hand its holder a defence that
         #: defends nothing, and the turn it belongs to dies on a process it
-        #: believed was protected. Entries are removed when the teardown finishes.
-        self._committed: set[int] = set()
+        #: believed was protected. COUNTED, because two kill paths may commit one
+        #: pid at once: it stays barred until the LAST of them releases, so the
+        #: first to finish cannot open it while the other is still signalling.
+        self._committed = PidRefcount()
         # A threading lock, not an asyncio one: claims are taken and dropped from
         # SYNCHRONOUS code (the mint's pid claim, the gate itself), so an awaitable
         # lock could not be acquired at the call sites that need it.
@@ -938,8 +1001,8 @@ class RuntimeTenancy:
           comes and goes between the two asks cannot refuse it again, and an idle
           orphan is not left running.
 
-        True raises the barrier, and the caller MUST pair it with
-        :meth:`release_teardown` on every exit. An unreleased barrier is a pid no
+        True takes one hold on the barrier, and the caller MUST pair it with exactly
+        one :meth:`release_teardown` on every exit. An unreleased barrier is a pid no
         tenant can ever claim again, which is the leak that made a reservation
         released at each of the killer's early exits the wrong shape; one release in
         a ``finally`` around the whole signalling section is the right one.
@@ -961,10 +1024,11 @@ class RuntimeTenancy:
             return True
 
     def release_teardown(self, target: object) -> None:
-        """Drop the barrier :meth:`commit_teardown` raised, on every exit path.
+        """Drop the ONE hold a granted :meth:`commit_teardown` took, on every exit path.
 
-        Idempotent and silent about a pid that holds none, so a ``finally`` can call
-        it without knowing whether the commit succeeded.
+        The pid opens to tenants again when the last hold goes. Call it once per
+        commit that answered True and never after one that answered False: a surplus
+        release drops another killer's hold. Silent about a pid nobody holds.
         """
         pid = self._pid_of_target(target)
         if pid is None:
@@ -1234,7 +1298,11 @@ def commit_runtime_teardown(target: object, epoch: int, *, idle_only: bool = Fal
 
 
 def release_runtime_teardown(target: object) -> None:
-    """Drop the teardown barrier on *target*'s pid. Idempotent, for a ``finally``."""
+    """Drop the one hold a granted :func:`commit_runtime_teardown` took on *target*'s pid.
+
+    Once per granted commit, in its ``finally``. See
+    :meth:`RuntimeTenancy.release_teardown`.
+    """
     RUNTIME_TENANCY.release_teardown(target)
 
 
@@ -1377,11 +1445,21 @@ async def acquire_session_lease(provider: object) -> None:
     Called where the session joins the registry, so the lease and registry
     membership mean the same thing. A provider with no runtime to lease -- a
     non-ACP backend, a placeholder client before startup swapped in the real one
-    -- simply has no holder and is skipped.
+    -- simply has no holder and is skipped. A client that owns its process alone
+    (``AcpClient``) is marked registered instead, which telemetry reads.
     """
     holder = _lease_holder(provider)
     if holder is not None:
         await holder.acquire_runtime_lease()  # type: ignore[attr-defined]
+        return
+    # A client that owns its process alone (``AcpClient``) has no lease to take.
+    # It is marked registered instead, so its turn-start telemetry reads one
+    # tenant exactly where a leased session would. Recognised by its bool SLOT,
+    # for the reason ``_lease_holder`` gives about test stand-ins.
+    for candidate in (provider, getattr(provider, "_client", None)):
+        if candidate is not None and getattr(candidate, "_registered_session", None) is False:
+            setattr(candidate, "_registered_session", True)  # noqa: B010 -- duck-typed slot
+            return
 
 
 async def release_session_lease(provider: object) -> None:

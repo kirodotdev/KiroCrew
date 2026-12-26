@@ -51,9 +51,7 @@ def _named(rec, name):
 def test_value_lists_are_pinned():
     assert fu.MEMORY_PATH_VALUES == ("tool", "context")
     assert fu.LESSON_RECEIPT_KINDS == ("lessons", "turn_lessons")
-    assert fu.APP_TASK_OUTCOME_VALUES == ("ok", "error", "other")
     assert fu.CHANNEL_VALUES == tuple(CHANNEL_SESSION_NAMESPACES) + ("other",)
-    assert len(fu.CHANNEL_VALUES) == 12
     assert fu.UI_CONTROL_VALUES == (
         "option_chip",
         "question_card_answer",
@@ -64,6 +62,13 @@ def test_value_lists_are_pinned():
         "followup_skip",
         "other",
     )
+
+
+def test_approval_mode_values_are_the_codes_own_mode_ids():
+    """The list itself is pinned by ``schema_manifest.json``; this ties it to the ids."""
+    from kiro_crew.approval_mode_policy import APPROVE_FOR_ME_MODE, KNOWN_APPROVAL_MODES
+
+    assert set(fu.APPROVAL_MODE_VALUES) == {*KNOWN_APPROVAL_MODES, APPROVE_FOR_ME_MODE, "other"}
 
 
 def test_memory_blocks_are_real_context_block_labels():
@@ -105,50 +110,41 @@ def test_a_nested_shipped_skill_is_sent_by_its_nested_id():
 
 
 def test_labelling_reads_no_directory():
-    """The id lists are spelled out, so labelling a skill or an app on the
-    gateway loop does no filesystem work."""
+    """The id list is spelled out, so labelling a skill on the gateway loop does
+    no filesystem work."""
     with (
         patch("pathlib.Path.iterdir") as iterdir,
         patch("pathlib.Path.rglob") as rglob,
         patch("pathlib.Path.is_file") as is_file,
     ):
-        app = next(iter(fu.OFFICIAL_APP_IDS))
         labels = [
             fu.skill_label("kirocrew-dev/writing-tests"),
             fu.skill_label("my-own-skill"),
-            fu.app_label(app),
         ]
-    assert labels == ["kirocrew-dev/writing-tests", "custom", app]
+    assert labels == ["kirocrew-dev/writing-tests", "custom"]
     iterdir.assert_not_called()
     rglob.assert_not_called()
     is_file.assert_not_called()
 
 
-def test_official_app_ids_are_builtin_apps_and_cover_every_report():
-    from kiro_crew.apps.builtins import BUILTIN_NAMES
-
-    root = SRC / "apps" / "builtins"
-    dirs = {p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))}
-    assert fu.OFFICIAL_APP_IDS == set(BUILTIN_NAMES)
-    assert fu.OFFICIAL_APP_IDS <= dirs
-    assert "private" not in fu.OFFICIAL_APP_IDS
-    reported = set()
-    for path in SRC.rglob("*.py"):
-        if path.name == "feature_usage.py":
-            continue
-        text = path.read_text(encoding="utf-8")
-        if "record_app_task(" not in text:
-            continue
-        for node in ast.walk(ast.parse(text)):
-            if (
-                isinstance(node, ast.Call)
-                and getattr(node.func, "id", getattr(node.func, "attr", "")) == "record_app_task"
-            ):
-                first = node.args[0]
-                assert isinstance(first, ast.Constant), f"{path}:{node.lineno}"
-                reported.add(first.value)
-    assert reported, "expected at least one app to report a unit of work"
-    assert reported <= fu.OFFICIAL_APP_IDS, "every reporting app is a shipped built-in"
+def test_public_app_id_reads_no_file(monkeypatch):
+    """``app_public_id`` and ``app_public_version`` read the map the gateway filled; no file."""
+    monkeypatch.setattr(
+        fu, "_public_app_ids", {"auto-improvement": "1.0.0", "weather-app": "2.1.0"}
+    )
+    with (
+        patch("pathlib.Path.iterdir") as iterdir,
+        patch("pathlib.Path.is_file") as is_file,
+        patch("pathlib.Path.read_text") as read_text,
+    ):
+        apps = ("auto-improvement", "weather-app", "mine", 7)
+        labels = [fu.app_public_id(a) for a in apps]
+        versions = [fu.app_public_version(a) for a in apps]
+    assert labels == ["auto-improvement", "weather-app", "private", "other"]
+    assert versions == ["1.0.0", "2.1.0", "private", "other"]
+    iterdir.assert_not_called()
+    is_file.assert_not_called()
+    read_text.assert_not_called()
 
 
 def test_memory_recalled(rec):
@@ -262,21 +258,9 @@ def test_every_lazy_load_emit_names_its_skill():
         and isinstance(n.func, ast.Attribute)
         and n.func.attr == "_emit_lazy_load_metric"
     ]
-    assert len(calls) == 4
+    assert len(calls) == 5
     for call in calls:
         assert "skill" in {k.arg for k in call.keywords}, call.lineno
-
-
-def test_app_task(rec):
-    official = sorted(fu.OFFICIAL_APP_IDS)[0]
-    fu.record_app_task(official, "ok")
-    fu.record_app_task("someone-elses-app", "error")
-    fu.record_app_task(official, "exploded")
-    assert [c["attrs"] for c in _named(rec, fu.APP_TASK_COMPLETED)] == [
-        {"app": official, "outcome": "ok"},
-        {"app": "private", "outcome": "error"},
-        {"app": official, "outcome": "other"},
-    ]
 
 
 @pytest.mark.parametrize(
@@ -298,6 +282,64 @@ def test_ui_control(rec):
     assert [c["attrs"] for c in _named(rec, fu.UI_CONTROL_CLICKED)] == [
         {"control": "option_chip"},
         {"control": "other"},
+    ]
+
+
+@pytest.mark.parametrize("mode", ["normal", "trust_reads", "approve_for_me", "trust", "yolo"])
+def test_approval_mode_turn_counts_one_turn_under_its_mode(rec, mode):
+    fu.record_approval_mode_turn(mode)
+    assert rec.counters == [{"name": fu.APPROVAL_MODE_TURNS, "value": 1, "attrs": {"mode": mode}}]
+
+
+@pytest.mark.parametrize("mode", ["Trust", "auto", "/home/user/project", "", None, 7])
+def test_an_unknown_approval_mode_is_counted_as_other(rec, mode):
+    fu.record_approval_mode_turn(mode)
+    assert [c["attrs"] for c in _named(rec, fu.APPROVAL_MODE_TURNS)] == [{"mode": "other"}]
+
+
+def test_approval_mode_turn_records_nothing_with_telemetry_off():
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    from kiro_crew.metrics.recorder import MetricsRecorder
+
+    def points(reader) -> list[tuple[str, dict, int]]:
+        data = reader.get_metrics_data()
+        return [
+            (metric.name, dict(dp.attributes), dp.value)
+            for rm in (data.resource_metrics if data else [])
+            for sm in rm.scope_metrics
+            for metric in sm.metrics
+            for dp in metric.data.data_points
+        ]
+
+    # Telemetry on, the control: the same call lands as one point.
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader])
+    try:
+        live = MetricsRecorder(provider.get_meter("test"))
+        with patch("kiro_crew.metrics.provider.get_recorder", return_value=live):
+            fu.record_approval_mode_turn("trust_reads")
+        assert points(reader) == [(fu.APPROVAL_MODE_TURNS, {"mode": "trust_reads"}, 1)]
+    finally:
+        provider.shutdown()
+
+    # Telemetry off: the disabled recorder is the gate, and it makes no instrument.
+    off = MetricsRecorder(None)
+    assert off.enabled is False
+    with patch("kiro_crew.metrics.provider.get_recorder", return_value=off):
+        fu.record_approval_mode_turn("trust_reads")
+    assert off._counters == {}
+
+
+def test_onboarding_step(rec):
+    fu.record_onboarding_step("start", "skip")
+    fu.record_onboarding_step("first_message", "done")
+    fu.record_onboarding_step("/home/user/project", 7)
+    assert [c["attrs"] for c in _named(rec, fu.ONBOARDING_STEP)] == [
+        {"step": "start", "action": "skip"},
+        {"step": "first_message", "action": "done"},
+        {"step": "other", "action": "other"},
     ]
 
 
@@ -332,6 +374,7 @@ def _run_channel(monkeypatch, *, admit: bool, automation: bool):
             automation=automation,
             run=run,
             refused=refused,
+            owner="",
         )
     )
     return result, seen
@@ -385,21 +428,11 @@ def _call_lines(fn: ast.AST, name: str) -> list[int]:
 
 
 def test_tool_recall_is_recorded_after_the_receipt_commit():
-    fn = _function(SRC / "dashboard/handlers/memory_member.py", "api_memory_recall")
+    # Both recall paths end in one helper, which commits and then records.
+    fn = _function(SRC / "dashboard/handlers/memory_member.py", "_commit_and_record_recall")
     (rec_line,) = _call_lines(fn, "record_memory_recalled")
     # commit_receipt runs through asyncio.to_thread, so find where it is named.
     (commit_line,) = [
         n.lineno for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id == "commit_receipt"
     ]
     assert rec_line > commit_line
-
-
-# -- app tasks ----------------------------------------------------------------
-
-
-def test_an_app_not_in_the_list_is_private(rec):
-    assert "my-own-app" not in fu.OFFICIAL_APP_IDS
-    fu.record_app_task("my-own-app", "ok")
-    assert [c["attrs"] for c in _named(rec, fu.APP_TASK_COMPLETED)] == [
-        {"app": "private", "outcome": "ok"}
-    ]

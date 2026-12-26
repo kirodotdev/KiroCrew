@@ -17,6 +17,7 @@ import pytest
 from kiro_crew.dashboard import session_health
 from kiro_crew.slack.gateway import GatewayOrchestrator
 from kiro_crew.taskq import dependency as taskq_dependency
+from kiro_crew.testing.wait import finished
 
 
 class _Controller:
@@ -295,22 +296,31 @@ async def test_gate_callbacks_forward_to_the_live_broker_or_report_none(monkeypa
         applied.append(capacity)
         return capacity
 
-    async def stats() -> dict:
+    stats_calls: list[tuple[bool, bool]] = []
+
+    async def stats(*, include_fallbacks: bool = True, include_backends: bool = True) -> dict:
+        stats_calls.append((include_fallbacks, include_backends))
         return {"admission": {"spawn_gate": {"queued": 4}}}
 
     orch._mcp_gateway_manager = SimpleNamespace(set_spawn_capacity=set_spawn_capacity, stats=stats)
     assert await kwargs["set_gate_capacity"](3) == 3
     assert applied == [3]
     assert await kwargs["read_gate_stats"]() == {"admission": {"spawn_gate": {"queued": 4}}}
+    assert stats_calls == [(False, False)]  # the controller's sample opts out of both
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("no_dashboard", [False, True])
+@pytest.mark.parametrize(
+    "no_dashboard, launcher_left, stopped",
+    [(False, False, False), (True, False, False), (True, True, False), (True, False, True)],
+)
 async def test_run_starts_adaptive_only_after_dashboard_and_taskq_ready(
-    monkeypatch, tmp_path, capsys, no_dashboard
+    monkeypatch, tmp_path, capsys, no_dashboard, launcher_left, stopped
 ):
     import asyncio
     import inspect
+    import sys
+    from concurrent.futures import Future
     from unittest.mock import AsyncMock, MagicMock
 
     from kiro_crew import session
@@ -326,6 +336,7 @@ async def test_run_starts_adaptive_only_after_dashboard_and_taskq_ready(
     # starts; True skips it, as the offline E2E gate does.
     orch._test_mode = True
     orch._no_dashboard = no_dashboard
+    orch._headless = False
     orch._json_ready = True
     orch._owner_id = ""
     orch._dashboard_port = 0
@@ -338,8 +349,19 @@ async def test_run_starts_adaptive_only_after_dashboard_and_taskq_ready(
     async def bind_dashboard():
         order.append("bound")
 
+    ready_written = Future()  # the queued console's; boot goes no further before it settles
+    monkeypatch.setattr(sys.stdout, "written", lambda: ready_written, raising=False)
+    if launcher_left:
+        ready_written.set_exception(BrokenPipeError())
+    elif stopped:  # never written: a requested shutdown takes boot on to the memory wait
+        monkeypatch.setattr(gateway, "shutdown_event", asyncio.Event())
+    else:
+        # Settled by the loop itself, so a wait that blocks the loop would never end.
+        asyncio.get_running_loop().call_soon(ready_written.set_result, None)
+
     async def memory_ready():
         assert "KIROCREW_READY:" in capsys.readouterr().out
+        assert ready_written.done() or stopped
         order.append("ready")
         return True
 
@@ -380,15 +402,34 @@ async def test_run_starts_adaptive_only_after_dashboard_and_taskq_ready(
         "_init_cron",
     ):
         monkeypatch.setattr(orch, method, AsyncMock())
+
+    async def mcp_broker_start(*_a, **_kw):
+        # The broker starts from the post-bind auto-share task, never before the bind.
+        if "bound" not in order:
+            order.append("mcp-before-bind")
+
+    monkeypatch.setattr(orch, "_init_mcp_gateway", AsyncMock(side_effect=mcp_broker_start))
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.mcp_gateway import overlay_prune
+
+    orch._cfg = KiroCrewConfig()
+    monkeypatch.setattr(
+        overlay_prune, "set_aside_overlays", lambda _dir: order.append("overlays-aside")
+    )
     for method in (
         "_init_mcp_discovery",
         "_init_subagents",
         "_init_task_runner",
         "_schedule_console_script_repair",
         "_wire_mcp_gateway_dashboard",
-        "_install_shutdown_signal_handlers",
     ):
         monkeypatch.setattr(orch, method, MagicMock())
+
+    def install_handlers():
+        if stopped:  # a signal can only end the ready wait once its handler is in place
+            asyncio.get_running_loop().call_soon(gateway.shutdown_event.set)
+
+    monkeypatch.setattr(orch, "_install_shutdown_signal_handlers", install_handlers)
     monkeypatch.setattr(orch, "_wire_runner_admission", MagicMock(side_effect=wire_runner))
     monkeypatch.setattr(orch, "_runner_admission_store_ready", AsyncMock(side_effect=store_ready))
     monkeypatch.setattr(orch, "_init_dashboard", AsyncMock(side_effect=bind_dashboard))
@@ -407,8 +448,11 @@ async def test_run_starts_adaptive_only_after_dashboard_and_taskq_ready(
     monkeypatch.setattr(gateway.cautious_boot, "pause_before", AsyncMock())
     monkeypatch.setattr(events, "SeenCache", MagicMock())
     try:
-        with pytest.raises(ReachedController):
-            await orch.run()
+        with pytest.raises(BrokenPipeError if launcher_left else ReachedController):
+            await finished(orch.run(), "the ready-line wait ending on a write or a shutdown")
+        if launcher_left:
+            assert "ready" not in order
+            return
         # Runner admission is wired after the socket binds and READY prints, and
         # bound to its store while the runner is idle, since the adoption sweep
         # settles any unleased ACTIVE row. The dependency coordinator is built on
@@ -416,7 +460,10 @@ async def test_run_starts_adaptive_only_after_dashboard_and_taskq_ready(
         # replays every waiting row, so the pass sits after READY.
         # "ready" is the MEMORY barrier; "dispatch" (the subagent queue) follows it
         # so a recovered row never starts without its memory store.
+        # Last run's MCP overlays are dropped before the bind; the broker that
+        # rewrites them starts after it ("mcp-before-bind" never appears).
         assert order == [
+            "overlays-aside",
             "bound",
             "coordinator",
             "wire",

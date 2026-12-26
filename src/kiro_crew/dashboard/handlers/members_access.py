@@ -1,6 +1,7 @@
 """The gates and checks every Crew Members route shares.
 
-The existence-hiding 404 for an app-token caller, the SEL row a granted owner read
+The existence-hiding 404 for an app-token caller, the one scope gate an app token
+passes to reach a Bot (``_app_bot_gate``), the SEL row a granted owner read
 leaves, the late-bound SEL accessor, and the name questions the routes ask of a slug:
 which addressable crew names derive it, and whether any registered crew still owns it.
 
@@ -40,8 +41,11 @@ async def _deny_app_caller(request: web.Request, operation: str) -> web.Response
     never runs on this call site. Guarded because a FAILED warm leaves
     construction to retry on this thread and possibly raise.
     """
+    from kiro_crew.dashboard.crew_api_owner_remote import admitted
+
     request_app = request.get("app", "")
-    if not request_app:
+    # The owner's own remote credential is no app; the owner gate judges it next.
+    if not request_app or admitted(request) is not None:
         return None
     try:
         _sel().log_api_access(
@@ -56,13 +60,68 @@ async def _deny_app_caller(request: web.Request, operation: str) -> web.Response
     return web.json_response({"error": "not found", "code": "not_found"}, status=404)
 
 
+def _not_found() -> web.Response:
+    return web.json_response({"error": "not found", "code": "not_found"}, status=404)
+
+
+async def _app_bot_gate(
+    request: web.Request, scope: str, operation: str, slug: str | None = None
+) -> tuple[str, tuple[str, ...]] | web.Response:
+    """``(app, ticked Bot slugs)`` for an app token holding *scope*, else the 404 to send.
+
+    The one door an app token has into the Bots (``apps.bot_grants``): the app's
+    approved ``permissions.bots`` must hold *scope*, and, when *slug* is given, the
+    owner must have ticked that Bot for the app. Every refusal is the same 404 the
+    app-caller guard sends, so an app cannot tell a Bot it was not given from one
+    that does not exist. Only call it for an app-token request.
+    """
+    from kiro_crew.apps.bot_grants import app_bot_scopes, app_granted_bots
+
+    request_app = request.get("app", "")
+    if not request_app:
+        return _not_found()
+    scopes = await asyncio.to_thread(app_bot_scopes, request_app)
+    if not scopes:
+        # An app with no Bot scope at all is refused, and audited, exactly as before
+        # the scopes existed.
+        denied = await _deny_app_caller(request, operation)
+        return denied if denied is not None else _not_found()
+    ticked = await asyncio.to_thread(app_granted_bots, request_app) if scope in scopes else ()
+    reason = ""
+    if scope not in scopes:
+        reason = f"permissions.bots does not grant {scope!r}"
+    elif slug is not None and slug not in ticked:
+        reason = "the owner has not given this Bot to the app"
+    try:
+        _sel().log_api_access(
+            caller=request_app,
+            operation=operation,
+            outcome="denied" if reason else "allowed",
+            source="app_bot_scope",
+            resources=slug or "",
+            error=reason,
+        )
+    except Exception:  # pragma: no cover - audit must never change the outcome
+        logger.debug("SEL audit for %s failed", operation, exc_info=True)
+    if reason:
+        return _not_found()
+    return request_app, ticked
+
+
 def _audit_owner_read(request: web.Request, operation: str) -> None:
     """Record an owner gate grant, as the briefing and rules reads do.
 
     A denied-only trail cannot answer who read the owner's view of the crew, so a
-    granted read leaves an ``allowed`` record too. Best effort: an audit must never
-    change the outcome.
+    granted read leaves an ``allowed`` record too. A relay teammate passes the owner
+    gate as the owner does, and their row is filed under their own relay label
+    (:func:`_audit_teammate_read`). Best effort: an audit must never change the
+    outcome.
     """
+    from kiro_crew.shared_crew.routes_identity import _relay_teammate
+
+    if _relay_teammate(request):
+        _audit_teammate_read(request, operation)
+        return
     try:
         _sel().log_api_access(
             caller=request.remote or "",
@@ -116,10 +175,9 @@ def _audit_teammate_denied(request: web.Request, operation: str, resources: str)
 def _teammate_reaches_bot(*, slug: str | None = None, name: str | None = None) -> bool:
     """Whether a relay teammate may reach the Bot *slug* (or crew *name*) names.
 
-    The teammate's roster (``members_roster._teammate_roster``) lists only Bots a
-    person created here, so these routes admit exactly those: every addressable name
-    deriving the slug must be one, and at least one must exist. Blocking (it loads
-    the config); call it off the event loop.
+    A Bot a person created here: every addressable name deriving the slug must be
+    one, and at least one must exist. Blocking (it loads the config); call it off
+    the event loop.
     """
     cfg = KiroCrewConfig.load()
     if name is not None:
@@ -148,10 +206,11 @@ async def _teammate_admitted(
     may use a person-created Bot as they may use a session. A route that admits them
     calls this before its owner gate and skips the gate when it answers ``True``.
     ``False`` for everyone else, the owner included, with no config read, so the
-    owner's path through the route is unchanged. A teammate on a Bot outside their
-    roster also gets ``False`` and meets the owner gate's refusal. A route that
-    names no Bot yet (create) passes neither *slug* nor *name*, and only the
-    caller is checked.
+    owner's path through the route is unchanged. A teammate on any other Bot also
+    gets ``False`` and goes through the owner gate, which admits every Shared Crew
+    teammate (``shared_crew.teammate_access``); ``True`` only files the grant under
+    the teammate's own audit row. A route that names no Bot yet passes neither
+    *slug* nor *name*, and only the caller is checked.
     """
     from kiro_crew.shared_crew.routes_identity import _relay_teammate
 

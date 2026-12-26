@@ -10,20 +10,29 @@ from another handle, so :func:`gateway_lock.lock_holder` must answer
 ``kirocrew gateway-pid`` must print ``holder=held``: the verdict the desktop
 waits out before respawning. Reporting nobody here would let it spawn a second
 writer into a live lock; reporting indeterminate would leave it with no gateway.
+A start that meets a hold which ends within its bounded retries takes the lock.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew import cli_server
-from kiro_crew.gateway_lock import LOCK_FILENAME, LockProbeError, lock_holder
+from kiro_crew import cli_server, gateway_lock
+from kiro_crew.gateway_lock import (
+    LOCK_FILENAME,
+    GatewayLock,
+    GatewayLockError,
+    LockProbeError,
+    lock_holder,
+)
 from kiro_crew.instances import run_marker
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="real msvcrt mandatory lock")
@@ -94,6 +103,31 @@ def test_lock_holder_reports_nobody_once_the_lock_is_released(held_lock):
     holder = lock_holder(home)
 
     assert holder.pid is None
+
+
+def test_acquire_takes_the_lock_once_a_brief_hold_ends(held_lock, monkeypatch):
+    # The hold hides the stamp, so acquire cannot tell a probe or a killed
+    # gateway's lingering lock from a live gateway: it retries before refusing.
+    home, child, _pid = held_lock
+    waits: list[float] = []
+
+    def hold_ends_during_the_first_wait(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 1:
+            _release(child)
+
+    monkeypatch.setattr(
+        gateway_lock, "time", SimpleNamespace(sleep=hold_ends_during_the_first_wait)
+    )
+
+    try:
+        lock = GatewayLock(home).acquire()
+    except GatewayLockError as refused:
+        pytest.fail(f"refused a hold that ended within the retries: {refused}")
+    lock.release()
+
+    assert len(waits) == 1
+    assert (home / LOCK_FILENAME).read_text().strip() == str(os.getpid())
 
 
 def test_gateway_pid_prints_held_under_a_real_mandatory_lock(held_lock, monkeypatch, capsys):

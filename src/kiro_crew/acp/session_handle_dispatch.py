@@ -8,15 +8,16 @@ Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` 
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_awaiting_permission``, ``_codex_compaction_pending``,
-``_compaction_failed_at``, ``_input_wait_emitted``, ``_last_stop_reason``,
-``_mcp_sign_in_completed``, ``_oauth_emitted_servers``, ``_prompt_or_tool_seen``,
-``_stale_probe``, ``_tool_dispatched``, ``active_agent``, ``last_compaction_transient``.
+Instance fields written: ``_awaiting_permission``, ``_cancel_unacked``,
+``_codex_compaction_pending``, ``_compaction_failed_at``, ``_drained_child_events``,
+``_input_wait_emitted``, ``_last_stop_reason``, ``_mcp_sign_in_completed``,
+``_oauth_emitted_servers``, ``_prompt_or_tool_seen``, ``_stale_eligible``, ``_stale_probe``,
+``_tool_dispatched``, ``active_agent``, ``last_compaction_transient``.
 
 Instance fields read: ``_awaited_responses``, ``_cancel_grace_secs``, ``_cancel_ts``,
 ``_cancelled``, ``chat_shared``, ``_engine_fallback``, ``_ingress_seq``, ``_kas_compact_turn``,
 ``_keepalive_parked``, ``_keepalive_ts``, ``_own_ingress_seq``, ``_parked_total``, ``_queue``,
-``_runtime``, ``_session_id``, ``_skill_reads``, ``_stale_eligible``, ``_steers_proven``,
+``_runtime``, ``_session_id``, ``_session_key``, ``_skill_reads``, ``_steers_proven``,
 ``_tool_call_diff_path``, ``_tool_call_harness_tool_name``, ``_tool_call_input_redacted``,
 ``_tool_call_inputs``, ``_tool_call_is_shell``, ``_tool_call_mcp_server``,
 ``_tool_call_raw_params``, ``_tool_call_tool_name``, ``_turn_done``, ``_watchdog``,
@@ -29,8 +30,10 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncGenerator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
+from kiro_crew.acp import kas_wire, raw_sdk_tasks, workflow_agent_calls
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
     classify_notification,
@@ -43,11 +46,11 @@ from kiro_crew.acp.client import (
     _COMPACTION_FAILED_TURN_BUDGET,
     _is_tool_interrupted_marker,
     _loggable_request_id,
-    _raise_acp_error,
     compaction_failure_detail,
     compaction_failure_is_transient,
     format_command_result,
 )
+from kiro_crew.acp.client_transport import _ends_agent_started_turn, _starts_agent_turn
 from kiro_crew.acp.engine_fallback import normalize_kiro_v2
 from kiro_crew.acp.liveness import (
     EVIDENCE_ESTABLISHED_FLAT,
@@ -60,6 +63,13 @@ from kiro_crew.acp.liveness import (
     VERDICT_UNKNOWN,
     VERDICT_WORKING,
 )
+from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID
+from kiro_crew.acp.session_handle_native_children import (
+    AUTO_REJECT_MISSING_SECURITY_CONTEXT,
+    flush_closed_child_text,
+)
+from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
+from kiro_crew.acp.session_handle_steering import read_steers
 from kiro_crew.acp.session_handle_watchdog import INTERACTIVE_POLICY_WAIT
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
 from kiro_crew.acp.tool_silence import named_tool_call_id
@@ -84,6 +94,8 @@ from kiro_crew.acp.types import (
     EVENT_TOOL_CALL_UPDATE,
     EVENT_TOOL_RESULT,
     JSONRPC_METHOD_NOT_FOUND,
+    OWN_STEERING_REQUEST_METHODS,
+    STEERING_ANSWER_READ,
     STOP_REASON_CANCEL_UNACKED,
     STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
@@ -91,7 +103,11 @@ from kiro_crew.acp.types import (
     STOP_REASON_STALE_RECOVER,
     AcpEvent,
     JsonRpcMessage,
+    claude_steer_runs,
 )
+from kiro_crew.acp.types_stop import engine_stop_reason
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.computer_use.live_source import own_turn
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -121,16 +137,40 @@ _CANCELLED_TURN_METERING_GRACE_SECS = 0.25
 
 
 async def _dispatch_events(
-    self: AcpSessionHandle, req_id: int, timeout: float, *, extract_command_result: bool = False
+    self: AcpSessionHandle,
+    req_id: int,
+    timeout: float,
+    *,
+    extract_command_result: bool = False,
+    observe_idle: float | None = None,
 ) -> AsyncGenerator[AcpEvent, None]:
     """Core event dispatch loop. Yields AcpEvent objects from the session queue.
 
     ``extract_command_result`` (commands/execute turns): the command's
     output arrives in the RESPONSE result rather than as session/update
     chunks — surface it as a text chunk before the terminal event.
+
+    ``observe_idle`` (observed turns, :meth:`observe_turn`): no response
+    will name *req_id*. The turn ends on the engine's own ``turn_end`` for
+    this session, read only after its ``turn_start``; with neither a
+    ``turn_start`` nor a permission request within that many seconds it
+    ends with a synthetic ``end_turn``.
     """
     deadline = time.monotonic() + timeout
-    last_data_ts = time.monotonic()
+    # The idle clocks below, every stamp they measure from and the consumer parks
+    # they subtract are on platform_compat.awake_now(), which a host sleep does not
+    # advance: on Windows time.monotonic() counts a sleep, so a turn silent across
+    # one would be probed or ended at wake.
+    last_data_ts = platform_compat.awake_now()
+    # Observed-turn state. Unread on a prompted turn (observe_idle is None).
+    _observe_t0 = last_data_ts
+    _observe_started = False
+    # A backend that names no end for a turn it starts has it closed by a frame that
+    # follows. KAS closes a job's wake with a ``turn_end``: a stray response there (a steer's
+    # answer) or a usage_update says nothing about its end.
+    closes_by_frame = (
+        req_id == AGENT_STARTED_REQUEST_ID and not self._runtime.acp_backend == ACP_BACKEND_KAS
+    )
     # Cleared per turn: armed by the compaction branch below on a
     # `failed` status, then read by the post-failure budget check at the
     # loop top (mirrors AcpClient._prompt_loop).
@@ -147,19 +187,21 @@ async def _dispatch_events(
     # happens after this point must be subtracted from them.
     parked_at_data = self._parked_total
     # SESSION-ATTRIBUTABLE twin of (last_data_ts, parked_at_data), read by
-    # the post-compaction-failure budget AND the tool-idle watchdog. On a
-    # shared runtime, ownerless global notifications are fanned out to every
-    # co-tenant queue (msg.fanout_no_owner), so another session's steady
-    # traffic would keep resetting last_data_ts and defer both clocks on
-    # work this session never produced — for the budget, out to the
-    # multi-hour outer deadline that is the exact hang it exists to bound.
-    #
-    # The STALE clock deliberately keeps reading last_data_ts: it already
-    # folds in the runtime-wide _last_activity (bumped on every stdout
-    # line), so runtime-global traffic is inside its contract by
-    # construction and narrowing its queue term would change nothing.
+    # the post-compaction-failure budget AND both idle watchdogs (tool and
+    # stale). On a shared runtime, ownerless global notifications are fanned
+    # out to every co-tenant queue (msg.fanout_no_owner), so another
+    # session's steady traffic would keep resetting last_data_ts and defer
+    # these clocks on work this session never produced — for the budget,
+    # out to the multi-hour outer deadline that is the exact hang it exists
+    # to bound.
     last_own_data_ts = last_data_ts
     parked_at_own_data = parked_at_data
+    # Whether this turn has dequeued a frame attributable to this session
+    # (the test that moves last_own_data_ts; a keepalive touch is no frame).
+    # Before one, a model-wait DEAD reading is a prompt nothing has answered
+    # yet, not a finished turn whose frame was lost, so it gets the UNKNOWN
+    # window instead of the immediate probe.
+    own_frame_seen = False
     # When the tool branch last read the in-flight tool's subtree as
     # WORKING. The remote_flat narrowing measures its quiet stretch from the
     # later of this and the last own frame, so a remote call that moves bytes
@@ -171,6 +213,18 @@ async def _dispatch_events(
 
     _buffered: list[JsonRpcMessage] = []
     _last_yield = time.monotonic()
+    # This turn's claude children are listed as they are seen.
+    self._reset_claude_child_turn()
+    # What the pre-turn drain read from a claude child that ended between turns:
+    # the text its redactor held, then its roster, so its card gets both.
+    if self._drained_child_events:
+        _drained, self._drained_child_events = self._drained_child_events, []
+        for _drained_event in _drained:
+            yield _drained_event
+    # Whether this is the dashboard turn that draws the session's background work.
+    # The readers take the per-chat client; they read the fields this handle names alike.
+    _raw_reader: Any = self
+    _draws_background = raw_sdk_tasks.begin_draw(_raw_reader)
     try:
         while time.monotonic() < deadline:
             remaining = deadline - time.monotonic()
@@ -198,7 +252,10 @@ async def _dispatch_events(
             if self._compaction_failed_at is not None and not self._tool_dispatched:
                 _compact_idle = max(
                     0.0,
-                    (time.monotonic() - max(last_own_data_ts, self._compaction_failed_at))
+                    (
+                        platform_compat.awake_now()
+                        - max(last_own_data_ts, self._compaction_failed_at)
+                    )
                     - max(0.0, self._parked_total - parked_at_own_data),
                 )
                 if _compact_idle > _COMPACTION_FAILED_TURN_BUDGET:
@@ -247,12 +304,16 @@ async def _dispatch_events(
                         self._session_id,
                         self._cancel_grace_secs,
                     )
-                    yield AcpEvent(
-                        kind=EVENT_COMPLETE,
-                        stop_reason=STOP_REASON_STALE_RECOVER,
-                        usage=self.last_prompt_stats.to_turn_usage(),
-                    )
+                    for ev in self._close_after_own_cancel(
+                        AcpEvent(
+                            kind=EVENT_COMPLETE,
+                            stop_reason=STOP_REASON_STALE_RECOVER,
+                            usage=self.last_prompt_stats.to_turn_usage(),
+                        )
+                    ):
+                        yield ev
                     return
+                self._cancel_unacked = True
                 logger.warning(
                     "Cancel unacked after %.1fs on session %s — unblocking caller "
                     "(runtime kept alive for co-tenants)",
@@ -289,7 +350,7 @@ async def _dispatch_events(
                 and self._queue.qsize() == 0
                 and not self._awaited_responses
             ):
-                _silence_now = time.monotonic()
+                _silence_now = platform_compat.awake_now()
                 if _silence_now >= silence_due:
                     silence_due = _silence_now + SILENCE_CHECK_SECS
                     _silent = self._silent_tool_call(_silence_now)
@@ -306,9 +367,11 @@ async def _dispatch_events(
                             VERDICT_UNKNOWN,
                             _silence_evidence,
                             _silent.silence,
+                            req_id=req_id,
                             stalled=_silent.state,
                         ):
-                            yield ev
+                            for closing in self._close_after_own_cancel(ev):
+                                yield closing
                         return
 
             # Cooperative yield, placed where the previous frame is fully
@@ -340,62 +403,86 @@ async def _dispatch_events(
             )
 
             try:
-                msg = await asyncio.wait_for(
-                    self._queue.get(), timeout=min(remaining, QUEUE_POLL_SECS)
+                _get_wait = min(remaining, QUEUE_POLL_SECS)
+                if observe_idle is not None and not _observe_started:
+                    # Wake at the idle deadline, not up to 5s past it. Never
+                    # zero: a zero wait would refuse a frame already queued.
+                    _get_wait = max(
+                        0.01,
+                        min(_get_wait, _observe_t0 + observe_idle - platform_compat.awake_now()),
+                    )
+                msg = await workflow_agent_calls.next_frame(
+                    self,
+                    lambda wait: asyncio.wait_for(self._queue.get(), timeout=wait),
+                    _get_wait,
+                    none_is_silence=False,
+                    agent_turn_id=req_id if req_id == AGENT_STARTED_REQUEST_ID else None,
                 )
+                if req_id == AGENT_STARTED_REQUEST_ID or observe_idle is not None:
+                    own_turn(getattr(self, "_session_key", ""), msg)
             except asyncio.TimeoutError:
+                if (
+                    observe_idle is not None
+                    and not _observe_started
+                    and self._queue.empty()
+                    and platform_compat.awake_now() - _observe_t0 >= observe_idle
+                ):
+                    # The engine started no turn here: its nudge went to a
+                    # later turn (the session was busy) or there was none.
+                    logger.info(
+                        "observed turn on session %s: no engine turn began within "
+                        "%.0fs; ending it",
+                        self._session_id,
+                        observe_idle,
+                    )
+                    self._turn_done.set()
+                    yield AcpEvent(
+                        kind=EVENT_COMPLETE,
+                        stop_reason=STOP_REASON_END_TURN,
+                        synthetic_completion=True,
+                        usage=self.last_prompt_stats.to_turn_usage(),
+                    )
+                    return
                 # ── Verdict-driven watchdogs ──
                 # Wellness (the liveness oracle) is the detector; timeouts
-                # govern only the UNKNOWN class. Idle clocks: the stale clock
-                # folds in the runtime's activity clock (_last_activity —
-                # advanced by stdout lines, outbound requests and
-                # notifications, and the /api/session-keepalive touch, but
-                # NOT by a response or error we send back, and NOT by
-                # stderr: AcpRuntime's stderr drain only rings the
-                # _stderr_lines buffer, so a kiro-cli reasoning burst on
-                # stderr does not move this clock); the tool clock keys off
-                # this session's OWN queue frames and keepalive touches only
-                # (progress frames for the session reset last_own_data_ts,
-                # and note_keepalive() stamps the touch the folding below
-                # reads, so a legitimately-streaming or keepalive-pinging
-                # tool keeps the watchdog satisfied, while a co-tenant's
-                # ownerless fanned-out frame or keepalive does not defer it).
+                # govern only the UNKNOWN class. Both idle clocks, tool and
+                # stale, key off this session's OWN queue frames and
+                # keepalive touches only (progress frames for the session
+                # reset last_own_data_ts, and note_keepalive() stamps the
+                # touch the folding below reads, so a streaming turn or a
+                # keepalive-pinging tool keeps the watchdog satisfied, while
+                # a co-tenant's ownerless fanned-out frame or keepalive does
+                # not defer it). Neither reads the runtime's activity clock
+                # (_last_activity): it is process-wide, so on a shared
+                # runtime a principal's keepalive pings or a sibling's stream
+                # would keep a silent turn's idle near zero for good.
                 if self._cancelled:
                     continue
                 wd = self._watchdog
-                now = time.monotonic()
-                # Consumer time since the last frame. Both clocks below are
-                # meant to measure how long the RUNTIME has been silent, but
-                # the loop is suspended at its yield for the whole of a
+                now = platform_compat.awake_now()
+                # A keepalive touch for THIS session counts as an own frame:
+                # a blocking MCP tool (wait, spawn_sub_agents) sends none
+                # while it runs and pings this instead. Its park baseline is
+                # the one taken when the touch landed.
+                if self._keepalive_ts > last_own_data_ts:
+                    last_own_data_ts = self._keepalive_ts
+                    parked_at_own_data = self._keepalive_parked
+                # Consumer time since the last own frame. Both clocks below
+                # are meant to measure how long the RUNTIME has been silent,
+                # but the loop is suspended at its yield for the whole of a
                 # consumer-side await, so without this the wait a consumer
                 # spends on an approval, an IM send, or a hook is charged to
                 # the backend — and a turn can be cancelled moments after a
                 # human approves it. Subtracted rather than clamped forward so
-                # a burst of short parks accumulates correctly.
-                _parked = max(0.0, self._parked_total - parked_at_data)
+                # a burst of short parks accumulates correctly, and taken
+                # from the own baseline: one measured from the newer
+                # last_data_ts would leave a park between the two baselines
+                # unsubtracted, making the watchdog QUICKER to act on a live
+                # turn — the one direction a clock change here must never
+                # take by accident.
+                _own_parked = max(0.0, self._parked_total - parked_at_own_data)
 
                 if self._tool_dispatched:
-                    # Session-attributable clock: an ownerless fanned-out
-                    # frame is at most one co-tenant's traffic and nothing
-                    # says whose, so it must not stand in for progress on
-                    # THIS session's in-flight tool.
-                    #
-                    # Its park correction is taken from the matching
-                    # baseline. Reusing `_parked` (measured from the newer
-                    # last_data_ts) would leave a park between the two
-                    # baselines unsubtracted, inflating idle and making this
-                    # branch QUICKER to cancel a live turn — the one
-                    # direction a clock change here must never take by
-                    # accident.
-                    #
-                    # A keepalive touch for THIS session counts as an own
-                    # frame: a blocking MCP tool (wait, spawn_sub_agents)
-                    # sends none while it runs and pings this instead. Its
-                    # park baseline is the one taken when the touch landed.
-                    if self._keepalive_ts > last_own_data_ts:
-                        last_own_data_ts = self._keepalive_ts
-                        parked_at_own_data = self._keepalive_parked
-                    _own_parked = max(0.0, self._parked_total - parked_at_own_data)
                     _tool_idle = max(0.0, (now - last_own_data_ts) - _own_parked)
                     if _tool_idle <= wd.check_after_secs:
                         continue
@@ -428,17 +515,16 @@ async def _dispatch_events(
                         self._ingress_seq != _ingress_before
                         or self._queue.qsize() > _q_depth_before
                     ):
-                        # The verdict is void for this tick and the stale
-                        # clock advances. The tool clock moves only for a
-                        # frame proven to be this session's: one a concurrent
-                        # _wait_for_response buffered names its owner
-                        # (_own_ingress_seq), and one still queued is
+                        # The verdict is void for this tick. The clock moves
+                        # only for a frame proven to be this session's: one a
+                        # concurrent _wait_for_response buffered names its
+                        # owner (_own_ingress_seq), and one still queued is
                         # dequeued next, where the ownership check below
                         # decides. A co-tenant frame landing inside the
                         # oracle await therefore costs one tick and keeps
                         # the idle measured so far, so the next consult that
                         # no frame interrupts acts on the whole window.
-                        last_data_ts = time.monotonic()
+                        last_data_ts = platform_compat.awake_now()
                         if self._own_ingress_seq != _own_ingress_before:
                             last_own_data_ts = last_data_ts
                             parked_at_own_data = self._parked_total
@@ -447,7 +533,7 @@ async def _dispatch_events(
                         # A keepalive for THIS session landed during the
                         # await: the same activity-in-flight rule as the
                         # frames above, attributed to this session, so it
-                        # moves only the tool clock, to the touch's stamp.
+                        # moves the clock to the touch's stamp.
                         last_own_data_ts = self._keepalive_ts
                         parked_at_own_data = self._keepalive_parked
                         continue
@@ -455,7 +541,7 @@ async def _dispatch_events(
                         # Stamped after the consult returns: the probe
                         # observed the tool at the end of its await, so
                         # the pre-consult clock would shorten the window.
-                        tool_moved_ts = time.monotonic()
+                        tool_moved_ts = platform_compat.awake_now()
                         if not self._working_tool_bound_reached(evidence, _tool_idle):
                             self._log_working_deferral(_tool_idle, evidence, timeout)
                             continue
@@ -593,55 +679,42 @@ async def _dispatch_events(
                         window=_cancel_window,
                     )
                     async for ev in self._end_stalled_tool(
-                        verdict, evidence, _tool_idle, status=_input_wait
+                        verdict, evidence, _tool_idle, req_id=req_id, status=_input_wait
                     ):
-                        yield ev
+                        for closing in self._close_after_own_cancel(ev):
+                            yield closing
                     return
 
                 if self._stale_eligible:
-                    # `_parked` is measured from the last QUEUE frame, while
-                    # this clock can key off the newer stderr/keepalive
-                    # activity instead. When it does, some of `_parked`
-                    # predates the reference point and is subtracted twice
-                    # over — which only ever makes this branch MORE patient,
-                    # never quicker to probe, so it errs toward leaving a
-                    # working turn alone.
-                    _stale_idle = max(
-                        0.0,
-                        (now - max(last_data_ts, self._runtime._last_activity)) - _parked,
-                    )
+                    _stale_idle = max(0.0, (now - last_own_data_ts) - _own_parked)
                     if _stale_idle <= wd.check_after_secs:
                         continue
-                    # TOCTOU guard — the tool branch's two frame-path
-                    # signals PLUS the runtime activity clock, because this
-                    # branch's idle measurement (unlike the tool clock)
-                    # folds in _last_activity: snapshot all three before
-                    # the oracle await (up to 10 s, event loop yielded) and
-                    # recheck after. Path A: a frame stays in _queue →
-                    # qsize grows. Path B: _wait_for_response buffers it →
-                    # _ingress_seq advances. Either advance means a live
-                    # activity frame arrived during the oracle; reset the
-                    # stale clock and continue rather than probing a live
-                    # turn on a stale idle measurement.
+                    # TOCTOU guard, the tool branch's: snapshot the two
+                    # frame-path signals and this session's keepalive stamp
+                    # before the oracle await (up to 10 s, event loop
+                    # yielded) and recheck after. A frame landing during the
+                    # await (Path A: qsize grows; Path B: _wait_for_response
+                    # buffers it, _ingress_seq advances) voids this tick's
+                    # verdict, and only one proven to be this session's own
+                    # moves the clock. A keepalive for THIS session landing
+                    # during the await moves it to the touch's stamp.
                     _stale_ingress_before = self._ingress_seq
+                    _stale_own_ingress_before = self._own_ingress_seq
                     _stale_q_before = self._queue.qsize()
-                    _stale_runtime_before = self._runtime._last_activity
+                    _stale_keepalive_before = self._keepalive_ts
                     verdict, evidence = await self._consult_oracle_offloaded(model_wait=True)
                     if (
                         self._ingress_seq != _stale_ingress_before
                         or self._queue.qsize() > _stale_q_before
                     ):
-                        last_data_ts = time.monotonic()
+                        last_data_ts = platform_compat.awake_now()
+                        if self._own_ingress_seq != _stale_own_ingress_before:
+                            last_own_data_ts = last_data_ts
+                            parked_at_own_data = self._parked_total
                         continue
-                    # Path C: stderr/keepalive/stdin traffic advanced the
-                    # runtime clock without a session frame — activity that
-                    # would have deferred this probe had it landed one tick
-                    # earlier must defer it now too. last_data_ts is NOT
-                    # reset (it means "last session frame" and also feeds
-                    # the frames-only tool clock); the next iteration's
-                    # max(last_data_ts, _last_activity) re-derives the
-                    # stale clock from the newer runtime activity itself.
-                    if self._runtime._last_activity > _stale_runtime_before:
+                    if self._keepalive_ts > _stale_keepalive_before:
+                        last_own_data_ts = self._keepalive_ts
+                        parked_at_own_data = self._keepalive_parked
                         continue
                     if verdict == VERDICT_WORKING:
                         if _stale_idle <= wd.tool_stall_hard_cap_secs:
@@ -657,12 +730,15 @@ async def _dispatch_events(
                     _flat_wait = evidence.startswith(
                         (EVIDENCE_ESTABLISHED_FLAT, EVIDENCE_PLATFORM_LIMITED)
                     )
-                    if verdict != VERDICT_DEAD:
+                    if verdict != VERDICT_DEAD or not own_frame_seen:
                         # UNKNOWN: probe only past the window. An established-
                         # but-flat backend connection is probably a non-streamed
                         # server-side think — probing it cancels + regenerates
                         # the think, so it gets the extended window. The hard
-                        # cap bounds any UNKNOWN deferral absolutely.
+                        # cap bounds any UNKNOWN deferral absolutely. A DEAD
+                        # reading before this turn's first own frame waits the
+                        # same window: the done-but-lost-frame wedge it stands
+                        # for needs a turn that has produced something.
                         window = wd.model_silent_probe_secs if _flat_wait else wd.stale_window_secs
                         if _stale_idle <= min(window, wd.tool_stall_hard_cap_secs):
                             continue
@@ -714,20 +790,49 @@ async def _dispatch_events(
                 continue
 
             if msg is None:
-                # Runtime process died — sentinel
                 raise self._died("Runtime process died during prompt")
+            if msg.method == STEERING_ANSWER_READ:
+                # Crew's own marker, queued where a claude steering answer was read:
+                # the frames after it are the adapter's output after the answer.
+                claude_steer_runs(self).answer_read((msg.params or {}).get("token"))
+                continue
 
-            last_data_ts = time.monotonic()
+            # What Claude Code's background work sent before this frame, drawn
+            # above it by the dashboard turn alone (``raw_sdk_tasks``), as the
+            # per-chat client draws it.
+            if _draws_background:
+                for _raw_event in raw_sdk_tasks.pending_events(_raw_reader):
+                    yield _raw_event
+
+            last_data_ts = platform_compat.awake_now()
             parked_at_data = self._parked_total
             if not msg.fanout_no_owner:
                 # Only a frame attributable to THIS session defers the
-                # tool-idle watchdog and the post-compaction-failure budget
+                # idle watchdogs and the post-compaction-failure budget
                 # (see the twin's init note). Provenance is the
                 # discriminator, not the frame's method: the same kind can
                 # arrive routed (this session's own progress) or fanned out
                 # (a co-tenant's), and only the runtime knows which.
                 last_own_data_ts = last_data_ts
                 parked_at_own_data = parked_at_data
+                own_frame_seen = True
+                if (
+                    req_id == AGENT_STARTED_REQUEST_ID
+                    # A native child's frame is its own work: its tool calls
+                    # are re-tagged as child activity and never disarm the gate.
+                    and str((msg.params or {}).get("sessionId") or "") == self._session_id
+                    and _starts_agent_turn(
+                        msg, str(getattr(self._runtime, "acp_backend", "") or "")
+                    )
+                ):
+                    # A cycle the agent runs on its own ends on its closing
+                    # usage_update, which claude-agent-acp sends only when an
+                    # assistant message set usage. One that goes quiet after a
+                    # thought, a plan or an answered permission request sends
+                    # none, so the stale-turn gate arms from each activity
+                    # frame, not only after text. Set before the frame is
+                    # handled, so a tool call it opens disarms it again.
+                    self._stale_eligible = self._no_tool_in_flight()
             else:
                 # Fanned out to several sessions: the runtime is shared, so a
                 # kiro-cli sub-agent of this session, whose frames carry its own
@@ -738,6 +843,18 @@ async def _dispatch_events(
 
             # Turn-complete response
             if msg.is_response_for(req_id):
+                if msg.error and host_checks_sessions(self._runtime):
+                    # A claude turn whose only unfinished calls are background
+                    # agents' ends as the finished turn it is, as on the per-chat
+                    # client (``claude_background_calls``), read on this session's
+                    # own harness state.
+                    _state: Any = getattr(self._runtime, "_session_harness_states", {}).get(
+                        self._session_id
+                    )
+                    if getattr(_state, "_ends_background_only_turns", False) is True:
+                        _ended: JsonRpcMessage | None = await _state._settle_background_only(msg)
+                        if _ended is not None:
+                            msg = _ended
                 if msg.error:
                     if error_is_refusal_terminal(msg.error, self.last_prompt_stats.refusal):
                         # A content-filter refusal whose terminal is the
@@ -753,6 +870,7 @@ async def _dispatch_events(
                         yield AcpEvent(
                             kind=EVENT_COMPLETE,
                             stop_reason=reason,
+                            engine_stop_reason=engine_stop_reason("", refused=_refusal is not None),
                             refusal=_refusal,
                             usage=self.last_prompt_stats.to_turn_usage(),
                         )
@@ -764,7 +882,11 @@ async def _dispatch_events(
                     # AcpPromptBusy when the backend reports a concurrent
                     # in-flight prompt. Advertised ids feed the entitlement
                     # discriminator (see _wait_for_response).
-                    _raise_acp_error(
+                    # Under KAS machine mode a refused credential is the host token's.
+                    from kiro_crew.agent_sdk.kas_machine import raise_turn_error
+
+                    raise_turn_error(
+                        self._runtime,
                         msg.error,
                         self._advertised_model_ids(),
                         backend=self._runtime.acp_backend,
@@ -773,6 +895,7 @@ async def _dispatch_events(
                 reason = ""
                 if isinstance(result, dict):
                     reason = result.get("stopReason", "") or ""
+                _stated = reason
                 if getattr(self, "_kas_compact_turn", False):
                     # ``_kiro/session/compact`` answers ``{success}`` with no
                     # stopReason; the answer IS the end of this turn.
@@ -799,6 +922,8 @@ async def _dispatch_events(
                         STOP_REASON_STALE_RECOVER,
                     )
                     reason = STOP_REASON_STALE_RECOVER
+                    # The engine only answered the gateway's own probe.
+                    _stated = ""
                     # Single-shot: the flag is consumed here so a later genuine
                     # cancel can never be misattributed to a stale probe.
                     self._stale_probe = False
@@ -842,6 +967,7 @@ async def _dispatch_events(
                 yield AcpEvent(
                     kind=EVENT_COMPLETE,
                     stop_reason=reason,
+                    engine_stop_reason=engine_stop_reason(_stated, refused=_refusal is not None),
                     refusal=_refusal,
                     usage=self.last_prompt_stats.to_turn_usage(),
                 )
@@ -863,6 +989,22 @@ async def _dispatch_events(
                 if msg.id in self._awaited_responses:
                     self._queue.put_nowait(msg)
                     await asyncio.sleep(0)
+                elif closes_by_frame and _ends_agent_started_turn(msg):
+                    # A turn the agent started reads no response of its own, so a
+                    # response nobody waits on is a prompt's late answer: the
+                    # backend finished, and that ends this turn as its own
+                    # closing usage_update would.
+                    self._tool_dispatched = False
+                    self._last_stop_reason = (
+                        STOP_REASON_CANCELLED if self._cancelled else STOP_REASON_END_TURN
+                    )
+                    self._turn_done.set()
+                    yield AcpEvent(
+                        kind=EVENT_COMPLETE,
+                        stop_reason=self._last_stop_reason,
+                        usage=self.last_prompt_stats.to_turn_usage(),
+                    )
+                    return
                 else:
                     logger.debug(
                         "Dropping stray response frame id=%s (no waiter)",
@@ -913,6 +1055,9 @@ async def _dispatch_events(
                     if msg.id is not None:
                         await self._runtime.send_error(msg.id, -32600, "invalid request id")
                     continue
+                # A Stop on the card of the claude child that asks settles it
+                # (``session_handle_claude_children``).
+                self._note_native_child_request(msg)
                 # The request is its call's frame (a child's: its sub-agent's).
                 # The human wait that follows is a consumer park, which every
                 # clock subtracts, so the call's timer is paused while it lasts.
@@ -924,7 +1069,11 @@ async def _dispatch_events(
                 # refused whether or not this consumer opted into the child
                 # contract, and naming that reason in the audit is more use
                 # than naming the fidelity one for the same rejected call.
-                # A zero-tool spec refuses every request first, a child's too.
+                # A reused toolCallId whose arguments contradict the cached call
+                # is refused before all of them: neither side is the call to judge.
+                # A zero-tool spec then refuses every request, a child's too.
+                if await self._refuse_reused_call_id(_perm_event):
+                    continue
                 if await self._deny_zero_tools(_perm_event):
                     continue
                 if await self._deny_spec_disabled_tool(_perm_event):
@@ -932,6 +1081,10 @@ async def _dispatch_events(
                 if await self._refuse_unidentifiable_mcp_approval(msg, _perm_event):
                     continue
                 if await self._refuse_unreadable_mcp_identity(_perm_event):
+                    continue
+                if host_checks_sessions(self._runtime) and await self._refuse_by_harness(
+                    _perm_event
+                ):
                     continue
                 if await self._refuse_unretained_provenance(msg, _perm_event):
                     continue
@@ -962,17 +1115,16 @@ async def _dispatch_events(
                         "without verifiable security context",
                         cause=DENY_CAUSE_SURFACE_POLICY,
                     )
+                    # Backend-controlled title: bound before redaction and
+                    # cap the display, consistent with the drain notice and
+                    # the [:4096] pre-redaction bounds.
+                    _shown = redact_text(str(_perm_event.title or "<unknown tool>")[:4096])[:120]
                     yield AcpEvent(
                         kind=EVENT_SUBAGENT_ACTIVITY,
                         sub_session_id=_perm_event.sub_session_id,
-                        # Backend-controlled title: bound before redaction
-                        # and cap the display, consistent with the drain
-                        # notice and the [:4096] pre-redaction bounds.
-                        text=(
-                            "⛔ permission auto-rejected (missing security "
-                            "context): "
-                            f"{redact_text(str(_perm_event.title or '<unknown tool>')[:4096])[:120]}"
-                        ),
+                        text=f"Blocked: permission auto-rejected (missing security context): {_shown}",
+                        title=_shown,
+                        auto_reject_reason=AUTO_REJECT_MISSING_SECURITY_CONTEXT,
                     )
                     continue
                 # Pending until approve_tool or reject_tool takes it: an ask
@@ -982,6 +1134,8 @@ async def _dispatch_events(
                 # an observer reading the park mid-flight must be able to tell
                 # "waiting for a human" from "the consumer stopped pulling".
                 self._awaiting_permission = True
+                # An observed turn that asks is under way (unread otherwise).
+                _observe_started = True
                 yield _perm_event
             elif action == "elicitation":
                 # An MCP server's human-in-the-loop ask. The handle answers it
@@ -995,6 +1149,8 @@ async def _dispatch_events(
                 _elicit_event = await self._handle_elicitation_request(msg)
                 if _elicit_event is None:
                     continue
+                # A Stop on the card of the claude child that asks settles it.
+                self._note_native_child_request(msg)
                 self._sync_silence_hold()
                 # Same park marking as a permission: the consumer waits on a
                 # human here too, and an observer must not read that as a stall.
@@ -1011,7 +1167,64 @@ async def _dispatch_events(
                 # frame for it of a kind the silence timer cannot read.
                 self._retire_call_timer(named_tool_call_id(msg.params))
             elif action == "update":
-                for ev in self._handle_update(msg):
+                # A session that left the permission state its host requires is
+                # closed before any of the frame is yielded. Read only on a host
+                # with per-session state, so every other host makes no call.
+                if host_checks_sessions(self._runtime):
+                    self._note_permission_state(msg)
+                    await self._refuse_moved_permission_state()
+                if self._runtime.acp_backend in OWN_STEERING_REQUEST_METHODS:
+                    # The run id a goose steer must name, and goose's echo of a
+                    # steer it drained into this turn (``_steer_via_goose_request``).
+                    self._note_goose_run(msg)
+                    _echo = self._goose_steer_echo(msg)
+                    if _echo is not None:
+                        yield _echo
+                # An observed turn, and a turn KAS started on its own (a job's
+                # wake, read from its ``turn_start`` on), both end on the engine's
+                # own ``turn_end``. On any other backend the boundary is None.
+                _boundary = (
+                    self._observed_turn_boundary(msg)
+                    if observe_idle is not None or req_id == AGENT_STARTED_REQUEST_ID
+                    else None
+                )
+                if _boundary is not None and _boundary[0] == kas_wire.KIND_TURN_START:
+                    _observe_started = True
+                elif _boundary is not None and _observe_started:
+                    # The engine's own end of the turn it started: the
+                    # observed turn's terminal, read like a prompt response's.
+                    reason = _boundary[1] or STOP_REASON_END_TURN
+                    _stated = _boundary[1]
+                    if self._stale_probe and reason == STOP_REASON_CANCELLED:
+                        reason = STOP_REASON_STALE_RECOVER
+                        _stated = ""
+                        self._stale_probe = False
+                    reason, _refusal = self.last_prompt_stats.terminal_refusal(reason)
+                    self._last_stop_reason = reason
+                    self._tool_dispatched = False
+                    for _injected in self._release_proven_steers(reason, _refusal):
+                        yield AcpEvent(kind=EVENT_STEER_CONSUMED, text=_injected)
+                    self._turn_done.set()
+                    yield AcpEvent(
+                        kind=EVENT_COMPLETE,
+                        stop_reason=reason,
+                        engine_stop_reason=engine_stop_reason(
+                            _stated, refused=_refusal is not None
+                        ),
+                        refusal=_refusal,
+                        usage=self.last_prompt_stats.to_turn_usage(),
+                    )
+                    return
+                _frame_events = self._handle_update(msg)
+                # A claude steer this frame proves read is reported ahead of the
+                # frame's own events, so its reply comes after the report.
+                for _read_steer in await read_steers(self):
+                    yield AcpEvent(
+                        kind=EVENT_STEER_CONSUMED,
+                        text=_read_steer,
+                        message_id=claude_steer_runs(self).proof_text_id,
+                    )
+                for ev in _frame_events:
                     # Before the yield, so the observation is recorded even for a
                     # consumer that stops pulling: the call already ran, and this
                     # is the only in-band notice that it did.
@@ -1033,20 +1246,47 @@ async def _dispatch_events(
                     self._release_settled_tool_call(
                         _upd, str((msg.params or {}).get("sessionId") or self._session_id)
                     )
+                    _interrupted = ev.kind == EVENT_TEXT_CHUNK and _is_tool_interrupted_marker(
+                        ev.text
+                    )
+                    if _interrupted:
+                        # The engine waits for the next prompt and will not answer
+                        # this one, so it stops counting as owed (a Stop then reads
+                        # the session idle). Before the yield: a consumer that
+                        # closes the stream on this chunk must not leave it owed.
+                        _forget = getattr(self._runtime, "forget_routed_request", None)
+                        if _forget is not None:
+                            _forget(req_id)
                     yield ev
                     # kiro-cli's built-in security filter can abort a turn's
                     # tools and emit ONLY this text marker — never a `complete`
                     # response. Synthesize one so the caller exits instead of
                     # hanging until the 2h prompt timeout. Mirrors
                     # AcpClient._dispatch_events.
-                    if ev.kind == EVENT_TEXT_CHUNK and _is_tool_interrupted_marker(ev.text):
+                    if _interrupted:
                         self._emit_tool_interrupted_sel("_dispatch_events")
                         self._tool_dispatched = False
                         self._turn_done.set()
                         yield AcpEvent(
-                            kind=EVENT_COMPLETE, usage=self.last_prompt_stats.to_turn_usage()
+                            kind=EVENT_COMPLETE,
+                            usage=self.last_prompt_stats.to_turn_usage(),
+                            tool_interrupted=True,
                         )
                         return
+                if closes_by_frame and _ends_agent_started_turn(msg):
+                    # The usage_update that closes a cycle Claude Code ran on its
+                    # own: no response comes for a turn nobody prompted.
+                    self._tool_dispatched = False
+                    self._last_stop_reason = (
+                        STOP_REASON_CANCELLED if self._cancelled else STOP_REASON_END_TURN
+                    )
+                    self._turn_done.set()
+                    yield AcpEvent(
+                        kind=EVENT_COMPLETE,
+                        stop_reason=self._last_stop_reason,
+                        usage=self.last_prompt_stats.to_turn_usage(),
+                    )
+                    return
             elif action == "steer":
                 # Mid-turn steer lifecycle echo from kiro-cli (_session/steer).
                 # queued carries the pending snapshot; consumed carries injected
@@ -1127,14 +1367,24 @@ async def _dispatch_events(
                 # before surfacing it (parity with other text surfaces).
                 summary = redact_text(str(params.get("summary", "") or ""))
                 if status_type == "failed":
+                    summary = compaction_failure_detail(params)
                     if owns_frame:
                         # Arm the bounded post-failure wait (the budget check
                         # at the loop top) and carry the notification's own
                         # reason so the notice stops collapsing to
                         # "unknown error".
-                        self._compaction_failed_at = time.monotonic()
+                        self._compaction_failed_at = platform_compat.awake_now()
                         self.last_compaction_transient = compaction_failure_is_transient(params)
-                    summary = compaction_failure_detail(params)
+                        # The record a notice the dashboard hides still leaves.
+                        logger.warning(
+                            "Compaction failed on session %s: %s",
+                            self._session_id,
+                            (
+                                summary
+                                if self._runtime.recording_allowed
+                                else "reason not logged outside persistent memory"
+                            ),
+                        )
                 yield AcpEvent(
                     kind=EVENT_COMPACTION_STATUS,
                     text=status_type,
@@ -1205,6 +1455,9 @@ async def _dispatch_events(
                         # And its sub-agent calls' activity; a co-tenant's
                         # roster restarts no timer of this session's.
                         self.note_subagent_frame()
+                    # A child this roster closes puts its held text on its card first.
+                    for _held_text in flush_closed_child_text(self, subs):
+                        yield _held_text
                     yield AcpEvent(
                         kind=EVENT_SUBAGENT_LIST,
                         subagents=subs,
@@ -1320,11 +1573,9 @@ async def _dispatch_events(
                     # was observed, and a child whose tool frame was lost or
                     # differently spelled must not read as "did nothing".
                     self._prompt_or_tool_seen = True
-                    yield AcpEvent(
-                        kind=EVENT_SUBAGENT_ACTIVITY,
-                        sub_session_id=ssid,
-                        text=redact_text(su_text),
-                    )
+                    # Through the child's own redactor, as the plain spelling's route.
+                    for _child_text in self._child_text_activity(ssid, su_text):
+                        yield _child_text
             elif action == "mcp_oauth_request":
                 request = self._accept_oauth_request(msg)
                 if request is None:

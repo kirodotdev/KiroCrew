@@ -16,8 +16,8 @@ vi.mock('../../pages/chat/command-center/CrewWorkerList', async importOriginal =
 
 import { CrewSteerUnrecordedNotice, CrewWorkerComposerGate, steerUnrecordedLine } from './CrewWorkerComposerGate'
 import { crewRootOf } from '../../lib/crewMode'
-import { PREVIEW_CREW_MODE } from '../../utils/previewFlags'
 import { clearCrewSteerNotice, noteCrewSteerReceipt } from '../../lib/crewSteerNotice'
+import { turnOffCrewModeAsLts } from '../../test/crewModeOff'
 
 async function renderGate(slots: unknown[], waitingForApproval = false) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -43,6 +43,7 @@ describe('CrewWorkerComposerGate (edge review R2)', () => {
     expect(screen.queryByTestId('crew-steer-not-recorded')).toBeNull()
     act(() => { noteCrewSteerReceipt('w1', { ok: true, ledger_event: null, ledger_error: 'crew_log_off' }) })
     expect(screen.getByTestId('crew-steer-not-recorded')).toHaveTextContent('Delivered to Worker B, but not recorded on the ledger: the crew log is off.')
+    expect(screen.getByTestId('crew-steer-not-recorded').className).toMatch(/\bglass-thick\b/)
     // A later recorded steer clears it; a plain send (no ledger fields) leaves it alone.
     act(() => { noteCrewSteerReceipt('w1', { ok: true }) })
     expect(screen.getByTestId('crew-steer-not-recorded')).toBeInTheDocument()
@@ -75,6 +76,8 @@ describe('CrewWorkerComposerGate (edge review R2)', () => {
     api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
     const store = await renderGate(live, true)
     expect(screen.getByTestId('crew-worker-approval-waiting')).toHaveTextContent('Waiting for approval in Sample goal')
+    // On a thick glass pane, so the transcript under the dock does not show through.
+    expect(screen.getByTestId('crew-worker-approval-waiting').className).toMatch(/\bliquid-glass\b.*\bglass-thick\b/)
     fireEvent.click(screen.getByTestId('crew-worker-open-root'))
     expect(store.getState().chat.activeSlot).toBe('root')
   })
@@ -83,7 +86,8 @@ describe('CrewWorkerComposerGate (edge review R2)', () => {
     api.crewWorkers.mockRejectedValue(new Error('down'))
     await renderGate([{ key: 'w1', title: 'Worker B', crew_root: 'root' }], true)
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the crew.')
-    expect(screen.getByTestId('crew-worker-root-closed')).toBeInTheDocument()
+    expect(screen.getByRole('alert').parentElement!.className).toMatch(/\bglass-thick\b/)
+    expect(screen.getByTestId('crew-worker-root-closed').className).toMatch(/\bliquid-glass\b.*\bglass-thick\b/)
     expect(screen.getByTestId('crew-worker-reopen-root')).toHaveTextContent('Open main chat')
     expect(screen.queryByTestId('crew-worker-approval-waiting')).toBeNull()
   })
@@ -115,6 +119,7 @@ describe('CrewWorkerComposerGate (edge review R2)', () => {
     await act(async () => { fireEvent.click(screen.getByTestId('crew-worker-reopen-root')) })
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).not.toBe('')
+    expect(alert.parentElement!.className).toMatch(/\bglass-thick\b/)
     let land: (ok: boolean) => void = () => {}
     reopenCrewWorker.mockImplementationOnce(() => new Promise<boolean>(r => { land = r }))
     fireEvent.click(screen.getByTestId('crew-worker-reopen-root'))
@@ -129,6 +134,7 @@ describe('CrewWorkerComposerGate (edge review R2)', () => {
     act(() => { noteCrewSteerReceipt('w1', { ok: true, ledger_event: null, ledger_error: 'item_closed' }) })
     const line = screen.getByTestId('crew-steer-not-recorded')
     expect(line.tagName).toBe('P')
+    expect(line.parentElement!.className).toMatch(/\bglass-thick\b/)
     expect(line).toHaveTextContent('Delivered. The task is already closed, so nothing was recorded.')
     expect(screen.queryByRole('alert')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
@@ -145,13 +151,13 @@ describe('CrewWorkerComposerGate (edge review R2)', () => {
   })
 })
 
-describe('CrewSteerUnrecordedNotice with the Crew Mode preview off', () => {
-  afterEach(() => { act(() => { clearCrewSteerNotice('w1') }); localStorage.removeItem(PREVIEW_CREW_MODE) })
+describe('CrewSteerUnrecordedNotice in a build without conductor mode (LTS)', () => {
+  afterEach(() => { act(() => { clearCrewSteerNotice('w1') }) })
 
   it('a crew member\'s unrecorded steer still shows as an ErrorNotice when the gate is not mounted', async () => {
-    localStorage.removeItem(PREVIEW_CREW_MODE)
+    turnOffCrewModeAsLts()
     const worker = { key: 'w1', title: 'Worker B', crew_root: 'root' }
-    // Preview off: the hosts read no crew root, so they mount no gate (no Crew Mode chrome).
+    // Conductor mode off: the hosts read no crew root, so they mount no gate (no Crew Mode chrome).
     expect(crewRootOf(worker)).toBe('')
     const store = createTestStore({ dashboard: { slots: [worker] } } as never)
     await act(async () => {

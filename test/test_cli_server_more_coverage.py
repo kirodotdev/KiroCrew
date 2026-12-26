@@ -13,6 +13,7 @@ service commands; shared fixtures live in ``cli_server_more_coverage_helpers.py`
 import os
 import subprocess
 import sys
+import time
 import types
 import urllib.error
 from pathlib import Path
@@ -24,6 +25,7 @@ from cli_server_more_coverage_helpers import (  # noqa: F401 -- the fixture is r
 )
 
 from kiro_crew import cli_server, kiro_cli, platform_compat
+from kiro_crew.doctor_checks import services
 from kiro_crew.frontend import FrontendBuildResult
 from kiro_crew.platform.update_layout import InstallLayout
 
@@ -183,6 +185,15 @@ def git_checkout(monkeypatch, tmp_path):
     # TestUpdateGatewayPoke.
     monkeypatch.setattr(cli_server, "_revalidate_gateway_update_check", lambda: None)
     return proj
+
+
+def _a_role_runs_kiro_cli(monkeypatch) -> None:
+    """Make a configured role run kiro-cli, so the update reaches its kiro-cli step.
+
+    The default harness, KAS, runs Kiro Crew's own engine and never kiro-cli, so on
+    the default config the step is skipped.
+    """
+    monkeypatch.setattr("kiro_crew.crewmate_harness.kiro_cli_runs_anywhere", lambda cfg: True)
 
 
 class TestUpdateGitPath:
@@ -486,10 +497,34 @@ class TestUpdateGitPath:
             cli_server._update()
         assert exc.value.code == 0
         out = capsys.readouterr().out
-        assert "will be discarded" in out
+        assert "uncommitted changes in 1 file" in out
         assert " M src/a.py" in out
         assert "?? scratch.txt" not in out  # untracked files are preserved, not listed
-        assert "Aborted." in out
+        assert "Answer N to keep them" in out
+        # The stash steps act on the installed checkout, not the shell's folder.
+        assert f"go to the checkout:\n      {git_checkout}\n  and run there:\n" in out
+        assert "git stash\n" in out
+        assert "      kirocrew update\n" in out
+        assert "git stash pop" in out
+        assert "Your changes were kept" in out
+        assert not any(c[:2] == ["git", "reset"] for c in stub.calls)
+
+    def test_local_changes_prompt_counts_files_and_repeats_force(
+        self, monkeypatch, git_checkout, capsys
+    ) -> None:
+        stub = _GitStub()
+        stub.status_out = "".join(f" M src/f{i}.py\n" for i in range(12))
+        monkeypatch.setattr(subprocess, "run", stub)
+        monkeypatch.setattr("builtins.input", lambda prompt="": "")
+        with pytest.raises(SystemExit) as exc:
+            cli_server._update(force=True)
+        assert exc.value.code == 0
+        out = capsys.readouterr().out
+        assert "uncommitted changes in 12 files" in out
+        assert " M src/f9.py" in out
+        assert " M src/f10.py" not in out
+        assert "… and 2 more" in out
+        assert "kirocrew update --force" in out
         assert not any(c[:2] == ["git", "reset"] for c in stub.calls)
 
     def test_local_changes_confirmed_proceeds_to_reset(
@@ -611,6 +646,7 @@ class TestUpdateGitPath:
         stub = _GitStub()
         monkeypatch.setattr(subprocess, "run", stub)
         monkeypatch.setattr(kiro_cli, "resolve_kiro_cli", lambda **kw: "/usr/bin/kiro-cli")
+        _a_role_runs_kiro_cli(monkeypatch)
         built: list[Path] = []
         monkeypatch.setattr(
             cli_server,
@@ -624,6 +660,45 @@ class TestUpdateGitPath:
         assert built == [git_checkout]
         assert ["/usr/bin/kiro-cli", "update"] in stub.calls
         assert any("setup" in c for c in stub.calls)
+
+    @pytest.mark.parametrize(
+        ("main", "member", "runs"),
+        [
+            ("claude", "claude", False),
+            ("codex", "claude", False),
+            # "" is ACP_BACKEND_KIRO, the Kiro CLI backend's id.
+            ("claude", "", True),
+            ("", "claude", True),
+        ],
+    )
+    def test_kiro_cli_update_runs_only_when_a_selected_role_runs_kiro_cli(
+        self, monkeypatch, git_checkout, capsys, main, member, runs
+    ) -> None:
+        """With no selected backend on kiro-cli the step is skipped, the reason
+        printed, and kiro-cli is never launched (its 120 s wait is the gateway's
+        downtime).
+
+        RED-BEFORE: on main every row runs ``kiro-cli update``.
+        """
+        from kiro_crew.config import KiroCrewConfig
+
+        real_load = KiroCrewConfig.load
+
+        def _load(*args, **kw):
+            cfg = real_load(*args, **kw)
+            cfg.agent.acp_backend = main
+            cfg.agent.member_acp_backend = member
+            return cfg
+
+        monkeypatch.setattr(KiroCrewConfig, "load", staticmethod(_load))
+        stub = _GitStub()
+        monkeypatch.setattr(subprocess, "run", stub)
+        monkeypatch.setattr(kiro_cli, "resolve_kiro_cli", lambda **kw: "/usr/bin/kiro-cli")
+        cli_server._update()
+        out = capsys.readouterr().out
+        assert (["/usr/bin/kiro-cli", "update"] in stub.calls) is runs
+        assert ("no selected backend runs kiro-cli" in out) is not runs
+        assert "Kiro Crew updated!" in out
 
     def test_agent_config_refresh_failure_only_warns(
         self, monkeypatch, git_checkout, capsys
@@ -820,6 +895,7 @@ class TestUpdateSubprocessHardening:
         monkeypatch.setattr(subprocess, "run", _run)
         # A pinned kiro-cli makes the sixth (best-effort) site reachable.
         monkeypatch.setattr(kiro_cli, "resolve_kiro_cli", lambda **kw: "/usr/bin/kiro-cli")
+        _a_role_runs_kiro_cli(monkeypatch)
         cli_server._update()
         assert "Kiro Crew updated!" in capsys.readouterr().out
 
@@ -851,6 +927,40 @@ class TestUpdateSubprocessHardening:
             cli_server._update()
         assert exc.value.code == 1
         assert "git fetch timed out" in capsys.readouterr().out
+
+    def test_fetch_timeout_uses_the_shared_deadline_and_reaps_tmp_packs(
+        self, monkeypatch, git_checkout, capsys
+    ) -> None:
+        """The manual fetch runs under the update check's deadline and
+        reaps the stale ``tmp_pack_*`` earlier killed fetches left.
+
+        RED-BEFORE: on main the fetch passes ``timeout=60`` and leaves the pack.
+        """
+        from kiro_crew import git_tmp_packs
+
+        pack_dir = Path(git_checkout) / ".git" / "objects" / "pack"
+        pack_dir.mkdir(parents=True, exist_ok=True)
+        stale = pack_dir / "tmp_pack_abc123"
+        stale.write_bytes(b"partial")
+        old = time.time() - git_tmp_packs.TMP_PACK_MAX_AGE_S - 60
+        os.utime(stale, (old, old))
+        seen: dict = {}
+        inner = self._timeout_on(["git", "fetch"], _GitStub())
+
+        def _run(argv, **kw):
+            if list(argv[:2]) == ["git", "fetch"]:
+                seen.update(kw)
+            return inner(argv, **kw)
+
+        monkeypatch.setattr(subprocess, "run", _run)
+        with pytest.raises(SystemExit) as exc:
+            cli_server._update()
+        assert exc.value.code == 1
+        assert seen["timeout"] == git_tmp_packs.UPDATE_FETCH_TIMEOUT_S
+        out = capsys.readouterr().out
+        assert "git fetch timed out after 300s" in out
+        assert "kirocrew update" in out
+        assert not stale.exists()
 
     def test_diff_timeout_proceeds_like_a_nonzero_exit(
         self, monkeypatch, git_checkout, capsys
@@ -913,6 +1023,7 @@ class TestUpdateSubprocessHardening:
             subprocess, "run", self._timeout_on(["/usr/bin/kiro-cli", "update"], stub)
         )
         monkeypatch.setattr(kiro_cli, "resolve_kiro_cli", lambda **kw: "/usr/bin/kiro-cli")
+        _a_role_runs_kiro_cli(monkeypatch)
         cli_server._update()
         out = capsys.readouterr().out
         assert "kiro-cli update timed out" in out
@@ -1397,7 +1508,7 @@ class TestUpdateWheelInstaller:
     @pytest.mark.parametrize(
         ("stamp", "gateway", "code", "said"),
         [
-            (4242, 4242, 0, "The running gateway is already installing an update"),
+            (4242, 4242, 0, "It does not\n     restart itself"),
             (5151, 4242, 1, "possibly the gateway's own"),
             (4242, None, 1, "possibly the gateway's own"),
         ],
@@ -1405,8 +1516,9 @@ class TestUpdateWheelInstaller:
     def test_a_lock_the_running_gateway_holds_is_not_a_failure(
         self, monkeypatch, capsys, stamp, gateway, code, said
     ) -> None:
-        """The gateway's own update restarts it onto the new version, so the CLI says so
-        and exits 0; another holder, or a gateway it cannot name, keeps exit 1."""
+        """The gateway's own update is no failure, so the CLI exits 0 and says a restart
+        is still needed (the gateway never restarts itself); another holder, or a
+        gateway it cannot name, keeps exit 1."""
         from kiro_crew import gateway_lock
         from kiro_crew.platform import wheel_engine
 
@@ -1503,8 +1615,37 @@ class TestUpdateWheelInstaller:
             raise AssertionError("installer must not run when already current")
 
         monkeypatch.setattr(subprocess, "run", unreachable)
+        monkeypatch.setattr(services, "_running_gateway_version", lambda port: None)
         cli_server._update_wheel(_LAYOUT)
         assert "Already on the latest version" in capsys.readouterr().out
+
+    @pytest.mark.parametrize(
+        ("running", "said", "not_said"),
+        [
+            ("0.0.1", "but the running gateway is still 0.0.1", "Already on the latest"),
+            (None, "Already on the latest version", "kirocrew restart"),
+            ("same", "Already on the latest version", "kirocrew restart"),
+        ],
+    )
+    def test_already_latest_names_a_restart_when_the_gateway_runs_an_older_version(
+        self, monkeypatch, wheel_feed, capsys, running, said, not_said
+    ) -> None:
+        """An update never restarts the gateway, so the installed version can be the
+        latest while the gateway still serves an older one: then the next step is a
+        restart, not "already on the latest"."""
+        from kiro_crew import __version__ as local_version
+
+        wheel_feed(
+            b'{"schema": "kirocrew-cli-artifact-manifest-v1", "channel": "stable", '
+            + f'"version": "{local_version}"'.encode()
+            + b"}"
+        )
+        reported = local_version if running == "same" else running
+        monkeypatch.setattr(services, "_running_gateway_version", lambda port: reported)
+        cli_server._update_wheel(_LAYOUT)
+        out = capsys.readouterr().out
+        assert said in out
+        assert not_said not in out
 
 
 class TestStatusCountLines:
@@ -1610,6 +1751,28 @@ def test_status_prints_the_session_map_remedy_only_while_writes_are_refused(
     assert "Session map:" not in capsys.readouterr().out
 
 
+def test_status_says_the_entry_port_is_closed_only_while_it_is(monkeypatch, capsys) -> None:
+    import io
+    import json
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    payloads = [{"entry_port_closed": "rebinding failed"}, {"entry_port_closed": ""}, {}]
+
+    @contextmanager
+    def _urlopen(url, timeout):
+        yield io.BytesIO(json.dumps(payloads.pop(0)).encode())
+
+    monkeypatch.setattr(cli_server, "loopback_urlopen", _urlopen)
+    monkeypatch.setattr(cli_server, "resolve_client_port", lambda p: 7777)
+    cli_server._status(SimpleNamespace(port=None))
+    out = capsys.readouterr().out
+    assert "  Entry port:  closed; restart the gateway to open it again\n" in out
+    for _ in range(2):
+        cli_server._status(SimpleNamespace(port=None))
+        assert "Entry port:" not in capsys.readouterr().out
+
+
 class TestApproveBusyVsDown:
     """The update-approve CLI path reports a slow gateway as busy, and a
     refused connection as not running. It carries a single-use nonce, so the
@@ -1648,6 +1811,41 @@ class TestApproveBusyVsDown:
         out = capsys.readouterr().out
         assert "is armed" in out and "next start" in out
         assert "is applying" not in out
+
+    def test_update_approve_names_the_restart_an_applying_answer_needs(
+        self, monkeypatch, capsys
+    ) -> None:
+        import contextlib
+        import io
+
+        from kiro_crew.platform import update_capability, update_stepup
+
+        monkeypatch.setattr(
+            update_capability,
+            "derive_capability",
+            lambda: types.SimpleNamespace(managed_by="source"),
+        )
+        pending = types.SimpleNamespace(
+            version="1.2.3", channel="stable", expires_in=60, nonce="n" * 64
+        )
+        monkeypatch.setattr(update_stepup, "read_pending", lambda: pending)
+        monkeypatch.setattr(cli_server, "resolve_client_port", lambda _p: 7777)
+        monkeypatch.setattr(cli_server, "read_local_secret", lambda _p, **_kw: "")
+        monkeypatch.setattr(
+            cli_server,
+            "_owner_verified_secret_urlopen",
+            lambda *a, **k: contextlib.closing(
+                io.BytesIO(b'{"ok": true, "status": "applying", "version": "1.2.3"}')
+            ),
+        )
+
+        cli_server._update_approve()
+
+        out = capsys.readouterr().out
+        # The gateway never restarts for an update: the line names the
+        # restart the person runs, and promises no restart of its own.
+        assert "kirocrew restart" in out
+        assert "restart itself" not in out
 
     def test_update_approve_timeout_reports_busy(self, monkeypatch, capsys) -> None:
         from kiro_crew.platform import update_capability, update_stepup

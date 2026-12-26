@@ -12,7 +12,7 @@ import pytest
 
 from kiro_crew import resource_status as sm_rs
 from kiro_crew.dashboard import session_memory as sm
-from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 class _FakeSlot:
@@ -90,10 +90,11 @@ def test_a_credential_in_a_title_is_redacted_at_the_output_boundary() -> None:
     client-supplied body["title"] to slot.title with no scan, so a title can reach
     this serializer unredacted. running_agents_for redacts task text in the same
     payload; titles must not be treated more loosely."""
-    leaky = f"Debug {SAMPLE_AWS_SECRET} rotation"
+    token = github_classic(seed=320)
+    leaky = f"Debug {token} rotation"
     out = sm.session_title("dashboard:chat-9", lambda k: _FakeSlot(leaky))
 
-    assert SAMPLE_AWS_SECRET not in str(out["title"])
+    assert token not in str(out["title"])
     assert out["title"] == "Debug [REDACTED: credential] rotation"
 
 
@@ -400,6 +401,34 @@ def test_runtime_pids_reports_unknown_when_there_is_no_runtime() -> None:
     assert rows["dashboard:plain"]["owns_runtime"] is True
 
 
+def test_runtime_pids_names_the_servers_a_harness_starts_from_its_own_config() -> None:
+    """A runtime's row carries the names its harness reported for its last spawn and
+    how many more it left out; a provider with no runtime carries none."""
+    from types import SimpleNamespace
+
+    from kiro_crew.acp.harness import harness_for
+    from kiro_crew.acp.runtime import AcpRuntime
+    from kiro_crew.acp.types import ACP_BACKEND_CODEX
+    from kiro_crew.session import _Session
+
+    harness = harness_for(ACP_BACKEND_CODEX)
+    harness.config_mcp_server_names = ("github", "fetch")
+    harness.config_mcp_servers_unnamed = 4
+    runtime = AcpRuntime.__new__(AcpRuntime)
+    runtime._pid = None
+    runtime._acp_backend = ACP_BACKEND_CODEX
+    runtime._harness_resolved = harness
+    mgr = _manager()
+    mgr._sessions["dashboard:codex"] = _Session(provider=SimpleNamespace(_runtime=runtime))
+    mgr._sessions["dashboard:plain"] = _Session(provider=object())
+
+    rows = {r["key"]: r for r in mgr.runtime_pids()}
+    assert rows["dashboard:codex"]["config_mcp"] == ["github", "fetch"]
+    assert rows["dashboard:codex"]["config_mcp_more"] == 4
+    assert rows["dashboard:plain"]["config_mcp"] == []
+    assert rows["dashboard:plain"]["config_mcp_more"] == 0
+
+
 @pytest.mark.asyncio
 async def test_background_session_records_the_agent_it_runs_as() -> None:
     """``_bg`` must carry its agent, not read as agent-less.
@@ -450,16 +479,24 @@ class _FakeRuntime:
         return self._alive
 
 
-def test_runtime_pids_includes_runtimes_held_only_on_the_manager() -> None:
+def test_runtime_pids_includes_runtimes_held_only_on_the_manager(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """``_bg_runtime`` and companion runtimes are real trees, not rounding error.
 
     Both live only as SessionManager attributes, outside ``_sessions``; skipping them
     understates "Kiro Crew Used" by 200-400 MB per runtime.
     """
-    import time as _time
+    import types
+
+    # Both clocks the projection reads are pinned through the facade, so the age is
+    # exact and no pause between the stamp and the read can move it.
+    wall, monotonic = 1_000_000.0, 5_000.0
+    clock = types.SimpleNamespace(time=lambda: wall, monotonic=lambda: monotonic)
+    monkeypatch.setattr("kiro_crew.session_allocation.time", clock)
 
     mgr = _manager()
-    mgr._bg_runtime = _FakeRuntime(4711, spawn=_time.monotonic() - 90.0)
+    mgr._bg_runtime = _FakeRuntime(4711, spawn=monotonic - 90.0)
     mgr._subagent_runtimes = {"dashboard:parent": _FakeRuntime(4712)}
 
     rows = {r["key"]: r for r in mgr.runtime_pids()}
@@ -473,7 +510,7 @@ def test_runtime_pids_includes_runtimes_held_only_on_the_manager() -> None:
     # the consumer's `now - created_at` yields a real age.
     created = rows["Background runtime"]["created_at"]
     assert isinstance(created, float)
-    assert 85.0 < (_time.time() - created) < 95.0
+    assert created == wall - 90.0
     # A runtime with no spawn stamp reads as unknown uptime, never as "just now".
     assert rows["Subagent runtime (dashboard:parent)"]["created_at"] is None
 
@@ -710,7 +747,7 @@ def test_slot_spend_cache_invalidates_on_shard_growth(
     assert third["dashboard:chat-7-333"]["turns"] == 2
 
 
-# ── Regression: Sessions table and Spend tab share the same window ─────────
+# ── Sessions table and Spend tab share the same window ─────────────────────
 
 
 def test_slot_spend_window_matches_cost_breakdown_window() -> None:

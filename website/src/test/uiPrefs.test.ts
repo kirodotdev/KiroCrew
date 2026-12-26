@@ -180,15 +180,16 @@ describe('uiPrefs', () => {
     })
 
     it('restores the Settings > Display > Sidebar Colors choices (issue #29250)', async () => {
-      // The four keys store/dashboardSlice.ts reads for that settings section.
+      // The keys store/dashboardSlice.ts reads for that settings section.
       const prefs = {
         'mc-session-colors-palette': 'voyage',
         'mc-session-colors-intensity': 'vivid',
         'mc-session-colors-mode': 'gradient',
         'mc-session-default-color': '3',
+        'mc-session-header-band': '0',
       }
       mockFetch(() => okJson({ prefs }))
-      expect(await hydrateUiPrefs()).toBe(4)
+      expect(await hydrateUiPrefs()).toBe(5)
       for (const [key, value] of Object.entries(prefs)) {
         expect(localStorage.getItem(key)).toBe(value)
       }

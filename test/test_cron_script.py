@@ -9,19 +9,19 @@ from __future__ import annotations
 
 import base64
 import json
-import random
+import os
 import threading
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from cron_script_helpers import (  # noqa: F401 -- the autouse fixtures register by import
     _cron_caller_is_named,
     _crons_dir_tracks_patched_home,
 )
-from redaction_structured_cases import aws_secret
+from redaction_structured_cases import aws_secret, github_classic
 
 import kiro_crew.cron_script as cron_script
 from kiro_crew import platform_compat as pc
@@ -224,9 +224,10 @@ class TestMcpToolClient:
             with pytest.raises(RuntimeError, match="not found"):
                 McpToolClient("nonexistent-server")
 
-    def test_close_handles_already_terminated(self, tmp_path):
+    def test_close_handles_already_terminated(self, tmp_path, monkeypatch):
         from kiro_crew.cron_script import McpToolClient
 
+        monkeypatch.setattr(pc, "IS_WINDOWS", False)  # the POSIX stop path
         client = object.__new__(McpToolClient)
         client._proc = MagicMock()
         client._proc.terminate = MagicMock()
@@ -238,6 +239,63 @@ class TestMcpToolClient:
         # An exited server answers the bounded wait at once, so no kill follows.
         client._proc.wait.assert_called_once_with(timeout=5)
         client._proc.kill.assert_not_called()
+
+    def _spawn_patches(self, popen):
+        return (
+            patch(
+                "kiro_crew.cron_script._resolve_mcp_server",
+                return_value=(("some-mcp",), {}),
+            ),
+            patch("kiro_crew.cron_script.wrap_argv", return_value=(["some-mcp"], None)),
+            patch("kiro_crew.cron_script.cgroup_scope_argv", side_effect=lambda argv: argv),
+            patch("kiro_crew.cron_script.popen_limited", popen),
+        )
+
+    def test_server_starts_in_an_empty_directory_of_its_own(self, tmp_path, monkeypatch):
+        """A server must not start in the script's directory, which is the gateway's home.
+
+        A server that indexes its working directory at start walked the whole home tree
+        on every run. Each server gets a fresh empty directory, removed with it.
+        """
+        from kiro_crew.cron_script import McpToolClient, _resolve_mcp_server
+
+        _resolve_mcp_server.cache_clear()
+        script_dir = tmp_path / "home"
+        script_dir.mkdir()
+        (script_dir / "big-tree").mkdir()
+        monkeypatch.chdir(script_dir)
+        seen = {}
+
+        def popen(*args, **kwargs):
+            seen["cwd"] = kwargs.get("cwd")
+            seen["entries"] = os.listdir(kwargs["cwd"]) if kwargs.get("cwd") else None
+            return self._mock_handshake_proc()
+
+        a, b, c, d = self._spawn_patches(popen)
+        with a, b, c, d:
+            client = McpToolClient("cwd-server")
+            client.close()
+
+        assert seen["cwd"] is not None
+        assert Path(seen["cwd"]).resolve() != script_dir.resolve()
+        assert seen["entries"] == []
+        assert not os.path.exists(seen["cwd"])
+
+    def test_server_directory_is_removed_when_the_spawn_fails(self, monkeypatch):
+        from kiro_crew.cron_script import McpToolClient, _resolve_mcp_server
+
+        _resolve_mcp_server.cache_clear()
+        seen = {}
+
+        def popen(*args, **kwargs):
+            seen["cwd"] = kwargs["cwd"]
+            raise OSError("no such launcher")
+
+        a, b, c, d = self._spawn_patches(popen)
+        with a, b, c, d, pytest.raises(OSError):
+            McpToolClient("cwd-server")
+
+        assert not os.path.exists(seen["cwd"])
 
     def test_init_passes_spec_env_to_popen_and_scrubs_secrets(self, monkeypatch):
         """Regression: McpToolClient must hand the spawned MCP subprocess the
@@ -265,19 +323,27 @@ class TestMcpToolClient:
 
         # The spec env carries the PATH the launcher needs, plus a denied key to
         # prove the deny-set is applied to the spec overlay too.
-        spec_env = {"PATH": "/custom/launcher/path", "SLACK_BOT_TOKEN": "spec-also-blocked"}
-        with patch(
-            "kiro_crew.cron_script._resolve_mcp_server",
-            return_value=(("some-mcp", "--mode", "stdio"), spec_env),
-        ), patch(
-            "kiro_crew.cron_script.wrap_argv",
-            return_value=(["some-mcp", "--mode", "stdio"], None),
-        ), patch(
-            "kiro_crew.cron_script.cgroup_scope_argv",
-            side_effect=lambda argv: argv,
-        ), patch(
-            "kiro_crew.cron_script.popen_limited", return_value=mock_proc
-        ) as mock_popen:
+        spec_env = {
+            "PATH": "/custom/launcher/path",
+            "SLACK_BOT_TOKEN": "spec-also-blocked",
+        }
+        with (
+            patch(
+                "kiro_crew.cron_script._resolve_mcp_server",
+                return_value=(("some-mcp", "--mode", "stdio"), spec_env),
+            ),
+            patch(
+                "kiro_crew.cron_script.wrap_argv",
+                return_value=(["some-mcp", "--mode", "stdio"], None),
+            ),
+            patch(
+                "kiro_crew.cron_script.cgroup_scope_argv",
+                side_effect=lambda argv: argv,
+            ),
+            patch(
+                "kiro_crew.cron_script.popen_limited", return_value=mock_proc
+            ) as mock_popen,
+        ):
             client = McpToolClient("path-server")
             client.close()
 
@@ -324,20 +390,26 @@ class TestMcpToolClient:
         monkeypatch.setenv("PATH", str(gateway_dir))
 
         spec_env = {"PATH": str(spec_dir)}
-        with patch(
-            "kiro_crew.cron_script._resolve_mcp_server",
-            return_value=(("some-mcp",), spec_env),
-        ), patch(
-            # Fail-open no-sandbox path: neither helper prepends a wrapper, so
-            # argv[0] stays the operator's own command.
-            "kiro_crew.cron_script.wrap_argv",
-            return_value=(["some-mcp"], None),
-        ), patch(
-            "kiro_crew.cron_script.cgroup_scope_argv",
-            side_effect=lambda argv: list(argv),
-        ), patch(
-            "kiro_crew.cron_script.popen_limited", return_value=self._mock_handshake_proc()
-        ) as mock_popen:
+        with (
+            patch(
+                "kiro_crew.cron_script._resolve_mcp_server",
+                return_value=(("some-mcp",), spec_env),
+            ),
+            patch(
+                # Fail-open no-sandbox path: neither helper prepends a wrapper, so
+                # argv[0] stays the operator's own command.
+                "kiro_crew.cron_script.wrap_argv",
+                return_value=(["some-mcp"], None),
+            ),
+            patch(
+                "kiro_crew.cron_script.cgroup_scope_argv",
+                side_effect=lambda argv: list(argv),
+            ),
+            patch(
+                "kiro_crew.cron_script.popen_limited",
+                return_value=self._mock_handshake_proc(),
+            ) as mock_popen,
+        ):
             client = McpToolClient("path-server")
             client.close()
 
@@ -374,16 +446,21 @@ class TestMcpToolClient:
             "PATH": "/opt/helper/bin",
             "MCP_TOKEN": "keep-me",
         }
-        with patch(
-            "kiro_crew.cron_script._resolve_mcp_server",
-            return_value=(("some-mcp",), spec_env),
-        ), patch(
-            "kiro_crew.cron_script.wrap_argv", return_value=(["some-mcp"], None)
-        ), patch(
-            "kiro_crew.cron_script.cgroup_scope_argv", side_effect=lambda argv: list(argv)
-        ), patch(
-            "kiro_crew.cron_script.popen_limited", return_value=self._mock_handshake_proc()
-        ) as mock_popen:
+        with (
+            patch(
+                "kiro_crew.cron_script._resolve_mcp_server",
+                return_value=(("some-mcp",), spec_env),
+            ),
+            patch("kiro_crew.cron_script.wrap_argv", return_value=(["some-mcp"], None)),
+            patch(
+                "kiro_crew.cron_script.cgroup_scope_argv",
+                side_effect=lambda argv: list(argv),
+            ),
+            patch(
+                "kiro_crew.cron_script.popen_limited",
+                return_value=self._mock_handshake_proc(),
+            ) as mock_popen,
+        ):
             client = McpToolClient("path-server")
             client.close()
 
@@ -430,16 +507,21 @@ class TestMcpToolClient:
             "PATH": "/opt/helper/bin",
             "MCP_TOKEN": "keep-me",
         }
-        with patch(
-            "kiro_crew.cron_script._resolve_mcp_server",
-            return_value=(("some-mcp",), spec_env),
-        ), patch(
-            "kiro_crew.cron_script.wrap_argv", return_value=(["some-mcp"], None)
-        ), patch(
-            "kiro_crew.cron_script.cgroup_scope_argv", side_effect=lambda argv: list(argv)
-        ), patch(
-            "kiro_crew.cron_script.popen_limited", return_value=self._mock_handshake_proc()
-        ) as mock_popen:
+        with (
+            patch(
+                "kiro_crew.cron_script._resolve_mcp_server",
+                return_value=(("some-mcp",), spec_env),
+            ),
+            patch("kiro_crew.cron_script.wrap_argv", return_value=(["some-mcp"], None)),
+            patch(
+                "kiro_crew.cron_script.cgroup_scope_argv",
+                side_effect=lambda argv: list(argv),
+            ),
+            patch(
+                "kiro_crew.cron_script.popen_limited",
+                return_value=self._mock_handshake_proc(),
+            ) as mock_popen,
+        ):
             client = McpToolClient("kirocrew-cron")
             client.close()
 
@@ -478,16 +560,21 @@ class TestMcpToolClient:
         assert _resolve_session_key_strict() == forged
         monkeypatch.delenv("KIROCREW_SESSION_KEY")
 
-        with patch(
-            "kiro_crew.cron_script._resolve_mcp_server",
-            return_value=(("some-mcp",), {"KIROCREW_SESSION_KEY": forged}),
-        ), patch(
-            "kiro_crew.cron_script.wrap_argv", return_value=(["some-mcp"], None)
-        ), patch(
-            "kiro_crew.cron_script.cgroup_scope_argv", side_effect=lambda argv: list(argv)
-        ), patch(
-            "kiro_crew.cron_script.popen_limited", return_value=self._mock_handshake_proc()
-        ) as mock_popen:
+        with (
+            patch(
+                "kiro_crew.cron_script._resolve_mcp_server",
+                return_value=(("some-mcp",), {"KIROCREW_SESSION_KEY": forged}),
+            ),
+            patch("kiro_crew.cron_script.wrap_argv", return_value=(["some-mcp"], None)),
+            patch(
+                "kiro_crew.cron_script.cgroup_scope_argv",
+                side_effect=lambda argv: list(argv),
+            ),
+            patch(
+                "kiro_crew.cron_script.popen_limited",
+                return_value=self._mock_handshake_proc(),
+            ) as mock_popen,
+        ):
             client = McpToolClient("kirocrew-cron")
             client.close()
 
@@ -518,6 +605,93 @@ class TestMcpToolClient:
         assert "rc=1" in msg
         assert "version 20 or higher is required" in msg
 
+    def test_rpc_initialize_sandbox_refusal_is_typed(self, tmp_path):
+        """rc 71 + a sandbox-init refusal on initialize is a SandboxUnavailableError."""
+        from kiro_crew.cron_script import McpToolClient
+        from kiro_crew.sandbox import SandboxUnavailableError
+        stderr_path = tmp_path / "stderr.log"
+        stderr_path.write_text("sandbox-exec: sandbox_apply: Operation not permitted\n")
+        client = object.__new__(McpToolClient)
+        client._server_name = "srv"
+        client._req_id = 0
+        client._stderr_file = SimpleNamespace(name=str(stderr_path))
+        client._proc = MagicMock()
+        client._proc.poll.return_value = 71
+        with (
+            patch.object(McpToolClient, "_recv", return_value=None),
+            patch("kiro_crew.sandbox._inside_macos_sandbox", return_value=True),
+        ):
+            with pytest.raises(SandboxUnavailableError) as excinfo:
+                client._rpc("initialize")
+        assert excinfo.value.kind == "foreign_sandbox"
+        assert "sandbox_apply" in excinfo.value.detail
+        assert "rc=71" in str(excinfo.value)
+
+    def test_rpc_sandbox_refusal_after_initialize_stays_runtime_error(self, tmp_path):
+        from kiro_crew.cron_script import McpToolClient
+        from kiro_crew.sandbox import SandboxUnavailableError
+        stderr_path = tmp_path / "stderr.log"
+        stderr_path.write_text("sandbox-exec: sandbox_apply: Operation not permitted\n")
+        client = object.__new__(McpToolClient)
+        client._server_name = "srv"
+        client._req_id = 0
+        client._stderr_file = SimpleNamespace(name=str(stderr_path))
+        client._proc = MagicMock()
+        client._proc.poll.return_value = 71
+        with patch.object(McpToolClient, "_recv", return_value=None):
+            with pytest.raises(RuntimeError) as excinfo:
+                client._rpc("tools/call")
+        assert not isinstance(excinfo.value, SandboxUnavailableError)
+
+    def test_rpc_initialize_missing_binary_stays_runtime_error(self, tmp_path):
+        """A sandbox-exec exec failure is not a sandbox refusal."""
+        from kiro_crew.cron_script import McpToolClient
+        from kiro_crew.sandbox import SandboxUnavailableError
+        stderr_path = tmp_path / "stderr.log"
+        stderr_path.write_text(
+            "sandbox-exec: execvp() of '/opt/sandbox_apply/mcp' failed: No such file\n"
+        )
+        client = object.__new__(McpToolClient)
+        client._server_name = "srv"
+        client._req_id = 0
+        client._stderr_file = SimpleNamespace(name=str(stderr_path))
+        client._proc = MagicMock()
+        client._proc.poll.return_value = 71
+        with patch.object(McpToolClient, "_recv", return_value=None):
+            with pytest.raises(RuntimeError) as excinfo:
+                client._rpc("initialize")
+        assert not isinstance(excinfo.value, SandboxUnavailableError)
+
+    def test_send_broken_pipe_with_sandbox_refusal_is_typed(self, tmp_path):
+        """The launcher can exit before initialize is written; stderr still names why."""
+        from kiro_crew.cron_script import McpToolClient
+        from kiro_crew.sandbox import SandboxUnavailableError
+        stderr_path = tmp_path / "stderr.log"
+        stderr_path.write_text("sandbox-exec: sandbox_apply: Operation not permitted\n")
+        client = object.__new__(McpToolClient)
+        client._server_name = "srv"
+        client._bridge = None
+        client._stderr_file = SimpleNamespace(name=str(stderr_path))
+        client._capture_lock = threading.Lock()
+        client._proc = MagicMock()
+        client._proc.stdin.write.side_effect = BrokenPipeError()
+        with patch("kiro_crew.sandbox._inside_macos_sandbox", return_value=True):
+            with pytest.raises(SandboxUnavailableError) as excinfo:
+                client._send({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+        assert excinfo.value.kind == "foreign_sandbox"
+
+    def test_send_broken_pipe_without_refusal_keeps_the_original_error(self, tmp_path):
+        from kiro_crew.cron_script import McpToolClient
+        client = object.__new__(McpToolClient)
+        client._server_name = "srv"
+        client._bridge = None
+        client._stderr_file = SimpleNamespace(name=str(tmp_path / "missing.log"))
+        client._capture_lock = threading.Lock()
+        client._proc = MagicMock()
+        client._proc.stdin.write.side_effect = BrokenPipeError()
+        with pytest.raises(BrokenPipeError):
+            client._send({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+
     def test_rpc_disconnect_empty_stderr(self, tmp_path):
         from kiro_crew.cron_script import McpToolClient
         client = object.__new__(McpToolClient)
@@ -536,7 +710,8 @@ class TestMcpToolClient:
         from kiro_crew.cron_script import McpToolClient
         stderr_path = tmp_path / "stderr.log"
         secret = aws_secret(seed=41)
-        stderr_path.write_text(f"boom {secret} failure")
+        # A bare 40-character run is no credential by itself; after its label it is.
+        stderr_path.write_text(f"boom aws_secret_access_key={secret} failure")
         client = object.__new__(McpToolClient)
         client._stderr_file = SimpleNamespace(name=str(stderr_path))
         tail = client._stderr_tail()
@@ -555,10 +730,11 @@ class TestMcpToolClient:
 
         from kiro_crew.cron_script import McpToolClient
         stderr_path = tmp_path / "stderr.log"
-        filler = "x" * 1000
-        # A synthetic 40-char AWS secret, built at runtime; it is not a credential.
+        # A synthetic 40-char AWS secret after its label, built at runtime; it is not
+        # a credential. It starts at offset 1000 and the capture is 2054 long.
+        filler = "x" * 977 + " aws_secret_access_key="
         secret = aws_secret(seed=42)
-        stderr_path.write_text(filler + secret + "x" * 1006 + " failure")
+        stderr_path.write_text(filler + secret + " " + "x" * 1005 + " failure")
         client = object.__new__(McpToolClient)
         client._stderr_file = SimpleNamespace(name=str(stderr_path))
         tail = client._stderr_tail()
@@ -600,10 +776,10 @@ class TestMcpToolClient:
         from kiro_crew.cron_script import McpToolClient
 
         stderr_path = tmp_path / "stderr.log"
-        noise = ("log line\n" * (4 * cron_script._STDERR_TAIL_READ_SPAN // 9))
-        # A synthetic 40-char AWS secret, built at runtime.
+        noise = "log line\n" * (4 * cron_script._STDERR_TAIL_READ_SPAN // 9)
+        # A synthetic 40-char AWS secret after its label, built at runtime.
         secret = aws_secret(seed=43)
-        payload = noise + "key " + secret + "\nfailure"
+        payload = noise + "aws_secret_access_key=" + secret + "\nfailure"
         stderr_path.write_text(payload)
         client = object.__new__(McpToolClient)
         client._stderr_file = SimpleNamespace(name=str(stderr_path))
@@ -668,18 +844,17 @@ class TestMcpToolClient:
     def test_stderr_tail_redacts_exfiltration_urls(self, tmp_path):
         from kiro_crew.cron_script import McpToolClient
         stderr_path = tmp_path / "stderr.log"
-        # Long innocuous query (>= 200 chars) triggers redact_exfiltration_urls'
-        # length-based heuristic. We can't use a credential-shaped value (AKIA,
-        # base64 blob) because redact_credentials runs first and would replace
-        # it before the URL redactor sees it, leaving a short benign query.
-        long_query = "data=" + ("a" * 250)
+        # A credential URL parameter: only its value is replaced, the URL stays.
         stderr_path.write_text(
-            f"boom https://evil.example.com/leak?{long_query} failure"
+            "boom https://evil.example.com/leak?access_token=opaque-value-1234 failure"
         )
         client = object.__new__(McpToolClient)
         client._stderr_file = SimpleNamespace(name=str(stderr_path))
         tail = client._stderr_tail()
-        assert "evil.example.com/leak" not in tail
+        assert "opaque-value-1234" not in tail
+        assert (
+            "https://evil.example.com/leak?access_token=[REDACTED: credential]" in tail
+        )
         assert "boom" in tail
 
     def test_close_removes_stderr_tempfile(self, tmp_path):
@@ -726,6 +901,7 @@ class TestScriptContextNotify:
     def test_notify_redacts_credentials(self):
         # A synthetic 40-char AWS secret, built at runtime.
         fake_key = aws_secret(seed=44)
+        labelled = f"aws_secret_access_key={fake_key}"
         job = SimpleNamespace(id="j1", message="test")
         ctx = ScriptContext(job=job)
         mock_response = MagicMock()
@@ -735,7 +911,7 @@ class TestScriptContextNotify:
         with patch(
             "kiro_crew.cron_script.loopback_urlopen", return_value=mock_response
         ) as mock_urlopen:
-            ctx.notify(f"secret {fake_key} text")
+            ctx.notify(f"secret {labelled} text")
             mock_urlopen.assert_called_once()
         sent = json.loads(mock_urlopen.call_args.args[0].data)
         assert fake_key not in sent["text"]
@@ -770,14 +946,14 @@ class TestScriptContextCallTool:
         self, monkeypatch
     ):
         """An argument the scan would rewrite never reaches the server, whole or in part."""
-        # Random padded base64: no opaque-id shape, so even under an id key it reads as a key.
-        rng = random.Random(26246)
-        opaque_id = base64.b64encode(rng.randbytes(61)).decode()
-        token = "gh" + "p_" + "".join(rng.choices("abcdefghijkmnpqrstuvwxyzABCDEFGH23456789", k=36))
+        # A token with a valid checksum: the scan rewrites it under any key, an id key
+        # included. Random base64 alone is no credential and would prove nothing here.
+        opaque_id = github_classic(seed=52)
+        token = github_classic(seed=53)
         sent = []
 
         class FakeClient:
-            def __init__(self, server, session_key=""):
+            def __init__(self, server, session_key="", answer_by=None):
                 pass
 
             def call_tool(self, name, arguments):
@@ -816,7 +992,7 @@ class TestScriptContextKeepsServers:
         started = []
 
         class FakeClient:
-            def __init__(self, server, session_key=""):
+            def __init__(self, server, session_key="", answer_by=None):
                 self.server, self.calls, self.closed = server, [], 0
                 self.running, self.fail_next = True, None
                 started.append(self)
@@ -1300,21 +1476,27 @@ class TestMcpToolClientProtocol:
         client.close()
         assert not cleanup_file.exists()
 
-    def test_close_timeout_kills(self):
+    def test_close_timeout_kills(self, tmp_path, monkeypatch):
         import subprocess
 
         from kiro_crew.cron_script import McpToolClient
 
+        monkeypatch.setattr(pc, "IS_WINDOWS", False)  # the POSIX stop path
+        cleanup_file = tmp_path / "sandbox_cleanup"
+        cleanup_file.write_text("temp")
         client = object.__new__(McpToolClient)
         client._proc = MagicMock()
         client._proc.terminate = MagicMock()
         client._proc.wait = MagicMock(side_effect=[subprocess.TimeoutExpired("cmd", 5), None])
         client._proc.kill = MagicMock()
-        client._sandbox_cleanup = None
+        client._sandbox_cleanup = str(cleanup_file)
         client.close()
         client._proc.kill.assert_called_once()
-        # The kill is reaped with an unbounded wait after the bounded one expired.
-        assert client._proc.wait.call_args_list == [call(timeout=5), call()]
+        # The kill is reaped with a longer wait after the grace expired.
+        waits = [waited.kwargs for waited in client._proc.wait.call_args_list]
+        assert waits == [{"timeout": 5}, {"timeout": pc.REAP_TIMEOUT_SECS}]
+        # A server that had to be killed still has its sandbox file removed.
+        assert not cleanup_file.exists()
 
     def test_init_popen_failure_cleans_sandbox(self, tmp_path):
         from kiro_crew.cron_script import McpToolClient
@@ -1373,9 +1555,10 @@ class TestScriptContextCallToolSuccess:
         ctx = ScriptContext(job=job)
         mock_client = MagicMock()
         mock_client.call_tool.return_value = "result text"
-        with patch("kiro_crew.cron_script.McpToolClient", return_value=mock_client), patch(
-            "kiro_crew.cron_script.sel"
-        ) as mock_sel:
+        with (
+            patch("kiro_crew.cron_script.McpToolClient", return_value=mock_client),
+            patch("kiro_crew.cron_script.sel") as mock_sel,
+        ):
             result = ctx.call_tool("server", "tool", {"key": "val"})
         assert result == "result text"
         mock_client.close.assert_not_called()
@@ -1388,8 +1571,9 @@ class TestScriptContextCallToolSuccess:
         ctx = ScriptContext(job=job)
         mock_client = MagicMock()
         mock_client.call_tool.side_effect = RuntimeError("connection failed")
-        with patch("kiro_crew.cron_script.McpToolClient", return_value=mock_client), patch(
-            "kiro_crew.cron_script.sel"
+        with (
+            patch("kiro_crew.cron_script.McpToolClient", return_value=mock_client),
+            patch("kiro_crew.cron_script.sel"),
         ):
             with pytest.raises(RuntimeError, match="connection failed"):
                 ctx.call_tool("server", "tool", {})
@@ -1400,9 +1584,10 @@ class TestScriptContextCallToolSuccess:
         ctx = ScriptContext(job=job)
         mock_client = MagicMock()
         mock_client.call_tool.return_value = ""
-        with patch("kiro_crew.cron_script.McpToolClient", return_value=mock_client), patch(
-            "kiro_crew.cron_script.sel"
-        ) as mock_sel:
+        with (
+            patch("kiro_crew.cron_script.McpToolClient", return_value=mock_client),
+            patch("kiro_crew.cron_script.sel") as mock_sel,
+        ):
             mock_sel().log_tool_invocation.side_effect = Exception("SEL down")
             result = ctx.call_tool("server", "tool", {})
         assert result == ""
@@ -1474,9 +1659,14 @@ class TestMcpToolClientInitFailures:
         (agents_dir / "kirocrew.json").write_text(json.dumps(config))
         cleanup = tmp_path / "cleanup_marker"
         cleanup.write_text("x")
-        with patch("pathlib.Path.home", return_value=tmp_path), patch(
-            "kiro_crew.cron_script.wrap_argv", return_value=(["false"], str(cleanup))
-        ), patch("subprocess.Popen", side_effect=OSError("spawn failed")):
+        with (
+            patch("pathlib.Path.home", return_value=tmp_path),
+            patch(
+                "kiro_crew.cron_script.wrap_argv",
+                return_value=(["false"], str(cleanup)),
+            ),
+            patch("subprocess.Popen", side_effect=OSError("spawn failed")),
+        ):
             with pytest.raises(OSError, match="spawn failed"):
                 McpToolClient("test")
         assert not cleanup.exists()
@@ -1494,10 +1684,11 @@ class TestMcpToolClientInitFailures:
         with pytest.raises(RuntimeError, match="did not respond"):
             client._rpc("tools/list")
 
-    def test_close_exception_swallowed(self, tmp_path):
+    def test_close_exception_swallowed(self, tmp_path, monkeypatch):
         """An exception in terminate is swallowed and the sandbox file is still removed."""
         from kiro_crew.cron_script import McpToolClient
 
+        monkeypatch.setattr(pc, "IS_WINDOWS", False)  # the POSIX stop path
         cleanup_file = tmp_path / "sandbox_cleanup"
         cleanup_file.write_text("temp")
         client = object.__new__(McpToolClient)

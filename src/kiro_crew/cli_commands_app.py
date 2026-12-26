@@ -7,7 +7,8 @@ URL is cloned first, with the operator's own git credentials (``_resolve_install
 running gateway when one answers (``_apply_through_gateway``); otherwise it is applied
 to the files alone (``update`` has no file-only form and refuses), ``enable`` and
 ``disable`` say so (``_print_file_only_app_result``),
-and the backend, cron and hook follow-ups are applied or warned about here.
+and the backend, cron and hook follow-ups are applied or warned about here. ``config``
+reads or sets an app's config through the gateway only (``_handle_app_config``).
 
 An owner of the mirror facade ``kiro_crew.cli_commands``: callers and tests reach every
 name here as ``kiro_crew.cli_commands.<name>``, and a patch through the facade reaches
@@ -20,6 +21,7 @@ import argparse
 import asyncio
 import importlib
 import json
+import shutil
 import sys
 import urllib.parse
 from collections.abc import Callable
@@ -129,34 +131,29 @@ def _print_git_update_hint(fetched: FetchedApp | None) -> None:
     """Say how an app installed from a git URL is updated later."""
     if fetched is None:
         return
+    # Call-time import, as in ``_resolve_install_source``: the ``cli_commands``
+    # facade serves this module's names and does not own this one.
+    import socket
+
+    from kiro_crew.shell_quoting import shell_quoted
+
     # Quoted, so a data home with a space in its path still pastes as one argument.
-    checkout = _shell_quoted(str(fetched.checkout))
+    checkout = shell_quoted(str(fetched.checkout))
+    # The same test as the `app update` refusal, so the hint never names a
+    # command that refuses on this platform.
+    if hasattr(socket, "AF_UNIX"):
+        then = f"then kirocrew app update {fetched.name}"
+    else:
+        then = "then press Update (or Sync) on the app's page in the dashboard"
     if fetched.branch:
-        print(
-            f"   To update it later: git -C {checkout} pull, "
-            f"then kirocrew app update {fetched.name}"
-        )
+        print(f"   To update it later: git -C {checkout} pull, {then}")
         return
     # A tag clone fetches only that tag, so a pull would never move it.
     print(
         f"   It is pinned to a tag. To move it to another one: "
         f"git -C {checkout} fetch --depth 1 origin tag <tag>, "
-        f"git -C {checkout} checkout <tag>, then kirocrew app update {fetched.name}"
+        f"git -C {checkout} checkout <tag>, {then}"
     )
-
-
-def _shell_quoted(path: str) -> str:
-    """*path* as one argument of the operator's shell: POSIX quoting, else Windows'."""
-    # Call-time imports, as in ``_resolve_install_source``: the ``cli_commands``
-    # facade serves this module's names and does not own these.
-    import shlex
-    import subprocess
-
-    from kiro_crew import platform_compat
-
-    if platform_compat.IS_WINDOWS:
-        return subprocess.list2cmdline([path])
-    return shlex.quote(path)
 
 
 def _install_app_through_gateway(source: str) -> bool:
@@ -189,6 +186,13 @@ def _apply_through_gateway(
     except app_lifecycle_client.AppGatewayError as exc:
         if action == "enable" and exc.code == _SESSION_APPROVAL_CONSENT_REQUIRED:
             _refuse_session_approval_from_cli(subject)
+        if exc.code == "bot_chat_stop_incomplete":
+            # The action landed (or the app was already gone); only the Bot chats
+            # running its tools did not stop. Say which, and how to stop them.
+            lines = app_lifecycle_client.bot_chat_stop_lines(action, subject, exc.bots)
+            for line in lines or [f"⚠  {str(exc).rstrip('.')}."]:
+                print(line, file=sys.stderr)
+            sys.exit(1)
         # A refusal that already ends its sentence would otherwise print "..".
         print(f"❌ gateway refused: {str(exc).rstrip('.')}. {hint}", file=sys.stderr)
         for line in app_lifecycle_client.gateway_version_lines(exc.gateway_version, refused=True):
@@ -198,7 +202,8 @@ def _apply_through_gateway(
         return False
     name = result.get("name")
     app_name = name if action == "install" and isinstance(name, str) and name else subject
-    app_lifecycle_client.print_result(action, app_name, result)
+    if not app_lifecycle_client.print_result(action, app_name, result):
+        sys.exit(1)  # landed, but a Bot chat still runs the app's tools
     return True
 
 
@@ -214,11 +219,49 @@ def _print_file_only_app_result(app_name: str, *, enabled: bool) -> None:
     )
     # Only an app with a backend process has anything a restart would change.
     if _app_declares_backend(app_name):
+        # A backend the gateway start refuses (an exec one on native Windows) starts
+        # at no restart: say why, as the dashboard enable's ``backend_refused`` does.
+        # The enable is already recorded, so an unreadable manifest keeps today's line.
+        # Call-time import: a module-level import would make this module serve the
+        # name through the ``cli_commands`` facade it does not own.
+        from kiro_crew.apps.backend import exec_backend_platform_refusal
+
+        try:
+            refusal = exec_backend_platform_refusal(app_name) if enabled else None
+        except Exception:  # noqa: BLE001 - the message must not fail a recorded enable
+            refusal = None
+        if refusal:
+            print(f"{message} {refusal}")
+            return
         message += (
             f" Its backend process still {backend}s only at that next start; restart the "
             f"gateway to {backend} it now."
         )
     print(message)
+
+
+def _audit_file_only_toggle(
+    operation: str, app_name: str, *, host_exec: str, error: str | None = None
+) -> None:
+    """Write the ``app_enable``/``app_disable`` row the dashboard route writes for the same action.
+
+    ``error`` None records ``completed``, naming the host-exec grant state the
+    manager has just verified: ``enable_app`` fails when it could not mint the
+    grant, and ``disable_app`` fails when the grant is still present. Any other
+    value records ``failed`` with that error.
+    """
+    if error is None:
+        outcome, resources = "completed", f"app={app_name} host_exec={host_exec}"
+    else:
+        outcome, resources = "failed", f"app={app_name}"
+    sel().log_api_access(
+        caller="cli",
+        source="cli",
+        operation=operation,
+        outcome=outcome,
+        resources=resources,
+        error=error or "",
+    )
 
 
 def _register_unrecorded_builtin(app_name: str) -> None:
@@ -235,6 +278,31 @@ def _register_unrecorded_builtin(app_name: str) -> None:
 
     if app_name in shipped_builtin_names() and get_app(app_name) is None:
         register_builtin_apps()
+
+
+def _set_folded_app_switch(app_name: str, *, on: bool) -> bool:
+    """Answer ``app enable``/``app disable`` for a built-in that folded into a setting.
+
+    True when *app_name* was such a built-in and its setting was written, so the
+    command is done. A running gateway reads the file through its live config
+    watcher, which refreshes every open dashboard.
+    """
+    # Call-time import: a module-level import would make this module serve the
+    # name through the ``cli_commands`` facade it does not own.
+    from kiro_crew.apps.builtin_fold import set_folded_switch
+
+    try:
+        path = set_folded_switch(app_name, on)
+    except Exception as exc:  # noqa: BLE001 - reported, never a traceback
+        print(f"❌ Could not save the setting that replaced {app_name}: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if path is None:
+        return False
+    print(
+        f"✅ {app_name} is part of Kiro Crew now, switched by the {path} setting; "
+        f"turned it {'on' if on else 'off'}."
+    )
+    return True
 
 
 def _refuse_unsafe_app_name(app_name: str) -> None:
@@ -342,6 +410,32 @@ def _app_declares_backend(app_name: str) -> bool:
     return bool(getattr(getattr(manifest, "backend", None), "entryPoint", ""))
 
 
+def _release_app_dependencies(app_name: str) -> None:
+    """Only the gateway uninstalls dependencies, so an app removed out here keeps them all."""
+    from kiro_crew.apps.dependency_ledger import release_dependencies
+
+    warning = release_dependencies(app_name)
+    if warning:
+        print(
+            f"⚠️  {warning} To retry, run this command again with no gateway running.",
+            file=sys.stderr,
+        )
+
+
+def _leave_attached_hosts(app_name: str) -> None:
+    """Tell of the machines attached for the removed app: the gateway's sweep detaches them."""
+    from kiro_crew.apps.hosts_attach import RETRIES, ask_to_detach
+    from kiro_crew.cloud.launch_job import LaunchJobStore
+
+    try:
+        told = ask_to_detach(LaunchJobStore(), app_name, write=False)
+    except Exception as exc:  # noqa: BLE001 - the app is gone; the uninstall stands
+        told = [f"Machines attached for {app_name}: {exc}. {RETRIES}"]
+    for text in told:
+        # A label is the page's text.
+        print(f"⚠️  {safe_terminal_line(text)}", file=sys.stderr)
+
+
 def _warn_backend_not_stopped(app_name: str) -> None:
     """Report that a file-only uninstall could not stop the app's backend."""
     print(
@@ -354,6 +448,33 @@ def _warn_backend_not_stopped(app_name: str) -> None:
         "gateway, or uninstall from the dashboard instead.",
         file=sys.stderr,
     )
+
+
+def _refuse_sandboxed_app_cron_write(app_name: str, command: str, *, enabling: bool) -> None:
+    """Refuse a file-only app command whose cron step would write the sealed store.
+
+    Runs before the command changes anything, so a refusal never leaves an app
+    half-enabled. Only an app that has cron jobs to register or remove is refused;
+    one with none touches no store.
+    """
+    from kiro_crew.apps.bridges import _admitted_app_cron_defs
+    from kiro_crew.cron_service.store import _read_job_records
+    from kiro_crew.cron_service.store_location import sandbox_store_refusal, store_path
+
+    refusal = sandbox_store_refusal(
+        command,
+        "Start the gateway so this goes through it, or run it from your own terminal.",
+    )
+    if refusal is None:
+        return
+    if enabling:
+        owns = bool(_admitted_app_cron_defs(app_name)[0])
+    else:
+        records = _read_job_records(store_path(config_dir()))[0]
+        owns = any(r.get("created_by") == f"app:{app_name}" for r in records)
+    if owns:
+        print(refusal, file=sys.stderr)
+        sys.exit(1)
 
 
 def _cleanup_app_crons_from_scheduler(app_name: str) -> int:
@@ -402,15 +523,18 @@ def _register_app_crons_to_scheduler(app_name: str) -> list[str]:
     least every ``_TIMER_POLL_SECS``, picking up externally-added jobs by
     design. ``register_app_crons_with_service`` applies the same trust gate and
     command/script vetting as the gateway paths and is idempotent (jobs already
-    present by name are skipped). Returns the newly registered job names.
+    present by name are skipped). Returns the newly registered job names; each
+    entry it refused is printed to stderr with its reason, as a gateway enable's
+    warnings are.
     """
     svc = CronService(base_dir=config_dir())
     svc._load()
+    refused: list[str] = []
     try:
         # register_app_crons_with_service is async (routes through the async
         # CronSDK mutators). The CLI is a loop-less process, so drive it with a
         # one-shot event loop. No scheduler is running here, so nothing is armed.
-        registered = asyncio.run(register_app_crons_with_service(app_name, svc))
+        registered = asyncio.run(register_app_crons_with_service(app_name, svc, refused))
         sel().log_api_access(
             caller="cli",
             operation="app_crons_register",
@@ -428,6 +552,8 @@ def _register_app_crons_to_scheduler(app_name: str) -> list[str]:
         raise
     if registered:
         print(f"  registered {len(registered)} cron job(s) with scheduler")
+    for line in refused:
+        print(f"⚠️  {safe_terminal_line(line)}", file=sys.stderr)
     return registered
 
 
@@ -561,7 +687,10 @@ def _handle_app_import(args: argparse.Namespace) -> None:
     print(f"\n✅ wrote {out_dir / 'app.json'}")
 
     if not getattr(args, "install", False):
-        print(f"\n   Run: kirocrew app install {out_dir}")
+        # Call-time import: the ``cli_commands`` facade does not own this name.
+        from kiro_crew.shell_quoting import shell_quoted
+
+        print(f"\n   Run: kirocrew app install {shell_quoted(str(out_dir))}")
         return
 
     result = install_app(str(out_dir))
@@ -620,6 +749,112 @@ def _print_pointer_cleanup(name: str, cleanup: SessionPointerCleanup) -> None:
         )
 
 
+def _config_get_phase(app_name: str, *, setting: bool) -> tuple[object, str]:
+    """GET the app's config through the gateway, or exit 1 saying why it was not read.
+
+    *setting* adds that nothing was set, since a failed read sends no write.
+    """
+    tail = " Nothing was set." if setting else ""
+    try:
+        answer = app_lifecycle_client.app_config_request(app_name, "GET")
+    except app_lifecycle_client.AppGatewayTimeout as exc:
+        print(f"⏳ {str(exc).rstrip('.')}.{tail}", file=sys.stderr)
+        sys.exit(1)
+    except app_lifecycle_client.AppGatewayError as exc:
+        print(
+            f"❌ could not read the config of {app_name}: {str(exc).rstrip('.')}.{tail}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    if answer is None:
+        done = "nothing was set" if setting else "nothing was read"
+        print(
+            f"❌ No running gateway answered, so {done}. Start it (kirocrew gateway) and "
+            "run this again.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    return answer
+
+
+def _set_app_config_value(app_name: str, key: str, raw_value: str) -> None:
+    """Set one top-level *key* of the host-stored config of *app_name*, or exit 1."""
+    # Call-time import: a module-level import would make this module serve the
+    # name through the ``cli_commands`` facade it does not own.
+    from kiro_crew.cli_config import _parse_value
+
+    if not key:
+        print("❌ the key is empty; nothing was set", file=sys.stderr)
+        sys.exit(1)
+    value = _parse_value(raw_value)
+    config, etag = _config_get_phase(app_name, setting=True)
+    if not etag:
+        print(
+            "❌ this app's config is not answered by the host's app config store (the app "
+            "serves its own config route, or the running gateway is older than this "
+            "command; restart it to use `set`). Nothing was set.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    if not isinstance(config, dict):
+        print("❌ the app's config is not a JSON object. Nothing was set.", file=sys.stderr)
+        sys.exit(1)
+    merged = {**config, key: value}
+    try:
+        json.dumps(merged, allow_nan=False)
+    except ValueError:
+        print(
+            "❌ the config would hold a non-finite number (NaN or Infinity), which JSON "
+            "cannot store. Nothing was set.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    check = f" Run `kirocrew app config {app_name} get` to see the current value."
+    try:
+        answer = app_lifecycle_client.app_config_request(
+            app_name, "PUT", config=merged, if_match=etag
+        )
+    except app_lifecycle_client.AppGatewayTimeout as exc:
+        print(
+            f"⏳ {str(exc).rstrip('.')}, so the value may or may not have been set.{check}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    except app_lifecycle_client.AppGatewayError as exc:
+        print(f"❌ {str(exc).rstrip('.')}.{check}", file=sys.stderr)
+        sys.exit(1)
+    if answer is None:
+        # No secret or socket at the PUT's own mint: no request was built.
+        print("❌ No running gateway answered; nothing was set.", file=sys.stderr)
+        sys.exit(1)
+    result, _etag = answer
+    if not (isinstance(result, dict) and result.get("ok") is True):
+        print(f"❌ the gateway's answer did not confirm the change.{check}", file=sys.stderr)
+        sys.exit(1)
+    print(safe_terminal_line(f"✅ {app_name}: {key} = {json.dumps(value)}"))
+
+
+def _handle_app_config(args: argparse.Namespace) -> None:
+    """``kirocrew app config NAME [get | set KEY VALUE]``, through the gateway only."""
+    _refuse_unsafe_app_name(args.name)
+    import socket
+
+    if not hasattr(socket, "AF_UNIX"):
+        # The requests travel only over the dashboard's Unix socket.
+        print(
+            "❌ `kirocrew app config` is not available on native Windows (it needs the "
+            "dashboard's Unix socket). Edit the app's apps/<name>/data/config.json under "
+            "the data home instead.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    if getattr(args, "config_action", None) == "set":
+        _set_app_config_value(args.name, args.key, args.value)
+        return
+    config, _etag = _config_get_phase(args.name, setting=False)
+    print(json.dumps(config, indent=2))
+
+
 def _handle_app(args: argparse.Namespace) -> None:
     """Dispatch app subcommands: install, list, enable, disable, uninstall, info."""
     action = getattr(args, "app_action", None)
@@ -633,6 +868,10 @@ def _handle_app(args: argparse.Namespace) -> None:
 
     if action == "import":
         _handle_app_import(args)
+        return
+
+    if action == "config":
+        _handle_app_config(args)
         return
 
     if action == "install":
@@ -672,36 +911,77 @@ def _handle_app(args: argparse.Namespace) -> None:
         if not apps:
             print("No apps installed.")
             return
-        print(f"{'NAME':<25} {'VERSION':<10} {'STATUS':<10} {'DISPLAY NAME'}")
+        from kiro_crew import sandbox_launch_mark
+        from kiro_crew.apps.permissions_waiting_note import has_permissions_waiting
+        from kiro_crew.sandbox_unavailable import agent_confinement_evidence
+
+        # The agent sandbox hides the owner's approvals, so every declared entry
+        # would read as waiting there: the column says it cannot tell instead.
+        masked = (
+            sandbox_launch_mark.launched_in_sandbox() or agent_confinement_evidence() is not None
+        )
+        print(f"{'NAME':<25} {'VERSION':<10} {'STATUS':<10} {'PERMISSIONS':<12} {'DISPLAY NAME'}")
+        cell = {True: "waiting", False: "-", None: "?"}
+        seen: set[bool | None] = set()
         for app in apps:
             status = "enabled" if app.get("enabled") else "disabled"
+            waiting = None if masked else has_permissions_waiting(str(app["name"]))
+            seen.add(waiting)
             # Every cell prints the same way, on one line, so a stored value
             # holding a newline or control character cannot break the table.
             print(
                 f"{safe_terminal_line(str(app['name'])):<25} "
                 f"{safe_terminal_line(str(app.get('version', '?'))):<10} "
-                f"{status:<10} {safe_terminal_line(str(app.get('displayName', '')))}"
+                f"{status:<10} {cell[waiting]:<12} "
+                f"{safe_terminal_line(str(app.get('displayName', '')))}"
+            )
+        # On stderr, so stdout stays one row per app for a script reading it.
+        if True in seen:
+            print(
+                "\nApps marked waiting have permissions that stay off until you review "
+                "and approve them on the app's page in the dashboard.",
+                file=sys.stderr,
+            )
+        if None in seen:
+            print(
+                "\nApps marked ? could not be checked from this shell (an agent's "
+                "sandbox hides the owner's approvals, or the read failed); the "
+                "dashboard's Library marks each app with permissions waiting.",
+                file=sys.stderr,
             )
 
     elif action == "enable":
+        if _set_folded_app_switch(args.name, on=True):
+            return
         if _run_app_action_through_gateway("enable", args.name):
             return
+        _refuse_sandboxed_app_cron_write(args.name, "kirocrew app enable", enabling=True)
         _register_unrecorded_builtin(args.name)
         result = enable_app(args.name)
         if result.ok:
-            reg = register_app(args.name)
-            _print_file_only_app_result(args.name, enabled=True)
-            if reg.agents:
-                print(f"   Agents registered: {len(reg.agents)}")
-            if reg.skills:
-                print(f"   Skills registered: {len(reg.skills)}")
-            _register_app_crons_to_scheduler(args.name)
+            # The row follows the registrations, as the dashboard route's does.
+            try:
+                reg = register_app(args.name)
+                _print_file_only_app_result(args.name, enabled=True)
+                for warning in result.warnings:
+                    print(f"⚠️  {safe_terminal_line(warning)}", file=sys.stderr)
+                if reg.agents:
+                    print(f"   Agents registered: {len(reg.agents)}")
+                if reg.skills:
+                    print(f"   Skills registered: {len(reg.skills)}")
+                _register_app_crons_to_scheduler(args.name)
+            except Exception as exc:
+                _audit_file_only_toggle("app_enable", args.name, host_exec="", error=str(exc) or "")
+                raise
+            _audit_file_only_toggle("app_enable", args.name, host_exec="granted")
             _warn_hooks_need_restart(args.name)
-        elif getattr(result, "error_code", "") == _SESSION_APPROVAL_CONSENT_REQUIRED:
-            _refuse_session_approval_from_cli(args.name)
         else:
-            print(f"❌ {result.error}", file=sys.stderr)
-            sys.exit(1)
+            _audit_file_only_toggle("app_enable", args.name, host_exec="", error=result.error or "")
+            if getattr(result, "error_code", "") == _SESSION_APPROVAL_CONSENT_REQUIRED:
+                _refuse_session_approval_from_cli(args.name)
+            else:
+                print(f"❌ {result.error}", file=sys.stderr)
+                sys.exit(1)
 
     elif action == "update":
         source = getattr(args, "source", None)
@@ -746,8 +1026,11 @@ def _handle_app(args: argparse.Namespace) -> None:
 
     elif action == "disable":
         _refuse_unsafe_app_name(args.name)
+        if _set_folded_app_switch(args.name, on=False):
+            return
         if _run_app_action_through_gateway("disable", args.name):
             return
+        _refuse_sandboxed_app_cron_write(args.name, "kirocrew app disable", enabling=False)
         _register_unrecorded_builtin(args.name)
         _cleanup_app_crons_from_scheduler(args.name)
         # Flip the authoritative flag BEFORE tearing resources down. A running gateway
@@ -766,6 +1049,14 @@ def _handle_app(args: argparse.Namespace) -> None:
         # silent re-registration nobody sees.
         result = disable_app(args.name)
         deregistered = _deregister_or_report(args.name)
+        # The row follows the teardown, as the dashboard route's does.
+        if not result.ok:
+            audit_error: str | None = result.error or ""
+        elif not deregistered:
+            audit_error = "some of its resources could not be removed"
+        else:
+            audit_error = None
+        _audit_file_only_toggle("app_disable", args.name, host_exec="revoked", error=audit_error)
         if not result.ok:
             print(f"❌ {result.error}", file=sys.stderr)
             sys.exit(1)
@@ -799,6 +1090,7 @@ def _handle_app(args: argparse.Namespace) -> None:
             payload={"purge_data": bool(getattr(args, "purge_data", False))},
         ):
             return
+        _refuse_sandboxed_app_cron_write(args.name, "kirocrew app uninstall", enabling=False)
         # Precondition before anything destructive: the same reason the dashboard
         # handler checks here rather than inside uninstall_app. deregister_app()
         # below is irreversible, so a grant that cannot be dropped has to abort
@@ -840,6 +1132,8 @@ def _handle_app(args: argparse.Namespace) -> None:
             cleanup = discard_app_session_pointers(args.name)
             print(f"✅ {result.message}")
             _print_pointer_cleanup(args.name, cleanup)
+            _release_app_dependencies(args.name)
+            _leave_attached_hosts(args.name)
             if declares_backend or recorded_port is not None:
                 _warn_backend_not_stopped(args.name)
             if not deregistered:
@@ -860,6 +1154,8 @@ def _handle_app(args: argparse.Namespace) -> None:
             # it runs here rather than only on the success path.
             if _app_already_gone(result):
                 _print_pointer_cleanup(args.name, discard_app_session_pointers(args.name))
+                _release_app_dependencies(args.name)
+                _leave_attached_hosts(args.name)
             print(f"❌ {result.error}", file=sys.stderr)
             sys.exit(1)
 
@@ -890,10 +1186,47 @@ def _handle_app(args: argparse.Namespace) -> None:
             print(f"✅ {args.name} is now in dev mode")
             print("   UI files served with no-store; edits under ui/ trigger a live reload")
             print("   in the dashboard within ~1s (picked up by the gateway watcher).")
-            print("   Tip: symlink the installed ui/ to your source tree for zero-copy edits.")
+            if sys.platform == "win32":
+                # A directory symlink on Windows needs Developer Mode or an
+                # elevated shell; a junction needs neither.
+                from kiro_crew.apps.manager import apps_dir
+
+                ui_path = apps_dir() / args.name / "ui"
+                print("   Tip: link the installed ui/ to your source tree for zero-copy edits.")
+                print("   On Windows use a directory junction (no admin needed), from cmd:")
+                print(f'     ren "{ui_path}" ui.bak')
+                print(f'     mklink /J "{ui_path}" "<source>\\ui"')
+                print(f"     kirocrew app dev {args.name} --confirm-out-of-install-root")
+                print("   The installed ui/ is kept as ui.bak. The last step binds the dev")
+                print("   grant to the link target. The junction target must be a")
+                print("   local absolute path. A directory symlink there needs")
+                print("   Developer Mode or an elevated shell.")
+            else:
+                print("   Tip: symlink the installed ui/ to your source tree for zero-copy edits.")
             print(f"   Turn off with: kirocrew app dev {args.name} --off")
         else:
             print(f"✅ {args.name} dev mode off (normal caching restored)")
+
+    elif action == "startup":
+        from kiro_crew.apps.startup_modules import set_approval
+
+        approve = not getattr(args, "revoke", False)
+        startup_result = set_approval(args.name, approve)
+        if "error" in startup_result:
+            print(f"❌ {startup_result['error']}", file=sys.stderr)
+            sys.exit(1)
+        if not approve:
+            print(f"✅ {args.name}: startup approval withdrawn; it stops at each tab's next load")
+        elif startup_result["state"] == "admitted":
+            print(f"✅ {args.name}: {startup_result['entry']} runs in every dashboard tab")
+            print("   from each tab's next load. Withdraw with:")
+            print(f"   kirocrew app startup {args.name} --revoke")
+        else:
+            # Approved, but something else keeps it from running; say what.
+            print(
+                f"⚠️  {args.name}: approved, but {startup_result['state']}: "
+                f"{startup_result['reason']}"
+            )
 
     elif action == "info":
         info = get_app(args.name)
@@ -931,12 +1264,21 @@ def _handle_app(args: argparse.Namespace) -> None:
             sys.exit(1)
         print(f"✅ Scaffolded app: {app_dir}")
         print("   Edit app.json, add agents and skills, then:")
+        # Call-time import: the ``cli_commands`` facade does not own this name.
+        from kiro_crew.shell_quoting import shell_quoted
+
+        # Quoted, so a folder with a space in its path still pastes as one argument.
         if include_ui:
+            if shutil.which("npm") is None:
+                print(
+                    "   ⚠️  npm is not on PATH. The UI build needs Node.js and npm: "
+                    "install Node.js (npm comes with it) from https://nodejs.org"
+                )
             # One command per line: Windows PowerShell 5.1 rejects `&&`.
-            print(f"   cd {app_dir}/ui")
+            print(f"   cd {shell_quoted(f'{app_dir}/ui')}")
             print("   npm install")
             print("   npm run build")
-        print(f"   kirocrew app install {app_dir}")
+        print(f"   kirocrew app install {shell_quoted(str(app_dir))}")
 
     else:
         # No sub-action (the subparser is not `required`, matching every CLI
@@ -944,7 +1286,7 @@ def _handle_app(args: argparse.Namespace) -> None:
         # 2, the argparse convention, so `kirocrew app && …` stops instead of
         # proceeding on a 0 after a typo.
         print(
-            "Usage: kirocrew app {install|list|enable|update|disable|uninstall|info|init}",
+            "Usage: kirocrew app {install|list|enable|update|disable|uninstall|info|startup|init}",
             file=sys.stderr,
         )
         sys.exit(2)

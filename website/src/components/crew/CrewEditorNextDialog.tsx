@@ -8,7 +8,8 @@
  * The header shows the mate's identity; the X close button is rendered by
  * DialogContent itself.
  */
-import { Loader2, ChevronRight, Wrench, Plug, BookOpen, ScrollText, FileText, type LucideIcon } from 'lucide-react'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
+import { Loader2, ChevronRight, Wrench, Plug, BookOpen, ScrollText, FileText, SlidersHorizontal, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -16,19 +17,22 @@ import {
 } from '../ui/dialog'
 import { Btn, SendBtn } from '../ui'
 import { i18nT } from '../../i18n/t'
+import { fmtList } from '../../i18n/format'
 import SimpleSelect from '../SimpleSelect'
 import { toolMeta } from './toolMeta'
 import CrewAvatar from '../CrewAvatar'
 import CrewAvatarBuilder from '../CrewAvatarBuilder'
 import CrewAvatarButton from './CrewAvatarButton'
 import { retiredCueFrom, motionsFrom, soundsFrom } from '../../lib/crewAvatarState'
-import { DisplayNameField, Field, WorkspaceField, WorkspaceModal, ModelField, EffortField, SessionColorField, memberMemoryState } from './crewFields'
+import { DescriptionField, DisplayNameField, Field, WorkspaceField, WorkspaceModal, ModelField, EffortField, SessionColorField, TriggersField, memberMemoryState } from './crewFields'
 import ErrorNotice from '../ErrorNotice'
+import TruncatedText from '../TruncatedText'
 import { useDialogConfirm } from './useDialogConfirm'
 import { effortLabel } from '../../lib/effort'
-import { crewCapabilitiesApi, crewCapabilitiesKey, capabilityKey, type CapabilityRow, type CapabilityPreview, type CapabilityDraft } from '../../api/crewCapabilities'
+import { crewCapabilitiesApi, crewCapabilitiesKey, crewWorkerKitKey, capabilityKey, type CapabilityRow, type CapabilityPreview, type CapabilityDraft, type CapabilityView } from '../../api/crewCapabilities'
 import CrewApprovalsEditor from './CrewApprovalsEditor'
 import WorkerKitPane from './WorkerKitPane'
+import { workerKitErrorText } from './workerKitErrors'
 import { templateDisplayName, mateAbilitiesLabel } from './builtFromName'
 import { skillLabel } from './workerKitLabels'
 import { crewDisplayName } from '../AgentSelector'
@@ -36,29 +40,37 @@ import CrewWakeSection from '../CrewWakeSection'
 import CrewWebhookSection from '../CrewWebhookSection'
 import MemoryDocCard from '../../pages/overview/MemoryDocCard'
 import MemoryRecordsEditor from '../../pages/overview/MemoryRecordsEditor'
+import { storeDisplayName } from '../../pages/overview/MemoryStoreCard'
 import MemoryBackupsCard from '../../pages/overview/MemoryBackupsCard'
 import MemoryRetiredCard from '../../pages/overview/MemoryRetiredCard'
 import MemoryCarveCard from '../../pages/overview/MemoryCarveCard'
 import { api } from '../../api/client'
 import { pathBasename } from '../../utils/pathBasename'
-import { apiErrorCode } from '../../api/apiError'
+import { ApiError, apiErrorCode } from '../../api/apiError'
 import { isDeadlineError } from '../../api/queryClient'
+import { parseErrorField, reportForError } from '../../utils/errorReport'
 import { type CrewEditorController } from './useCrewEditor'
 import CrewEditorNextRail from './CrewEditorNextRail'
+import CrewSoulCard from './CrewSoulCard'
 import { uiLocation } from '../../uiLocations/uiLocation'
 
-export type NextSection = 'general' | 'builtFrom' | 'approvals' | 'schedules' | 'webhooks' | 'memory' | 'danger'
+export type NextSection = 'general' | 'soul' | 'builtFrom' | 'approvals' | 'schedules' | 'webhooks' | 'memory' | 'danger'
 type MemoryTab = 'profile' | 'memories' | 'recovery'
 
-/** What the Abilities pane shows for a failed capabilities read. A read the
- *  gateway gave up on (`capabilities_unavailable`, its code as its message) and
- *  one the dashboard's own deadline ended (the untranslated `deadline exceeded`)
- *  carry no sentence of their own, so both read as the pane's load error. */
+/** The sentence under the Abilities pane's load error, never the code. A read
+ *  past either deadline (the gateway's `reason: timed_out`, or the dashboard's
+ *  own, the untranslated `deadline exceeded`) names the likely causes; any other
+ *  `capabilities_unavailable` points at the gateway log; any other refusal, such
+ *  as `invalid_spec` for a Bot file that no longer parses, reads as the sentence
+ *  Add abilities shows for the same code. */
 function capabilitiesLoadErrorText(error: unknown): string {
-  if (isDeadlineError(error) || apiErrorCode(error) === 'capabilities_unavailable') {
-    return i18nT('crewEditorNext.load_error')
+  const timedOut = isDeadlineError(error)
+    || (error instanceof ApiError && parseErrorField(error.body, 'reason') === 'timed_out')
+  if (timedOut) return i18nT('crewEditorNext.load_error_timed_out')
+  if (apiErrorCode(error) === 'capabilities_unavailable') {
+    return i18nT('crewEditorNext.load_error_details')
   }
-  return error instanceof Error ? error.message : i18nT('crewEditorNext.load_error')
+  return workerKitErrorText(error) ?? i18nT('crewEditorNext.load_error_details')
 }
 
 /** Split a skill id into owner/namespace + skill name, and de-slugify the name
@@ -82,6 +94,23 @@ function resourceLabel(id: string): string {
   return id.startsWith('file://') ? id.slice('file://'.length) || id : id
 }
 
+/** kiro-cli's spellings of the terminal tool's `toolsSettings` key
+ *  (`tools_settings_aliases._TOOLS_SETTINGS_ALIAS_GROUPS`). */
+const TERMINAL_SETTINGS_IDS = new Set(['shell', 'execute_bash', 'executeBash', 'executeCmd', 'execute_cmd'])
+
+/** One `toolsSettings` key in words, or as the file names it when it is not a known one. */
+function toolsSettingWord(key: string): string {
+  if (key === 'deniedCommands') return i18nT('crewEditorNext.band_tools_settings_denied_commands')
+  if (key === 'allowedCommands') return i18nT('crewEditorNext.band_tools_settings_allowed_commands')
+  return key
+}
+
+/** The settings a Tool settings row sets, in words; '' when it sets none. */
+function toolsSettingsWords(row: CapabilityRow): string {
+  if (!row.value || typeof row.value !== 'object') return ''
+  return fmtList(Object.keys(row.value).map(toolsSettingWord))
+}
+
 /** The label a capability row shows in a band. */
 function bandRowLabel(row: CapabilityRow): string {
   if (row.section === 'skills') {
@@ -90,7 +119,19 @@ function bandRowLabel(row: CapabilityRow): string {
   if (row.section === 'resources') return resourceLabel(row.id)
   if (row.section === 'tools') return row.label || toolMeta(row.id).label
   if (row.section === 'prompt') return i18nT('crewEditorNext.band_directions')
+  if (row.section === 'toolsSettings' && TERMINAL_SETTINGS_IDS.has(row.id)) {
+    return i18nT('crewEditorNext.band_tools_settings_terminal')
+  }
   return row.label || row.id
+}
+
+/** What a row's Remove confirm names: its label, and for a tool's settings
+ *  the settings that go with it too, so the title says what is removed. */
+function bandRowRemoveName(row: CapabilityRow): string {
+  const settings = row.section === 'toolsSettings' ? toolsSettingsWords(row) : ''
+  return settings
+    ? i18nT('crewEditorNext.band_tools_settings_name', { tool: bandRowLabel(row), settings })
+    : bandRowLabel(row)
 }
 
 /** A row's secondary line — a tool's description, an MCP server's host/command,
@@ -105,6 +146,8 @@ function bandRowSecondary(row: CapabilityRow): string {
       if (typeof t.command === 'string') return pathBasename(t.command) || t.command
     }
   }
+  // A tool's settings row: the settings it sets, in words.
+  if (row.section === 'toolsSettings') return toolsSettingsWords(row)
   return ''
 }
 
@@ -112,7 +155,9 @@ function bandRowSecondary(row: CapabilityRow): string {
  *  group starts collapsed (Tools is the long one, so it does). Behaviour
  *  directions is the one prompt slot an add fills; it leads, as it shapes how
  *  the worker uses everything below it. Resources lists every other `resources`
- *  entry the agent loads (a `file://` document or glob), so none is left off. */
+ *  entry the agent loads (a `file://` document or glob), so none is left off.
+ *  Tool settings lists each tool's settings the Bot's file adds beyond the base
+ *  (a terminal tool's blocked commands among them), so a person can remove them. */
 const BAND_KINDS: {
   section: CapabilityRow['section']
   heading: () => string
@@ -124,6 +169,7 @@ const BAND_KINDS: {
   { section: 'mcpServers', heading: () => i18nT('crewEditorNext.stat_mcp_servers'), Icon: Plug, collapsed: false },
   { section: 'skills', heading: () => i18nT('crewEditorNext.tab_skills'), Icon: BookOpen, collapsed: false },
   { section: 'resources', heading: () => i18nT('crewEditorNext.band_resources'), Icon: FileText, collapsed: false },
+  { section: 'toolsSettings', heading: () => i18nT('crewEditorNext.band_tools_settings'), Icon: SlidersHorizontal, collapsed: false },
 ]
 
 /** One collapsible kind group (Tools / MCP servers / Skills / Resources) inside a band. */
@@ -177,7 +223,7 @@ function BandKindGroup({
                   </p>
                 ) : (
                   <div className="flex min-w-0 flex-1 items-baseline gap-2">
-                    <span className="min-w-0 flex-1 truncate text-[12px] text-text" title={r.id}>{bandRowLabel(r)}</span>
+                    <TruncatedText full={r.id} className="min-w-0 flex-1 text-[12px] text-text">{bandRowLabel(r)}</TruncatedText>
                     {secondary && <span className="min-w-0 flex-1 truncate text-[11px] text-muted">{secondary}</span>}
                   </div>
                 )}
@@ -258,11 +304,139 @@ function CapabilityBand({
   )
 }
 
+type ParentChange = CapabilityView['parent_changes'][number]
+
+/** Whether a value holds the view's mask (`[REDACTED]`, `[REDACTED: …]`). */
+const holdsMask = (v: unknown): boolean =>
+  typeof v === 'string' ? v.includes('[REDACTED') : !!v && typeof v === 'object' && Object.values(v).some(holdsMask)
+
+/** A server entry's fields; anything else has none. */
+const serverEntry = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {})
+
+/** A changed server's field names, never a value: `shown` differ in the masked
+ *  view; `hidden` hold a masked value it cannot compare, so may differ too. */
+function parentChangedFields(c: ParentChange): { shown: string[]; hidden: string[] } {
+  const before = serverEntry(c.before)
+  const after = serverEntry(c.after)
+  const names = Object.keys({ ...before, ...after })
+  const shown = names.filter(k => JSON.stringify(before[k]) !== JSON.stringify(after[k]))
+  const hidden = names.filter(k => !shown.includes(k) && (holdsMask(before[k]) || holdsMask(after[k])))
+  return { shown, hidden }
+}
+
+/** The Parent updates that wait for the owner: ones that need approval and no
+ *  override covers. A changed server is left out only when the bot's own copy
+ *  already has every changed field as the Parent has it now, none of them masked. */
+function waitingParentChanges(view: CapabilityView): ParentChange[] {
+  return view.parent_changes.filter(c => {
+    if (!c.requires_approval || c.conflict) return false
+    if (c.section !== 'mcpServers' || c.kind !== 'changed') return true
+    const own = view.rows.find(r => r.section === 'mcpServers' && r.id === c.id && r.present)
+    if (!own) return true
+    const { shown, hidden } = parentChangedFields(c)
+    const mine = serverEntry(own.value)
+    const after = serverEntry(c.after)
+    return hidden.length > 0 || shown.some(f => holdsMask(after[f]) || JSON.stringify(mine[f]) !== JSON.stringify(after[f]))
+  })
+}
+
+/** A waiting update as a band row, so it is named the way the bands name it. */
+function parentChangeRow(c: ParentChange): CapabilityRow {
+  return { section: c.section, id: c.id, label: '', state: 'inherited', present: true, value: c.after }
+}
+
+/** "New" (for an approval, that it then runs without asking), or what changed:
+ *  for a server the changed field names and the fields a hidden value is in. */
+function parentChangeKind(c: ParentChange): string {
+  if (c.kind === 'added') {
+    return AUTO_RUN_SECTIONS.includes(c.section) ? i18nT('crewEditorNext.parent_new_auto_run') : i18nT('crewEditorNext.parent_new')
+  }
+  if (c.section !== 'mcpServers') return i18nT('crewEditorNext.parent_changed')
+  const { shown, hidden } = parentChangedFields(c)
+  const hiddenIn = fmtList(hidden, { type: 'disjunction' })
+  if (shown.length === 0) {
+    return hidden.length ? i18nT('crewEditorNext.parent_changed_hidden', { fields: hiddenIn }) : i18nT('crewEditorNext.parent_changed')
+  }
+  return hidden.length
+    ? i18nT('crewEditorNext.parent_changed_fields_hidden', { fields: fmtList(shown), hidden: hiddenIn })
+    : i18nT('crewEditorNext.parent_changed_fields', { fields: fmtList(shown) })
+}
+
+/** Where a waiting update is listed: the bands' headings, and an approval under
+ *  Auto-run (only an added one waits, so each row is a new grant). */
+const AUTO_RUN_SECTIONS: CapabilityRow['section'][] = ['allowedTools', 'autoApprove']
+const PARENT_UPDATE_GROUPS: { sections: CapabilityRow['section'][]; heading: () => string }[] = [
+  { sections: ['mcpServers'], heading: () => i18nT('crewEditorNext.stat_mcp_servers') },
+  { sections: ['tools'], heading: () => i18nT('crewEditorNext.tab_tools') },
+  { sections: ['skills'], heading: () => i18nT('crewEditorNext.tab_skills') },
+  { sections: ['resources'], heading: () => i18nT('crewEditorNext.band_resources') },
+  { sections: AUTO_RUN_SECTIONS, heading: () => i18nT('crewEditorNext.parent_auto_run') },
+]
+
+/** The Parent's updates this member has not taken yet, each with its own Accept. */
+function ParentUpdatesBand({
+  template, changes, onAccept, busy, disabled, approvalsDraft,
+}: {
+  template: string
+  changes: ParentChange[]
+  onAccept: (change: ParentChange) => void
+  busy: string | null
+  disabled: boolean
+  /** An unsaved Approvals change, which keeps every Accept off until it goes. */
+  approvalsDraft: boolean
+}) {
+  return (
+    <section className="flex flex-col gap-2 rounded-md border border-border bg-bg-elevated p-3" data-testid="next-band-parent-updates">
+      <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-strong">{i18nT('crewEditorNext.parent_updates', { name: template })}</span>
+      {approvalsDraft && (
+        <span className="text-[11px] text-muted" data-testid="next-band-parent-updates-wait">{i18nT('crewEditorNext.parent_accept_wait_approvals')}</span>
+      )}
+      {PARENT_UPDATE_GROUPS.map(group => {
+        const items = changes.filter(c => group.sections.includes(c.section))
+        if (items.length === 0) return null
+        return (
+          <div key={group.sections[0]} className="flex flex-col gap-1">
+            <span className="text-[12px] font-medium text-text">{group.heading()}</span>
+            <ul className="m-0 flex list-none flex-col divide-y divide-border rounded-md border border-border p-0">
+              {items.map(c => {
+                const key = capabilityKey(c)
+                const row = parentChangeRow(c)
+                // A server's host or command as the Parent has it now.
+                const where = bandRowSecondary(row)
+                return (
+                  <li key={key} className="flex min-w-0 items-center justify-between gap-3 px-2.5 py-1" data-testid="next-band-parent-updates-row">
+                    <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+                      <span className="min-w-0 max-w-full truncate text-[12px] text-text" title={c.id}>{bandRowLabel(row)}</span>
+                      <span className="min-w-0 text-[11px] text-muted">{parentChangeKind(c)}</span>
+                      {where && <span className="min-w-0 truncate text-[11px] text-muted">{where}</span>}
+                    </div>
+                    <Btn
+                      type="button"
+                      onClick={() => onAccept(c)}
+                      disabled={disabled || busy !== null}
+                      busy={busy === key}
+                      data-testid={`next-parent-accept-${c.section}-${c.id}`}
+                      className="shrink-0 px-2 py-0.5 text-[11px] text-accent"
+                    >
+                      {busy === key ? i18nT('crewEditorNext.parent_accepting') : i18nT('crewEditorNext.parent_accept')}
+                    </Btn>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        )
+      })}
+    </section>
+  )
+}
+
 
 export default function CrewEditorNextDialog({
   ctl,
   initialSection,
   onSectionChange,
+  onOpenProfile,
 }: {
   ctl: CrewEditorController
   /** The section to show when the editor opens on a crewmate (a deep link's
@@ -271,6 +445,11 @@ export default function CrewEditorNextDialog({
   /** Told which section is showing while the editor is open, and `null` once it
    *  closes, so a host can report guide facts about it. */
   onSectionChange?: (section: NextSection | null) => void
+  /** Opens the edited bot's Profile card on its Profile tab, and closes this
+   *  editor. The card holds the settings this editor does not (its sessions
+   *  and their list switch, goals, permission, harness, workers), so General
+   *  points there. Run through the editor's leave guard. */
+  onOpenProfile?: (name: string) => void
 }) {
   // Which sidebar section is showing. Local; hook declared before any early
   // return so hook order stays stable.
@@ -289,6 +468,10 @@ export default function CrewEditorNextDialog({
   // failure. Removal is the one editable action in the capabilities view.
   const [removeBusy, setRemoveBusy] = useState<string | null>(null)
   const [removeError, setRemoveError] = useState<string | null>(null)
+  // The Parent update being accepted (its capabilityKey), and what to say after:
+  // a refusal is blocking; a save that landed without the row given is partial.
+  const [acceptBusy, setAcceptBusy] = useState<string | null>(null)
+  const [acceptNote, setAcceptNote] = useState<{ text: string; impact: 'blocking' | 'partial' } | null>(null)
   // Which Memory sub-tab is showing.
   const [memoryTab, setMemoryTab] = useState<MemoryTab>('profile')
   // Approvals draft state is OWNED HERE, not inside CrewApprovalsEditor, so an
@@ -304,8 +487,15 @@ export default function CrewEditorNextDialog({
     setApprovalsPending({})
     setApprovalsPreview(null)
   }, [ctl.editing])
+  // A Remove or Accept note speaks about the bot it was shown for, and the
+  // dialog stays mounted across opens: closing or switching bots drops it.
+  useEffect(() => {
+    setRemoveError(null)
+    setAcceptNote(null)
+  }, [ctl.editing, ctl.open])
   // Read-only capability view of the agent template this crewmate is built on.
   // Same source the classic Capabilities pane reads; here it is display-only.
+  const deleteHeld = useOwnerOnlyAction('bot.delete')
   const capsQuery = useQuery({
     queryKey: ctl.open ? crewCapabilitiesKey(ctl.editing) : ['crew-capabilities', '__closed__'],
     queryFn: () => crewCapabilitiesApi.get(ctl.editing),
@@ -335,12 +525,21 @@ export default function CrewEditorNextDialog({
     const revision = capsQuery.data?.revision
     if (!row.remove || !revision) return
     const ok = await confirm({
-      title: i18nT('crewEditorNext.band_remove_confirm_title', { name: bandRowLabel(row) }),
-      body: i18nT('crewEditorNext.band_remove_confirm_body'),
+      title: i18nT('crewEditorNext.band_remove_confirm_title', { name: bandRowRemoveName(row) }),
+      // Removing a tool's settings drops its limits (and any grant it holds).
+      body: row.section === 'toolsSettings'
+        ? i18nT('crewEditorNext.band_remove_settings_confirm_body')
+        : i18nT('crewEditorNext.band_remove_confirm_body'),
       confirmLabel: i18nT('crewEditorNext.band_remove'),
     })
     if (!ok) return
     const key = capabilityKey(row)
+    // The Bot's file feeds both the bands and Add abilities' own view, whose
+    // notice about blocked commands a Tool settings remove lifts.
+    const refresh = () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: crewCapabilitiesKey(ctl.editing) }),
+      queryClient.invalidateQueries({ queryKey: crewWorkerKitKey(ctl.editing) }),
+    ])
     setRemoveBusy(key)
     setRemoveError(null)
     try {
@@ -355,16 +554,73 @@ export default function CrewEditorNextDialog({
       }
       const previewed = await crewCapabilitiesApi.preview(ctl.editing, draft)
       await crewCapabilitiesApi.save(ctl.editing, { ...draft, preview_token: previewed.preview_token })
-      await queryClient.invalidateQueries({ queryKey: crewCapabilitiesKey(ctl.editing) })
+      await refresh()
     } catch (e) {
       if (apiErrorCode(e) === 'stale_revision') {
-        await queryClient.invalidateQueries({ queryKey: crewCapabilitiesKey(ctl.editing) })
+        await refresh()
         setRemoveError(i18nT('crewEditorNext.band_remove_stale'))
         return
       }
-      setRemoveError(e instanceof Error ? e.message : i18nT('crewEditorNext.load_error'))
+      setRemoveError(workerKitErrorText(e) ?? i18nT('crewEditorNext.load_error'))
     } finally {
       setRemoveBusy(null)
+    }
+  }
+
+  // Accept one waiting Parent update: confirm, then preview and save it alone
+  // in `accept_parent`. Saving publishes a new private copy and rebinds the
+  // member, so this ends as an Approvals save does: refresh the bindings and
+  // re-seed the template the dialog holds.
+  const acceptParentChange = async (change: ParentChange) => {
+    const view = capsQuery.data
+    if (!view) return
+    const name = bandRowLabel(parentChangeRow(change))
+    const ok = await confirm({
+      title: i18nT('crewEditorNext.parent_accept_confirm_title', { name }),
+      // The Parent the view names; the member's own binding is its private copy.
+      body: AUTO_RUN_SECTIONS.includes(change.section)
+        ? i18nT('crewEditorNext.parent_accept_confirm_body_auto_run', { name })
+        : i18nT('crewEditorNext.parent_accept_confirm_body', { name, template: templateDisplayName(view.template.name) }),
+      confirmLabel: i18nT('crewEditorNext.parent_accept'),
+      danger: false,
+    })
+    if (!ok) return
+    setAcceptBusy(capabilityKey(change))
+    setAcceptNote(null)
+    ctl.setCapabilityBusy(true)
+    try {
+      const draft: CapabilityDraft = {
+        revision: view.revision,
+        enroll: false,
+        operations: [],
+        accept_parent: [{ section: change.section, id: change.id }],
+        accept_members: [],
+      }
+      const previewed = await crewCapabilitiesApi.preview(ctl.editing, draft)
+      const saved = await crewCapabilitiesApi.save(ctl.editing, { ...draft, preview_token: previewed.preview_token })
+      queryClient.setQueryData(crewCapabilitiesKey(ctl.editing), saved)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['agentDetail'] }),
+        queryClient.invalidateQueries({ queryKey: ['agents-installed'] }),
+        queryClient.invalidateQueries({ queryKey: ['kirocrew-agents'] }),
+      ])
+      ctl.onCapabilitiesSaved()
+      // An accepted row the saved spec does not carry (an approval a security
+      // setting withholds, or one whose server is off) is saved as not given;
+      // say so rather than let the row just disappear.
+      if (!saved.rows.some(r => r.section === change.section && r.id === change.id && r.present)) {
+        setAcceptNote({ text: i18nT('crewEditorNext.parent_accept_withheld', { name }), impact: 'partial' })
+      }
+    } catch (e) {
+      if (apiErrorCode(e) === 'stale_revision') {
+        await queryClient.invalidateQueries({ queryKey: crewCapabilitiesKey(ctl.editing) })
+        setAcceptNote({ text: i18nT('crewEditorNext.parent_accept_stale'), impact: 'blocking' })
+        return
+      }
+      setAcceptNote({ text: workerKitErrorText(e) ?? i18nT('crewEditorNext.load_error'), impact: 'blocking' })
+    } finally {
+      setAcceptBusy(null)
+      ctl.setCapabilityBusy(false)
     }
   }
 
@@ -396,7 +652,7 @@ export default function CrewEditorNextDialog({
   }
 
   const {
-    editing, editingAgent, displayName, setDisplayName, sessionColor, setSessionColor,
+    editing, editingAgent, displayName, setDisplayName, description, setDescription, sessionColor, setSessionColor, triggers, setTriggers,
     kiroAgent, kiroAgentOptions, templateFieldLabel, persistTemplateSwitch, templateSwitchError,
     templateProvenance, capabilityDirty, capabilityBusy, capabilityLoading, capabilityReadFailed,
     editAvatar, openAvatarBuilder, avatarBuilderOpen, applyAvatar, closeAvatarBuilder, onAvatarImageError,
@@ -490,9 +746,12 @@ export default function CrewEditorNextDialog({
     : kiroAgentOptions
 
   const caps = capsQuery.data
+  const parentUpdates = caps ? waitingParentChanges(caps) : []
+  const approvalsDraft = Object.keys(approvalsPending).length > 0
 
   const sections: { key: NextSection; label: string }[] = [
     { key: 'general', label: i18nT('crewEditorNext.section_general') },
+    { key: 'soul', label: i18nT('crewEditorNext.section_soul') },
     { key: 'builtFrom', label: i18nT('crewEditorNext.section_capabilities') },
     { key: 'approvals', label: i18nT('crewEditorNext.tab_approvals') },
     { key: 'schedules', label: i18nT('crewEditorNext.tab_schedules') },
@@ -526,7 +785,8 @@ export default function CrewEditorNextDialog({
     : memoryState === 'private'
       ? i18nT('pages.kiroCrewAgentsPage.private_memory_owned')
       : memoryState === 'legacy'
-        ? (editing === 'default' ? i18nT('pages.kiroCrewAgentsPage.global_memory_v1') : i18nT('pages.kiroCrewAgentsPage.private_memory_legacy'))
+        // A bot that uses a store it does not own: Global memory, or the hand-declared store by name.
+        ? (memoryStore === 'default' ? i18nT('pages.kiroCrewAgentsPage.uses_global_memory_v1') : storeDisplayName({ name: memoryStore, is_default: false }))
         : i18nT(memoryState === 'ownership_mismatch' ? 'pages.kiroCrewAgentsPage.memory_binding_mismatch_diagnostic' : 'pages.kiroCrewAgentsPage.memory_binding_unavailable_diagnostic', { command: 'kirocrew doctor' })
 
   const memoryTabs: { key: MemoryTab; label: string }[] = [
@@ -614,11 +874,31 @@ export default function CrewEditorNextDialog({
                     </div>
                   </div>
 
+                  {/* The bot's other settings page: a person looking here for
+                      its sessions or permission finds the way to them. */}
+                  {onOpenProfile && (
+                    <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-bg-accent px-3 py-2.5" data-testid="next-open-profile-row">
+                      <span className="min-w-0 flex-1 break-words text-[12px] text-muted">
+                        {i18nT('crewEditorNext.more_on_profile', { name: displayName.trim() || editing })}
+                      </span>
+                      <Btn
+                        className="shrink-0"
+                        onClick={() => ctl.leaveGate(() => onOpenProfile(editing))}
+                        disabled={navBlocked}
+                        data-testid="next-open-profile"
+                      >
+                        {i18nT('crewEditorNext.open_profile')}
+                      </Btn>
+                    </div>
+                  )}
+
                   {/* Single clean column — each field is itself: label on top,
                       control, hint below. No side-by-side columns, no row
                       wrappers wrapping components that already carry their own
                       label/hint. This is the layout these fields are built for. */}
                   <DisplayNameField value={displayName} onChange={setDisplayName} fallback={editing} />
+                  <DescriptionField value={description} onChange={setDescription} />
+                  <TriggersField value={triggers} onChange={setTriggers} subject="member" />
                   <SessionColorField value={sessionColor} onChange={setSessionColor} subject="member" />
 
                   {ownsFile ? (
@@ -792,13 +1072,28 @@ export default function CrewEditorNextDialog({
                       </div>
                     )}
                     {capsQuery.error && (
-                      // No hand-off: the editor is a modal holding the user's
-                      // unsaved edits in its other sections; the hand-off would
-                      // navigate away and discard them.
+                      // The hand-off goes through the editor's leave guard
+                      // (`leaveGate`): the modal holds the user's unsaved edits
+                      // in its other sections, and the guard asks before the
+                      // navigation to the chat would discard them.
                       <ErrorNotice
+                        title={i18nT('crewEditorNext.load_error')}
                         message={capabilitiesLoadErrorText(capsQuery.error)}
-                        variant="inline"
-                        askAgent={false}
+                        report={reportForError(capsQuery.error)}
+                        askAgent
+                        gate={ctl.leaveGate}
+                        actions={(
+                          // A refetch of a query with no data goes back to
+                          // pending, so the pane shows its loading line, not
+                          // this notice, until the read settles again.
+                          <button
+                            type="button"
+                            onClick={() => { void capsQuery.refetch() }}
+                            data-testid="next-builtfrom-retry"
+                          >
+                            {i18nT('crewEditorNext.load_retry')}
+                          </button>
+                        )}
                         testId="next-builtfrom-error"
                       />
                     )}
@@ -845,11 +1140,28 @@ export default function CrewEditorNextDialog({
                           }
                         />
 
-                        {/* No hand-off on the two notices below: the editor modal
+                        {/* No hand-off on the notices below: the editor modal
                             holds the user's unsaved edits in its other sections,
                             which the hand-off navigation would discard. */}
                         {removeError && (
                           <ErrorNotice message={removeError} variant="inline" askAgent={false} testId="next-builtfrom-remove-error" />
+                        )}
+
+                        {/* Band 3 — the Parent's updates waiting for the owner. Accept
+                            waits while another editor save runs, or while an
+                            Approvals draft is open, whose review it would make stale. */}
+                        {parentUpdates.length > 0 && (
+                          <ParentUpdatesBand
+                            template={templateDisplayName(caps.template.name)}
+                            changes={parentUpdates}
+                            onAccept={acceptParentChange}
+                            busy={acceptBusy}
+                            disabled={sheetBusy || approvalsDraft}
+                            approvalsDraft={approvalsDraft}
+                          />
+                        )}
+                        {acceptNote && (
+                          <ErrorNotice message={acceptNote.text} impact={acceptNote.impact} variant="inline" askAgent={false} testId="next-builtfrom-accept-note" />
                         )}
 
                         {!caps.template.available && (
@@ -905,6 +1217,7 @@ export default function CrewEditorNextDialog({
                       <CrewWakeSection
                         crew={editing}
                         memberId={memberId}
+                        memberStore={memoryStore}
                         agentTemplate={kiroAgent}
                         isDefaultCrew={isDefaultCrew}
                         hideKindBadge
@@ -927,10 +1240,14 @@ export default function CrewEditorNextDialog({
                       <p className="text-[12px] text-muted">
                         {i18nT('crewEditorNext.webhooks_frame')}
                       </p>
-                      <CrewWebhookSection crew={editingAgent} onNavigateAway={guardedNavigate} />
+                      <CrewWebhookSection crew={editingAgent && { ...editingAgent, slug: memberId }} onNavigateAway={guardedNavigate} />
                     </fieldset>
                   </div>
                 </div>
+              )}
+
+              {effectiveSection === 'soul' && (
+                <CrewSoulCard key={editing} member={editing} onDirtyChange={childDirtyHandlers.soul} />
               )}
 
               {effectiveSection === 'memory' && (
@@ -1018,6 +1335,7 @@ export default function CrewEditorNextDialog({
                               key={`memories-${memoryStore}`}
                               store={memoryStore}
                               privateMemory={memoryIsPrivate}
+                              canRecall={memoryIsPrivate || (memoryState === 'legacy' && memoryStore !== 'default')}
                               onDirtyChange={childDirtyHandlers['memory-records']}
                               onRecovery={() => guardNav(() => setMemoryTab('recovery'))}
                             />
@@ -1054,18 +1372,20 @@ export default function CrewEditorNextDialog({
                         </span>
                       )}
                     </div>
+                    {deleteHeld && <span className="text-[12px] text-muted">{i18nT('sharedCrew.owner_only')}</span>}
+                    {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
                     <div ref={confirmRef} className="flex items-center gap-2">
                       {confirmDelete ? (
                         <>
-                          <Btn onClick={() => setConfirmDelete(false)} data-testid="next-cancel-delete-crew">
+                          <Btn className="border-border-strong bg-bg-elevated" onClick={() => setConfirmDelete(false)} data-testid="next-cancel-delete-crew">
                             {i18nT('pages.kiroCrewAgentsPage.cancel')}
                           </Btn>
-                          <Btn danger onClick={deleteCrew} disabled={sheetBusy} data-testid="next-confirm-delete-crew">
+                          <Btn danger className="border-border-strong bg-bg-elevated" onClick={deleteCrew} disabled={sheetBusy} data-testid="next-confirm-delete-crew">
                             {i18nT('pages.kiroCrewAgentsPage.yes_delete_it')}
                           </Btn>
                         </>
                       ) : (
-                        <Btn danger onClick={() => setConfirmDelete(true)} disabled={sheetBusy} data-testid="next-delete-crew" {...uiLocation('agents.delete')}>
+                        <Btn danger className="border-border-strong bg-bg-elevated" onClick={() => setConfirmDelete(true)} disabled={sheetBusy || deleteHeld} data-testid="next-delete-crew" {...uiLocation('agents.delete')}>
                           {i18nT('pages.kiroCrewAgentsPage.delete_crew')}
                         </Btn>
                       )}

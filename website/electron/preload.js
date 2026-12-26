@@ -8,15 +8,35 @@ let navigateReadySent = false;
 // channels `assertLocalDashboard` refuses are then withheld, not exposed.
 // Asked of the shell on every load; only an explicit `false` exposes them.
 const REMOTE_GATEWAY = ipcRenderer.sendSync("dashboard:is-remote-gateway") !== false;
+// macOS Natural scrolling as main last reported it (scroll-touch.js): true,
+// false, or null until it says. Cached here so the page can read it
+// synchronously on the first wheel of a swipe.
+let naturalScrolling = null;
+ipcRenderer.on("scroll-direction", (_e, value) => {
+  if (typeof value === "boolean") naturalScrolling = value;
+});
 
 contextBridge.exposeInMainWorld("kirocrew", {
   platform: process.platform,
   isElectron: true,
   // True when this window is a frameless Linux window (a runtime decision --
-  // desktop environment + operator override -- made in main.js, carried here
-  // via webPreferences.additionalArguments). The SPA reserves header space
-  // for the injected caption controls only when this is set.
-  linuxFrameless: process.argv.includes("--kc-linux-frameless"),
+  // desktop environment + operator override -- made in main.js). The SPA
+  // reserves header space for the injected caption controls only when this is
+  // set. Asked of the window's own WebContents, not read from the renderer's
+  // command line: a renderer process can serve this view without the view's
+  // webPreferences.additionalArguments on it. Every window that loads this
+  // preload answers the ask, since an unanswered sendSync blocks the renderer.
+  linuxFrameless: ipcRenderer.sendSync("dashboard:linux-frameless") === true,
+  // This shell serves the in-app application menu on a frameless Linux window:
+  // `menuItems` and `executeMenu` in window-lifecycle.js answer for that
+  // surface, not Windows alone. The SPA and the shell install separately, so an
+  // older shell can serve a newer SPA; `linuxFrameless` cannot tell them apart,
+  // because a frameless window is what that shell always was. Without this
+  // flag the SPA would mount the trigger there and every popup would open
+  // empty, the old guard returning [] with nothing on screen saying why. A
+  // literal, not a runtime probe: the flag ships in the same bundle as the two
+  // functions it promises, so an older shell omits it by not having this line.
+  linuxAppMenu: true,
   // Absolute filesystem path for a File the OS handed the renderer (drag-drop,
   // file input). Browsers deliberately hide real paths, and Electron removed
   // File.path, so webUtils in the preload is the only remaining bridge. Returns
@@ -57,6 +77,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
   ...(REMOTE_GATEWAY ? {} : {
     clearPaneHttpCache: (origin) =>
       ipcRenderer.invoke("pane:clear-http-cache", String(origin || "")),
+    // A remote-crew pane failed to load a document; `cb` gets its URL.
+    onPaneLoadFailed: (cb) => {
+      const handler = (_e, url) => { if (typeof url === "string") cb(url); };
+      ipcRenderer.on("pane:load-failed", handler);
+      return () => ipcRenderer.removeListener("pane:load-failed", handler);
+    },
+    // Memory and CPU of the remote Crews loaded in this window (Settings -> Remote Crew).
+    remoteCrewUsage: (origins) =>
+      ipcRenderer.invoke("remote-crew:usage", Array.isArray(origins) ? origins.map(String) : []),
   }),
   // Copy the image drawn at a main-frame point (CSS pixels) to the OS clipboard.
   copyImageAt: (x, y) => ipcRenderer.invoke("image:copy-at", Number(x), Number(y)),
@@ -83,7 +112,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   // Report the user's dark/light mode PREFERENCE ("system" | "dark" | "light")
   // so main.js can set `nativeTheme.themeSource` to match. Must be the
   // preference, not the resolved mode: pinning themeSource to dark/light also
-  // pins `prefers-color-scheme`, which is what Auto resolves through.
+  // pins `prefers-color-scheme`, which is what Auto resolves through. Scheduled
+  // has no themeSource, so it sends the resolved mode (themes.md, *Mode preference*).
   setThemeMode: (pref) => ipcRenderer.send("theme-mode-changed", String(pref || "")),
   // Report the RESOLVED dark/light mode ("dark" | "light") so main.js can sync
   // the Windows titleBarOverlay colors. Separate from setThemeMode because that
@@ -159,6 +189,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("focus-mode:toggle", handler);
     return () => ipcRenderer.removeListener("focus-mode:toggle", handler);
   },
+  // The OS refused to open a link (external-scheme.js, openExternalSafely).
+  // Only an http(s) address or an editor link reaches the page.
+  onExternalOpenFailed: (cb) => {
+    const handler = (_e, url) => {
+      if (typeof url === "string" && /^(?:https?|vscode|vscode-insiders|kiro):\/\//i.test(url)) cb(url);
+    };
+    ipcRenderer.on("external-open-failed", handler);
+    return () => ipcRenderer.removeListener("external-open-failed", handler);
+  },
   // The OS session locked (macOS and Windows; see session-lock.js). The page
   // stops a dictation that is still recording.
   onSessionLocked: (cb) => {
@@ -184,12 +223,21 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("scroll-touch", handler);
     return () => ipcRenderer.removeListener("scroll-touch", handler);
   },
+  // macOS Natural scrolling: true on, false off, null not known yet. A wheel's
+  // deltaX flips sign with it, so the swipe reader needs it to follow the
+  // fingers (see scroll-touch.js).
+  getNaturalScrolling: () => naturalScrolling,
   // Second argument: whether the macOS menu bar can slide over the window.
   // Only an explicit `menuBarOverlap: false` from main turns it off, so a
   // missing or malformed payload keeps the renderer's menu-bar band.
+  // Third argument: true only when a page's video raised this fullscreen.
   onFullScreenChanged: (callback) => {
     const handler = (_event, isFullScreen, info) =>
-      callback(!!isFullScreen, !(info && info.menuBarOverlap === false));
+      callback(
+        !!isFullScreen,
+        !(info && info.menuBarOverlap === false),
+        !!(info && info.pageRaised === true),
+      );
     ipcRenderer.on("fullscreen-changed", handler);
     return () => ipcRenderer.removeListener("fullscreen-changed", handler);
   },
@@ -244,6 +292,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
   // shortcuts UI advertises what really works. Resolves
   // { accelerator, default } — accelerator is "" when nothing is bound.
   getGlobalHotkey: () => ipcRenderer.invoke("global-hotkey:get"),
+  // Store and bind a summon hotkey recorded in Settings ("" turns it off);
+  // resolves the same shape as getGlobalHotkey, read after the bind. Withheld
+  // from a window on a remote gateway, where the config file is the way to
+  // change it: the hotkey is grabbed on this machine, not on that host.
+  ...(REMOTE_GATEWAY ? {} : {
+    setGlobalHotkey: (accelerator) =>
+      ipcRenderer.invoke("global-hotkey:set", String(accelerator)),
+  }),
 });
 
 // Local-gateway switch for the Settings > Developer toggle. The choice lives in
@@ -277,6 +333,193 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("gatewayRestartAPI", {
   restart: () => ipcRenderer.invoke("gateway:restart"),
 });
 
+// Signs the dashboard back in before the session banner shows, for the gateway
+// this app runs. One call, no argument: the main process mints a token and
+// exchanges it in this window's own session (sign-in-again.js), and resolves
+// only { tokenAccepted, ownerOk }. The token never reaches the page. Absent in
+// plain browsers and in windows on another machine's gateway.
+if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("desktopSignInAPI", {
+  signInAgain: () => ipcRenderer.invoke("dashboard:sign-in-again"),
+});
+
+// Asks macOS for one of Computer Use's two grants, from a setup click, for
+// the gateway this app runs. One word in, one word back from a closed set: the
+// main process decides from the sender, the window's last real input and who
+// started the gateway (computer-use-grant.js). `state` reads this app's own
+// readings of both grants and takes no argument. `onChanged` hears that those
+// readings changed while a permission guide this document's Allow showed is
+// open, with no payload, and returns its unsubscribe. macOS only; absent in
+// plain browsers and in windows on another machine's gateway.
+if (!REMOTE_GATEWAY && process.platform === "darwin") contextBridge.exposeInMainWorld("computerUseGrantAPI", {
+  ask: (grant) => ipcRenderer.invoke("computer-use:ask-grant", grant),
+  state: () => ipcRenderer.invoke("computer-use:grant-state"),
+  onChanged: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on("computer-use:grant-changed", handler);
+    return () => ipcRenderer.removeListener("computer-use:grant-changed", handler);
+  },
+});
+
+// The permission guide's page under System Settings (runtime/permission-guide/):
+// the tile's name and icon, the tile's drag and the close button, which take no
+// argument, and `handoff`, which takes the prompts the guide's "Ask the agent"
+// staged and resolves whether the main window staged them. Main answers only
+// the guide's own window. `onHandoff` is the main window's side: it hears those
+// prompts, which main sends only to the main window while it shows the
+// dashboard, answers (or resolves) true once it staged them, and returns its
+// unsubscribe. This document takes each request up with main first, and calls
+// its listeners only once main granted it, so main checks the request's time
+// and any newer hand-off there, once, before the page is asked to be left. It
+// answers main once its listener answered, and false with no listener, so main
+// closes the guide only on a yes; a request main did not grant gets no answer,
+// since main no longer waits on it. macOS only; absent in plain browsers and in
+// windows on another machine's gateway.
+if (!REMOTE_GATEWAY && process.platform === "darwin") {
+  const handoffListeners = new Set();
+  const stageHandoff = async (prompts) => {
+    for (const cb of [...handoffListeners]) {
+      try {
+        if ((await cb(prompts)) === true) return true;
+      } catch {
+        /* a listener that threw staged nothing */
+      }
+    }
+    return false;
+  };
+  const answerHandoff = (id, staged) => ipcRenderer.send("permission-guide:handoff-answer", id, staged);
+  ipcRenderer.on("permission-guide:stage-handoff", (_event, request) => {
+    const asked = request !== null && typeof request === "object" ? request : {};
+    if (!handoffListeners.size) return answerHandoff(asked.id, false);
+    void ipcRenderer.invoke("permission-guide:handoff-take", asked.id).then(
+      (taken) => (taken === true ? stageHandoff(asked.prompts).then((staged) => answerHandoff(asked.id, staged)) : undefined),
+      () => {
+        /* not taken up: main no longer waits on it */
+      },
+    );
+  });
+  contextBridge.exposeInMainWorld("permissionGuideAPI", {
+    tile: () => ipcRenderer.invoke("permission-guide:tile"),
+    drag: () => ipcRenderer.send("permission-guide:drag"),
+    close: () => ipcRenderer.send("permission-guide:close"),
+    handoff: (prompts) => ipcRenderer.invoke("permission-guide:handoff", prompts),
+    onHandoff: (cb) => {
+      handoffListeners.add(cb);
+      return () => {
+        handoffListeners.delete(cb);
+      };
+    },
+  });
+}
+
+// The desktop agent (runtime/desktop-agent/): its settings, opening the Ask
+// app, the panel's shortcut, Ask app summon, tray Stop and hidden window, the
+// panel's state, mic claim and size, and the stop every other dashboard
+// document hears when the panel starts listening. The main process decides
+// from the sender and the gateway's owner; `offered` in `getConfig()` is false
+// where it cannot work. A shortcut press or summon that lands before the page
+// subscribes is kept, once, for its first subscriber; a kept press is dropped
+// when the panel's window hides or the screen locks first. macOS only; absent
+// in plain browsers and in windows on another machine's gateway.
+if (!REMOTE_GATEWAY && process.platform === "darwin") {
+  const subscribe = (channel, cb) => {
+    const handler = () => cb();
+    ipcRenderer.on(channel, handler);
+    return () => ipcRenderer.removeListener(channel, handler);
+  };
+  /** A subscribe for *channel* that keeps one arrival with no subscriber for
+   *  the first one, until *dropOn* arrives. */
+  const keptForFirstSubscriber = (channel, dropOn) => {
+    const listeners = new Set();
+    let pending = false;
+    ipcRenderer.on(channel, () => {
+      if (listeners.size === 0) {
+        pending = true;
+        return;
+      }
+      for (const cb of [...listeners]) cb();
+    });
+    if (dropOn) {
+      ipcRenderer.on(dropOn, () => {
+        pending = false;
+      });
+    }
+    return (cb) => {
+      const listener = () => cb();
+      listeners.add(listener);
+      if (pending) {
+        pending = false;
+        queueMicrotask(listener);
+      }
+      return () => listeners.delete(listener);
+    };
+  };
+  const onShortcut = keptForFirstSubscriber("desktop-agent:shortcut", "desktop-agent:panel-hidden");
+  const onSummon = keptForFirstSubscriber("desktop-agent:summon");
+  contextBridge.exposeInMainWorld("desktopAgentAPI", {
+    // This shell keeps the panel window's top-left corner when the page asks
+    // for a new size (panel-window.js `panelBounds`), so the page pins its
+    // orb there and grows right and down. An older shell keeps the window's
+    // top edge and center instead, and the page there grows from the center
+    // as it did. A literal, not a runtime probe: the flag ships in the same
+    // bundle as the placement it promises, so an older shell omits it by not
+    // having this line.
+    pinsPanelOrigin: true,
+    getConfig: () => ipcRenderer.invoke("desktop-agent:get-config"),
+    setConfig: (cfg) => {
+      const request = {};
+      if (cfg && typeof cfg === "object") {
+        if ("enabled" in cfg) request.enabled = cfg.enabled;
+        if ("hotkey" in cfg) request.hotkey = cfg.hotkey;
+      }
+      return ipcRenderer.invoke("desktop-agent:set-config", cfg && typeof cfg === "object" ? request : null);
+    },
+    // Starts the Ask app nested in this app; answers whether it opened.
+    openAskApp: () => ipcRenderer.invoke("desktop-agent:open-ask-app"),
+    onShortcut: (cb) => onShortcut(cb),
+    onSummon: (cb) => onSummon(cb),
+    // What the panel is doing and the menu bar item's face when it names one;
+    // the main process answers true once it has applied it. The panel asks
+    // for a run only after that answer.
+    reportState: (s) => {
+      const state = { live: s?.live === true, listening: s?.listening === true };
+      if (typeof s?.tray === "string") state.tray = s.tray;
+      return ipcRenderer.invoke("desktop-agent:state", state);
+    },
+    hidePanel: () => ipcRenderer.send("desktop-agent:hide"),
+    getMicStatus: () => ipcRenderer.invoke("desktop-agent:mic-status"),
+    askMic: () => ipcRenderer.invoke("desktop-agent:ask-mic"),
+    onShellStop: (cb) => subscribe("desktop-agent:shell-stop", cb),
+    // The panel's window hid, whatever hid it: the panel ends its listening.
+    onPanelHidden: (cb) => subscribe("desktop-agent:panel-hidden", cb),
+    // The panel is in view again: its window shows, and no lock covers it.
+    onPanelShown: (cb) => subscribe("desktop-agent:panel-shown", cb),
+    // Where the click that activated the panel's window went down (`down`) and
+    // came up, in CSS pixels. The page got no event of the press.
+    onFirstClick: (cb) => {
+      const heard = (_event, at) => cb({ down: at?.down === true, x: Number(at?.x), y: Number(at?.y) });
+      ipcRenderer.on("desktop-agent:first-click", heard);
+      return () => ipcRenderer.removeListener("desktop-agent:first-click", heard);
+    },
+    onStopOtherVoice: (cb) => subscribe("desktop-agent:stop-other-voice", cb),
+    claimMic: () => ipcRenderer.send("desktop-agent:claim-mic"),
+    // The panel page's measured size; the main process clamps it and answers
+    // once the window has taken it.
+    setPanelSize: (size) => {
+      if (!size || typeof size !== "object") return Promise.resolve(false);
+      const { width, height } = size;
+      if (!Number.isFinite(width) || !Number.isFinite(height)) return Promise.resolve(false);
+      return ipcRenderer.invoke("desktop-agent:panel-size", { width, height });
+    },
+    // The agent's open_in_app: the main window comes up on a session or a
+    // dashboard page. Answers whether it showed it, null where this is not the panel.
+    openInApp: (request) => {
+      const { id, route, expiresAt } = request && typeof request === "object" ? request : {};
+      if (typeof id !== "string" || typeof route !== "string" || !Number.isFinite(expiresAt)) return Promise.resolve(false);
+      return ipcRenderer.invoke("desktop-agent:open-in-app", { id, route, expiresAt });
+    },
+  });
+}
+
 // Remote Crew panes reached through the app's managed SSH forward. Each pane
 // loads a port the crew's gateway opened on its own machine, so in client-only
 // mode the app's keeper must carry that port too. `forwardPorts` names the
@@ -298,8 +541,9 @@ contextBridge.exposeInMainWorld("remoteCrewPaneAPI", {
 // a main-process crash reaches us as "it closed by itself" with the evidence
 // still unread on the reporter's disk. This bridge is what closes that loop.
 //
-// `get` resolves { newCount } and NOTHING else: no paths, no filenames, no
-// exception codes, not even a timestamp. `reveal` takes no argument — main.js knows
+// `get` resolves the count of new crashes and the newest one's time
+// ({ newCount, lastCrashAt }); no path, file name, module name, exception code
+// or logs directory crosses. `reveal` takes no argument — main.js knows
 // where the log is from the scan it performed, so this cannot be turned into a
 // request to open an arbitrary file. Absent in plain browsers and in the PWA,
 // where there is no local disk to reveal; the banner hides itself.
@@ -334,6 +578,21 @@ contextBridge.exposeInMainWorld("trayIconAPI", {
   set: (show) => ipcRenderer.invoke("tray-icon:set", !!show),
 });
 
+// Whether minimizing the main window hides it to the tray, as
+// {on, offered, canEnable}. Answered only to the main window's own dashboard,
+// like closeActionAPI.
+contextBridge.exposeInMainWorld("minimizeToTrayAPI", {
+  get: () => ipcRenderer.invoke("minimize-to-tray:get"),
+  set: (on) => ipcRenderer.invoke("minimize-to-tray:set", on === true),
+});
+
+// Whether the desktop pets are hidden from screen capture, as a boolean.
+// Answered only to the main window's own dashboard, like closeActionAPI.
+contextBridge.exposeInMainWorld("petContentProtectionAPI", {
+  get: () => ipcRenderer.invoke("pet-content-protection:get"),
+  set: (on) => ipcRenderer.invoke("pet-content-protection:set", on !== false),
+});
+
 // File-open bridge for the chat path chip's "Open in editor" affordance. Hands
 // a filesystem PATH — never a URL scheme — to the main process, which validates
 // it and calls shell.openPath so the file opens in the OS default handler on the
@@ -349,31 +608,95 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("fileOpenAPI", {
 // access token and the Crew URL, so neither crosses this bridge, and no token
 // is ever returned. Resolves { ok: true } or { ok: false, error: "<code>" }.
 // Absent in plain browsers and in the PWA; the dashboard hides the relay list
-// when the bridge is missing.
+// when the bridge is missing. `closeAll()` takes nothing and can only close
+// every relay Crew window, after this dashboard's Sign out or Switch account.
+// The pane calls show a Crew in this window instead, below the local top bar:
+// they carry the endpoint ID, the pane's rect with this page's viewport size,
+// or whether a local overlay covers the pane or another tab is in front of it.
+// `openPane` and `prewarmPane` also carry `ownHeader`, true only from a
+// dashboard that keeps to its tab strip above a pane whose page drew its own
+// header: the Crew's page is asked to draw one for such a dashboard alone.
+// `onPaneEvent(cb)` hears a pane's switch chord, whether its theme is dark,
+// whether its page drew its own header, or its close, as
+// `{ type, endpointId, index, dark, header }` and nothing more, and returns its
+// unsubscribe. `header` is true only for a `header` event that said so. An
+// `openPane` from another dashboard window is handed to the main window's
+// dashboard, which hears it through `onOpenRequest(cb)` (the endpoint ID only)
+// while it is subscribed; one subscriber at a time, the newest.
+let openRequestHandler = null;
+let openRequestSeq = 0;
 if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("relayCrewAPI", {
   open: (endpointId) => ipcRenderer.invoke("relay-crew:open", String(endpointId || "")),
+  closeAll: () => ipcRenderer.invoke("relay-crew:close-all"),
+  openPane: (endpointId, rect, viewport, ownHeader) => ipcRenderer.invoke("relay-crew:open-pane", String(endpointId || ""), rect, viewport, ownHeader === true),
+  prewarmPane: (endpointId, rect, viewport, ownHeader) => ipcRenderer.invoke("relay-crew:prewarm-pane", String(endpointId || ""), rect, viewport, ownHeader === true),
+  setPaneBounds: (endpointId, rect, viewport) => ipcRenderer.invoke("relay-crew:pane-bounds", String(endpointId || ""), rect, viewport),
+  setPaneOverlay: (endpointId, active) => ipcRenderer.invoke("relay-crew:pane-overlay", String(endpointId || ""), !!active),
+  setPaneInactive: (endpointId, inactive) => ipcRenderer.invoke("relay-crew:pane-inactive", String(endpointId || ""), !!inactive),
+  closePane: (endpointId) => ipcRenderer.invoke("relay-crew:pane-close", String(endpointId || "")),
+  // This shell sends a pane's `loaded` event, so the dashboard may wait for it.
+  paneLoadEvents: true,
+  onPaneEvent: (cb) => {
+    const handler = (_e, m) => cb({
+      type: String(m?.type || ""),
+      endpointId: String(m?.endpointId || ""),
+      index: Number.isInteger(m?.index) ? m.index : -1,
+      dark: typeof m?.dark === "boolean" ? m.dark : null,
+      header: m?.type === "header" && m?.header === true,
+    });
+    ipcRenderer.on("relay-crew:pane-event", handler);
+    return () => ipcRenderer.removeListener("relay-crew:pane-event", handler);
+  },
+  onOpenRequest: (cb) => {
+    const handler = (_e, endpointId) => { if (typeof endpointId === "string") cb(endpointId); };
+    if (openRequestHandler) ipcRenderer.removeListener("relay-crew:open-request", openRequestHandler);
+    openRequestHandler = handler;
+    ipcRenderer.on("relay-crew:open-request", handler);
+    void ipcRenderer.invoke("relay-crew:open-requests", true, ++openRequestSeq).catch(() => {});
+    return () => {
+      if (openRequestHandler !== handler) return;
+      openRequestHandler = null;
+      ipcRenderer.removeListener("relay-crew:open-request", handler);
+      void ipcRenderer.invoke("relay-crew:open-requests", false, ++openRequestSeq).catch(() => {});
+    };
+  },
 });
 
 // Native folder chooser for the project picker's "Open system folder picker"
-// button. Neither call passes anything to the main process: the dialog's
-// options are fixed there. `available()` resolves whether this window's gateway
-// runs on this machine (the main process answers false for a connection window
-// pointed at a remote gateway).
-// `pick()` invokes `dashboard:pick-folder`, which runs the same checks and opens
-// the dialog; it resolves the chosen absolute folder, or null when the user
-// cancels, and rejects when the shell refuses or no dialog could be shown.
+// button. The dialog's options are fixed in the main process. `available()`
+// passes nothing and resolves whether this window's gateway runs on this
+// machine (the main process answers false for a connection window pointed at a
+// remote gateway).
+// `pick(startFolder)` invokes `dashboard:pick-folder` with one string at most:
+// the folder the dialog should start in, which the main process checks and
+// replaces with the home folder unless it is an existing local directory. It
+// runs the same checks as `available()` and opens the dialog; it resolves the
+// chosen absolute folder, or null when the user cancels, and rejects when the
+// shell refuses or no dialog could be shown.
 // Absent in a plain browser and in the PWA -- the picker hides the button there
 // and keeps its in-app browser as the only path.
 if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("folderPickAPI", {
   available: () => ipcRenderer.invoke("dashboard:can-pick-folder"),
-  pick: () => ipcRenderer.invoke("dashboard:pick-folder"),
+  pick: (startFolder) => ipcRenderer.invoke(
+    "dashboard:pick-folder",
+    typeof startFolder === "string" ? startFolder : undefined,
+  ),
+});
+
+// Connect with WakaTime from the desktop: `openInBrowser()` asks the main
+// process to open this dashboard's WakaTime panel in the system browser, where
+// the sign-in can finish. It passes nothing; resolves true when the OS took the
+// hand-off, false when it failed, and rejects when the shell refuses the window.
+if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("wakatimeConnectAPI", {
+  openInBrowser: () => ipcRenderer.invoke("wakatime:open-in-browser"),
 });
 
 // External terminal bridge for the Files tab's "Open in external terminal" row
 // and its Settings picker. `detect` resolves { apps: [{id, label}], capable },
 // the allowlisted terminal apps installed on this machine; for a window whose
-// gateway is not this machine's it resolves { apps: [], capable: false }, so the
-// row and the picker stay hidden there. `open` hands the main process the
+// gateway is not this machine's, and on Windows (no allowlisted app), it
+// resolves { apps: [], capable: false }, so the row and the picker stay hidden
+// there. `open` hands the main process the
 // opaque grant the gateway answered POST /api/terminal/external with, and
 // resolves { ok, app?, error? }; the main process redeems the grant at the
 // gateway and starts nothing without it, so no app name, path or argument
@@ -384,7 +707,7 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("externalTerminalAPI", {
   open: (grant) => ipcRenderer.invoke("external-terminal:open", String(grant || "")),
 });
 
-// Native zoom bridge for the Settings > Display "Zoom Level" stepper.
+// Native zoom bridge for the Settings > Display > Appearance "Zoom Level" stepper.
 // Chromium's per-origin zoom (the thing Cmd/Ctrl +/- changes) is not
 // reachable from page JS, so the renderer round-trips through main.js.
 // All three calls resolve with the applied zoom factor. Absent in plain
@@ -459,12 +782,15 @@ contextBridge.exposeInMainWorld("updateAPI", {
   // A plain quit and relaunch with no update command of its own. An armed
   // update is applied by the quit it triggers.
   relaunch: () => ipcRenderer.invoke("update:relaunch"),
+  // Whether this window's relaunch would be accepted; false on a window the
+  // relaunch gate refuses, so the dashboard does not offer Restart now there.
+  canRelaunch: () => ipcRenderer.invoke("update:can-relaunch"),
   getInfo: () => ipcRenderer.invoke("update:get-info"),
   // Channel switcher (Settings > About): "" follows the build stamp,
   // "insider"|"stable" opts the production app onto that lane.
   setChannel: (channel) => ipcRenderer.invoke("update:set-channel", channel),
-  // Auto-download opt-out (Settings > About). ON by default: a discovered
-  // update downloads in the background and installs on the next quit.
+  // Tell the app the gateway's overnight_update switch changed (Settings >
+  // About writes it on the gateway); the app re-reads it from there.
   setAutoDownload: (enabled) => ipcRenderer.invoke("update:set-auto-download", enabled),
   // Notify the main process that a security policy provider now governs (or no
   // longer governs) this install's updates. Called from useUpdateSubscription
