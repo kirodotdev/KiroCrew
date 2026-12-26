@@ -74,7 +74,8 @@ async def run_collect(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=env,
-        start_new_session=True,
+        start_new_session=platform_compat.IS_POSIX,
+        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
     )
 
     async def drain(stream: asyncio.StreamReader, *, discard: bool = False) -> bytes:

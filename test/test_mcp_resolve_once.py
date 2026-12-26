@@ -784,7 +784,7 @@ class TestInstall:
         # Reaping the tree is only possible if the tree is a group of its own;
         # the two halves have to stay together.
         source = inspect.getsource(R.install)
-        assert "start_new_session=True" in source
+        assert "start_new_session=platform_compat.IS_POSIX" in source
 
     async def test_published_tree_does_not_share_staging_inodes(
         self, tmp_path, monkeypatch
