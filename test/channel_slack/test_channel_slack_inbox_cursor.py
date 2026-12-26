@@ -31,9 +31,10 @@ def _inbox(tmp_path: Path) -> Inbox:
     return Inbox("slack", "main", fetch, {"momo": ["alice"]}, tmp_path / "inbox.json")
 
 
-def test_a_cursor_past_the_feed_skips_no_later_message(tmp_path: Path) -> None:
+def test_a_cursor_past_the_feed_drops_and_skips_no_message(tmp_path: Path) -> None:
     """A host cursor ahead of what the inbox fetched (one kept from an inbox that is
-    gone) neither sticks as the ack nor hides the next message."""
+    gone) is not taken as an ack: the queued messages it never saw still arrive, and so
+    does the next one."""
     box = _inbox(tmp_path)
     box.events = [box._event(_update(n)) for n in (1, 2)]
     box.fetched = 2
@@ -42,18 +43,19 @@ def test_a_cursor_past_the_feed_skips_no_later_message(tmp_path: Path) -> None:
     async def poll(cursor: str) -> dict[str, Any]:
         return await events._poll(None, _SubParams(name="message.received", cursor=cursor))
 
-    async def run() -> list[str]:
+    async def run() -> list[list[str]]:
         page = await poll("50")
-        assert box.acked["momo"] <= box.fetched
+        assert "momo" not in box.acked
         box.events.append(box._event(_update(3)))
         box.fetched = 3
-        return [e["data"]["message_id"] for e in (await poll(page["cursor"]))["events"]]
+        later = await poll(page["cursor"])
+        return [[e["data"]["message_id"] for e in p["events"]] for p in (page, later)]
 
-    assert anyio.run(run) == ["m3"]
+    assert anyio.run(run) == [["m1", "m2"], ["m3"]]
 
 
-def test_a_saved_ack_past_the_feed_starts_at_the_feed(tmp_path: Path) -> None:
+def test_a_saved_ack_past_the_feed_is_dropped(tmp_path: Path) -> None:
     (tmp_path / "inbox.json").write_text(
-        json.dumps({"fetched": 2, "acked": {"momo": 99}}), encoding="utf-8"
+        json.dumps({"fetched": 2, "acked": {"momo": 99, "rusty": 1}}), encoding="utf-8"
     )
-    assert _inbox(tmp_path).acked == {"momo": 2}
+    assert _inbox(tmp_path).acked == {"rusty": 1}

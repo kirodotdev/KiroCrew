@@ -99,9 +99,10 @@ class Inbox:
             st = json.loads(read_state(state_file).decode("utf-8"))
         self.events: list[dict[str, Any]] = list(st.get("pending") or [])
         self.fetched = int(st.get("fetched", 0))
-        # An ack saved ahead of the feed (an older build, a hand edit) starts at the feed.
+        # An ack saved ahead of the feed (an older build, a hand edit) is dropped: what
+        # is queued is delivered again rather than taken as seen.
         self.acked: dict[str, int] = {
-            b: min(int(c), self.fetched) for b, c in (st.get("acked") or {}).items()
+            b: int(c) for b, c in (st.get("acked") or {}).items() if int(c) <= self.fetched
         }
         #: The last cursor the cap dropped unacked (``MAX_PENDING``), 0 for none, in
         #: this process: a client whose cursor is behind it was skipped past events.
@@ -234,10 +235,9 @@ class Inbox:
     def ack(self, bot: str, cursor: int) -> None:
         """*bot* has every event up to *cursor*; drop what no bot still needs.
 
-        Never past what was fetched: a stored ack ahead of the feed would skip every
-        event numbered up to it."""
-        cursor = min(cursor, self.fetched)
-        if cursor <= self.acked.get(bot, 0):
+        Not a cursor past what was fetched: it names no event this inbox gave out, and
+        taking it (or the head in its place) would drop events the host never saw."""
+        if cursor > self.fetched or cursor <= self.acked.get(bot, 0):
             return
         self.acked[bot] = cursor
         floor = min(self.acked.get(b, 0) for b in self.allow) if self.allow else cursor
