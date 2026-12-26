@@ -1091,6 +1091,7 @@ async def _start_kiro_runtime_impl(
                         retire_session_on_lost_workspace,
                         session_key,
                         remote.launch.abandon_relay,
+                        self,
                         # The current runtime, a respawn's included.
                         lambda: runtime.is_alive(),
                     )

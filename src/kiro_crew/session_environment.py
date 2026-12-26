@@ -6,7 +6,7 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, NamedTuple
@@ -269,32 +269,36 @@ _recreated: set[str] = set()
 
 #: How the gateway retires a session after its turn: ``SessionManager.reset_after_turns``,
 #: registered once its session manager exists. Empty in a process with none.
-_session_resetter: list[Callable[[Collection[str]], Awaitable[int]]] = []
+_session_resetter: list[Callable[..., Awaitable[int]]] = []
 #: How long a retire asks again for a session that is still starting, and how often.
 _RETIRE_WAIT_SECONDS = 120.0
 _RETIRE_RETRY_SECONDS = 1.0
 
 
-def register_session_resetter(reset: Callable[[Collection[str]], Awaitable[int]]) -> None:
-    """Name the gateway's session reset (``SessionManager.reset_after_turns``)."""
+def register_session_resetter(reset: Callable[..., Awaitable[int]]) -> None:
+    """Name the gateway's session reset (``SessionManager.reset_after_turns``): called
+    with the keys and ``provider=``, it resets only a session holding that provider."""
     _session_resetter[:] = [reset]
 
 
 async def retire_session_on_lost_workspace(
     session_key: str,
     close_relay: Callable[[], Awaitable[None]],
+    provider: object,
     alive: Callable[[], bool] = lambda: True,
 ) -> None:
-    """``session_key``'s remote machine is gone for good (deleted, or a pod that
-    ended): no reconnect can reach it, so retire the session.
+    """``session_key``'s remote machine is gone for good (deleted): no reconnect can
+    reach it, so retire the session that ``provider`` serves.
 
     Two steps, run together, since closing waits on the dead machine: the
     session is reset (an idle one now, a busy one when its turn ends), so its
     next message starts a fresh runtime, which prepares a fresh machine, resumes
     the conversation and is told the workspace is new; and its workspace relay
     is closed, so a turn in flight fails its tool calls now instead of after the
-    link's lease. ``alive`` says whether the runtime that lost the machine still
-    runs; a reset that finds no session is retried only while it does.
+    link's lease. The reset touches only a session that still holds ``provider``,
+    so a newer session under the key is never reset; ``alive`` says whether the
+    runtime that lost the machine still runs, and a reset that finds no such
+    session is retried only while it does.
     """
     logger.warning(
         "Session %s: its remote workspace machine is gone; the next message starts a new one",
@@ -311,11 +315,10 @@ async def retire_session_on_lost_workspace(
         if not _session_resetter:
             return
         # A session still starting is not registered yet: its reset finds nothing,
-        # so it is asked again, but only while the runtime that lost its machine
-        # runs (``alive``): once that ended, a session under the key is a newer one.
+        # so it is asked again while the runtime that lost its machine runs.
         loop = asyncio.get_running_loop()
         deadline = loop.time() + _RETIRE_WAIT_SECONDS
-        while not await _session_resetter[0]([session_key]):
+        while not await _session_resetter[0]([session_key], provider=provider):
             if not alive() or loop.time() >= deadline:
                 return
             await asyncio.sleep(_RETIRE_RETRY_SECONDS)

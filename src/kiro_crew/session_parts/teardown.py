@@ -405,6 +405,10 @@ async def drain_all_providers(self: SessionManager, *, keep_busy: bool = False) 
     return await self._lifecycle_boundary().drain_all_providers(keep_busy=keep_busy)
 
 
-async def reset_after_turns(self: SessionManager, keys: Collection[str]) -> int:
-    """Reset the sessions under *keys*, a busy one when its turn ends; how many were reset."""
-    return await self._lifecycle_boundary().reset_after_turns(keys)
+async def reset_after_turns(
+    self: SessionManager, keys: Collection[str], *, provider: Any = None
+) -> int:
+    """Reset the sessions under *keys*, a busy one when its turn ends; how many were reset.
+
+    With *provider*, only a session that still holds that provider is reset."""
+    return await self._lifecycle_boundary().reset_after_turns(keys, provider=provider)

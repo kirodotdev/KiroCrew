@@ -1379,3 +1379,45 @@ class TestReloadDefersABusySession:
             member.shutdown.assert_awaited_once()
         finally:
             await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)
+
+    @pytest.mark.asyncio
+    async def test_reset_after_turns_with_a_provider_leaves_a_newer_session_alone(self, cfg):
+        """A lost machine's retire names the provider it served: a session that took
+        the key since, with another provider, is not reset."""
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        try:
+            newer, _, _ = await mgr.get_or_create("chat")
+            mgr.release("chat")
+            lost = object()  # the provider whose runtime lost the machine
+
+            assert await mgr.reset_after_turns(["chat"], provider=lost) == 0
+            assert mgr.has_session("chat")
+            newer.shutdown.assert_not_awaited()
+
+            assert await mgr.reset_after_turns(["chat"], provider=newer) == 1
+            assert not mgr.has_session("chat")
+        finally:
+            await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)
+
+    @pytest.mark.asyncio
+    async def test_a_busy_sessions_restricted_reset_spares_a_provider_swapped_in_meanwhile(
+        self, cfg
+    ):
+        """A retire deferred to the end of a turn names the provider it was for. One
+        adopted in place while that reset waits for the manager's lock is not reset:
+        the check runs in the pop's own lock hold."""
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        try:
+            lost, _, _ = await mgr.get_or_create("chat")  # holds the turn semaphore
+            assert await mgr.reset_after_turns(["chat"], provider=lost) == 1
+            pending = mgr._deferred_resets["chat"][1]
+            replacement = _mock_provider_factory()(session_key="chat")
+            async with mgr._lock:
+                mgr.release("chat")  # the turn ends; the deferred reset now waits here
+                await async_wait_until(lambda: bool(getattr(mgr._lock, "_waiters", None)))
+                mgr._sessions["chat"].adopt_provider(replacement)
+            await asyncio.wait_for(pending, timeout=FALLBACK_TIMEOUT_SECS)
+            assert mgr.has_session("chat")
+            replacement.shutdown.assert_not_awaited()
+        finally:
+            await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)

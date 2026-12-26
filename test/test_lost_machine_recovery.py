@@ -74,14 +74,16 @@ async def test_a_lost_workspace_resets_its_session_without_waiting_for_the_relay
         await closing.wait()  # a close that waits on the dead machine
         order.append("close done")
 
-    async def reset(keys) -> int:
-        order.append(f"reset {list(keys)}")
+    lost = object()  # the provider whose runtime lost the machine
+
+    async def reset(keys, provider=None) -> int:
+        order.append(f"reset {list(keys)} {provider is lost}")
         closing.set()
         return 1
 
     session_environment.register_session_resetter(reset)
-    await session_environment.retire_session_on_lost_workspace("dashboard:chat-22", close)
-    assert order == ["reset ['dashboard:chat-22']", "close started", "close done"]
+    await session_environment.retire_session_on_lost_workspace("dashboard:chat-22", close, lost)
+    assert order == ["reset ['dashboard:chat-22'] True", "close started", "close done"]
 
 
 @sync
@@ -271,18 +273,19 @@ async def test_a_machine_lost_while_its_session_starts_is_retired_once_it_is_reg
 
     monkeypatch.setattr(session_environment, "_RETIRE_RETRY_SECONDS", 0)
     found = [0, 0, 1]  # not registered yet, then registered
-    asked: list[str] = []
+    asked: list[tuple[str, bool]] = []
+    lost = object()  # every retry names the provider that lost the machine
 
-    async def reset(keys) -> int:
-        asked.extend(keys)
+    async def reset(keys, provider=None) -> int:
+        asked.extend((key, provider is lost) for key in keys)
         return found.pop(0)
 
     async def close() -> None:
         return None
 
     session_environment.register_session_resetter(reset)
-    await session_environment.retire_session_on_lost_workspace("dashboard:chat-23", close)
-    assert asked == ["dashboard:chat-23"] * 3
+    await session_environment.retire_session_on_lost_workspace("dashboard:chat-23", close, lost)
+    assert asked == [("dashboard:chat-23", True)] * 3
 
 
 @sync
@@ -295,7 +298,7 @@ async def test_a_retire_whose_runtime_ended_never_resets_a_newer_session(monkeyp
     asked: list[str] = []
     runtime_alive = [True]
 
-    async def reset(keys) -> int:
+    async def reset(keys, provider=None) -> int:
         asked.extend(keys)
         runtime_alive[0] = False  # the failed start's runtime is gone after one try
         return 0
@@ -305,6 +308,6 @@ async def test_a_retire_whose_runtime_ended_never_resets_a_newer_session(monkeyp
 
     session_environment.register_session_resetter(reset)
     await session_environment.retire_session_on_lost_workspace(
-        "dashboard:chat-26", close, lambda: runtime_alive[0]
+        "dashboard:chat-26", close, object(), lambda: runtime_alive[0]
     )
     assert asked == ["dashboard:chat-26"]
