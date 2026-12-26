@@ -81,16 +81,17 @@ def call_deadline() -> float:
     return time.monotonic() + CALL_BUDGET_S
 
 
-def _is_replay(reply: dict[str, Any], request_id: str) -> bool:
+def _is_replay(reply: dict[str, Any], request_id: str, first: int = 0) -> bool:
     """Whether *reply* is the gateway answering a resend from the FIRST post.
 
-    A replay of a later post proves nothing about the earlier ones, whose replies were
-    also lost.
+    *first* is the first post that may have reached the gateway; posts before it were
+    never sent. A replay of a later post proves nothing about the earlier ones, whose
+    replies were also lost.
     """
     return (
         reply.get(REQUEST_ID_FIELD) == request_id
         and reply.get(_REPLAY_FIELD) == _REPLAYED
-        and reply.get(_REPLAY_ATTEMPT_FIELD) == 0
+        and reply.get(_REPLAY_ATTEMPT_FIELD) == first
     )
 
 
@@ -116,23 +117,35 @@ def post_once(send: Send, body: dict[str, Any], deadline: float) -> Sent:
     once. A refused resend that is not the first post's own refusal replayed says
     nothing about the first post, so it comes back marked ``transport_error``, and so
     does a first post whose route raised instead of answering (``server_fault``), at
-    once and in the replay table's words: a resend could run it again. A
+    once and in the replay table's words: a resend could run it again. A post that
+    was never sent (``not_sent``) is sent again like a lost reply, and says nothing
+    about an earlier post that may have reached the gateway, so after one it counts
+    as a lost reply; posts that were all never sent leave nothing unknown. A
     gateway that predates the replay refused the first post before doing anything, so
     *body* goes once more without the id, as it did before the replay existed.
     """
     request_id = uuid.uuid4().hex
     attempt = 0
+    first: int | None = None  # the first post that may have reached the gateway
     while True:
         wait = max(min(POST_TIMEOUT_S, deadline - time.monotonic()), MIN_RESEND_S)
         resp = send({**body, REQUEST_ID_FIELD: request_id, ATTEMPT_FIELD: attempt}, wait)
         tries = attempt + 1
-        if attempt == 0 and _predates_replay(resp):
+        if first is None and _predates_replay(resp):
             return Sent(send(body, wait), 1, False)
         if not resp.get("error"):
-            return Sent(resp, tries, attempt > 0 and not _is_replay(resp, request_id))
-        lost = bool(resp.get("transport_error"))
-        replayed = _is_replay(resp, request_id) and resp.get("code") not in _REPLAY_UNKNOWN_CODES
-        if attempt > 0 and not lost and not replayed:
+            reached = first is not None
+            return Sent(resp, tries, reached and not _is_replay(resp, request_id, first or 0))
+        never_sent = bool(resp.get("not_sent"))
+        reached = first is not None
+        if reached and never_sent:
+            resp = {**resp, "transport_error": True}
+        lost = bool(resp.get("transport_error")) or never_sent
+        replayed = (
+            _is_replay(resp, request_id, first or 0)
+            and resp.get("code") not in _REPLAY_UNKNOWN_CODES
+        )
+        if reached and not lost and not replayed:
             return Sent({**resp, "transport_error": True}, tries, False)
         if resp.get("server_fault"):
             return Sent({**resp, "error": _ROUTE_RAISED, "transport_error": True}, tries, False)
@@ -140,4 +153,6 @@ def post_once(send: Send, body: dict[str, Any], deadline: float) -> Sent:
         if not lost or tries >= MAX_ATTEMPTS or left < MIN_RESEND_S:
             return Sent(resp, tries, False)
         time.sleep(PAUSE_S)
+        if first is None and not never_sent:
+            first = attempt
         attempt += 1

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import urllib.error
 
 import pytest
 
@@ -332,6 +333,34 @@ def test_an_open_whose_every_reply_was_lost_collects_the_card_by_its_id(dashboar
     _install(dashboard_session, gw)
     assert _ask().startswith("User has answered")
     assert any(p == f"/api/agent-ask/{gw.ask_id}/wait" for p, _, _ in gw.posts)
+
+
+def _never_sent() -> dict:
+    return mcp_core._transport_failure(
+        urllib.error.URLError(FileNotFoundError(2, "no agent socket")), True
+    )
+
+
+def test_an_open_that_was_never_sent_is_sent_again(dashboard_session):
+    gw = _FakeGateway({"ask_id": "x", "clients": 1}, [ANSWERED], opens=[_never_sent()])
+    _install(dashboard_session, gw)
+    assert _ask().startswith("User has answered")
+    assert len([p for p, _, _ in gw.posts if p == "/api/agent-ask/open"]) == 2
+
+
+def test_a_lost_open_then_a_never_sent_one_collects_the_card_by_its_id(dashboard_session):
+    lost = {"error": "timed out", "transport_error": True}
+    gw = _FakeGateway(_never_sent(), [ANSWERED], opens=[lost])
+    _install(dashboard_session, gw)
+    assert _ask().startswith("User has answered")
+    assert any(p == f"/api/agent-ask/{gw.ask_id}/wait" for p, _, _ in gw.posts)
+
+
+def test_an_open_never_sent_on_any_try_is_reported_not_shown(dashboard_session):
+    gw = _FakeGateway(_never_sent(), [])
+    _install(dashboard_session, gw)
+    assert "could not be shown" in _ask()
+    assert not any(p.endswith("/wait") for p, _, _ in gw.posts)
 
 
 def test_an_unconfirmed_open_the_gateway_never_saw_is_reported_not_shown(dashboard_session):

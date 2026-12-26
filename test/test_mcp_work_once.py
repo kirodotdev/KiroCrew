@@ -8,6 +8,7 @@ keeps a tool call inside the harness's MCP timeout.
 
 from __future__ import annotations
 
+import urllib.error
 from collections.abc import Callable
 from typing import Any, Union
 
@@ -102,6 +103,45 @@ def test_a_lost_reply_is_resent_under_the_same_id_and_a_replay_is_no_double():
     assert sent.resp["ok"] is True
     assert len({body[replay.REQUEST_ID_FIELD] for body in gateway.bodies}) == 1
     assert [body[replay.ATTEMPT_FIELD] for body in gateway.bodies] == [0, 1]
+
+
+def test_a_first_post_that_was_never_sent_is_sent_again():
+    """A failure while connecting reached no gateway, so the write is safe to send again."""
+    never_sent = mcp_core._transport_failure(
+        urllib.error.URLError(FileNotFoundError(2, "no agent socket")), True
+    )
+    gateway = _Gateway(never_sent, {"ok": True})
+    sent = _send(gateway)
+    assert (sent.tries, sent.resp["ok"]) == (2, True)
+    assert len({body[replay.REQUEST_ID_FIELD] for body in gateway.bodies}) == 1
+
+
+def test_posts_that_were_all_never_sent_are_no_possible_double_or_unknown():
+    never_sent = mcp_core._transport_failure(
+        urllib.error.URLError(FileNotFoundError(2, "no agent socket")), True
+    )
+    sent = _send(_Gateway(never_sent, {"ok": True, replay.REPLAY_FIELD: replay.REPLAY_FIRST}))
+    assert (sent.tries, sent.resent_unprotected) == (2, False)
+    every = _send(_Gateway(*[never_sent] * mcp_work_once.MAX_ATTEMPTS))
+    assert every.tries == mcp_work_once.MAX_ATTEMPTS
+    assert "transport_error" not in every.resp
+
+
+def test_a_replay_of_the_first_post_that_was_sent_is_no_double():
+    never_sent = mcp_core._transport_failure(
+        urllib.error.URLError(FileNotFoundError(2, "no agent socket")), True
+    )
+    sent = _send(_Gateway(never_sent, _LOST, _replay_of({"ok": True}, attempt=1)))
+    assert (sent.tries, sent.resent_unprotected) == (3, False)
+
+
+def test_a_resend_that_was_never_sent_keeps_the_first_posts_outcome_unknown():
+    never_sent = mcp_core._transport_failure(
+        urllib.error.URLError(FileNotFoundError(2, "no agent socket")), True
+    )
+    sent = _send(_Gateway(*[_LOST] + [never_sent] * (mcp_work_once.MAX_ATTEMPTS - 1)))
+    assert sent.tries == mcp_work_once.MAX_ATTEMPTS
+    assert sent.resp["transport_error"] is True
 
 
 def test_a_resend_the_gateway_ran_again_is_reported_as_a_possible_double():
