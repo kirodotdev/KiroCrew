@@ -221,13 +221,16 @@ function TrustRow(props: ComponentPropsWithoutRef<typeof DropdownMenuItem>) {
 
 /** The always-allow row's body, in every shape: the `@server/tool` ref it grants
  *  for good, whole, or the reason it is refused. The ref is printed here because
- *  the card chips that name the tool sit under the open menu. */
-function AlwaysAllowBody({ tool, refusal }: { tool?: string; refusal?: string }) {
+ *  the card chips that name the tool sit under the open menu. A menu row
+ *  (`undoHint`) also says where the grant is turned off again, as a caption
+ *  like the All tools row's; a lone button stays a compact control without it. */
+function AlwaysAllowBody({ tool, refusal, undoHint = false }: { tool?: string; refusal?: string; undoHint?: boolean }) {
   return (
     <span className="min-w-0">
       {i18nT('components.trustDropdown.always_allow_this_tool')}
       {tool
-        ? <> <span data-testid="trust-always-ref" className={`bg-bg-elevated px-1.5 py-0.5 rounded font-mono ${COMMAND_WRAP} border border-border`}>{showInvisible(tool)}</span></>
+        ? <> <span data-testid="trust-always-ref" className={`bg-bg-elevated px-1.5 py-0.5 rounded font-mono ${COMMAND_WRAP} border border-border`}>{showInvisible(tool)}</span>
+          {undoHint && <span data-testid="trust-always-undo" className="block text-muted text-[11px]">{i18nT('components.trustDropdown.always_allow_undo_hint')}</span>}</>
         : refusal ? <span className="block text-muted text-[11px]">{refusal}</span> : null}
     </span>
   )
@@ -350,7 +353,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
       fire: () => { if (alwaysAllowTool) onAction('always_allow_tool', alwaysAllowTool) },
       icon: <ShieldCheck size={12} className="shrink-0 text-ok" />,
       disabled: !alwaysAllowTool,
-      body: <AlwaysAllowBody tool={alwaysAllowTool} refusal={alwaysAllowRefusal} />,
+      body: <AlwaysAllowBody tool={alwaysAllowTool} refusal={alwaysAllowRefusal} undoHint />,
     })
   }
   const confirmLabel = i18nT('components.trustDropdown.scope_all_confirm')
@@ -400,7 +403,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
         onClick={only.fire}
       >
         {only.icon}
-        {only.body}
+        {only.action === 'always_allow_tool' ? <AlwaysAllowBody tool={alwaysAllowTool} refusal={alwaysAllowRefusal} /> : only.body}
       </Btn>
     )
   }
@@ -493,8 +496,9 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
   const allConfirmLabel = i18nT('components.trustDropdown.scope_all_confirm')
   const allLabel = armed ? allConfirmLabel : i18nT(trustAllLabelKey ?? 'components.trustDropdown.scope_all')
   const idleAllLabel = i18nT(trustAllLabelKey ?? 'components.trustDropdown.trust_all_tools_chat')
-  // The same row as `PlainTrustMenu`'s: a refused grant stays visible, with its reason.
-  const alwaysBody = <AlwaysAllowBody tool={alwaysAllowTool} refusal={alwaysAllowRefusal} />
+  // The lone button's body. A refused grant stays visible, with its reason. The
+  // menu row builds its own, with the undo hint.
+  const loneAlwaysBody = <AlwaysAllowBody tool={alwaysAllowTool} refusal={alwaysAllowRefusal} />
   // Every row also runs the pending call, which the open menu covers on the
   // card. Printed once at the top, unless the exact-command row's box already
   // holds all of it (a shell command with nothing else in its input).
@@ -528,7 +532,7 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
       return (
         <Btn disabled={disabled || !alwaysAllowTool} className={className} onClick={fireAlways}>
           <ShieldCheck size={12} className="shrink-0 text-ok" />
-          {alwaysBody}
+          {loneAlwaysBody}
         </Btn>
       )
     }
@@ -589,7 +593,7 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
     rows.push({
       id: 'always_allow_tool',
       icon: <ShieldCheck size={12} className="shrink-0 text-ok" />,
-      body: alwaysBody,
+      body: <AlwaysAllowBody tool={alwaysAllowTool} refusal={alwaysAllowRefusal} undoHint />,
       disabled: !alwaysAllowTool,
       select: fireAlways,
     })
