@@ -1176,3 +1176,20 @@ async def test_a_folder_answer_binds_the_launch_after_specs_rebuild(
     response = await mcp_mod.api_mcp_gateway_servers(_request(method="GET"))
     row = {r["name"]: r for r in _payload(response)["servers"]}["srv"]
     assert (row["cwd_roots"], row["can_stub"], row["cwd_use"]) == (False, True, "not_used")
+
+
+def test_a_missing_program_entry_leaves_the_saved_launch_unchanged(toggle_home):
+    """A kept entry whose program is gone launches nothing, so no answer goes stale."""
+    from kiro_crew.mcp_provenance import MISSING_KEY
+
+    (toggle_home / "custom.json").write_text(
+        json.dumps({"mcpServers": {"notes": {"command": "notes", "args": ["."]}}}),
+        encoding="utf-8",
+    )
+    alone = folder_use.read_declarations(toggle_home).launch("notes")
+    kept = {"command": "/gone/other", "disabled": True, MISSING_KEY: True}
+    (toggle_home / "kirocrew.json").write_text(
+        json.dumps({"mcpServers": {"notes": kept}}), encoding="utf-8"
+    )
+    assert alone is not None
+    assert folder_use.read_declarations(toggle_home).launch("notes") == alone

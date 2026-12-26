@@ -372,7 +372,7 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
     from kiro_crew.mcp_gateway.hashing import hash_command
     from kiro_crew.mcp_gateway.mate_overlays import list_mate_sources, with_conductor_source
     from kiro_crew.mcp_gateway.secret_uri import secret_reference_keys
-    from kiro_crew.mcp_provenance import is_withheld_mute
+    from kiro_crew.mcp_provenance import is_missing_mute, is_withheld_mute
     from kiro_crew.user_json import loads_user_json
 
     facts = FolderDeclarations()
@@ -389,7 +389,9 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
         if not isinstance(servers, dict):
             return
         for name, entry in servers.items():
-            if not isinstance(entry, dict):
+            # The rebuild's missing-program mute: nothing launches it, so it neither
+            # nominates, vetoes nor re-keys a share; its program's return lifts it.
+            if not isinstance(entry, dict) or is_missing_mute(entry):
                 continue
             if not binding:
                 if secret_reference_keys(entry.get("env")):

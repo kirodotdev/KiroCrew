@@ -75,7 +75,7 @@ Exclusion from discovery's spawn set is implemented (§3); dropping the server f
 
 A failing server remains mounted because this feature has no safe unmount decision point. `mcp_quarantine.py` stores only diagnostic state, and `dashboard.handlers.mcp_probe` does not invoke `rebuild_agent_config` from a probe verdict.
 
-Dropping an entry from the generated agent configuration is unsafe because `agent.rebuild_agent_config` preserves existing user customizations as an input to its merge. An agent-only server or field can therefore have no other persisted source.
+Dropping an entry from the generated agent configuration is unsafe because `agent.rebuild_agent_config` preserves existing user customizations as an input to its merge. An agent-only server or field can therefore have no other persisted source. (The rebuild's own command-not-found case keeps such an entry for this reason: it writes `disabled: true` with the `x-kirocrew-missing` record, which `list_servers` reads as declared, and lifts it once the program resolves. A probe verdict has no such lift condition, so it does not reuse that mute.)
 
 Writing `disabled: true` into an emitted agent entry is also not an equivalent diagnostic state: `mcp_discovery.list_servers` treats agent-disabled names specially during source selection, which can remove the visible row and its reset control.
 
