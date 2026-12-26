@@ -156,6 +156,14 @@ class HarnessReadBack:
     native_mounts: frozenset[str] = frozenset()
     """Servers the host mounts from its own config."""
 
+    crew_mounts: frozenset[str] = frozenset()
+    """Servers Crew itself wrote into the host's config, apart from the ones the host
+    mounts on its own. Empty while Crew's servers ride the session array."""
+
+    harness_major: int | None = None
+    """The major version the host's binary reported for this spawn, ``None`` until
+    its version check has run."""
+
     config_mcp_servers: tuple[str, ...] = ()
     """MCP server names in the host's own config that it rewrites, so a fused tool
     title from one of them splits back exactly."""
