@@ -21151,7 +21151,7 @@
         "summary_turn_off": "オフにする",
         "summary_definition": "{{sources}} を読みます：「{{prompt}}」",
         "summary_refused": "要約「{{source}}」はセキュリティポリシーによりブロックされ、実行されていません",
-        "summary_cost": "{{sources}} が変わったときだけ、1 時間に最大 {{calls}} 回までモデルのクレジットを使います。",
+        "summary_cost": "{{sources}} に変更があった後だけ、1 時間に最大 {{calls}} 回までモデルのクレジットを使います。",
         "summary_turn_on_tip": "このページにそれらについての短い文を書きます。",
         "summary_remove_approval": "承認を取り消す"
       }

@@ -7108,7 +7108,7 @@
         "summary_turn_off": "Turn off",
         "summary_definition": "Reads {{sources}}: “{{prompt}}”",
         "summary_refused": "“{{source}}” summary is blocked by the security policy and not running",
-        "summary_cost": "Uses model credits only when {{sources}} change, at most {{calls}} calls an hour.",
+        "summary_cost": "Uses model credits only after a change in {{sources}}, at most {{calls}} calls an hour.",
         "summary_turn_on_tip": "Writes a short text about them on this page.",
         "summary_remove_approval": "Remove approval"
       }

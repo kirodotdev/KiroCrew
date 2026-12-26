@@ -22165,7 +22165,7 @@
         "summary_turn_off": "Desativar",
         "summary_definition": "Lê {{sources}}: “{{prompt}}”",
         "summary_refused": "O resumo “{{source}}” está bloqueado pela política de segurança e não está em execução",
-        "summary_cost": "Usa créditos do modelo só quando {{sources}} mudam, no máximo {{calls}} chamadas por hora.",
+        "summary_cost": "Usa créditos do modelo só após uma mudança em {{sources}}, no máximo {{calls}} chamadas por hora.",
         "summary_turn_on_tip": "Escreve um texto curto sobre elas nesta página.",
         "summary_remove_approval": "Remover aprovação"
       }

@@ -16341,7 +16341,7 @@
         "summary_turn_off": "Kapat",
         "summary_definition": "{{sources}} okur: “{{prompt}}”",
         "summary_refused": "“{{source}}” özeti güvenlik politikası tarafından engellendi ve çalışmıyor",
-        "summary_cost": "Model kredisini yalnızca {{sources}} değiştiğinde kullanır, saatte en fazla {{calls}} çağrı.",
+        "summary_cost": "Model kredisini yalnızca {{sources}} içinde bir değişiklikten sonra kullanır, saatte en fazla {{calls}} çağrı.",
         "summary_turn_on_tip": "Bu sayfaya onlar hakkında kısa bir metin yazar.",
         "summary_remove_approval": "Onayı kaldır"
       }

@@ -22165,7 +22165,7 @@
         "summary_turn_off": "Disattiva",
         "summary_definition": "Legge {{sources}}: «{{prompt}}»",
         "summary_refused": "Il riepilogo «{{source}}» è bloccato dalla policy di sicurezza e non viene eseguito",
-        "summary_cost": "Usa crediti del modello solo quando cambiano {{sources}}, al massimo {{calls}} chiamate all’ora.",
+        "summary_cost": "Usa crediti del modello solo dopo una modifica in {{sources}}, al massimo {{calls}} chiamate all’ora.",
         "summary_turn_on_tip": "Scrive un breve testo su di esse in questa pagina.",
         "summary_remove_approval": "Rimuovi approvazione"
       }

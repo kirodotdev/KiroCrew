@@ -378,8 +378,9 @@ not run, its row reads "blocked by the security policy and not running", and the
 keeps only **Remove approval**, which takes a saved yes back), and the sources (by the labels the age line shows) and prompt
 the yes is to, scrubbed, which its row shows so the owner sees what they turn on;
 beside it `summary_calls_an_hour` (24). The owner's row of a summary that is off or on
-says what it costs, in one sentence ("Uses model credits only when {{sources}} change,
-at most {{calls}} calls an hour."): it is the consequence the owner must see before
+says what it costs, in one sentence ("Uses model credits only after a change in
+{{sources}}, at most {{calls}} calls an hour.", worded so the number of sources does not
+matter): it is the consequence the owner must see before
 acting, so it stays on the row; an off one's **Turn on** has a tip saying it writes a
 short text on the page, and an on one ends in **Turn off** (`POST /api/members/{slug}/dashboard/summaries/on`, `{"digest"}`, with
 `"on": false` to turn it off: the digest alone names the definition, since the name

@@ -547,7 +547,7 @@ describe('DashboardRefreshBar', () => {
     expect(button).toHaveTextContent(/^Turn on$/)
     expect(button).toHaveAccessibleName('“CI” summary is off: Turn on')
     // The row says what it costs; what it does is the tip beside Turn on.
-    expect(screen.getByTestId('dashboard-refresh-summary-cost')).toHaveTextContent(/^Uses model credits only when ci and deploys change, at most 24 calls an hour\.$/)
+    expect(screen.getByTestId('dashboard-refresh-summary-cost')).toHaveTextContent(/^Uses model credits only after a change in ci and deploys, at most 24 calls an hour\.$/)
     expect(screen.getByTitle('Writes a short text about them on this page.')).toBeInTheDocument()
     fireEvent.click(button)
     await waitFor(() => expect(on).toHaveBeenCalledWith('ada', 'Ada', 'd1', true))
@@ -563,7 +563,7 @@ describe('DashboardRefreshBar', () => {
     const button = await screen.findByTestId('dashboard-refresh-summary-turn-off')
     expect(screen.getByTestId('dashboard-refresh-summary-status')).toHaveTextContent('“CI” summary is on')
     // The cost stays on the row while it is on.
-    expect(screen.getByTestId('dashboard-refresh-summary-cost')).toHaveTextContent('Uses model credits only when ci and deploys change, at most 24 calls an hour.')
+    expect(screen.getByTestId('dashboard-refresh-summary-cost')).toHaveTextContent('Uses model credits only after a change in ci and deploys, at most 24 calls an hour.')
     expect(button).toHaveTextContent('Turn off')
     fireEvent.click(button)
     await waitFor(() => expect(on).toHaveBeenCalledWith('ada', 'Ada', 'd1', false))

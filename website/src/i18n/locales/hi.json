@@ -21658,7 +21658,7 @@
         "summary_turn_off": "बंद करो",
         "summary_definition": "{{sources}} पढ़ता है: “{{prompt}}”",
         "summary_refused": "सारांश “{{source}}” सुरक्षा नीति द्वारा अवरुद्ध है और नहीं चल रहा",
-        "summary_cost": "केवल {{sources}} बदलने पर मॉडल क्रेडिट लगते हैं, प्रति घंटे अधिकतम {{calls}} कॉल।",
+        "summary_cost": "केवल {{sources}} में बदलाव के बाद मॉडल क्रेडिट लगते हैं, प्रति घंटे अधिकतम {{calls}} कॉल।",
         "summary_turn_on_tip": "इस पेज पर उनके बारे में छोटा पाठ लिखता है।",
         "summary_remove_approval": "मंज़ूरी हटाओ"
       }
