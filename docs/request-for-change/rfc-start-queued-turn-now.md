@@ -17,9 +17,11 @@ superseded-by: []
 **Status:** `accepted` on 2026-12-22 by maintainer bolichen97, in
 [the ruling on #55507](https://github.com/kirodotdev/KiroCrew/pull/55507#issuecomment-7965724821)
 (see section 11). Phase 1 shipped in
-[#57218](https://github.com/kirodotdev/KiroCrew/pull/57218); Phase 3 (App SDK,
-`ChatSlotSDK.start_now` at level 116) is in
-[#60040](https://github.com/kirodotdev/KiroCrew/pull/60040). It answers
+[#57218](https://github.com/kirodotdev/KiroCrew/pull/57218) and Phase 3 (App SDK,
+`ChatSlotSDK.start_now` at level 116) in
+[#60040](https://github.com/kirodotdev/KiroCrew/pull/60040); Phase 2 is open.
+Phase 1 differs from this text in the places the 2026-12-26 notes in sections 5.2, 5.5,
+5.6 and 5.7 name. It answers
 [#55496](https://github.com/kirodotdev/KiroCrew/issues/55496). Every claim about the code
 was checked at `origin/main` `3b6a41bc3d2`. Citations name a file and a symbol.
 
@@ -139,6 +141,14 @@ it waiting for a slot to free. Start now has to admit it over the limit.
      legal move in `TRANSITIONS` (`shared_crew/admission.py`), so no state is added;
    - stores `forced: true` and the passed limits in the work record's `extra`, so a
      restart and the audit both see it.
+
+   _2026-12-26, as shipped in #57218:_ there is no `AdmissionService.start_now` method.
+   The service step is the module function
+   `start_now(service, work_id, *, memory_reader=None)` in
+   `shared_crew/admission_start_now.py`, which the route calls with the service from
+   `admission_gate.current_service()`. It takes no actor: the route calls
+   `record_attempt` in the same module. The audit row names the actor. The counter
+   names no actor: it reports the outcome, reason, passed limits and caller category.
 3. **Finding the turn from a tab.** `_PENDING_SLOTS` in `admission_entry.py` is a set,
    and `_WAITING_SENDS` holds only stoppable dashboard sends. `mark_admission_pending`
    grows to keep the slot's admission too, so any pending turn (queue drain, regenerate,
@@ -208,9 +218,11 @@ admitted person has the owner's rights (decision 1).
   `is_owner_dashboard_request` (`dashboard/handlers/source_providers.py`) answers True for
   one. That follows the recorded decision that each admitted person has the owner's
   rights. Start now is the one control whose whole effect is to trade someone else's wait
-  for your own, so this RFC adds its path to `is_owner_only_for_teammates` and checks
-  `is_host_owner_dashboard_request` in the handler. The maintainers accepted this
-  exception (decision 1). Phase 1 also adds the route to the list of owner-only routes in
+  for your own, so this RFC makes its path owner-only for teammates. The maintainers
+  accepted this exception (decision 1). _2026-12-26, as shipped in #57218:_ the path is
+  the `start_now.use` row in `shared_crew/teammate_rules.py::OWNER_RULES`, which the
+  owner gate reads, and the handler adds no second check: teammate rules live in that
+  one table. Phase 1 also adds the route to the list of owner-only routes in
   the Shared Crew spec's "What a teammate may do" (`docs/system-specs/modules/shared-crew.md`).
 - **Not an agent.** An internal caller (an agent acting through the gateway) is refused,
   so no agent can raise its own priority.
@@ -229,7 +241,12 @@ admitted person has the owner's rights (decision 1).
 
 ### 5.6 API and UI
 
-**Route:** `POST /api/chat/slots/{slot}/start-now`, body `{}`.
+**Route:** `POST /api/chat/slots/{slot}/start-now`, body `{work_id}`.
+
+_2026-12-26, as shipped in #57218:_ the body names the turn the client showed. With
+body `{}`, a retry that lands after that turn finished would force its successor. A
+`work_id` that is not the tab's waiting or running turn, or a missing body, answers
+409 `not_queued` and forces nothing.
 
 | Case                                                  | Status | Body                                                                                    |
 | ----------------------------------------------------- | ------ | --------------------------------------------------------------------------------------- |
@@ -238,14 +255,20 @@ admitted person has the owner's rights (decision 1).
 | No turn waits on the slot, or it waits behind a running turn | 409 | `code: not_queued`                                                                |
 | Two forced turns already run                          | 429    | `code: start_now_limit`, with `start_now`                                               |
 | Host memory below the floor or unreadable             | 503    | `code: memory_floor`                                                                    |
+| Admission could not load, or the start's write failed | 500    | `code: runtime_error`                                                                   |
 | Not the machine owner                                 | 403    | `code: owner_only`                                                                      |
 | App token                                             | 403    | `code: app_token_not_allowed`                                                           |
 | Unknown slot                                          | 404    | the uniform slot-not-found answer                                                       |
 
 `work` is `AcceptedWork.to_public_dict()`. The call is **safe to repeat without a key**:
 the turn can leave `queued` only once, so a second click, a retry after a dropped
-response, or a race with a normal admission all answer 200 with `forced` saying whether
-this call used an extra slot. No `Idempotency-Key` is needed. `NOT_QUEUED`,
+response, or a race with a normal admission never forces a second turn. While the named
+turn is admitted or running, the repeat answers 200 with `forced: false`. Once that turn
+has finished, the repeat answers 409 `not_queued`, because its work id is no longer the
+tab's waiting or running turn; a 409 then does not mean the first call failed. No
+`Idempotency-Key` is needed. _2026-12-26, as shipped in #57218:_ the 500 row is new; the
+route answers `runtime_error` when `admission_gate.current_service()` raises, or when a
+failed admission write ended the turn. `NOT_QUEUED`,
 `START_NOW_LIMIT` and `MEMORY_FLOOR` join `ReasonCode` and `REASON_HTTP_STATUS` in
 `shared_crew/admission.py`.
 
@@ -280,6 +303,12 @@ That line was accepted (decision 6).
   `already_started`, `refused`), `reason` (`none`, `not_queued`, `start_now_limit`,
   `memory_floor`, `owner_only`, `app_token`), `over` (`none`, `principal`, `crew`,
   `both`), `caller` (`dashboard`, `app`).
+
+_2026-12-26, as shipped in #57218:_ a `runtime_error` attempt (the 500 row in section
+5.6) writes audit outcome `failed`. The counter's `outcome` adds `failed`, its `reason`
+adds `runtime_error`, and its `caller` adds `internal` for a refused agent caller. These
+values are `OUTCOME_FAILED`, `ReasonCode.RUNTIME_ERROR` and `CALLER_INTERNAL` in
+`shared_crew/admission_start_now.py`.
 
 ### 5.8 Restart
 
@@ -344,9 +373,9 @@ calls the method.
 
 ## 9. Security considerations
 
-- Owner-only is enforced in two places: the path joins `is_owner_only_for_teammates`, and
-  the handler checks `is_host_owner_dashboard_request`. A teammate, an agent and an app
-  token are each refused.
+- Owner-only is the `start_now.use` row in `OWNER_RULES`, which the owner gate reads; the
+  handler refuses an app token and an internal caller itself. A teammate, an agent and
+  an app token are each refused.
 - The cap of 2 is a constant, so repeated clicks or a looping app cannot push the host
   further over its limits.
 - The memory floor fails closed: an unreadable reading refuses the forced start and the
