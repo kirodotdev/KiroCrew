@@ -19,6 +19,8 @@ import { PackLoaderImage } from '../pages/chat/PackLoaderImage'
 
 import { i18nT } from '../i18n/t'
 import { activeLocale } from '../i18n/format'
+import { useLanguage } from '../i18n/LanguageProvider'
+import { isDevOnlyLanguage, isSupportedLanguage } from '../i18n/languages'
 import { dispatchIsCommandShaped } from '../app-sdk/protocol/dispatchShape'
 interface WelcomeViewProps {
   setInput: (v: string) => void
@@ -59,6 +61,12 @@ type Card = Suggestion & { entry?: true; look?: { Icon: LucideIcon | typeof Crew
 const FIRST_RUN_VISIBLE = 3
 /** How long the card area stays empty for Crew's suggestions before it draws without them. */
 const FIRST_RUN_WAIT_MS = 1000
+/** How often the suggestions are read again while the answer is for another language. */
+const OTHER_LANGUAGE_REREAD_MS = 15_000
+/** Whether an answer's suggestions were written for another language than `language`,
+ *  the page's own choice ('' is Auto). An answer without a tag counts as written for none. */
+const forOtherLanguage = (answer: { language?: string } | undefined, language: string) =>
+  answer !== undefined && (answer.language || '') !== language
 
 /** The three first-run cards, each with its own icon and tint, and the three
  *  "Show more ideas" adds under them. Built at render, like the fallback set. */
@@ -149,20 +157,36 @@ function SuggestedCards({ setInput, onSend, tryTodayCount = 0, chatKey = '', mor
   }, [moreOpen])
   // A card's send in flight: a second click of a double click sends nothing.
   const sending = useRef(false)
+  // Preview on, the cards go by the language this page has chosen: a change of
+  // it draws them again, the one case in which cards on screen are replaced.
+  const { language: stored, resolved } = useLanguage()
+  // The choice as this page draws it: a tag it has no catalog for (a padded one
+  // included) is no language set, so only a set written for none matches it.
+  const language = isSupportedLanguage(stored) && !isDevOnlyLanguage(stored) ? stored : ''
+  // The chosen language's texts are on the page: until then no card is drawn
+  // (also when they never come), as its text would be the old language's.
+  const texts = resolved === activeLocale()
+  const cardsKey = threeCards ? JSON.stringify([chatKey, stored]) : chatKey
   // The chat whose cards have waited their second for Crew's suggestions.
   const [waitedFor, setWaitedFor] = useState<string | null>(null)
   useEffect(() => {
     if (!threeCards) return
-    const timer = setTimeout(() => setWaitedFor(chatKey), FIRST_RUN_WAIT_MS)
+    const timer = setTimeout(() => setWaitedFor(cardsKey), FIRST_RUN_WAIT_MS)
     return () => clearTimeout(timer)
-  }, [threeCards, chatKey])
-  const { data, isError, error } = useQuery({
+  }, [threeCards, cardsKey])
+  const { data: answer, isError, error } = useQuery({
     queryKey: ['suggestions'],
     queryFn: () => api.suggestions(),
     staleTime: 5 * 60_000,
-    refetchInterval: 10 * 60_000,
+    // Preview on, an answer written for another language is read again sooner,
+    // until one for this language is there; a failed read keeps that answer.
+    // So is a read that failed with no answer yet: a change may have come before it.
+    refetchInterval: ({ state }) => threeCards && (state.data ? forOtherLanguage(state.data, language) : state.status === 'error') ? OTHER_LANGUAGE_REREAD_MS : 10 * 60_000,
     refetchOnWindowFocus: false,
   })
+  // Such an answer counts as not there yet, the one the browser stored included:
+  // a click sends at once, so no card may carry text in the old language.
+  const data = threeCards && forOtherLanguage(answer, language) ? undefined : answer
 
   // Built at render (not module scope) so each i18nT() reads the active language;
   // the App remounts on a language switch, re-evaluating these.
@@ -186,7 +210,7 @@ function SuggestedCards({ setInput, onSend, tryTodayCount = 0, chatKey = '', mor
   const firstRun = firstRunCards()
   const top: Card[] = threeCards ? [...served, ...firstRun.top].slice(0, FIRST_RUN_VISIBLE) : served.length ? served : fallbackSuggestions
   const fresh = {
-    key: chatKey,
+    key: cardsKey,
     // Only the LAST visible card gives way to the Try today entry; the personal
     // suggestions before it stay exactly as they are.
     top: tryTodayCount > 0
@@ -197,13 +221,14 @@ function SuggestedCards({ setInput, onSend, tryTodayCount = 0, chatKey = '', mor
   // A click sends at once, so the cards a chat drew stay while its start screen
   // is on screen: a later answer, the 10-minute reread or a Try today entry that
   // turns up late never swaps one under the pointer. After a visit to another
-  // chat they are drawn again. They are drawn once the suggestions answer, or
-  // after the wait.
+  // chat, or a change of the language, they are drawn again. They are drawn
+  // once the suggestions answer, or after the wait.
   const [held, setHeld] = useState<typeof fresh | null>(null)
-  if (threeCards && held?.key !== chatKey && (data !== undefined || isError || waitedFor === chatKey)) setHeld(fresh)
-  const drawn = threeCards && held?.key === chatKey ? held : fresh
+  if (threeCards && texts && held?.key !== cardsKey && (data !== undefined || isError || waitedFor === cardsKey)) setHeld(fresh)
+  const drawn = threeCards && held?.key === cardsKey ? held : fresh
   // Until then the card area is empty; the hidden cards only keep its height.
   const waiting = threeCards && drawn !== held
+  const hiddenCards = waiting ? { 'aria-hidden': true } : {}
   const shown: Card[] = drawn.top
   const more: Card[] = threeCards ? drawn.more : []
   // What a click on each grid sends now, '' while it sends nothing. Whatever
@@ -223,7 +248,7 @@ function SuggestedCards({ setInput, onSend, tryTodayCount = 0, chatKey = '', mor
     // Short wide windows (under 600px tall, 640px+ wide) show the compact one-line
     // rows in three columns; at 620px those rows kept ~15 characters of label, so
     // the grid widens to the content column there and the labels keep ~30.
-    <div aria-hidden={waiting || undefined} className={`relative w-full max-w-[620px] [@media(min-width:640px)_and_(max-height:599px)]:max-w-[900px] mx-auto${waiting ? ' invisible' : ''}`}>
+    <div aria-hidden={(waiting && !isError) || undefined} className={`relative w-full max-w-[620px] [@media(min-width:640px)_and_(max-height:599px)]:max-w-[900px] mx-auto${waiting && !isError ? ' invisible' : ''}`}>
       {/* A failed fetch still shows the built-in cards below, but says so: the
           welcome screen holds no unsaved state, so the agent hand-off is on. The
           message is the localized line, not the transport error -- "Failed to
@@ -247,7 +272,9 @@ function SuggestedCards({ setInput, onSend, tryTodayCount = 0, chatKey = '', mor
           cards, compact or tall. The cards "Show more ideas" adds are a second
           grid taken out of the flow (it starts where it would have stood, under
           the button's box), so this block keeps its height and the top cards stay put. */}
-      {[shown, ...(moreOpen ? [more] : [])].map((group, g) => <Fragment key={g}><div {...(g ? { 'data-testid': 'more-ideas', ref: moreGroupRef, tabIndex: -1 } : {})} className={`grid grid-cols-1 gap-0.5 sm:grid-cols-3 sm:gap-3${g ? ' absolute inset-x-0 mt-0.5 pb-4' : ''}`}>
+      {/* A failed read shows its line also while the cards still wait for the
+          chosen language's texts: then only the cards and the button are hidden. */}
+      {[shown, ...(moreOpen ? [more] : [])].map((group, g) => <Fragment key={g}><div {...(g ? { 'data-testid': 'more-ideas', ref: moreGroupRef, tabIndex: -1 } : {})} {...hiddenCards} className={`grid grid-cols-1 gap-0.5 sm:grid-cols-3 sm:gap-3${g ? ' absolute inset-x-0 mt-0.5 pb-4' : ''}${waiting ? ' invisible' : ''}`}>
         {group.map(({ text, kind, entry, look }, i) => {
           // The Try today entry opens Explore; it wears the Explore glyph.
           const { Icon, tile } = entry ? { Icon: Compass, tile: 'bg-accent-subtle text-accent' } : look ?? SUGGESTION_KIND_STYLE[kind]
@@ -309,7 +336,7 @@ function SuggestedCards({ setInput, onSend, tryTodayCount = 0, chatKey = '', mor
           height is part of what keeps the top cards where they are. The added
           cards start below that box, so a second click on it lands on no card. */}
       {!g && more.length > 0 && (
-        <div className="mt-3 flex justify-center">
+        <div {...hiddenCards} className={`mt-3 flex justify-center${waiting ? ' invisible' : ''}`}>
           <Btn type="button" data-testid="show-more-ideas" disabled={moreOpen} aria-hidden={moreOpen || undefined} className={`border-none bg-transparent text-[12px] text-muted hover:text-text hover:bg-transparent${moreOpen ? ' invisible' : ''}`} onClick={() => { morePressed.current = true; setMoreOpenIn(keys => [...keys, chatKey]) }}>
             {i18nT('components.welcomeView.show_more_ideas')}
           </Btn>

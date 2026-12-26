@@ -61,7 +61,6 @@ from kiro_crew.dashboard.session_directive_apply import (
 from kiro_crew.dashboard.slot_queue_repository import (
     APPROVAL_OPENER_KEY,
     RECOVERY_SENDER_KEY,
-    REPORT_AGENT_KEY,
     RESTORED_QUEUE_KEY,
     RESTORED_SEND_CHOSEN_KEY,
     batch_live_sender,
@@ -73,12 +72,11 @@ from kiro_crew.dashboard.state import (
     _displaying_slot,
 )
 from kiro_crew.history_schema import DELAYED_DELIVERY_META_KEY, HUMAN_TURN_META_KEY
+from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from contextlib import AbstractContextManager
 
-    from kiro_crew.cron_turn_agents import report_turn_note
     from kiro_crew.dashboard.chat_runner import (
         _PARKED_FOR_MEMORY,
         COMMANDS_OFF_META_KEY,
@@ -121,7 +119,6 @@ if TYPE_CHECKING:
         _requeued_steer_row,
         _retire_superseded_steer_row,
     )
-    from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
 
 
@@ -569,60 +566,6 @@ _RECOVERED_WAKE_KEY = "_recovered_wake"
 #: turn it repeats. Not :data:`RESTORED_QUEUE_KEY`, which holds an entry as an
 #: unsent card. Never persisted: a kinded entry is not durable.
 _RESTORED_RETRY_KEY = "_restored_retry"
-
-
-def stamp_reported_agent(slot: _ChatSlot, queue_id: str, agent: str | None) -> None:
-    """Mark the queued entry *queue_id* with the *agent* its turn reports as
-    (``cron_turn_agents.report_agent_of``), under :data:`REPORT_AGENT_KEY`; ``None`` for
-    one that is no report to a scheduled job.
-    """
-    if agent is None:
-        return
-    for entry in slot._queue:
-        if entry.get("id") == queue_id:
-            entry[REPORT_AGENT_KEY] = agent
-            return
-
-
-def reported_agent(entries: "tuple[dict, ...]") -> str | None:
-    """The agent a turn drained from *entries* reports to a scheduled job as, ``""`` for a
-    report of a job with no agent name, ``None`` for any other turn.
-
-    Only a turn drained from one sub-agent delivery entry has one: a person's or an
-    app's message never carries the key, an edit removes it, and a delivery never
-    merges.
-    """
-    if len(entries) != 1 or entries[0].get("kind") not in SUBAGENT_DELIVERY_KINDS:
-        return None
-    agent = entries[0].get(REPORT_AGENT_KEY)
-    return agent if isinstance(agent, str) else None
-
-
-def turn_reported_agent(turn: _ChatTurn) -> str | None:
-    """The agent *turn* reports as (:func:`reported_agent`), or ``None``.
-
-    None once another sender's words were put in front of its prompt or reached it
-    while it ran (``_carries_others_words``). A cold start's history replay counts,
-    as it can hold a stopped request; gateway notices do not.
-    """
-    if turn._carries_others_words:
-        return None
-    return reported_agent(turn._queued_entries)
-
-
-def turn_report_note(turn: _ChatTurn) -> AbstractContextManager[None]:
-    """The note *turn* holds while it streams (``cron_turn_agents.report_turn_note``).
-
-    It names :func:`turn_reported_agent`. When other words reach the turn and end
-    it, the turn carries them from then on, so a retry of it reports as no agent.
-    """
-
-    def _words_arrived() -> None:
-        turn._carries_others_words = True
-
-    return report_turn_note(
-        turn.slot.key, turn.session_key, turn_reported_agent(turn), on_words=_words_arrived
-    )
 
 
 def idle_slot_admits_drain(state: DashboardState, slot: _ChatSlot) -> bool:
@@ -1156,6 +1099,20 @@ async def _start_next_queued_turn(
     # owner's would otherwise run them under the owner's crew-read authority.
     directive_owner_origin = bool(consumed) and all(
         item.get("_directive_owner_origin") is True for item in consumed
+    )
+    # A batch of the owner's and teammates' words holds the owner's turn rights in a
+    # session (``turn_entry`` adopts it): every entry is one or the other, and the
+    # turn names every teammate whose words it runs, each checked at every tool call.
+    directive_teammate_origin = (
+        merge_senders(*(item.get("_directive_teammate_origin") for item in consumed))
+        if bool(consumed)
+        and not directive_owner_origin
+        and all(
+            item.get("_directive_owner_origin") is True
+            or bool(merge_senders(item.get("_directive_teammate_origin")))
+            for item in consumed
+        )
+        else ()
     )
     if slot._stopping and not is_system_injection:
         slot.append(
@@ -1940,6 +1897,7 @@ async def _start_next_queued_turn(
     # this turn's own call, so it ends with this dispatch (``turn_entry`` adopts
     # it only for a user-sent opener).
     _run_kwargs["_directive_owner_origin"] = directive_owner_origin
+    _run_kwargs["_directive_teammate_origin"] = directive_teammate_origin
     from kiro_crew.tracing import steps as trace_steps
     from kiro_crew.tracing import subagents as trace_subagents
     from kiro_crew.tracing import workflows as trace_workflows

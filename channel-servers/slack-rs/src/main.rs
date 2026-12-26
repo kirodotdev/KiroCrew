@@ -10,6 +10,7 @@
 //! `{"args": ...}` line, so it needs that gate on fake Slack too and starts no
 //! second Python process for it.
 
+mod events;
 mod files;
 mod gate;
 mod inbox;

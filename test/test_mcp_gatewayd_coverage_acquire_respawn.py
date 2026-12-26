@@ -10,6 +10,7 @@ and the autouse registry reset are in ``mcp_gatewayd_coverage_helpers.py``.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
 from pathlib import Path
@@ -528,47 +529,61 @@ class TestRespawnBackendForStub:
         return old, fresh
 
     @pytest.mark.asyncio
-    async def test_a_replacement_whose_tool_set_moved_is_not_adopted(self, monkeypatch):
-        """The gap this closes: priming the captured handshake proves the fresh
-        process talks MCP, so without this check a server upgraded in place is
-        adopted under a session still holding the DEAD process's schema."""
+    async def test_a_replacement_whose_tool_set_moved_is_adopted_and_relisted(self, monkeypatch):
+        """A server rebuilt in place with a renamed tool is adopted, and the
+        session is told to re-read the tool list, instead of being told to
+        reconnect by hand. The stale tool is refused until it re-reads; a tool
+        whose schema did not move keeps working on the replacement."""
         key = _pool_key(server="respawn-surface-mcp")
         pool = BackendPool(max_backends=2)
         pool.unreserve = MagicMock()  # type: ignore[method-assign]
         old, fresh = self._surface_pair(
-            served={"read_file": '{"type":"object"}'},
-            published={"readFile": '{"type":"object"}'},
+            served={"read_file": '{"type":"object"}', "list_dir": '{"type":"object"}'},
+            published={"readFile": '{"type":"object"}', "list_dir": '{"type":"object"}'},
         )
         monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
         audits: list[tuple] = []
         monkeypatch.setattr(gw, "_audit_replacement_validated", lambda *a: audits.append(a))
 
-        with pytest.raises(gw._ReplacementRefused) as excinfo:
-            await gw._respawn_backend_for_stub(
-                pool,
-                key,
-                lambda k: None,
-                "stub-r8",
-                cast(Any, _FakeWriter()),
-                {"id": 0, "method": "initialize"},
-                old,
-                None,
-                None,
-                caller=CallerContext(session_key="dashboard:1"),
-            )
+        out = await gw._respawn_backend_for_stub(
+            pool,
+            key,
+            lambda k: None,
+            "stub-r8",
+            cast(Any, _FakeWriter()),
+            {"id": 0, "method": "initialize"},
+            old,
+            None,
+            None,
+            caller=CallerContext(session_key="dashboard:1"),
+        )
 
-        # The SESSION is told what changed, not just "backend gone".
-        assert "tool set changed" in str(excinfo.value)
-        assert "read_file" in str(excinfo.value)
-
-        # Refused BEFORE adoption: the stub is never bound to the replacement.
-        fresh.attach_stub.assert_not_awaited()
-        # And the give-up still releases the reservation it took, or the digest
-        # is skipped by evict_idle forever.
+        assert out is not None
+        fresh.attach_stub.assert_awaited_once_with("stub-r8", agent="")
         pool.unreserve.assert_called_once_with(key)
-        assert audits and audits[0][0] == "dashboard:1"
-        assert audits[0][2] == "denied"
-        assert "gone=read_file" in audits[0][3]
+        _backend, inbox, task = out
+        # The session is told its tool list changed, so the client re-reads it.
+        assert json.loads(inbox.get_nowait()) == {
+            "jsonrpc": "2.0",
+            "method": "notifications/tools/list_changed",
+        }
+        await _drain_task(task)
+        # A call built against the old schema of a moved tool is refused, naming
+        # it and no tool outside the session's grant.
+        refusal = fresh.stale_tool_refusal(
+            "stub-r8", {"id": 3, "method": "tools/call", "params": {"name": "read_file"}}
+        )
+        assert "read_file" in refusal and "readFile" not in refusal
+        # A tool that did not move is still served.
+        assert (
+            fresh.stale_tool_refusal(
+                "stub-r8", {"id": 4, "method": "tools/call", "params": {"name": "list_dir"}}
+            )
+            == ""
+        )
+        assert audits and audits[-1][0] == "dashboard:1"
+        assert audits[-1][2] == "allowed"
+        assert "gone=read_file" in audits[-1][3]
 
     @pytest.mark.asyncio
     async def test_an_unchanged_tool_set_is_adopted(self, monkeypatch):
@@ -598,6 +613,43 @@ class TestRespawnBackendForStub:
         # replacement, so a render spooled after the respawn still names its
         # producing agent. Empty here: this double declares none.
         fresh.attach_stub.assert_awaited_once_with("stub-r9", agent="")
+        # Nothing changed, so the session is not told to re-read anything.
+        assert out[1].empty()
+        await _drain_task(out[2])
+
+    @pytest.mark.asyncio
+    async def test_an_addition_only_rebuild_tells_the_session_to_relist(self, monkeypatch):
+        """A replacement that only ADDS a tool refuses nothing, but the open
+        session is still told to re-read the list so it can find the new tool."""
+        key = _pool_key(server="respawn-surface-mcp")
+        pool = BackendPool(max_backends=2)
+        pool.unreserve = MagicMock()  # type: ignore[method-assign]
+        same = {"read_file": '{"type":"object"}'}
+        old, fresh = self._surface_pair(
+            served=same,
+            published={**same, "list_dir": '{"type":"object"}'},
+            stub="stub-r10",
+        )
+        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
+
+        out = await gw._respawn_backend_for_stub(
+            pool,
+            key,
+            lambda k: None,
+            "stub-r10",
+            cast(Any, _FakeWriter()),
+            {"id": 0, "method": "initialize"},
+            old,
+            None,
+            None,
+        )
+
+        assert out is not None
+        assert json.loads(out[1].get_nowait()) == {
+            "jsonrpc": "2.0",
+            "method": "notifications/tools/list_changed",
+        }
+        assert fresh._stale_tools == {}
         await _drain_task(out[2])
 
     @pytest.mark.asyncio
@@ -913,8 +965,8 @@ class TestRespawnBackendForStub:
         # The adopted backend now holds the session's claim...
         assert first.served_tool_surface("stub-r19") == same
 
-        # ...so when IT dies, the second replacement is validated too, and a
-        # drifted one is refused rather than adopted.
+        # ...so when IT dies, the second replacement is compared with it too,
+        # and a tool it dropped is refused until the session re-reads the list.
         second = _fake_backend(_pool_key(server="respawn-surface-mcp"), pid=9494)
         second.prime_initialize = AsyncMock()  # type: ignore[method-assign]
         second.attach_stub = AsyncMock(return_value=asyncio.Queue())  # type: ignore[method-assign]
@@ -922,20 +974,24 @@ class TestRespawnBackendForStub:
         first.detach_stub = AsyncMock(return_value=0)  # type: ignore[method-assign]
         monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(second, True)))
 
-        with pytest.raises(gw._ReplacementRefused):
-            await gw._respawn_backend_for_stub(
-                pool,
-                _pool_key(server="respawn-surface-mcp"),
-                lambda k: None,
-                "stub-r19",
-                cast(Any, _FakeWriter()),
-                {"id": 0, "method": "initialize"},
-                first,
-                None,
-                None,
-            )
+        out = await gw._respawn_backend_for_stub(
+            pool,
+            _pool_key(server="respawn-surface-mcp"),
+            lambda k: None,
+            "stub-r19",
+            cast(Any, _FakeWriter()),
+            {"id": 0, "method": "initialize"},
+            first,
+            None,
+            None,
+        )
+        assert out is not None
+        await _drain_task(out[2])
 
-        second.attach_stub.assert_not_awaited()
+        # The carried claim is what the second comparison ran against.
+        assert "read_file" in second.stale_tool_refusal(
+            "stub-r19", {"id": 5, "method": "tools/call", "params": {"name": "read_file"}}
+        )
 
     @pytest.mark.asyncio
     async def test_a_co_pooled_stubs_listing_is_not_this_stubs_anchor(self, monkeypatch):
@@ -974,7 +1030,7 @@ class TestRespawnBackendForStub:
     async def test_the_anchor_is_read_before_the_detach_that_prunes_it(self, monkeypatch):
         """Real ``detach_stub`` drops the stub's anchor. Reading it after the
         detach would report "nothing was ever served" for a session that was
-        told plenty, and adopt a drifted replacement."""
+        told plenty, and serve a call to a tool the replacement moved."""
         pool = BackendPool(max_backends=2)
         pool.unreserve = MagicMock()  # type: ignore[method-assign]
         old, fresh = self._surface_pair(
@@ -987,17 +1043,20 @@ class TestRespawnBackendForStub:
         await old.attach_stub("stub-r13")
         monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
 
-        with pytest.raises(gw._ReplacementRefused):
-            await gw._respawn_backend_for_stub(
-                pool,
-                _pool_key(server="respawn-surface-mcp"),
-                lambda k: None,
-                "stub-r13",
-                cast(Any, _FakeWriter()),
-                {"id": 0, "method": "initialize"},
-                old,
-                None,
-                None,
-            )
+        out = await gw._respawn_backend_for_stub(
+            pool,
+            _pool_key(server="respawn-surface-mcp"),
+            lambda k: None,
+            "stub-r13",
+            cast(Any, _FakeWriter()),
+            {"id": 0, "method": "initialize"},
+            old,
+            None,
+            None,
+        )
+        assert out is not None
+        await _drain_task(out[2])
 
-        fresh.attach_stub.assert_not_awaited()
+        assert "read_file" in fresh.stale_tool_refusal(
+            "stub-r13", {"id": 6, "method": "tools/call", "params": {"name": "read_file"}}
+        )

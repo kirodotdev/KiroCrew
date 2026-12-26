@@ -24,6 +24,7 @@ from kiro_crew.scheduling import chat_wakes
 from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until, default_timeout
+from kiro_crew.validation import ValidationError
 
 MATCH = "kiro.event.match"
 CHAT = Conversation("tab-1", "dashboard_tab-1", "2026-12-26T00:00:00")
@@ -170,6 +171,8 @@ def test_a_conversation_name_reads_back() -> None:
         ({}, "Give one"),
         ({"in_seconds": 60, "cron": "0 9 * * *"}, "Give one"),
         ({"in_seconds": 5}, "15 seconds"),
+        ({"in_seconds": 10**400}, "365 days"),
+        ({"in_seconds": -(10**400)}, "365 days"),
         ({"at": "2030-01-01T09:00:00"}, "UTC offset"),
     ],
 )
@@ -555,6 +558,30 @@ def test_the_tool_sends_one_copy_of_its_arguments(monkeypatch: pytest.MonkeyPatc
     args = {"text": "check", "in_seconds": 60}
     assert tools._call("schedule", args) == "ok"
     assert sent == [{"op": "schedule", "tool": "schedule", "args": args}]
+
+
+def test_the_tools_arguments_are_checked_and_stay_as_sent() -> None:
+    """As sent: the gateway compares them with the call the running turn has open."""
+    from kiro_crew.mcp_core import _validate_args
+
+    good = {"text": " check\n", "cron": "0 9 * * *", "timezone": "Asia/Tokyo", "to": "self"}
+    assert _validate_args("schedule", dict(good)) == good
+    assert _validate_args("schedule", {"text": "x", "in_seconds": 15})["in_seconds"] == 15
+    for wrong in (
+        {"in_seconds": 14},
+        {"in_seconds": 10**400},
+        {"in_seconds": "60"},
+        {"text": "x" * 2001},
+        {"at": "1" * 41},
+        {"cron": "*" * 101},
+        {"timezone": "x" * 51},
+        {"to": "tab-2"},
+        {"more": 1},
+    ):
+        with pytest.raises(ValidationError):
+            _validate_args("schedule", {"text": "x", **wrong})
+    with pytest.raises(ValidationError):
+        _validate_args("schedule", {"in_seconds": 60})
 
 
 @pytest.mark.asyncio

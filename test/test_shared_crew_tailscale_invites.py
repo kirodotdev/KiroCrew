@@ -1135,6 +1135,29 @@ async def test_routes_connect_invite_and_never_echo_key(fake, not_restricted) ->
 
 
 @pytest.mark.asyncio
+async def test_the_revoke_route_rederives_the_stored_approval_policies(
+    fake, not_restricted, monkeypatch
+) -> None:
+    """The stored policy a revoked teammate's sub-agents inherit is re-derived, once,
+    after the share is gone."""
+    dropped: list[object] = []
+    monkeypatch.setattr(routes_invites, "drop_revoked_grants", dropped.append)
+    await invites.connect(KEY, "owner")
+    made = await invites.create_invites(
+        ["ann@example.com"], multi_use=False, alias="", avatar_id="", actor="o"
+    )
+    fake.accept(made[0]["id"], "u-ann", "ann@example.com")
+    await invites.sync(force=True)
+    app = _route_app(local_operator_principal("local-app"))
+    async with TestClient(TestServer(app)) as client:
+        path = routes_invites.INVITE_PATH.format(invite_id=made[0]["id"])
+        resp = await client.delete(path)
+        assert resp.status == 200, await resp.text()
+        assert dropped == [app]
+        assert tailnet_live_allowlist.decision("ann@example.com") is False
+
+
+@pytest.mark.asyncio
 async def test_routes_wrong_key_is_502_not_401(fake, not_restricted) -> None:
     async with TestClient(TestServer(_route_app(local_operator_principal("local-app")))) as client:
         resp = await client.post(routes_invites.CREDENTIAL_PATH, json={"key": OTHER_KEY})

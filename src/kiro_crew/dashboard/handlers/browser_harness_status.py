@@ -378,7 +378,7 @@ def _start_install_job(
             job.finish(job.id, STATUS_INTERRUPTED, "interrupted: the gateway stopped this install")
             raise
         except harness_install.InstallError as exc:
-            job.finish(job.id, STATUS_FAILED, f"{exc.stage}: {exc.detail}")
+            job.finish(job.id, STATUS_FAILED, exc.message)
             return
         except Exception as exc:  # noqa: BLE001 - surfaced to the operator
             job.finish(job.id, STATUS_FAILED, str(exc)[-harness_install.ERROR_DETAIL_CAP :])

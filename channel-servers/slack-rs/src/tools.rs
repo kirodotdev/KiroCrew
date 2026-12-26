@@ -172,18 +172,6 @@ pub fn catalog(reply_only: bool, file_max: u64, real: bool, has_assistant: bool)
         ));
     }
     out.push(ToolDef {
-        name: "events_poll",
-        description:
-            "Kiro Crew's events shim only (SEP-3415 events/poll shape): new messages after cursor."
-                .into(),
-        params: vec![
-            opt("name", "Name", Ty::Str, json!("message.received")),
-            opt("cursor", "Cursor", Ty::Str, json!("0")),
-            opt("timeoutMs", "Timeoutms", Ty::Int, json!(30_000)),
-        ],
-        audience: HARNESS,
-    });
-    out.push(ToolDef {
         name: "set_posting",
         description: "Kiro Crew only: whether this bot may use the channel now.".into(),
         params: vec![Param {

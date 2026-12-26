@@ -453,9 +453,10 @@ def _settled(state: Any, pending: list[dict]) -> list[dict]:
 
 
 async def _sync(state: Any) -> None:
-    from kiro_crew.notifications import config_history_note
+    from kiro_crew.notifications import config_history_note, config_loss_notes
 
     await config_history_note.publish(state)
+    await config_loss_notes.publish(state)
     await _publish(state, _settled(state, await asyncio.to_thread(lp.pending_changes)))
 
 

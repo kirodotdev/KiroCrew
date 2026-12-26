@@ -13,7 +13,7 @@ a permission rule beside the base's rules, and a ``toolsSettings`` entry is copi
 tool the base sets nothing for, when it sets only the keys of
 :data:`CARRIED_TOOLS_SETTINGS`. A ``deniedCommands`` entry nobody can judge is
 carried too and named by :func:`unjudged_denies`: the worker's gate then runs only
-read-only shell commands (``gate_tiers._tier_spec_unjudged_denies``). An ``mcp`` allow the worker's ``allowedTools``
+read-only shell commands (``gate_spec_tiers._tier_spec_unjudged_denies``). An ``mcp`` allow the worker's ``allowedTools``
 would otherwise drop also lands as that list's matching ``@server[/tool]`` refs,
 whether or not the base declares the server, and an unscoped built-in allow
 (``subagent``, ``skill``) as the one tool name KAS derives it from. A field

@@ -246,6 +246,14 @@ async def settle_before_delete(
         # Its result still waits for the wave digest: the hold-deadline sweep
         # must keep aging it once the record leaves ``_agents``.
         self._dismissed_held_infos[agent_id] = info
+    from kiro_crew.shared_crew.turn_sender import keep_conversation
+
+    # A continuation of its conversation still runs the words it ran.
+    keep_conversation(
+        self.__dict__.setdefault("_conversation_senders", {}),
+        info,
+        self.__dict__.get("_conversations_born"),
+    )
     self._agents.pop(agent_id, None)
     self._tasks.pop(agent_id, None)
     return "delivered"

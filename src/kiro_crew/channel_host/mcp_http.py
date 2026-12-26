@@ -219,6 +219,30 @@ class McpHttpClient:
             headers["Mcp-Name"] = str(params.get("name", ""))
         return headers
 
+    async def request(self, method: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
+        """One request answered at once (``events/poll``, ``events/list``): its result,
+        or :class:`ChannelServerError` for an error answer."""
+        assert self._session is not None
+        try:
+            async with self._session.post(
+                self.url,
+                json=self._modern_body(method, params),
+                headers=self._modern_headers(method, params),
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as resp:
+                if resp.status != 200:
+                    raise ChannelServerUnreachable(f"HTTP {resp.status}")
+                answer = await _read_jsonrpc_response(resp)
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise ChannelServerUnreachable(type(exc).__name__) from exc
+        except ValueError as exc:
+            raise ChannelServerError(type(exc).__name__) from exc
+        if not answer or "error" in answer or not isinstance(answer.get("result"), dict):
+            err = (answer or {}).get("error") or {}
+            raise ChannelServerError(str(err.get("message", "no result"))[:200])
+        return dict(answer["result"])
+
     @contextlib.asynccontextmanager
     async def stream(
         self, method: str, params: dict[str, Any], idle: Callable[[], float]
