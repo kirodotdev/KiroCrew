@@ -2880,6 +2880,7 @@
       "composer_action_footer": "{{app}} не видит твой черновик. Его текст вставляется как есть, а отправлять ли — решаешь ты.",
       "appSpotLabel": "Элементы управления {{app}}",
       "approval_status_approved": "Одобрено",
+      "approval_status_allowed_once": "Разрешено один раз",
       "approval_status_rejected": "Отклонено",
       "approval_kind_shell": "Команда оболочки",
       "approval_kind_mcp": "Инструмент MCP · {{server}}",

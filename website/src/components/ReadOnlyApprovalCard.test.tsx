@@ -30,7 +30,7 @@ import { ReadOnlyApprovalCard } from './ChatPaneReadOnly'
 const wrap = (node: ReactNode) => <Provider store={store}>{node}</Provider>
 const pending = (key: string) => ({
   pendingApproval: { id: key }, approvalId: key, approvalKey: key, hasApproval: true,
-  approvalNotice: null, setApprovalNotice: vi.fn(), approvalNoticeKind: null, approvalReceiptKey: null, approvalReceiptSlot: null,
+  approvalNotice: null, setApprovalNotice: vi.fn(), approvalNoticeKind: null, approvalReceiptKey: null, approvalReceiptSlot: null, setApprovalNoticeHeld: vi.fn(),
   showApprovalError: vi.fn(), showApprovalStatus: vi.fn(),
 })
 

@@ -150,8 +150,8 @@ export function ReadOnlyApprovalCard({ slotKey, approvalMode }: { slotKey: strin
         )}
       </AnimatePresence>
       <AnimatePresence key={`approval-receipt:${slotKey}`} initial={false}>
-        {approvalNotice && approvalReceiptSlot === slotKey && (approvalNoticeKind === 'granted' || approvalNoticeKind === 'rejected') && (
-          <ApprovalReceipt key="approval-receipt" kind={approvalNoticeKind} slot={approvalReceiptSlot} request={approvalReceiptKey}>{approvalNotice}</ApprovalReceipt>
+        {approvalNotice && approvalReceiptSlot === slotKey && (approvalNoticeKind === 'granted' || approvalNoticeKind === 'allowed_once' || approvalNoticeKind === 'rejected') && (
+          <ApprovalReceipt key="approval-receipt" kind={approvalNoticeKind} slot={approvalReceiptSlot} request={approvalReceiptKey} onHold={approval.setApprovalNoticeHeld}>{approvalNotice}</ApprovalReceipt>
         )}
       </AnimatePresence>
       <ErrorNotice

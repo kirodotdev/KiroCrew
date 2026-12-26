@@ -15,14 +15,17 @@ import { InstantTip, useInstantTip } from './InstantTip'
  * line's `title` is empty, not absent, as in `InfoTip`: a browser shows the
  * nearest title at or above the hovered element, so a titled row or card
  * around the line would otherwise show its own tooltip beside the bubble.
+ * `openOnTouchRelease` (see `useInstantTip`) lets a tap open the bubble too, for
+ * a line with no tap action of its own.
  */
-export default function TruncatedText({ full, className = '', children, ...data }: {
+export default function TruncatedText({ full, className = '', children, openOnTouchRelease = false, ...data }: {
   full: string
   className?: string
   children?: ReactNode
+  openOnTouchRelease?: boolean
   [attr: `data-${string}`]: string | boolean | undefined
 }) {
-  const { tip, tipHandlers, tipId } = useInstantTip()
+  const { tip, tipHandlers, tipId } = useInstantTip({ openOnTouchRelease })
   const descId = useId()
   const { 'aria-describedby': _bubbleId, ...handlers } = tipHandlers
   void _bubbleId
