@@ -1239,3 +1239,20 @@ async def test_a_teammates_default_save_whose_session_closed_while_it_waits_writ
             answer = await resp.json()
     assert resp.status == 403, answer
     assert "default_approval_mode" not in path.read_text(encoding="utf-8")
+
+
+def test_a_steer_ends_the_runs_following_and_notes_the_late_redirect() -> None:
+    """Both halves of ending a run's following (``stop_following_chat_mode``): the
+    run's own flag and its taken-back pre-steer mark, and main's late-answer redirect."""
+    from kiro_crew.dashboard.deny_override import stop_following_chat_mode
+
+    redirected: list[bool] = []
+    late = SimpleNamespace(note_redirected=lambda: redirected.append(True))
+    info = SimpleNamespace(
+        _deny_follows_chat_mode=True, _pre_steer=(("ssm:x",), True), _late_approvals=late
+    )
+    state = SimpleNamespace(subagents=SimpleNamespace(_agents={"r1": info}))
+    stop_following_chat_mode(state, "r1")
+    assert info._deny_follows_chat_mode is False
+    assert info._pre_steer == (("ssm:x",), False)
+    assert redirected == [True]
