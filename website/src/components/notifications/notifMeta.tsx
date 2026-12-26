@@ -173,6 +173,10 @@ const SYSTEM_NOTE_TITLE_KEY = {
   slack_undelivered_message_channel: 'components.notifications.systemNote.slack_undelivered_title',
   cron_deny_refused_offer: 'components.notifications.systemNote.cron_deny_refused_title',
   cron_deny_refused: 'components.notifications.systemNote.cron_deny_refused_title',
+  bots_missing: 'components.notifications.systemNote.bots_missing_title',
+  bots_loss_stopped: 'components.notifications.systemNote.bots_loss_stopped_title',
+  stores_loss_stopped: 'components.notifications.systemNote.stores_loss_stopped_title',
+  sandbox_off: 'components.notifications.systemNote.sandbox_off_title',
 } as const
 type SystemNoteId = keyof typeof SYSTEM_NOTE_TITLE_KEY
 /** A heartbeat note's body is the user's task and the agent's result, so only
@@ -242,6 +246,10 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   slack_undelivered_message_channel: 'components.notifications.systemNote.slack_undelivered_message_channel_body',
   cron_deny_refused_offer: 'components.notifications.systemNote.cron_deny_refused_offer_body',
   cron_deny_refused: 'components.notifications.systemNote.cron_deny_refused_body',
+  bots_missing: 'components.notifications.systemNote.bots_missing_body',
+  bots_loss_stopped: 'components.notifications.systemNote.loss_stopped_body',
+  stores_loss_stopped: 'components.notifications.systemNote.stores_loss_stopped_body',
+  sandbox_off: 'components.notifications.systemNote.sandbox_off_body',
 }
 
 /** The note's title and body, in the dashboard's language when the gateway
@@ -274,6 +282,8 @@ export function noteText(n: Notification): { title: string; body: string } {
 const SYSTEM_NOTE_LINK_KEY: Partial<Record<SystemNoteId, string>> = {
   mcp_share_paused: 'components.notifications.systemNote.mcp_share_paused_link',
   app_permissions_waiting: 'components.notifications.systemNote.app_permissions_waiting_link',
+  bots_missing: 'components.notifications.systemNote.bots_missing_link',
+  sandbox_off: 'components.notifications.systemNote.sandbox_off_link',
 }
 
 export function noteLinkLabel(n: Notification): string {

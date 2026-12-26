@@ -1519,6 +1519,28 @@ originals do (neither is on the read-gate floor). The copies of `denied_commands
 through its copy. The OS sandbox exposes the whole directory read-only rather than masking
 those two, because in-sandbox loaders read the copies directly to reconcile the files.
 
+**The card for Bots that went missing.** When something outside the gateway took half of the Bots or
+more out of `config.json` ([config](config.md), "Bots that something else took out"), a bell note links
+to a card in Settings > Security (`dashboard/handlers/bots_missing.py`). `GET
+/api/security/bots-missing` answers with the counts, the time the earlier settings took effect (`null`
+when that version is gone), the version in effect now (`over`), whether it changed since the loss, and
+whether putting back can be undone (`can_undo`). An outside edit that waits for review counts as such a
+change, because putting back sets it aside too, and `over` names that edit's bytes. `POST
+.../put-back` names the loss (`at`) and the version the card showed (`over`) and restores the earlier
+version through `config_put_back.put_back`, which checks `over` under the config lock and keeps the
+version it replaces. `POST .../undo` brings that replaced version back while the settings are still the
+ones that were put back, and the loss is open again; the gateway remembers only the last one, until it
+stops, and none when an outside edit was waiting or the replaced version was not kept. `POST .../keep` changes no setting and closes the note (its
+button names the Bots now in effect, `now`, and the card says that the earlier settings stay in the history for a while);
+it fails when the answer cannot be written down. A refusal changes nothing:
+`409 not_open`, `409 version_gone`, `409 settings_changed`, `409 write_refused`, `500 write_failed`. A
+restore brings old keys and tokens back, so all four routes are the machine owner's alone, on this
+gateway's own dashboard (`require_owner_dashboard_request(host_only=True)`): an app token, a teammate,
+a guest and a request that the instance pane relays from another crew get `403 owner_only`. The owner's own
+sign-in from another device is the owner. No MCP tool or agent names them. The answers and the notes hold times, counts and version
+ids, never a setting, a Bot's name or a path, with one exception: the sentence of a `409 write_refused` can
+name the settings file's path, which the owner needs to repair it. `test/test_bots_missing.py` pins each refusal.
+
 **The FIRST look does not follow, and a link is still followed once -- those are two
 different statements and both are needed.** A link occupying a protected name has two
 unrelated causes wanting opposite answers: an ordinary `stow` or `chezmoi` layout has had

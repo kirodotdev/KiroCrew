@@ -1572,7 +1572,11 @@ paused and revoked as an entry grant is. What differs:
    A yes it gives to a card whose turn went on without the answer is kept for the same call
    made again. When that call comes, the grant is read once more
    (`crew_api_owner_remote.yes_holds`): revoked, paused, renewed or ended by then, the yes is
-   not used and the call draws a new card. Pinned by `test_owner_remote_late_yes.py`.
+   not used and the call draws a new card. So does a call whose yes is past its own deadline;
+   a call whose desktop run was stopped is declined. A revoke does not take back a step that
+   has already begun. Pinned by `test_owner_remote_late_yes.py`.
+   A request refused before its turn starts leaves no conversation: one it
+   made is removed (`ConversationStore.discard_unused`), one its caller named stays.
    A request already let in is not judged again, as an App's is: after a revoke, a pause or
    the grant's end, a read, a replay or a retry that is already open may still be answered,
    with what its scopes let it read: the output of its own turns, and with those scopes the
@@ -1595,8 +1599,10 @@ paused and revoked as an entry grant is. What differs:
    record is kept and listed until the owner revokes it. A revoked one is 404.
 8. **Audit.** Making and renewing a grant write `local_auth.entry.create` and
    `local_auth.entry.renew` twice: `requested` before the record is written, then `created` or
-   `renewed` only after the write succeeded. A `requested` row with no second row means the
-   outcome is unknown: the write can fail after the file was already replaced. Each request writes the `crew_api.app_credential` row with the caller, the
+   `renewed` only once the record was replaced, as every other change of a grant does
+   (`local_authorization_audit.write_audited`). A `requested` row with no second row means the
+   change was not made, or that its second row was lost: that one is queued, so a busy log does
+   not hold up a revoke. Each request writes the `crew_api.app_credential` row with the caller, the
    method and path, the client id and the grant's name.
 
 Three limits the owner accepts by making one. `responses:write` alone reaches every tool the
@@ -2588,7 +2594,8 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   to end quietly with `nothing_to_do`, whoever sent the row: the person pressed
   it to get a new answer.
 - On the routes in `OWN_SLOT_ROUTES` (`POST …/project`, `…/workspace`, `…/agent`,
-  `…/fork` and `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
+  `…/fork`, `…/stop`, `…/interrupt` and `DELETE /api/chat/slots/{slot}`), the
+  per-slot checkpoint admits it
   only when its attested key equals `effective_session_key(slot)`, or when an
   attested `cron:` key equals the slot's `_created_by` (the slots that script cron
   opened, the same fence `cron_creator_admission` applies on its other routes). A
@@ -2605,7 +2612,11 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   and agent handlers check the session they act on through `_app_cancel_denied`
   under their lock, the fork handler through `fork_slot`'s synchronous `recheck`,
   and the close through `close_slot`'s `pre_pop_check`, so a slot rebound to
-  another session while the handler awaits is refused 403 `owner_only`.
+  another session while the handler awaits is refused 403 `owner_only`. Stop and
+  interrupt check the session of the turn they cancel (`_cancel_target`) the same
+  way, so a turn that started before its slot was rebound is the owner's to stop.
+  To stop a session it manages, an agent uses `session_stop`, which has its own
+  fence.
 - The routes in `PERSON_ONLY_ROUTES` (`…/regenerate`, `…/edit-resend`,
   `…/rewind`, `…/continue`, `…/repair-images`, `…/side/turn`,
   `POST /api/chat/threads/{mid}/reply`, and `PATCH`/`DELETE` on

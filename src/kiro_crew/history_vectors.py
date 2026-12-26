@@ -124,15 +124,20 @@ class SessionVectorStore:
         conn = sqlite3.connect(
             str(self._db_path), timeout=_CONNECT_TIMEOUT_SECS, isolation_level=None
         )
-        conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
-        enable_wal(conn, timeout_secs=_BUSY_TIMEOUT_MS / 1000)
-        # Freed pages are zeroed so a dropped chunk's text and vector do not stay
-        # readable in the file; drop() truncates the WAL for the same reason.
-        conn.execute("PRAGMA secure_delete=ON")
-        with self._schema_lock:
-            if not self._schema_ready:
-                self._init_schema(conn)
-                self._schema_ready = True
+        try:
+            conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
+            enable_wal(conn, timeout_secs=_BUSY_TIMEOUT_MS / 1000)
+            # Freed pages are zeroed so a dropped chunk's text and vector do not stay
+            # readable in the file; drop() truncates the WAL for the same reason.
+            conn.execute("PRAGMA secure_delete=ON")
+            with self._schema_lock:
+                if not self._schema_ready:
+                    self._init_schema(conn)
+                    self._schema_ready = True
+        except BaseException:
+            # Windows refuses to remove a damaged file while a handle on it is open.
+            conn.close()
+            raise
         self._local.conn = conn
         return conn
 

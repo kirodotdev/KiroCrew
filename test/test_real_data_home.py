@@ -9,12 +9,16 @@ below holds every helper to the same call.
 from __future__ import annotations
 
 import ast
+import json
 import os
+import queue
+import sqlite3
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
-from contextlib import nullcontext
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import closing, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,16 +41,50 @@ pytestmark = pytest.mark.xdist_group(name="tree_scan_real_data_home")
 
 _GUARD = "refuse_real_home"
 
-#: Runs outside pytest: the stand-in replaces the account's home, which ``HOME`` cannot move.
-#: One child serves both halves: the live home is refused, then an isolated one is written.
-_CHILD = """
-import os, pathlib, sys, types
+#: The one child process every case below runs in, outside pytest. Each request names a script,
+#: its arguments, folder and environment, and the stand-in for the account's home, which
+#: ``HOME`` cannot move. The product and test modules a case loaded are dropped after it, so
+#: the next case loads them under its own environment.
+_SERVER = """
+import contextlib, io, json, os, runpy, sys, tempfile, traceback, types
 try:
     import pwd
-    account = types.SimpleNamespace(pw_dir=sys.argv[1])
-    pwd.getpwuid = lambda uid: account
 except ImportError:
-    pass
+    pwd = None
+ours = tuple(os.path.join(os.path.realpath(sys.argv[1]), name, "") for name in ("src", "test"))
+answers = os.fdopen(os.dup(1), "w", encoding="utf-8")
+os.dup2(2, 1)
+path = list(sys.path)
+for line in sys.stdin:
+    case = json.loads(line)
+    os.environ.clear()
+    os.environ.update(case["env"])
+    os.chdir(case["cwd"])
+    tempfile.tempdir = None
+    if pwd:
+        pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_dir=case["account"])
+    sys.argv, sys.path[:] = case["argv"], path
+    out, err, code = io.StringIO(), io.StringIO(), 0
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            runpy.run_path(sys.argv[0], run_name="__main__")
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else int(exc.code is not None)
+            if code and not isinstance(exc.code, int):
+                print(exc.code, file=sys.stderr)
+        except BaseException:
+            code = 1
+            traceback.print_exc()
+    for name, module in list(sys.modules.items()):
+        if os.path.realpath(getattr(module, "__file__", None) or "").startswith(ours):
+            del sys.modules[name]
+    os.chdir(os.path.dirname(sys.executable))
+    print(json.dumps([code, out.getvalue(), err.getvalue()]), file=answers, flush=True)
+"""
+
+#: One case serves both halves: the live home is refused, then an isolated one is written.
+_SEED_TWICE = """
+import os, sys
 import member_goals_helpers
 assert not [name for name in sys.modules if name.split(".")[-1].startswith("conftest")]
 try:
@@ -55,7 +93,7 @@ except RuntimeError as exc:
     print(exc)
 else:
     sys.exit("the live home was written")
-os.environ.update(KIROCREW_HOME=sys.argv[2], KIRO_HOME=sys.argv[3])
+os.environ.update(KIROCREW_HOME=sys.argv[1], KIRO_HOME=sys.argv[2])
 member_goals_helpers._seed()
 """
 
@@ -65,6 +103,73 @@ def _tree(root: Path) -> dict[str, bytes | None]:
         p.relative_to(root).as_posix(): p.read_bytes() if p.is_file() else None
         for p in root.rglob("*")
     }
+
+
+_PROBES = "test/real_adapters/harness_probe"
+
+
+@pytest.fixture(scope="module")
+def child(tmp_path_factory) -> Iterator[Callable[..., subprocess.CompletedProcess[str]]]:
+    """Runs a script in the module's one child: ``child(argv, cwd, temp, account, home, crew)``,
+    with *temp* as the only temp folder."""
+    root, own = repo_root(), tmp_path_factory.mktemp("child")
+    base = {k: v for k, v in os.environ.items() if k in ("PATH", "SYSTEMROOT", "LANG")}
+    paths = (root / "src", root / "test", root / _PROBES)
+    base["PYTHONPATH"] = os.pathsep.join(map(str, paths))
+    base["PYTHONDONTWRITEBYTECODE"] = "1"
+    answers: queue.Queue[str] = queue.Queue()
+    with (own / "stderr.log").open("w+", encoding="utf-8") as stderr:
+        process = subprocess.Popen(
+            [sys.executable, "-c", _SERVER, str(root)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            **UTF8_TEXT,
+            cwd=own,
+            env={**base, "HOME": str(own), "USERPROFILE": str(own)},
+        )
+        assert process.stdin and process.stdout
+
+        def read() -> None:
+            for line in process.stdout:
+                answers.put(line)
+            answers.put("")  # the child is gone
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+
+        def run(argv, cwd, temp, account, home, crew, **extra):
+            case_env = {
+                **base,
+                **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(temp)),
+                "USERPROFILE": str(account),
+                "HOME": str(home),
+                **({"KIROCREW_HOME": str(crew)} if crew else {}),
+                **extra,
+            }
+            case = {"argv": argv, "cwd": str(cwd), "env": case_env, "account": str(account)}
+            try:
+                print(json.dumps(case), file=process.stdin, flush=True)
+                answer = answers.get(timeout=FALLBACK_TIMEOUT_SECS)
+            except (OSError, queue.Empty):  # OSError: an earlier case ended the child
+                process.kill()
+                answer = ""
+            said = (own / "stderr.log").read_text(encoding="utf-8", errors="replace")
+            assert answer, f"the child gave no answer for {argv}: {said}"
+            return subprocess.CompletedProcess(argv, *json.loads(answer))
+
+        try:
+            yield run
+        finally:
+            with suppress(OSError):
+                process.stdin.close()
+            try:
+                process.wait(timeout=FALLBACK_TIMEOUT_SECS)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=FALLBACK_TIMEOUT_SECS)
+            reader.join(timeout=FALLBACK_TIMEOUT_SECS)
+            process.stdout.close()
 
 
 @pytest.fixture
@@ -77,40 +182,163 @@ def account(tmp_path: Path) -> Path:
 
 
 def test_seed_in_a_plain_script_refuses_the_real_home_and_writes_an_isolated_one(
-    tmp_path, account
+    tmp_path, account, child
 ) -> None:
-    outside = tmp_path / "outside"  # the child's temp folder
+    outside = tmp_path / "outside"  # the case's temp folder
     crew, kiro = outside / "crew", outside / "kiro"
     for folder in (outside, crew, kiro):
         folder.mkdir()
     probe = outside / "probe.py"
-    probe.write_text(_CHILD, encoding="utf-8")
-    keep = {k: v for k, v in os.environ.items() if k in ("PATH", "SYSTEMROOT", "LANG")}
-    root = repo_root()
+    probe.write_text(_SEED_TWICE, encoding="utf-8")
+    drive = dict(zip(("HOMEDRIVE", "HOMEPATH"), os.path.splitdrive(str(account))))
     # Importing the product may refresh its own pointer file beside ``.kiro``; no helper does.
     before = _tree(account / ".kiro")
-    result = subprocess.run(
-        [sys.executable, str(probe), str(account), str(crew), str(kiro)],
-        capture_output=True,
-        **UTF8_TEXT,
-        cwd=outside,
-        env={
-            **keep,
-            "PYTHONPATH": os.pathsep.join((str(root / "src"), str(root / "test"))),
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "TMPDIR": str(outside),
-            "TEMP": str(outside),
-            "TMP": str(outside),
-            **dict(zip(("HOMEDRIVE", "HOMEPATH"), os.path.splitdrive(str(account)))),
-            "HOME": str(account),
-            "USERPROFILE": str(account),
-        },
-        timeout=FALLBACK_TIMEOUT_SECS,
-    )
+    argv = [str(probe), str(crew), str(kiro)]
+    result = child(argv, outside, outside, account, account, None, **drive)
     assert _tree(account / ".kiro") == before
     assert result.returncode == 0, result.stderr
     assert "outside the temp folder" in result.stdout, result.stdout
     assert (crew / "config.json").is_file()
+
+
+# ── scripts that take the folder they write under ────────────────────────────
+
+#: Script -> its arguments after the root.
+_ROOTED_SCRIPTS = {
+    f"{_PROBES}/drive.py": (),
+    f"{_PROBES}/harness_smoke.py": (),
+    f"{_PROBES}/permission_probe.py": (),
+    "test/codex_nested_sandbox/driver.py": ("no-pair", "off", "yes", "direct"),
+}
+_SEED_ALL = """
+import drive
+drive.refuse_a_real_home()
+drive.write_spec()
+drive.seed_decoys()
+drive.seed_providers(1)
+print(*(path.relative_to(drive.ROOT).as_posix() for path in drive.SEEDED), sep="\\n")
+"""
+
+
+@pytest.fixture
+def lived_in(account) -> Path:
+    """*account* with the agent files and harness settings a script would replace."""
+    for name in (".kiro/agents/kirocrew.json", ".kiro/settings/mcp.json", ".codex/config.toml"):
+        (account / name).parent.mkdir(parents=True, exist_ok=True)
+        (account / name).write_text("mine\n")
+    return account
+
+
+@pytest.mark.parametrize("script", _ROOTED_SCRIPTS)
+@pytest.mark.parametrize("root", ["the home", "a folder of the home", "a folder of links"])
+def test_a_rooted_script_stops_before_it_writes_a_real_home(
+    tmp_path, lived_in, child, script, root
+) -> None:
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    cwd, home, crew = lived_in, lived_in, lived_in / ".kiro" / "crew"
+    if root == "a folder of the home":
+        cwd = lived_in / "probe"
+        cwd.mkdir()
+    elif root == "a folder of links":
+        cwd, home, crew = temp, temp / "home", temp / "crew"
+        home.mkdir()
+        for name in (".kiro", ".codex"):
+            _link(home / name, lived_in / name)
+    before = _tree(lived_in), _tree(temp)
+    argv = [str(repo_root() / script)]
+    if script.startswith(_PROBES):
+        argv.append("claude")
+    result = child([*argv, ".", *_ROOTED_SCRIPTS[script]], cwd, temp, lived_in, home, crew)
+    assert (_tree(lived_in), _tree(temp)) == before
+    assert result.returncode != 0
+    refusal = "leads outside the root" if root == "a folder of links" else "not inside the root"
+    assert refusal in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("mapped", [None, "home", "../elsewhere/home", "/"])
+def test_a_root_that_holds_the_home_is_refused_and_a_fresh_one_is_not(
+    place, monkeypatch, mapped
+) -> None:
+    """*mapped* is the Windows home drive and path: the profile, a network home or a drive
+    root. The run's ``USERPROFILE`` is in its root, and is not the account's home."""
+    import real_data_home
+
+    root = place.tmp / "root"
+    if mapped is not None:
+        monkeypatch.setitem(sys.modules, "pwd", None)
+        monkeypatch.setattr(real_data_home, "_account_profile", lambda: str(place.home))
+        monkeypatch.setenv("HOMEDRIVE", "")
+        monkeypatch.setenv("HOMEPATH", str(place.tmp / mapped))
+        monkeypatch.setenv("USERPROFILE", str(root / "home"))
+        _read_windows_homes(monkeypatch)
+    monkeypatch.setenv("KIROCREW_HOME", str(place.live))
+    with pytest.raises(RuntimeError, match="is a real home or holds one"):
+        real_data_home.refuse_outside_root(place.tmp, place.home / ".claude.json")
+    monkeypatch.setenv("HOME", str(root / "home"))
+    monkeypatch.setenv("KIROCREW_HOME", str(root / "crew"))
+    real_data_home.refuse_outside_root(root, root / "home" / ".claude.json")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the Windows account's profile folder")
+def test_the_account_profile_is_not_read_from_the_environment(tmp_path, monkeypatch) -> None:
+    import real_data_home
+
+    before = real_data_home._account_profile()
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert Path(before).is_dir() and Path(before) != tmp_path
+    assert real_data_home._account_profile() == before
+
+
+def test_the_probe_seeds_a_fresh_root_and_names_every_file_it_seeds(
+    tmp_path, account, child
+) -> None:
+    """The root is not in the temp folder: a run's own ``TMPDIR`` is inside its root."""
+    root = tmp_path / "root"
+    for name in ("home", "crew", "tmp"):
+        (root / name).mkdir(parents=True)
+    script = tmp_path / "seed_all.py"
+    script.write_text(_SEED_ALL, encoding="utf-8")
+    argv = [str(script), "claude", str(root)]
+    result = child(argv, root, root / "tmp", account, root / "home", root / "crew")
+    assert result.returncode == 0, result.stderr
+    written = {name for name, content in _tree(root).items() if content is not None}
+    assert written == set(result.stdout.split())
+
+
+@pytest.mark.parametrize(
+    ("link", "sessions", "messages", "refused"),
+    [
+        ("chat-90001-1796000000.jsonl", 1, 1, False),
+        ("chat-90001-1796000000.jsonl", 2, 0, False),
+        ("chat-90001-1796000000.jsonl", 2, 1, True),
+        ("archive", 0, 1, False),
+        ("archive", 1, 1, True),
+        ("archive/.rotated", 1, 1, True),
+        (".msg-count", 1, 1, True),
+    ],
+)
+def test_the_bench_seeder_checks_only_the_places_it_writes(
+    tmp_path, account, child, link, sessions, messages, refused
+) -> None:
+    """*link*, below the transcripts, leads out of the temp folder. A long transcript's rows
+    move to ``archive``, and ``.rotated`` in it keeps their record;
+    ``.msg-count`` keeps message counts."""
+    temp = tmp_path / "temp"
+    crew = temp / "crew"
+    (crew / "sessions").mkdir(parents=True)
+    (crew / "memory_stores" / "store").mkdir(parents=True)
+    with closing(sqlite3.connect(crew / "memory_stores" / "store" / "memory.db")) as conn:
+        conn.execute("CREATE TABLE memory_items (kind TEXT, text TEXT)")
+        conn.commit()
+    (crew / "sessions" / link).parent.mkdir(exist_ok=True)
+    _link(crew / "sessions" / link, account)
+    script = repo_root() / "test" / "perf" / "tool_concurrency" / "seed_home.py"
+    argv = [str(script), "builder", "store", "off", str(sessions), str(messages)]
+    result = child(argv, temp, temp, account, temp / "home", crew)
+    assert (result.returncode != 0) is refused, result.stderr
+    assert ("outside the temp folder" in result.stderr) is refused, result.stderr
+    assert (crew / "config.json").exists() is not refused
 
 
 # ── the table: one write, one verdict ────────────────────────────────────────
@@ -145,10 +373,20 @@ def place(tmp_path, monkeypatch) -> _Place:
     if pwd is not None:
         monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_dir=str(home)))
     monkeypatch.setattr(real_data_home, "_REGISTERED", [])
-    monkeypatch.setattr(real_data_home, "_WINDOWS_HOMES", (home,))
+    monkeypatch.setattr(real_data_home, "_WINDOWS_ACCOUNT", [home])
+    monkeypatch.setattr(real_data_home, "_WINDOWS_HOMES", [home])
     monkeypatch.setattr(paths, "_pinned_homes", {})
     monkeypatch.setattr(paths, "_resolved_home", None)
     return _Place(tmp_path, temp, home, live, live / "scratch" / "mine")
+
+
+def _read_windows_homes(monkeypatch) -> None:
+    """Read the account's homes again, as the module does when it loads."""
+    import real_data_home
+
+    account, homes = real_data_home._windows_homes()
+    monkeypatch.setattr(real_data_home, "_WINDOWS_ACCOUNT", account)
+    monkeypatch.setattr(real_data_home, "_WINDOWS_HOMES", homes)
 
 
 def _link(link: Path, to: Path) -> None:
@@ -290,7 +528,8 @@ def test_without_pwd_the_profile_variables_name_the_account(
     monkeypatch.setitem(sys.modules, "pwd", None)
     for name in ("USERPROFILE", "HOMEDRIVE", "HOMEPATH"):
         monkeypatch.setenv(name, str(place.tmp / homes[name]) if name in homes else "")
-    monkeypatch.setattr(real_data_home, "_WINDOWS_HOMES", real_data_home._windows_homes())
+    monkeypatch.setattr(real_data_home, "_account_profile", lambda: "")
+    _read_windows_homes(monkeypatch)
     named = place.tmp / folder
     monkeypatch.setenv("USERPROFILE", str(named / "later"))  # a test moves it after the load
     monkeypatch.setattr(tempfile, "tempdir", str(named) if root == "temp" else "")
