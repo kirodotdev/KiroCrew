@@ -26,6 +26,18 @@
  *  in the same `role="status"` grammar (`folderReorderHint`), so the row reads
  *  as one of them: a sentence with the count, and the one action beside it.
  *
+ *  Each session the row names has its own Resume beside its name, for someone
+ *  who wants some of them back and not the rest. It is the composer's Resume
+ *  for that one session (`POST /api/chat/slots/{slot}/continue`, the same
+ *  `continue_slot_turn` the run calls), so it needs no run and no
+ *  confirmation. Any refusal of it, a code a run calls benign included, is a
+ *  line in the problems notice, because the press failed. While such a press
+ *  waits for its turn to start, the bulk Resume waits too, so the two never
+ *  race for one session. The presses are not `useContinuePress`, which holds
+ *  one slot per hook: the row must know at once whether any of its sessions
+ *  waits, and per-line hooks would keep a second copy of that set here. It
+ *  takes the hook's backstop (`RESUME_ONE_BACKSTOP_MS`) instead.
+ *
  *  The row has a close button for someone who does not want to resume what it
  *  lists. It hides the row for those sessions (`lib/resumeAllDismissed`, kept in
  *  the browser); a session that becomes interrupted afterwards brings it back
@@ -38,7 +50,7 @@
  *  the run left each alone. A skipped session that is still interrupted after
  *  the line clears keeps a reason that still holds under its name in the list
  *  of sessions a press would resume. */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { RotateCcw, X } from 'lucide-react'
 import { api } from '../../api/client'
@@ -46,6 +58,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { MORE_BELOW_MASK } from '../../components/ModelEffortDropdown'
 import { Btn } from '../../components/ui'
+import { SPINNER_BACKSTOP_MS } from '../../hooks/useContinuePress'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { crewModeEnabled } from '../../lib/crewMode'
 import { readResumeAllDismissed, writeResumeAllDismissed } from '../../lib/resumeAllDismissed'
@@ -84,6 +97,11 @@ export const RESUME_ALL_PENDING_PER_SESSION_MS = 5 * 60_000
 export function resumeAllPendingCeilingMs(total: number): number {
   return 60_000 + Math.max(0, total) * RESUME_ALL_PENDING_PER_SESSION_MS
 }
+
+/** How long one session's own Resume says it is resuming when its press
+ *  neither starts the turn nor is refused: the composer's Resume backstop
+ *  (`useContinuePress`). A slots push showing the turn running ends it first. */
+export const RESUME_ONE_BACKSTOP_MS = SPINNER_BACKSTOP_MS
 
 /** The 409 a press gets while another press's run is still going. */
 export const RESUME_ALL_RUNNING_CODE = 'resume_all_running'
@@ -147,8 +165,27 @@ export function resumeAllSkipText(code: ResumeAllBenignSkipCode): string {
   }
 }
 
-/** One session a run did not resume for a reason the owner must act on. */
-export type ResumeAllProblem = { slot: string; reason: 'start_repeat' | 'approval' | 'empty' | 'error' | 'other' }
+/** What stopped a session that the owner must act on. */
+export type ResumeAllProblemReason = 'start_repeat' | 'approval' | 'empty' | 'error' | 'other'
+
+/** One session the problems notice names: a run's failure or a run's skip the
+ *  owner must act on, or any refusal of that session's own Resume. A refused
+ *  press with a benign code keeps the code, so its line gives the same reason
+ *  a run gives under the session's name. */
+export type ResumeAllProblem =
+  | { slot: string; reason: ResumeAllProblemReason }
+  | { slot: string; reason: 'skipped'; code: ResumeAllBenignSkipCode }
+
+/** What stopped a session, from the refusal code `continue_slot_turn` gave
+ *  it: a run's skip or one session's own press alike. No code means the
+ *  request itself failed. */
+export function resumeAllProblemReason(code: string): ResumeAllProblemReason {
+  if (!code) return 'error'
+  if (code === 'session_start_repeat') return 'start_repeat'
+  if (code === 'slot_approval_pending') return 'approval'
+  if (code === 'slot_empty') return 'empty'
+  return 'other'
+}
 
 /** The sessions in *res* that need the owner: every failure, and every skip
  *  outside `RESUME_ALL_BENIGN_SKIPS`, in the order the server listed them. */
@@ -156,16 +193,19 @@ export function resumeAllProblems(res: ResumeAllResult): ResumeAllProblem[] {
   const out: ResumeAllProblem[] = []
   for (const { slot, code } of res.skipped) {
     if (RESUME_ALL_BENIGN_SKIPS.has(code)) continue
-    out.push({
-      slot,
-      reason: code === 'session_start_repeat' ? 'start_repeat'
-        : code === 'slot_approval_pending' ? 'approval'
-        : code === 'slot_empty' ? 'empty'
-        : 'other',
-    })
+    out.push({ slot, reason: code ? resumeAllProblemReason(code) : 'other' })
   }
   for (const { slot } of res.failed) out.push({ slot, reason: 'error' })
   return out
+}
+
+/** The problem one session's own Resume reports when the gateway refuses the
+ *  press. Every refusal is a failed request, so every one is a problem, a
+ *  benign code included: it keeps the code for the skip reason. */
+export function resumeOneProblem(slot: string, code: string): ResumeAllProblem {
+  return RESUME_ALL_BENIGN_SKIPS.has(code)
+    ? { slot, reason: 'skipped', code: code as ResumeAllBenignSkipCode }
+    : { slot, reason: resumeAllProblemReason(code) }
 }
 
 /** The problems list's own box: exactly six lines (`leading-4` sets 16px lines,
@@ -176,8 +216,9 @@ export const RESUME_ALL_PROBLEMS_MESSAGE_CLASS = 'block whitespace-pre-line lead
 
 /** One line per problem: the session's title, then what stopped it. */
 export function resumeAllProblemText(problems: ResumeAllProblem[], titleOf: (key: string) => string): string {
-  const reasonText = (reason: ResumeAllProblem['reason']): string => {
-    switch (reason) {
+  const reasonText = (p: ResumeAllProblem): string => {
+    switch (p.reason) {
+      case 'skipped': return resumeAllSkipText(p.code)
       case 'start_repeat': return i18nT('pages.chatSidebar.resume_all_reason_start_repeat')
       case 'approval': return i18nT('pages.chatSidebar.resume_all_reason_approval')
       case 'empty': return i18nT('pages.chatSidebar.resume_all_reason_slot_empty')
@@ -185,7 +226,7 @@ export function resumeAllProblemText(problems: ResumeAllProblem[], titleOf: (key
       default: return i18nT('pages.chatSidebar.resume_all_reason_other')
     }
   }
-  return problems.map(p => `${titleOf(p.slot)}: ${reasonText(p.reason)}`).join('\n')
+  return problems.map(p => `${titleOf(p.slot)}: ${reasonText(p)}`).join('\n')
 }
 
 type Refusal = { status: number; code: string; runId: string; total: number }
@@ -406,7 +447,64 @@ export function useResumeAll({ localSlots, connected }: { localSlots: Slot[]; co
     setResumeAllWaiting(pending ? pressedKeysRef.current : [])
   }, [pending, localSlots])
   useEffect(() => () => setResumeAllWaiting([]), [])
+  // The sessions whose own Resume was pressed and whose turn has not started
+  // yet. The ref answers a second click before the state has rendered.
+  const [resuming, setResuming] = useState<ReadonlySet<string>>(() => new Set())
+  const resumingRef = useRef<Set<string>>(new Set())
+  const resumingTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+  const stopResuming = useCallback((key: string) => {
+    const timer = resumingTimersRef.current.get(key)
+    if (timer !== undefined) clearTimeout(timer)
+    resumingTimersRef.current.delete(key)
+    if (!resumingRef.current.delete(key)) return
+    setResuming(new Set(resumingRef.current))
+  }, [])
+  useEffect(() => () => {
+    for (const timer of resumingTimersRef.current.values()) clearTimeout(timer)
+    resumingTimersRef.current.clear()
+  }, [])
+  // The turn running is the success signal, as for the composer's Resume. A
+  // row that is gone or no longer interrupted has nothing left to wait for.
+  useEffect(() => {
+    if (resuming.size === 0) return
+    const byKey = new Map(localSlots.map(s => [s.key, s]))
+    for (const key of resuming) {
+      const row = byKey.get(key)
+      if (!row || row.running || !row.interrupted) stopResuming(key)
+    }
+  }, [localSlots, resuming, stopResuming])
+  const one = useMutation({
+    mutationFn: (key: string) => api.continueSlot(key),
+    // Every refusal goes to the problems notice, which renders through
+    // `ErrorNotice`: the press asked for a turn and the gateway refused it,
+    // so it failed, even for a code that a run calls a benign skip. The
+    // reasons under the session names stay for a run's skips, which describe
+    // a run that succeeded.
+    onError: (e: unknown, key: string) => {
+      stopResuming(key)
+      const { code } = refusalOf(e)
+      setProblems(prev => [...prev.filter(p => p.slot !== key), resumeOneProblem(key, code)])
+    },
+  })
+  const resumeOne = (key: string) => {
+    if (pending || !connectedRef.current || resumingRef.current.has(key)) return
+    // A fresh press: what an earlier one said about this session no longer holds.
+    setSkipCodes(prev => {
+      if (!prev.has(key)) return prev
+      const next = new Map(prev)
+      next.delete(key)
+      return next
+    })
+    setProblems(prev => prev.filter(p => p.slot !== key))
+    resumingRef.current.add(key)
+    setResuming(new Set(resumingRef.current))
+    resumingTimersRef.current.set(key, setTimeout(() => stopResuming(key), RESUME_ONE_BACKSTOP_MS))
+    one.mutate(key)
+  }
   const press = async () => {
+    // A session's own Resume still waiting on its turn: the run would find it
+    // between its press and its start.
+    if (resumingRef.current.size > 0) return
     // The sessions this press is about: the ones the button counted, which the
     // confirmation names too. A slots push while it is open changes neither.
     const keys = candidates.map(s => s.key)
@@ -464,6 +562,8 @@ export function useResumeAll({ localSlots, connected }: { localSlots: Slot[]; co
     pending,
     alreadyRunning: !!waited?.adopted,
     run: () => { void press() },
+    resuming,
+    resumeOne,
     dismiss,
     connected,
     confirmDialog,
@@ -516,10 +616,16 @@ export const RESUME_ALL_NAMES_CLASS = 'leading-4 max-h-40 overflow-y-auto'
 
 type NamedSession = { key: string; title: string; code?: ResumeAllBenignSkipCode }
 
+/** Each listed session's own Resume: the sessions waiting on theirs, the
+ *  press, the connection the press needs, and whether that connection is
+ *  still being made (the bulk button's `gatewayConnecting`). */
+type ResumeOneAction = { resuming: ReadonlySet<string>; onResume: (key: string) => void; connected: boolean; connecting: boolean }
+
 /** The sessions the row names under its sentence, one title per line, and
  *  under a title, muted, why the last run left that session alone when it did.
- *  The bottom edge fades while lines sit below it, as the problems list's does. */
-function ResumeAllNames({ items, testId }: { items: NamedSession[]; testId: string }) {
+ *  With `action`, each line ends in that session's own Resume. The bottom edge
+ *  fades while lines sit below it, as the problems list's does. */
+function ResumeAllNames({ items, testId, action }: { items: NamedSession[]; testId: string; action?: ResumeOneAction }) {
   const [attachList, listEdges, remeasureList] = useScrollEdgesY<HTMLUListElement>()
   // A rename, a language switch or a new skip changes the lines while the box
   // keeps its height, which the hook's observer does not report.
@@ -530,12 +636,36 @@ function ResumeAllNames({ items, testId }: { items: NamedSession[]; testId: stri
       className={`mt-1 ml-[22px] min-w-0 text-text ${RESUME_ALL_NAMES_CLASS}${listEdges.bottom ? ` ${MORE_BELOW_MASK}` : ''}`}
       data-testid={testId}
     >
-      {items.map(({ key, title, code }) => (
-        <li key={key} className="min-w-0" title={title}>
-          <span className="block truncate">{title}</span>
-          {code && <span className="block text-muted">{resumeAllSkipText(code)}</span>}
-        </li>
-      ))}
+      {items.map(({ key, title, code }) => {
+        const busy = !!action?.resuming.has(key)
+        const label = i18nT('pages.chatSidebar.resume_all_resume_one_label', { title })
+        return (
+          <li key={key} className="flex min-w-0 items-start gap-2">
+            <span className="min-w-0 flex-1" title={title} data-resume-all-name>
+              <span className="block truncate">{title}</span>
+              {code && <span className="block text-muted">{resumeAllSkipText(code)}</span>}
+            </span>
+            {/* The bulk button's link grammar, one per line. Its name says
+                which session, since every line's visible word is the same. */}
+            {action && (
+              <Btn
+                className={`shrink-0 p-0 border-none bg-transparent rounded-none hover:bg-transparent text-[12px] font-medium active:scale-100 ${
+                  busy ? 'text-muted disabled:opacity-100' : 'text-accent hover:underline'
+                }`}
+                data-testid="resume-one-button"
+                disabled={busy || !action.connected}
+                aria-busy={busy || undefined}
+                aria-label={label}
+                title={label}
+                {...(action.connected ? {} : offlineProps(action.connected, i18nT('utils.offline.resume_sessions'), label, action.connecting))}
+                onClick={() => action.onResume(key)}
+              >
+                {busy ? i18nT('pages.chatSidebar.resume_all_resuming') : i18nT('pages.chatSidebar.resume_all_resume_one')}
+              </Btn>
+            )}
+          </li>
+        )
+      })}
     </ul>
   )
 }
@@ -547,7 +677,7 @@ function ResumeAllNames({ items, testId }: { items: NamedSession[]; testId: stri
  *  status region would announce it twice. */
 export function renderResumeAllRow(shell: SidebarScope): React.ReactNode {
   const {
-    count, candidateTitles, skippedTitles, result, error, setError, dismissError, dismissDismissError, problems, dismissProblems, titleOf, pending, alreadyRunning, run, dismiss, connected, confirmDialog,
+    count, candidateTitles, skippedTitles, result, error, setError, dismissError, dismissDismissError, problems, dismissProblems, titleOf, pending, alreadyRunning, run, resuming, resumeOne, dismiss, connected, confirmDialog,
   } = shell.resumeAll
   const { gatewayConnecting } = shell
   if (count === 0 && !result && !error && !dismissError && !pending && problems.length === 0) return confirmDialog
@@ -593,11 +723,20 @@ export function renderResumeAllRow(shell: SidebarScope): React.ReactNode {
           {result && skippedTitles.length > 0 && (
             <ResumeAllNames items={skippedTitles} testId="resume-all-skipped" />
           )}
-          {/* Which sessions a press restarts, named before it does. Only up to
-              the count a press resumes without asking: above it the
-              confirmation stands between the click and the restart. */}
-          {!result && !alreadyRunning && !pending && count > 0 && count <= RESUME_ALL_CONFIRM_ABOVE && (
-            <ResumeAllNames items={candidateTitles} testId="resume-all-names" />
+          {/* Which sessions a press restarts, named before it does, at any
+              count: each line carries that session's own Resume, the way to
+              take back some and not the rest. A single session's line has
+              none, since the button under it already says Resume 1 session,
+              unless its own press is still waiting: then the line keeps saying
+              Resuming… after the other sessions have started. */}
+          {!result && !alreadyRunning && !pending && count > 0 && (
+            <ResumeAllNames
+              items={candidateTitles}
+              testId="resume-all-names"
+              action={count > 1 || candidateTitles.some(({ key }) => resuming.has(key))
+                ? { resuming, onResume: resumeOne, connected, connecting: gatewayConnecting }
+                : undefined}
+            />
           )}
           {/* On its own line, aligned with the sentence, like the folder-reorder
               hint beside it: beside the text the two fight for the sidebar's width.
@@ -613,7 +752,7 @@ export function renderResumeAllRow(shell: SidebarScope): React.ReactNode {
                 pending ? 'text-muted disabled:opacity-100' : 'text-accent hover:underline'
               }`}
               data-testid="resume-all-button"
-              disabled={pending || !connected}
+              disabled={pending || !connected || resuming.size > 0}
               aria-busy={pending || undefined}
               title={label}
               {...(connected ? {} : offlineProps(connected, i18nT('utils.offline.resume_sessions'), label, gatewayConnecting))}
