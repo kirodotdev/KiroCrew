@@ -817,9 +817,23 @@ Settings, then press your shortcut or choose **Ask Kiro Crew** from the menu bar
 Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held a small
 **Ask Kiro Crew** app, and an update takes it away.
 
-- **The panel.** It rests as a small round button with the Kiro ghost, at the top
-  of the screen under the middle of the menu bar. Click the ghost to type. The panel
-  grows to the right and down from the ghost, and the ghost never moves.
+- **The panel.** It is one small round icon with the Kiro ghost, at the top
+  of the screen under the middle of the menu bar, and shows nothing else until you
+  point at it, click it or press your shortcut. Then it grows to the right and down from
+  the ghost, which never moves, and it is the icon again as you leave. Click the ghost to type.
+  The icon tells you what goes on:
+
+  | You see | It means |
+  |---|---|
+  | The ghost floats and blinks | Nothing runs |
+  | A ring that turns | Your request runs |
+  | A bell, and the ghost waves | It waits for your answer |
+  | A microphone, or a speaker | It listens, or reads a reply aloud |
+  | Two bars | The run is paused |
+  | A check, a square or a red triangle | The run is done, stopped or not done |
+  | An amber triangle | Something is wrong: point at it to read what |
+  | A dot | The field keeps words you did not send |
+
   To close it, point at the ghost and click the small **x** beside it, or choose
   **Hide Ask Kiro Crew** from the menu bar icon. While you type or it listens, the
   **x** is at the end of the row, and ends the listening too. Rest the pointer on the
@@ -828,18 +842,20 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   closes it at once. Escape closes it too while the panel has the
   keyboard. What you typed is kept. Your shortcut or the menu bar icon brings the
   panel back; it does not come back by itself. While a request runs, **Stop** is there instead.
+  You can stop a run without the panel: press your shortcut, or choose **Stop** from the
+  menu bar icon. With neither turned on, point at the ghost and click **Stop**.
   1. Ask, and the panel folds back to the ghost. A ring around it turns while it
-     works, and **Stop** stays beside it, in the same place for the whole run. A
-     small arrow after it says a click opens the run.
-  2. Each new step shows next to Stop for a few seconds. Point at the panel to see
-     the newest step. **Pause** is in the open run.
+     works.
+  2. Point at the panel, or move the keyboard focus to it with Tab, to see **Stop** and the newest step. A
+     small arrow after it says a click opens the run. **Pause** is in the open run.
   3. Click it, or press the Down Arrow while the panel has the keyboard, to open the steps, Pause, Stop and the field, where you can type to
      guide the run while it works. Click the ghost, or the top row with the small arrow pointing up, or press Escape to
-     fold it back.
+     fold it back; it folds by itself as you leave it.
      The steps and the reply keep their newest line in view, and fade at the top
      when there is more above; scroll up to read it.
-  4. A permission or a question opens a small card under the ghost by itself, with
-     Stop still beside it. A long request scrolls, with **Allow** at its end and
+  4. When it needs a permission or asks a question, the ghost waves with a bell until you
+     answer, and the menu bar icon shows a bell too. Point at the ghost or click it to open the card, with
+     Stop beside it. A long request scrolls, with **Allow** at its end and
      **Deny** always in view; words beside Deny say so until you are there. A long question scrolls in its own box, and Dismiss and
      Submit stay in view under it. A choice that says more shows it under its name.
      Dismiss lets the agent go on without your answers.
@@ -852,19 +868,19 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
      they turn away leaves the button as it was, so click it again. **Stop**, **Deny**,
      **Dismiss** and **Choose how to allow** always take a click. If an answer does not go
      through, two lines under the card say why; point at them to read all of it.
-  5. When the run is done, the panel shows a check and the reply for a few seconds,
-     then goes away. Point at it, or move the keyboard focus to it, to keep it longer.
-     A run you have open as it ends stays open until you close it.
-     A run that did not get done shows a warning triangle and what failed, with the
-     error under it when there is one, and it stays until you open it, close it with its **x**, or ask again.
+  5. When the run is done, the icon shows a check. Point at it to read the reply. A run
+     that did not get done shows a red triangle; point at it to read what failed, with the
+     error under it when there is one. Either mark stays until you looked, and then the icon rests.
+     A square says that you stopped it, for a few seconds.
 
-  Leave the field empty and click elsewhere, and the panel goes back to the ghost,
-  unless a permission is still off: then it stays open with its Permissions card.
+  Click elsewhere, and the panel goes back to the ghost. Words you did not send stay in
+  the field, and a dot on the icon says so. When a permission is still off the icon shows an amber
+  triangle, and its Permissions card comes as you point at it.
   With the keyboard, the focus stays in the panel when a button you press goes
   away: Pause in the open run passes it to Resume, and a card's buttons pass it to
   the ghost once the card goes, never to Allow or Submit.
-  With reduced motion on, it changes at once, the ring holds still and a word says
-  the state.
+  With reduced motion on, it changes at once and nothing on the icon moves; its ring,
+  its pose and its mark still say the state.
 - **Asking.** The panel names the app in front, other than Kiro Crew. What you type
   goes to the desktop agent's own chat, which you also find in the dashboard and in
   History, so you can read it there, follow up, or approve a tool call. What you
@@ -890,7 +906,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   and does not run AI Cleanup on it, so before that choice what it hears goes
   only to the speech recognizer. Speech it ignores, also speech that repeats what it
   just said, is not kept, logged or sent to the chat; the ghost pulses once, and
-  for 8 seconds a **Send** button with what you said in quotes shows on a row of its
+  for 8 seconds, as you point at it, a **Send** button with what you said in quotes shows on a row of its
   own at the bottom, with **Not sent** and when the words go away over it, and a line under it that runs
   out (not with reduced motion on): clicking it sends those words, and otherwise they are dropped.
   Clicking anywhere else on the panel only opens the run. If
@@ -898,9 +914,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   stops working for that session; the shortcut still stops it. What it takes while
   the agent works guides it, as typed words do; if listening ends before a request
   it takes has gone to the agent, nothing is sent and your words come back into the
-  field. While it listens, the panel shows level bars and the words it hears.
-  During a run the ring turns and the newest step shows as it lands; between steps
-  only the ring shows, or the word Working with reduced motion on, and a pause and a
+  field. While it listens, the panel shows level bars and the words it hears as you point at it. Until then the icon shows a microphone, and so does
+  the menu bar icon.
+  During a run the ring turns and the panel shows the newest step as you point at it; a pause and a
   Stop say Paused and Stopping. The run's **Stop** (a
   red square and its word) is at its start and **Stop listening** at its far end. While the
   run is paused, once it is over, and under an approval or a question, **Stop listening**
@@ -1022,10 +1038,11 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   waits. Reading the screen goes on while it is paused. If the panel closes or
   crashes during a run, Kiro Crew stops the run, and the menu bar's Stop stays until
   it has.
-- **The menu bar icon.** It shows how a run ended while the panel is out of sight:
-  a small check for done or a small triangle for not done. Each badge has its own
+- **The menu bar icon.** It shows what you should not miss: a small bell when the panel
+  waits for your answer, a small microphone while it listens, and how a run ended that you did
+  not look at yet, a small check for done or a small triangle for not done. Each badge has its own
   shape, and the icon's tooltip says the same in words. While a run goes, the panel
-  stays on screen and shows it. A badge stays until you open the panel or ask again.
+  stays on screen and shows it. The check and the triangle stay until you look at the panel or ask again.
   When voice fails, the icon shows no badge: the panel shows the failure.
 - **Only you.** The panel answers only this computer's owner on this computer. A
   Shared Crew teammate, an app and the agent's own tools are refused, and on Windows

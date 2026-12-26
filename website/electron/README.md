@@ -213,7 +213,7 @@ runs the gateway, so a reserved chord can always be given back.
   `ipcRegistrar.admitLocalSurface`, and its mic requests never raise the macOS
   prompt (`mayAskForMic`). The window is frameless and transparent, with no
   vibrancy and the window's own shadow, redrawn after each fit: the page
-  draws the input pill, the run's mark or the opened island in the theme's
+  draws the icon, the input pill, the run's mark or the opened island in the theme's
   tokens, as one surface that changes shape between them, and the window takes
   its size. The page reports it over the `desktop-agent:panel-size` invoke
   (`{width, height}`, CSS pixels), which answers `true` once the window has
@@ -248,9 +248,9 @@ runs the gateway, so a reserved chord can always be given back.
   an open panel (`desktop-agent:shell-stop`) so it ends its own listening and
   sends. The panel sends no stop of its own for it, so one press is one stop
   request.
-- `tray-face.js`: the menu bar item's face, macOS only. The panel reports one
-  of `rest`, `done` and `notdone` with its state (a live run shows its ring on
-  the panel, which stays on screen, so it has no face of its own),
+- `tray-face.js`: the menu bar item's face, macOS only. The panel reports one of `rest`, `done`, `notdone`, `needs` (a card waits) and `mic` (the panel listens)
+  with its state (a live run shows its ring on the panel, which stays on screen, so it
+  has no face of its own),
   and the owner puts the template image `agent-<face>Template.png` (with its
   `@2x`, beside `main.js`) and a tooltip that names the face on the item. Each
   face is the crew mark with one badge in place of its top-right head; `rest`

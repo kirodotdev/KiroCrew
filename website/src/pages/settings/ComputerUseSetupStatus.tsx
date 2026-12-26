@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useId, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import { SettingsSection, SettingsCard, SettingsToggle } from '../../components/settings'
@@ -124,23 +124,27 @@ function ResponsibleLine({ responsible, step }: { responsible: ComputerUseRespon
  *  read per window, which the card and the dialog share. */
 const GRANT_ASKABLE_QK = ['computer-use-grant-askable']
 
+type GrantAnswers = Partial<Record<AskableGrant, GrantAnswer | 'asking'>>
+/** The last answer for each grant, or that it is asked, held by a host whose rows can leave the screen. */
+export type KeptGrantAnswers = [GrantAnswers, Dispatch<SetStateAction<GrantAnswers>>]
+
 /** Ask macOS for `grant` through the desktop app, for one button's click
  *  handler: the answer to show and whether the ask is still out. `onAsked` runs
  *  when the person is now in macOS's request or System Settings: after an ask,
  *  now or earlier in the app's run, the app opens the grant's pane. */
-export function useGrantRequest(grant: AskableGrant, onAsked?: (answer: GrantAnswer) => void): { asking: boolean; answer: GrantAnswer | null; ask: () => void } {
-  const [answer, setAnswer] = useState<GrantAnswer | null>(null)
-  const [asking, setAsking] = useState(false)
+export function useGrantRequest(grant: AskableGrant, onAsked?: (answer: GrantAnswer) => void, kept?: KeptGrantAnswers): { asking: boolean; answer: GrantAnswer | null; ask: () => void } {
+  const own = useState<GrantAnswers>({})
+  const [answers, setAnswers] = kept ?? own
   // Only from a click: the desktop app refuses a call no real click came just before.
   const ask = () => {
-    setAsking(true)
+    setAnswers(now => ({ ...now, [grant]: 'asking' }))
     void requestGrant(grant).then(next => {
-      setAsking(false)
-      setAnswer(next)
+      setAnswers(now => ({ ...now, [grant]: next }))
       if (next === 'asked' || next === 'already_asked' || next === 'already_granted') onAsked?.(next)
     })
   }
-  return { asking, answer, ask }
+  const answer = answers[grant] ?? null
+  return { asking: answer === 'asking', answer: answer === 'asking' ? null : answer, ask }
 }
 
 /** Ask macOS for Accessibility through the desktop app (`useGrantRequest`), and

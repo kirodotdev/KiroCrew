@@ -1,24 +1,23 @@
 /**
- * Which face the desktop agent panel shows (`useIslandView`): the pill while
- * nothing runs, the orb it folds to, the mark for a live run, the island the
- * mark opens, a card that opens the island and closes it once answered, an
- * error that opens it, and the ending's mark with whether it is unread. Also
- * the caption's timers, on fake timers: a step's words for STEP_CAPTION_MS,
- * the reply for REPLY_CAPTION_MS, then the fade and the hide. Plus the pure
- * rulings the mark reads (`desktopAgentIsland.ts`).
+ * Which face the desktop agent panel shows (`useIslandView`): the icon while
+ * nobody attends to it, whatever its state; else the pill, the mark for a live
+ * run, the island the mark opens, a card that opens the island and closes it
+ * once answered, an error that opens it, and how a run ended with whether it is
+ * unread. What the person opened closes, and what they read is over, as their
+ * attention ends. Plus the pure rulings the mark reads (`desktopAgentIsland.ts`).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 import { useLayoutEffect } from 'react'
 import type { DesktopAgentStep } from './desktopAgentSteps'
-import { islandEnding, MARK_FADE_MS, REPLY_CAPTION_MS, STEP_CAPTION_MS, useIslandView, type IslandViewInputs } from './useIslandView'
+import { islandEnding, STOPPED_MS, useIslandView, type IslandViewInputs } from './useIslandView'
 import { ghostMood, GHOST_POSE, markMood, markWordKey } from './desktopAgentIsland'
 
 const step = (id: string, extra: Partial<DesktopAgentStep> = {}): DesktopAgentStep =>
   ({ id, tool: 'computer_click', app: 'Notes', key: '', done: true, failed: false, ...extra })
 
 const idle = (): IslandViewInputs => ({
-  live: false, chat: 'desktop-1', steps: [], reply: '', replyLast: true, request: '', reason: '', failure: '', alert: '', inView: true, cardUp: false, cardFace: false, summons: 0, foldable: true, still: false, hide: vi.fn(),
+  live: false, chat: 'desktop-1', steps: [], reply: '', replyLast: true, request: '', reason: '', failure: '', alert: '', inView: true, cardUp: false, cardFace: false, summons: 0, attended: true, held: true, empty: true,
 })
 
 function render(initial: Partial<IslandViewInputs> = {}) {
@@ -35,7 +34,7 @@ function render(initial: Partial<IslandViewInputs> = {}) {
     props = { ...props, ...next }
     hook.rerender(props)
   }
-  return { hook, set, waits, now: () => hook.result.current, hide: props.hide as ReturnType<typeof vi.fn> }
+  return { hook, set, waits, now: () => hook.result.current }
 }
 
 beforeEach(() => { vi.useFakeTimers() })
@@ -45,7 +44,7 @@ describe('useIslandView: a second request in the same chat', () => {
   it('shows no step of the run before while its words are on their way, and its own once they come', () => {
     const { set, now } = render()
     set({ live: true, request: 'open Notes', steps: [step('a')] })
-    expect(now().caption).not.toBe('')
+    expect(now().stale).toBe(false)
     set({ live: false })
     // The send: live again, and the feed is still the first run's.
     set({ live: true })
@@ -54,8 +53,6 @@ describe('useIslandView: a second request in the same chat', () => {
     set({ request: 'open Mail', steps: [] })
     expect(now().stale).toBe(false)
     expect(now().caption).toBe('')
-    set({ steps: [step('b')] })
-    expect(now().caption).not.toBe('')
   })
 })
 
@@ -68,7 +65,7 @@ describe('useIslandView: an ending is unread only while its run is the one on sc
     ['another request with no answer yet', { request: 'r2', steps: [], reply: '' }],
   ]
   const ended = (reason: string, last: DesktopAgentStep) => {
-    const r = render()
+    const r = render({ attended: false })
     r.set({ live: true, request: 'r1', steps: [step('a')] })
     r.set({ live: false, steps: [step('a'), last], reply: 'It is 4.', reason })
     return r
@@ -80,7 +77,7 @@ describe('useIslandView: an ending is unread only while its run is the one on sc
     r.set(next)
     expect(r.now().unread).toBeNull()
     expect(r.now().ending).toBeNull()
-    r.set({ summons: 1 })
+    r.set({ summons: 1, attended: true })
     expect(r.now().view).toBe('pill')
   })
 
@@ -88,12 +85,12 @@ describe('useIslandView: an ending is unread only while its run is the one on sc
     const r = ended('done', step('b'))
     r.set({ request: 'r1, stamped anew' })
     expect(r.now().unread).toBe('done')
-    r.set({ summons: 1 })
+    r.set({ summons: 1, attended: true })
     expect(r.now().view).toBe('island')
   })
 
   it('so does one of a run with no step, by its reply', () => {
-    const r = render()
+    const r = render({ attended: false })
     r.set({ live: true, request: 'r1' })
     r.set({ live: false, reply: 'It is 4.', reason: 'done' })
     r.set({ request: 'r1, stamped anew' })
@@ -110,12 +107,12 @@ describe('useIslandView: runs in a row in one chat', () => {
     done: { ending: 'done', unread: 'done' }, 'not done': { ending: 'not-done', unread: 'not-done' }, stopped: { ending: 'stopped', unread: null }, refused: { ending: 'not-done', unread: 'not-done' },
   }
   type View = ReturnType<typeof render>
-  /** What the person did with the ending before, and whether the panel hid. */
+  /** What the person did with the ending before. */
   const BETWEEN: Record<string, (v: View) => void> = {
     unread: () => {},
-    read: v => { act(() => { v.now().see() }) },
-    faded: () => { act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS) }); act(() => { vi.advanceTimersByTime(MARK_FADE_MS) }) },
-    expanded: v => { act(() => { v.now().expand() }) },
+    read: v => { v.set({ attended: true }); v.set({ attended: false }) },
+    'read as it came': v => { v.set({ attended: true }) },
+    expanded: v => { v.set({ attended: true }); act(() => { v.now().expand() }) },
   }
   /** Run *n*: sent, on its way with the feed still the run's before, then its own steps, then its end. */
   function runs(v: View, n: number, kind: Kind) {
@@ -130,12 +127,13 @@ describe('useIslandView: runs in a row in one chat', () => {
 
   const cells = KINDS.flatMap(first => KINDS.flatMap(then => Object.keys(BETWEEN).flatMap(left => [false, true].map(fresh => [first, then, left, fresh] as const))))
   it.each(cells)('%s, then %s; the first left %s; New between: %s. Each of four endings shows as its own', (first, then, left, fresh) => {
-    const v = render()
+    const v = render({ attended: false })
     for (let n = 1; n <= 4; n += 1) {
       const kind = n % 2 === 1 ? first : then
+      v.set({ attended: false })
       runs(v, n, kind)
       const { ending, unread } = ENDS[kind]
-      expect([n, v.now().view, v.now().ending, v.now().unread]).toEqual([n, 'mark', ending, unread])
+      expect([n, v.now().view, v.now().ending, v.now().unread]).toEqual([n, 'orb', ending, unread])
       expect(v.now().caption).toBe(kind === 'done' ? `Answer ${n}.` : kind === 'refused' ? 'Click in Notes' : '')
       BETWEEN[left](v)
       if (fresh) {
@@ -145,18 +143,6 @@ describe('useIslandView: runs in a row in one chat', () => {
     }
   })
 
-  it('the second one fades and hides the panel as the first did, and a summons opens it while it is unread', () => {
-    const v = render()
-    runs(v, 1, 'done')
-    BETWEEN.faded(v)
-    expect(v.hide).toHaveBeenCalledTimes(1)
-    runs(v, 2, 'done')
-    BETWEEN.faded(v)
-    expect(v.hide).toHaveBeenCalledTimes(2)
-    expect(v.now().unread).toBe('done')
-    v.set({ summons: 1 })
-    expect(v.now().view).toBe('island')
-  })
 })
 
 describe('useIslandView: the faces', () => {
@@ -252,7 +238,6 @@ describe('useIslandView: the faces', () => {
     set({ live: true, steps: [step('a')] })
     set({ live: false, reply: 'It is 4.' })
     expect(now().view).toBe('mark')
-    act(() => now().see())
     set({ summons: 1 })
     expect(now().view).toBe('pill')
     expect(now().caption).toBe('')
@@ -262,15 +247,13 @@ describe('useIslandView: the faces', () => {
     ['in the render the send ends', [{ live: false, alert: 'Still working on the last request' }]],
     ['after a request row came and went', [{ request: 'r2', steps: [], reply: '' }, { request: 'r1', steps: [step('a')], reply: 'It is 4.' }, { live: false }]],
   ] as const)('a span that ends on the feed it started on is no run\'s ending, %s: the pill, not the earlier run\'s mark', (_when, ends) => {
-    const { set, now, hide } = render({ request: 'r1', steps: [step('a')], reply: 'It is 4.', reason: 'done' })
+    const { set, now } = render({ request: 'r1', steps: [step('a')], reply: 'It is 4.', reason: 'done' })
     set({ summons: 1 })
     expect(now().view).toBe('pill')
     set({ live: true })
     for (const next of ends) set(next)
     expect(now().view).toBe('pill')
     expect(now().ending).toBeNull()
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS + MARK_FADE_MS) })
-    expect(hide).not.toHaveBeenCalled()
   })
 
   it('a new request that comes to the same reply ends on its mark', () => {
@@ -315,82 +298,38 @@ describe('useIslandView: the faces', () => {
   })
 })
 
-describe('useIslandView: the caption and its timers', () => {
-  it('shows each new step\'s words for STEP_CAPTION_MS', () => {
+describe('useIslandView: what an ending says', () => {
+  it('says nothing while the run is live: the newest step is the row\'s own', () => {
     const { set, now } = render()
     set({ live: true, steps: [step('a')] })
-    expect(now().caption).toBe('Click in Notes')
-    act(() => { vi.advanceTimersByTime(STEP_CAPTION_MS - 1) })
-    expect(now().caption).toBe('Click in Notes')
-    act(() => { vi.advanceTimersByTime(1) })
-    expect(now().caption).toBe('')
-    // A new step brings it back, for its own full time.
-    set({ steps: [step('a'), step('b', { tool: 'computer_launch_app', app: 'Safari' })] })
-    expect(now().caption).not.toBe('')
-    act(() => { vi.advanceTimersByTime(STEP_CAPTION_MS - 1) })
-    expect(now().caption).not.toBe('')
-    act(() => { vi.advanceTimersByTime(1) })
     expect(now().caption).toBe('')
   })
 
-  it('no caption while the island is open, and none for the same step again', () => {
-    const { set, now } = render()
-    set({ live: true, steps: [step('a')] })
-    act(() => now().expand())
-    expect(now().caption).toBe('')
-    act(() => now().collapse())
-    expect(now().caption).toBe('Click in Notes')
-    act(() => { vi.advanceTimersByTime(STEP_CAPTION_MS) })
-    set({ steps: [step('a', { done: false })] })
-    expect(now().caption).toBe('')
-  })
-
-  it('done: the reply for REPLY_CAPTION_MS, then the mark fades and the panel hides', () => {
-    const { set, now, hide } = render()
+  it('done: the reply, for as long as nobody has read it, on the icon as well', () => {
+    const { set, now } = render({ attended: false })
     set({ live: true, steps: [step('a')] })
     set({ live: false, reply: 'It is 4.', reason: 'done' })
+    act(() => { vi.advanceTimersByTime(24 * 3_600_000) })
+    expect([now().view, now().ending, now().unread, now().caption]).toEqual(['orb', 'done', 'done', 'It is 4.'])
+    set({ attended: true })
+    expect([now().view, now().unread, now().caption]).toEqual(['mark', null, 'It is 4.'])
+    act(() => { vi.advanceTimersByTime(3_600_000) })
     expect(now().view).toBe('mark')
-    expect(now().ending).toBe('done')
-    expect(now().caption).toBe('It is 4.')
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS - 1) })
-    expect(now().fading).toBe(false)
-    act(() => { vi.advanceTimersByTime(1) })
-    expect(now().fading).toBe(true)
-    expect(hide).not.toHaveBeenCalled()
-    act(() => { vi.advanceTimersByTime(MARK_FADE_MS) })
-    expect(hide).toHaveBeenCalledTimes(1)
-    expect(now().view).toBe('pill')
+    set({ attended: false })
+    expect([now().view, now().ending, now().caption]).toEqual(['orb', null, ''])
   })
 
-  it('a run that ends while the person has it open stays open for any time; closing it starts its time', () => {
-    const { set, now, hide } = render()
+  it('a run that ends while the person has it open stays open until they leave it', () => {
+    const { set, now } = render()
     set({ live: true, request: 'r1', steps: [step('a')] })
     act(() => { now().expand() })
     set({ live: false, reply: 'Done.', reason: 'done' })
-    // Each in its own act: the hide's time starts with the render the fade makes.
-    for (let i = 0; i < 3; i += 1) act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS) })
-    expect(now().view).toBe('island')
-    expect(hide).not.toHaveBeenCalled()
-    act(() => { now().collapse() })
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS) })
-    act(() => { vi.advanceTimersByTime(MARK_FADE_MS) })
-    expect(hide).toHaveBeenCalledTimes(1)
-  })
-
-  it('a card that comes while the ending fades takes the fade back, and the ending has its time again after it', () => {
-    const { set, now, hide } = render()
-    set({ live: true, request: 'r1', steps: [step('a')] })
-    set({ live: false, reply: 'Done.', reason: 'done' })
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS) })
-    expect(now().fading).toBe(true)
-    set({ cardUp: true, cardFace: true })
-    expect(now().fading).toBe(false)
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS + MARK_FADE_MS) })
-    expect(hide).not.toHaveBeenCalled()
-    set({ cardUp: false, cardFace: false })
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS) })
-    act(() => { vi.advanceTimersByTime(MARK_FADE_MS) })
-    expect(hide).toHaveBeenCalledTimes(1)
+    act(() => { vi.advanceTimersByTime(3_600_000) })
+    expect([now().view, now().unread]).toEqual(['island', null])
+    set({ attended: false })
+    expect([now().view, now().ending]).toEqual(['orb', null])
+    set({ attended: true, held: false })
+    expect(now().view).toBe('orb')
   })
 
   it('a run whose last step failed says that step, not words from before it; words after it say why', () => {
@@ -416,35 +355,49 @@ describe('useIslandView: the caption and its timers', () => {
     expect([now().view, now().unread]).toEqual(['island', null])
   })
 
-  it('an opened run that waits for the window\'s room reads no ending: closed again it is unread still, and shown it is read', () => {
-    const r = render()
+  it('an opened run that waits for the window\'s room reads no ending: left again it is unread still, and shown it is read', () => {
+    const r = render({ attended: false })
     r.set({ live: true, steps: [step('a')] })
     r.set({ live: false, reply: 'It is 4.', reason: 'done' })
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS) })
-    act(() => { vi.advanceTimersByTime(MARK_FADE_MS) })
     r.waits.room = true
-    r.set({ summons: 1 })
+    r.set({ summons: 1, attended: true })
     expect([r.now().view, r.now().unread]).toEqual(['island', 'done'])
-    act(() => r.now().collapse())
-    expect([r.now().view, r.now().unread]).toEqual(['pill', 'done'])
-    r.set({ summons: 2 })
+    r.set({ attended: false })
+    // The icon keeps its mark, and a hover the reply.
+    expect([r.now().view, r.now().unread, r.now().ending]).toEqual(['orb', 'done', 'done'])
+    r.set({ attended: true, held: false })
+    expect([r.now().view, r.now().caption]).toEqual(['mark', 'It is 4.'])
+    r.set({ attended: false })
+    act(() => r.now().expand())
+    r.set({ attended: false })
+    expect([r.now().unread, r.now().ending]).toEqual(['done', 'done'])
+    r.set({ summons: 2, attended: true, held: true })
     expect([r.now().view, r.now().unread]).toEqual(['island', 'done'])
     r.waits.room = false
     r.set({})
     expect(r.now().unread).toBeNull()
   })
 
-  it('nothing sees or holds an ending out of view: it stays unread, and its time to hide runs', () => {
+  it('a run the person stopped before its first step says so as any other; a request that never went on its way does not', () => {
+    const r = render({ attended: false })
+    r.set({ live: true, reason: '' })
+    r.set({ request: 'r1' })
+    r.set({ live: false, reason: 'person' })
+    expect([r.now().view, r.now().ending, r.now().unread]).toEqual(['orb', 'stopped', null])
+    r.set({ request: 'r2' })
+    expect(r.now().ending).toBeNull()
+    const sent = render({ attended: false })
+    sent.set({ live: true })
+    sent.set({ live: false, reason: 'person' })
+    expect(sent.now().ending).toBeNull()
+  })
+
+  it('nothing reads an ending out of view: it stays unread', () => {
     const r = render()
     r.set({ live: true, steps: [step('a')] })
     r.set({ inView: false })
     r.set({ live: false, reply: 'It is 4.', reason: 'done' })
-    act(() => { r.now().see(); r.now().hold(true) })
-    expect(r.now().unread).toBe('done')
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS) })
-    act(() => { vi.advanceTimersByTime(MARK_FADE_MS) })
-    expect(r.hide).toHaveBeenCalledTimes(1)
-    expect(r.now().unread).toBe('done')
+    expect([r.now().view, r.now().unread]).toEqual(['mark', 'done'])
   })
 
   it('a summons that shows a card over an unread ending leaves it unread until the run shows', () => {
@@ -464,64 +417,33 @@ describe('useIslandView: the caption and its timers', () => {
     expect(now().caption).toBe('I added milk to your note.')
   })
 
-  it('under reduced motion the mark hides with no fade time', () => {
-    const { set, hide } = render({ still: true })
-    set({ live: true, steps: [step('a')] })
-    set({ live: false, reply: 'It is 4.' })
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS) })
-    act(() => { vi.advanceTimersByTime(0) })
-    expect(hide).toHaveBeenCalledTimes(1)
-  })
-
-  it('a stop the person made hides the same way', () => {
-    const { set, now, hide } = render()
+  it('a stop the person made says so on the icon for a moment, and rests; on the face it stays while they look', () => {
+    const { set, now } = render()
     set({ live: true, steps: [step('a')] })
     set({ live: false, reason: 'person' })
-    expect(now().ending).toBe('stopped')
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS) })
-    act(() => { vi.advanceTimersByTime(MARK_FADE_MS) })
-    expect(hide).toHaveBeenCalledTimes(1)
+    act(() => { vi.advanceTimersByTime(STOPPED_MS * 2) })
+    expect([now().view, now().ending]).toEqual(['mark', 'stopped'])
+    set({ attended: false })
+    expect(now().ending).toBeNull()
+    const away = render({ attended: false })
+    away.set({ live: true, steps: [step('a')] })
+    away.set({ live: false, reason: 'person' })
+    expect(away.now().ending).toBe('stopped')
+    act(() => { vi.advanceTimersByTime(STOPPED_MS) })
+    expect(away.now().ending).toBeNull()
   })
 
-  it('an ending that is not done keeps its caption until the person opens it', () => {
-    const { set, now, hide } = render()
+  it('an ending that is not done keeps what it says until the person opens it', () => {
+    const { set, now } = render({ attended: false })
     set({ live: true, steps: [step('a', { failed: true })] })
     set({ live: false })
-    expect(now().ending).toBe('not-done')
-    expect(now().caption).toBe('Click in Notes')
-    act(() => { vi.advanceTimersByTime(60_000) })
+    act(() => { vi.advanceTimersByTime(3_600_000) })
+    expect([now().ending, now().caption]).toEqual(['not-done', 'Click in Notes'])
+    set({ attended: true })
     expect(now().view).toBe('mark')
-    expect(now().caption).toBe('Click in Notes')
-    expect(hide).not.toHaveBeenCalled()
     act(() => now().expand())
     expect(now().view).toBe('island')
     expect(now().ending).toBeNull()
-  })
-
-  it('opening the finished mark stops its fade', () => {
-    const { set, now, hide } = render()
-    set({ live: true, steps: [step('a')] })
-    set({ live: false, reply: 'It is 4.' })
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS - 10) })
-    act(() => now().expand())
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS) })
-    act(() => { vi.advanceTimersByTime(MARK_FADE_MS) })
-    expect(hide).not.toHaveBeenCalled()
-    expect(now().view).toBe('island')
-  })
-
-  it('a card that holds the island open holds off the hide', () => {
-    const { set, hide } = render()
-    set({ live: true, steps: [step('a')] })
-    set({ live: false, reply: 'It is 4.', cardUp: true })
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS) })
-    act(() => { vi.advanceTimersByTime(MARK_FADE_MS) })
-    expect(hide).not.toHaveBeenCalled()
-    // Answered, the mark's own time starts.
-    set({ cardUp: false })
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS) })
-    act(() => { vi.advanceTimersByTime(MARK_FADE_MS) })
-    expect(hide).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -573,46 +495,47 @@ describe('the island\'s rulings', () => {
 
 })
 
-describe('useIslandView: the orb it rests as', () => {
-  it('an empty typing face folds to the orb when it loses the keys, with no timer, and stays', () => {
-    const { now, hide } = render()
-    expect(now().view).toBe('pill')
-    act(() => now().fold())
+describe('useIslandView: the icon', () => {
+  const STATES: [string, Partial<IslandViewInputs>, string][] = [
+    ['nothing at all', {}, 'pill'],
+    ['a draft, a notice or a microphone that is on', { empty: false }, 'pill'],
+    ['a live run', { live: true }, 'mark'],
+    ['a card', { live: true, cardUp: true, cardFace: true }, 'island'],
+    ['an error during a run', { live: true, alert: 'Could not send that.' }, 'island'],
+  ]
+  it.each(STATES)('with %s it is all the panel shows until the person attends, and again after', (_what, input, face) => {
+    const { set, now } = render({ attended: false })
+    set(input)
+    act(() => { vi.advanceTimersByTime(3_600_000) })
     expect(now().view).toBe('orb')
-    act(() => { vi.advanceTimersByTime(10 * 60_000) })
+    set({ attended: true })
+    expect(now().view).toBe(face)
+    set({ attended: false })
     expect(now().view).toBe('orb')
-    expect(hide).not.toHaveBeenCalled()
+    set({ attended: true })
+    expect(now().view).toBe(face)
   })
 
-  it('a face with words, a notice or a listening session does not fold', () => {
-    const { set, now } = render({ foldable: false })
-    act(() => now().fold())
-    expect(now().view).toBe('pill')
-    // Once it holds nothing but an empty field again, the fold shows.
-    set({ foldable: true })
+  it('a hover with nothing to read opens no field: that takes a press or a summons', () => {
+    const { set, now } = render({ attended: false })
+    set({ attended: true, held: false })
     expect(now().view).toBe('orb')
-    // Listening, a notice or words come back while it rests: the pill shows them.
-    set({ foldable: false })
+    set({ held: true })
     expect(now().view).toBe('pill')
   })
 
-  it('a press on the orb or a summons opens typing again', () => {
+  it('a draft shows on a hover', () => {
+    expect(render({ held: false, empty: false }).now().view).toBe('pill')
+  })
+
+  it('a run the person opened is closed once they left it', () => {
     const { set, now } = render()
-    act(() => now().fold())
-    act(() => now().unfold())
-    expect(now().view).toBe('pill')
-    act(() => now().fold())
-    set({ summons: 1 })
-    expect(now().view).toBe('pill')
-  })
-
-  it('a run that starts from the orb shows its mark, and a new span starts unfolded', () => {
-    const { set, now } = render()
-    act(() => now().fold())
     set({ live: true })
+    act(() => now().expand())
+    expect(now().view).toBe('island')
+    set({ attended: false })
+    set({ attended: true })
     expect(now().view).toBe('mark')
-    set({ live: false })
-    expect(now().view).toBe('pill')
   })
 })
 
@@ -622,167 +545,53 @@ describe('useIslandView: an unread ending', () => {
     r.set({ live: false, reply: 'It is 4.', reason: 'done' })
   }
 
-  it('a done or not done ending is unread until the person looks at it', () => {
-    const done = render()
+  it('a done or not done ending is unread until the person looks at it; a stop of theirs never is', () => {
+    const done = render({ attended: false })
     endDone(done)
     expect(done.now().unread).toBe('done')
-    act(() => done.now().see())
+    done.set({ attended: true })
     expect(done.now().unread).toBeNull()
-    const notDone = render()
+    const notDone = render({ attended: false })
     notDone.set({ live: true, steps: [step('a', { failed: true })] })
     notDone.set({ live: false })
     expect(notDone.now().unread).toBe('not-done')
-    // A stopped run is no unread ending.
-    const stopped = render()
+    const stopped = render({ attended: false })
     stopped.set({ live: true, steps: [step('a')] })
     stopped.set({ live: false, reason: 'person' })
-    expect(stopped.now().ending).toBe('stopped')
-    expect(stopped.now().unread).toBeNull()
+    expect([stopped.now().ending, stopped.now().unread]).toEqual(['stopped', null])
   })
 
-  it('stays unread after its face fades and the panel hides, and a summons then opens the ended run', () => {
+  it('a summons opens the run that ended, and a new run clears it', () => {
+    const r = render({ attended: false })
+    endDone(r)
+    r.set({ summons: 1, attended: true })
+    expect([r.now().view, r.now().unread]).toEqual(['island', null])
+    r.set({ attended: false })
+    r.set({ live: true, steps: [], reply: '' })
+    expect([r.now().ending, r.now().unread]).toEqual([null, null])
+  })
+
+  it('an ending that comes while the person looks at the run is read: the next summons shows the input', () => {
     const r = render()
     endDone(r)
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS) })
-    act(() => { vi.advanceTimersByTime(MARK_FADE_MS) })
-    expect(r.hide).toHaveBeenCalledTimes(1)
-    expect(r.now().ending).toBeNull()
-    expect(r.now().unread).toBe('done')
-    r.set({ summons: 1 })
-    expect(r.now().view).toBe('island')
-    expect(r.now().unread).toBeNull()
-    // Closed, it is the input; the next summons shows the input too.
-    act(() => r.now().collapse())
-    expect(r.now().view).toBe('pill')
-    r.set({ summons: 2 })
-    expect(r.now().view).toBe('pill')
-  })
-
-  it('a summons over a not done ending nobody looked at opens that run', () => {
-    const r = render()
-    r.set({ live: true, steps: [step('a', { failed: true })] })
-    r.set({ live: false })
-    r.set({ summons: 1 })
-    expect(r.now().view).toBe('island')
-    expect(r.now().ending).toBeNull()
-  })
-
-  it('opening the run or a new run clears it', () => {
-    const opened = render()
-    endDone(opened)
-    act(() => opened.now().expand())
-    expect(opened.now().unread).toBeNull()
-    const next = render()
-    endDone(next)
-    next.set({ live: true, request: 'r2' })
-    expect(next.now().unread).toBeNull()
-  })
-
-  it('an ending that comes while the person has the run open is read: the next summons shows the input', () => {
-    const r = render()
-    r.set({ live: true, steps: [step('a')] })
-    act(() => r.now().expand())
-    r.set({ live: false, reply: 'It is 4.', reason: 'done' })
-    expect(r.now().view).toBe('island')
-    expect(r.now().ending).toBe('done')
-    expect(r.now().unread).toBeNull()
-    // Closed, the done run hides the panel in time, with nothing left unread.
-    act(() => r.now().collapse())
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS) })
-    act(() => { vi.advanceTimersByTime(MARK_FADE_MS) })
-    expect(r.hide).toHaveBeenCalledTimes(1)
     expect(r.now().unread).toBeNull()
     r.set({ summons: 1 })
     expect(r.now().view).toBe('pill')
-    // A not done one is read the same way.
-    const notDone = render()
-    notDone.set({ live: true, steps: [step('a')] })
-    act(() => notDone.now().expand())
-    notDone.set({ live: false, steps: [step('a', { failed: true })] })
-    expect(notDone.now().ending).toBe('not-done')
-    expect(notDone.now().unread).toBeNull()
   })
 
-  it('a card\'s own face that holds the island open shows the card alone: the ending under it stays unread', () => {
-    const r = render()
-    r.set({ live: true, steps: [step('a')] })
-    r.set({ cardUp: true, cardFace: true })
-    expect(r.now().view).toBe('island')
-    r.set({ live: false, reply: 'It is 4.', reason: 'done' })
-    expect(r.now().unread).toBe('done')
-    // Answered, the card gives way to the ending's face, still unread.
-    r.set({ cardUp: false, cardFace: false })
-    expect(r.now().view).toBe('mark')
-    expect(r.now().unread).toBe('done')
-    r.set({ summons: 1 })
-    expect(r.now().view).toBe('island')
+  it('a card\'s own face shows the card alone: the ending under it stays unread until the run shows', () => {
+    const { set, now } = render()
+    set({ live: true, steps: [step('a')], cardUp: true, cardFace: true })
+    set({ live: false, reply: 'It is 4.', reason: 'done' })
+    expect([now().view, now().unread]).toEqual(['island', 'done'])
+    set({ cardUp: false, cardFace: false })
+    expect([now().view, now().unread]).toEqual(['mark', null])
   })
 
-  it('on the opened run, an ending under a card\'s face is read once the card gives way to the run', () => {
-    const r = render()
-    r.set({ live: true, steps: [step('a')] })
-    act(() => r.now().expand())
-    r.set({ cardUp: true, cardFace: true })
-    r.set({ live: false, reply: 'It is 4.', reason: 'done' })
-    expect(r.now().unread).toBe('done')
-    r.set({ cardUp: false, cardFace: false })
-    expect(r.now().view).toBe('island')
-    expect(r.now().unread).toBeNull()
-  })
-
-  it('a question\'s notice alone holds the island on the run, which shows the ending: it is read', () => {
-    const r = render()
-    r.set({ live: true, steps: [step('a')] })
-    r.set({ cardUp: true })
-    r.set({ live: false, reply: 'It is 4.', reason: 'done' })
-    expect(r.now().view).toBe('island')
-    expect(r.now().unread).toBeNull()
-  })
-
-  it('the pointer over the ending holds its time to hide, and its leaving starts it again', () => {
-    const r = render()
-    endDone(r)
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS - 10) })
-    act(() => r.now().hold(true))
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS * 3) })
-    expect(r.now().fading).toBe(false)
-    expect(r.hide).not.toHaveBeenCalled()
-    act(() => r.now().hold(false))
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS - 1) })
-    expect(r.now().fading).toBe(false)
-    act(() => { vi.advanceTimersByTime(1) })
-    act(() => { vi.advanceTimersByTime(MARK_FADE_MS) })
-    expect(r.hide).toHaveBeenCalledTimes(1)
-  })
-
-  it('the pointer that comes while the ending fades keeps it, and its leaving starts the whole time again', () => {
-    const r = render()
-    endDone(r)
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS) })
-    expect(r.now().fading).toBe(true)
-    act(() => r.now().hold(true))
-    expect(r.now().fading).toBe(false)
-    act(() => { vi.advanceTimersByTime(MARK_FADE_MS * 10) })
-    expect(r.hide).not.toHaveBeenCalled()
-    expect(r.now().ending).toBe('done')
-    act(() => r.now().hold(false))
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS - 1) })
-    expect(r.now().fading).toBe(false)
-    act(() => { vi.advanceTimersByTime(1) })
-    expect(r.now().fading).toBe(true)
-    act(() => { vi.advanceTimersByTime(MARK_FADE_MS) })
-    expect(r.hide).toHaveBeenCalledTimes(1)
-  })
-
-  it('a stopped run still hides after 8 s, as before', () => {
-    const r = render()
-    r.set({ live: true, steps: [step('a')] })
-    r.set({ live: false, reason: 'person' })
-    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS - 1) })
-    expect(r.now().fading).toBe(false)
-    act(() => { vi.advanceTimersByTime(1) })
-    expect(r.now().fading).toBe(true)
-    act(() => { vi.advanceTimersByTime(MARK_FADE_MS) })
-    expect(r.hide).toHaveBeenCalledTimes(1)
+  it('a question\'s notice alone shows on the run, with its ending: it is read', () => {
+    const { set, now } = render()
+    set({ live: true, steps: [step('a')], cardUp: true })
+    set({ live: false, reply: 'It is 4.', reason: 'done' })
+    expect(now().unread).toBeNull()
   })
 })

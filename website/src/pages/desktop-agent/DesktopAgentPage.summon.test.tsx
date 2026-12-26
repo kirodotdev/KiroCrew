@@ -118,6 +118,7 @@ describe('desktop agent panel: the app a request names', () => {
     ['a press', (orb: HTMLElement) => { fireEvent.click(orb, { detail: 1 }) }],
     ['a key', (orb: HTMLElement) => { orb.focus(); fireEvent.click(orb, { detail: 0 }) }],
   ])('back through %s on the orb the panel folded to: the app they went to', async (_how, opens) => {
+    fx.attends = false
     await summonedPanel()
     leaves()
     await viewIs('orb')

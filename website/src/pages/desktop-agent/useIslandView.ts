@@ -1,41 +1,32 @@
 /**
- * Which face the desktop agent's panel shows, and the caption on its run's
- * one row.
+ * Which face the desktop agent's panel shows, and how an ended run says it.
  *
- * - `orb`: the face the panel rests as, the ghost alone in a 36 pt circle.
- *   The typing face folds to it when its field loses the keys while it holds
- *   nothing but an empty field (`fold`, `IslandViewInputs.foldable`), with no
- *   timer; it stays until the person hides it (Escape, its close button, the
- *   menu bar item) or a summons, and a press on it opens typing
- *   again (`unfold`). A listening face never folds.
+ * - `orb`: the round icon. Always, while the person does not attend to the
+ *   panel (`useAttention`), whatever runs, waits or went wrong; the icon's
+ *   ring, pose and mark say it (`orbRuling.ts`). Attended by a hover alone with
+ *   nothing to show, it is the icon with the button that hides the panel.
  * - `pill`: nothing runs. The one-row input (the ghost, the field, the voice
- *   switch), the listening faces of a hands-free session, and any notice.
- * - `mark`: a run is live. The orb with its ring, Stop beside it, and a
- *   caption with the newest step's words for STEP_CAPTION_MS, never a step of
- *   the run before (`stale`). Also the face a
- *   run ends with: the reply's plain words as its caption for
- *   REPLY_CAPTION_MS, held while the pointer is over it (`hold`, which takes
- *   back a fade that began), after which the face fades and the panel hides.
- *   An ending that is not done (a refused or failed step, the run's own
- *   error) keeps its face until the person opens it or hides the panel. The caption is the
- *   reply, or else the failed step's words: an error shown at the end is the
- *   face's error line (`Mark`, through `ErrorNotice`), never the caption. A
- *   capture's error shows the same way, and never makes a run not done.
+ *   switch) once asked for or while it holds words, the listening faces of a
+ *   hands-free session, and any notice.
+ * - `mark`: a run's one row, live or ended. Ended, `caption` is the reply, or
+ *   else the failed step's words: an error shown at the end is the face's error
+ *   line (`Mark`, through `ErrorNotice`), never the caption. A capture's error
+ *   shows the same way, and never makes a run not done.
  * - `island`: the opened panel. The steps, Stop and the field. A press on the
- *   run's one row opens it; its orb or Escape closes it. A card the chat waits
- *   on holds it open until it is answered, and an error during a run opens it.
+ *   run's one row opens it; its orb, Escape or the end of the attention closes
+ *   it. A card the chat waits on holds it open until it is answered, and an
+ *   error during a run opens it.
  *
- * An ending is unread (`unread`) from when it shows until the person hovers,
- * presses or focuses its face (`see`) or opens the run; a done or not done
- * one stays unread after its face is gone, until a summons, a new run or a
- * way out of that run (New, another chat, its rows gone). One
- * the opened run shows (its steps and reply, not a card's own face) is read:
- * as it comes, or once the card's face gives way to the run. A
- * summons (the shortcut, the tray's Ask) while an ending is unread opens the
- * ended run; any other summons shows the input. A live span ends on a mark
- * only when the feed changed during it: a send that went nowhere leaves an
- * earlier run's steps and reply in the feed, and those are not its ending, so
- * the pill and the field its words came back to show.
+ * A done or not done ending is unread (`unread`) until its face or the opened
+ * run was on screen (a card's own face shows the card alone), so its mark stays
+ * for as long as nobody looks; once read and left, the icon rests. A stop is the
+ * person's own doing: the icon says it for `STOPPED_MS`. A new run, a summons or
+ * a way out of that run (New, another chat, its rows gone) ends it too. A summons
+ * (the shortcut, the tray's Ask) while an ending is unread opens the ended run;
+ * any other summons shows the input. A live span ends on a mark only when the
+ * feed changed during it: a send that went nowhere leaves an earlier run's steps
+ * and reply in the feed, and those are not its ending, so the field its words
+ * came back to shows.
  */
 import { useCallback, useEffect, useState } from 'react'
 import { stripMd } from '../../components/notifications/notifMeta'
@@ -48,12 +39,8 @@ export type IslandView = 'orb' | 'pill' | 'mark' | 'island'
  *  off). */
 export type IslandEnding = 'done' | 'stopped' | 'not-done'
 
-/** How long a step's words stay on the run's one row. */
-export const STEP_CAPTION_MS = 4_000
-/** How long the reply stays on the run's one row once the run is done. */
-export const REPLY_CAPTION_MS = 8_000
-/** How long the ending's face takes to fade before the panel hides. */
-export const MARK_FADE_MS = 300
+/** How long the icon says that the person's own Stop landed. */
+export const STOPPED_MS = 4_000
 
 /** How a run ended, from the State's reason, its steps and the run's own
  *  failure shown (`IslandViewInputs.failure`). The person's Stop reads as
@@ -81,7 +68,10 @@ interface EndedRun { chat: string; request: string; first: string; reply: string
  *  can give the same request another time stamp, so a run is also known by its
  *  first step, or with no step by its reply. */
 function stillShows(run: EndedRun, chat: string, request: string, steps: readonly DesktopAgentStep[], reply: string): boolean {
-  if (chat !== run.chat || (steps.length === 0 && !reply)) return false
+  if (chat !== run.chat) return false
+  // One the person stopped before its first step has its request alone.
+  if (!run.first && !run.reply) return request === run.request
+  if (steps.length === 0 && !reply) return false
   return request === run.request || (steps[0]?.id ?? '') === run.first && (run.first !== '' || reply === run.reply)
 }
 
@@ -111,27 +101,19 @@ export interface IslandViewInputs {
   cardFace: boolean
   /** `useDesktopAgentPanel().summons`. */
   summons: number
-  /** The typing face holds nothing but an empty field: no words, no
-   *  listening, no notice. Only then does a fold show the orb. */
-  foldable: boolean
-  /** No fade: the system asks for reduced motion. */
-  still: boolean
-  /** Hides the panel (`desktopAgentAPI.hidePanel`). */
-  hide: () => void
+  /** The person attends to the panel, and holds it (`useAttention`). */
+  attended: boolean
+  held: boolean
+  /** With no run there is nothing to show but an empty field. */
+  empty: boolean
 }
 
-export function useIslandView({ live, chat, steps, reply, replyLast, request, reason, failure, alert, inView, cardUp, cardFace, summons, foldable, still, hide }: IslandViewInputs) {
+export function useIslandView({ live, chat, steps, reply, replyLast, request, reason, failure, alert, inView, cardUp, cardFace, summons, attended, held, empty }: IslandViewInputs) {
   const [expanded, setExpanded] = useState(false)
   const [ending, setEnding] = useState<IslandEnding | null>(null)
-  const [fading, setFading] = useState(false)
-  /** The typing face lost the keys: the panel rests as the orb while it is
-   *  `foldable`. */
-  const [folded, setFolded] = useState(false)
-  /** The ending the person has not seen yet: done or not done only. */
+  /** The ending the person has not seen yet: any but their own stop. */
   const [unread, setUnread] = useState<IslandEnding | null>(null)
   const [endedRun, setEndedRun] = useState<EndedRun | null>(null)
-  /** The pointer is over the ending's face: its time to hide waits. */
-  const [held, setHeld] = useState(false)
 
   // A run starting shows the mark; one ending leaves the mark with how it
   // ended. Taken in the render the change arrives in, so no render between
@@ -145,19 +127,16 @@ export function useIslandView({ live, chat, steps, reply, replyLast, request, re
   const [spanStart, setSpanStart] = useState(live ? '' : mark)
   if (wasLive !== live) {
     setWasLive(live)
-    setFading(false)
-    setHeld(false)
     if (live) {
       setExpanded(false)
       setEnding(null)
-      setFolded(false)
       setUnread(null)
       setEndedRun(null)
     } else {
-      const ours = mark !== spanStart && (steps.length > 0 || reply)
+      const ours = mark !== spanStart && (steps.length > 0 || reply || (reason === 'person' && request))
       const ended = ours ? islandEnding(reason, steps, failure) : null
       setEnding(ended)
-      setUnread(ended === 'done' || ended === 'not-done' ? ended : null)
+      setUnread(ended === 'stopped' ? null : ended)
       setEndedRun(ended ? { chat, request, first: steps[0]?.id ?? '', reply } : null)
     }
   } else if (!live && spanStart !== mark) {
@@ -171,8 +150,6 @@ export function useIslandView({ live, chat, steps, reply, replyLast, request, re
     setEndedRun(null)
     setEnding(null)
     setUnread(null)
-    setFading(false)
-    setHeld(false)
   }
 
   // A summons is for input: the pill, whatever the mark was showing, or, while
@@ -184,13 +161,21 @@ export function useIslandView({ live, chat, steps, reply, replyLast, request, re
   if (summonsSeen !== summons) {
     setSummonsSeen(summons)
     setExpanded(!live && unread !== null)
-    setEnding(null)
-    setFading(false)
-    setFolded(false)
-    setHeld(false)
+    if (unread === null) setEnding(null)
   }
 
-  const view: IslandView = expanded || cardUp ? 'island' : live || ending ? 'mark' : folded && foldable ? 'orb' : 'pill'
+  // Attention that ends closes what the person opened, and an ending they saw is over.
+  const [wasAttended, setWasAttended] = useState(attended)
+  if (wasAttended !== attended) {
+    setWasAttended(attended)
+    if (!attended) {
+      setExpanded(false)
+      if (unread === null) setEnding(null)
+    }
+  }
+
+  const face: IslandView = expanded || cardUp ? 'island' : live || ending ? 'mark' : held || !empty ? 'pill' : 'orb'
+  const view: IslandView = attended ? face : 'orb'
 
   // What the person can see, the one rule for all that reads an ending: the
   // panel is in view, and its surface shows this very face (`show`), not a face
@@ -204,80 +189,38 @@ export function useIslandView({ live, chat, steps, reply, replyLast, request, re
   // The opened run shows its steps and reply: an ending there is read, as it
   // comes or once a card's own face gives way to it. A card's own face shows
   // the card alone, so an ending under it stays unread.
-  if (unread !== null && seen && view === 'island' && !cardFace) setUnread(null)
+  if (unread !== null && seen && (view === 'island' || view === 'mark') && !cardFace) {
+    setUnread(null)
+    if (view === 'island') setEnding(null)
+  }
 
   // An error during a run opens the island once; the person may close it.
-  useEffect(() => { if (live && alert) setExpanded(true) }, [live, alert])
+  useEffect(() => { if (attended && live && alert) setExpanded(true) }, [attended, live, alert])
 
-  // A card that comes while the ending fades takes the fade back: it waits on
-  // the person, and the ending has its time again once it is answered.
-  if (fading && cardUp) setFading(false)
-
-  // A finished run's mark stays REPLY_CAPTION_MS, fades, and the panel hides;
-  // not while a card holds the island open or the pointer is over it. A run that
-  // ends opened stays open, with its field in use; its time starts as it closes.
-  const fades = !live && !cardUp && !expanded && !held && (ending === 'done' || ending === 'stopped')
+  // A stop is the person's own doing: the icon says so for a moment and rests.
+  const rests = ending === 'stopped' && !attended
   useEffect(() => {
-    if (!fades) return
-    const timer = setTimeout(() => setFading(true), REPLY_CAPTION_MS)
+    if (!rests) return
+    const timer = setTimeout(() => setEnding(null), STOPPED_MS)
     return () => clearTimeout(timer)
-  }, [fades])
-  useEffect(() => {
-    if (!fading) return
-    const timer = setTimeout(() => {
-      setFading(false)
-      setEnding(null)
-      hide()
-    }, still ? 0 : MARK_FADE_MS)
-    return () => clearTimeout(timer)
-  }, [fading, still, hide])
+  }, [rests])
 
   // A send's own request is not in the feed until `ask` readied the chat, so
   // until then the feed is still the last run's: none of its steps is this
   // run's, to show or to announce.
   const stale = live && spanStart === mark
-  // The newest step's words, for STEP_CAPTION_MS after it lands.
-  const last = live ? steps.at(-1) : undefined
-  const lastId = last?.id ?? ''
-  const [captionStep, setCaptionStep] = useState('')
-  useEffect(() => {
-    setCaptionStep(lastId)
-    if (!lastId) return
-    const timer = setTimeout(() => setCaptionStep(''), STEP_CAPTION_MS)
-    return () => clearTimeout(timer)
-  }, [lastId])
-
-  // The ending is read once the opened run is seen (above).
+  // An unread ending is read, and goes, once the opened run is seen (above).
   const expand = useCallback(() => {
     setExpanded(true)
-    setEnding(null)
-    setFading(false)
-  }, [])
+    if (unread === null) setEnding(null)
+  }, [unread])
   const collapse = useCallback(() => setExpanded(false), [])
-  const fold = useCallback(() => setFolded(true), [])
-  const unfold = useCallback(() => setFolded(false), [])
-  // The person looked at the ending: a hover, a press or a focus on its face.
-  // Only while that face is seen: a pointer or a focus left on one that a lock
-  // or a copy covers looks at nothing, and holds nothing.
-  const see = useCallback(() => { if (seen) setUnread(null) }, [seen])
-  // A hold that comes while the face fades takes the fade back too, so the
-  // ending stays; its release starts the whole time to hide again.
-  const hold = useCallback((on: boolean) => {
-    setHeld(on && seen)
-    if (on && seen) setFading(false)
-  }, [seen])
+  // Words from before a step that failed say nothing of it: its own do.
+  const failedStep = steps.at(-1)?.failed ? steps.at(-1) : undefined
+  /** How the run that ended says it: its reply, or the step that failed. */
+  const caption = live || !ending ? '' : failedStep && !(reply && replyLast) ? stepLabel(failedStep) : stripMd(reply)
 
-  let caption = ''
-  if (view === 'mark') {
-    if (live) caption = last && !stale && captionStep === lastId ? stepLabel(last) : ''
-    else if (ending) {
-      // Words from before a step that failed say nothing of it: its own do.
-      const failedStep = steps.at(-1)?.failed ? steps.at(-1) : undefined
-      caption = failedStep && !(reply && replyLast) ? stepLabel(failedStep) : stripMd(reply)
-    }
-  }
-
-  return { view, expanded: view === 'island', ending: live ? null : ending, unread, fading, caption, stale, inView, shown, show, expand, collapse, fold, unfold, see, hold }
+  return { view, expanded: view === 'island', ending: live ? null : ending, unread, caption, stale, inView, shown, show, expand, collapse }
 }
 
 export type IslandViewState = ReturnType<typeof useIslandView>

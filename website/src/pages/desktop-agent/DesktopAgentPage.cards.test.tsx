@@ -143,6 +143,7 @@ describe('desktop agent panel: a card\'s face', () => {
   it.each([
     ['a press', () => { fireEvent.pointerDown(panel()) }],
     ['a key', () => { fireEvent.keyDown(panel(), { key: 'Shift' }) }],
+    ['a move of the pointer', () => { fireEvent.pointerMove(panel(), { pointerType: 'mouse' }) }],
   ])('an app that says only that the panel went out of view holds them until %s, which counts as unseen itself', async (_what, input) => {
     delete (bridge as { onPanelShown?: unknown }).onPanelShown
     mount(state('running'))

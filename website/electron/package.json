@@ -401,6 +401,10 @@
       "agent-doneTemplate@2x.png",
       "agent-notdoneTemplate.png",
       "agent-notdoneTemplate@2x.png",
+      "agent-needsTemplate.png",
+      "agent-needsTemplate@2x.png",
+      "agent-micTemplate.png",
+      "agent-micTemplate@2x.png",
       "EXTERNALLY-MANAGED",
       "AUTH-SERVER-ALLOWLIST",
       "EDITION"

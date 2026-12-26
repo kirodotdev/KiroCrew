@@ -16,13 +16,13 @@
  * adds its step, never Pause, and never moves the keys; and the opened
  * run's one announcer for each new step. The faces' own rulings are
  * `orbRuling.test.ts`'s, `DesktopAgentOrb.test.tsx`'s and
- * `useOrbReveal.test.ts`'s.
+ * `useAttention.test.tsx`'s.
  */
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
-import { bridge, commandD, endDesktopAgentPageCase, enter, escape, field, fx, mount, openIsland, panel, press, ready, resetDesktopAgentPageCase, shortcut, SLOT, state, tool, type, viewIs } from '../../test/desktopAgentPageSetup'
+import { bridge, commandD, endDesktopAgentPageCase, enter, escape, field, fx, iconRuns, mount, openIsland, panel, ready, resetDesktopAgentPageCase, shortcut, SLOT, state, tool, type, viewIs } from '../../test/desktopAgentPageSetup'
 import { api } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 import { INPUT_MODE_STORAGE_KEY } from './useDesktopAgentPanel'
@@ -41,8 +41,8 @@ afterEach(() => {
   endDesktopAgentPageCase()
 })
 
-/** The field loses the keys to another app: its blur to nothing in the page. */
-const keysLeave = () => fireEvent.blur(field(), { relatedTarget: null })
+/** The window loses the keys to another app. */
+const keysLeave = () => { fireEvent.blur(window) }
 
 describe('desktop agent panel: the orb', () => {
   it('pins the frame at the window\'s top left, so the orb never moves', async () => {
@@ -78,11 +78,10 @@ describe('desktop agent panel: the orb', () => {
   })
 
   it('Command+D on the orb in voice mode opens the field, which has the keys', async () => {
+    fx.attends = false
     localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'voice')
     mount(state('idle'))
     await ready()
-    act(() => { field().focus() })
-    act(() => { keysLeave() })
     await viewIs('orb')
     act(() => { screen.getByTestId('desktop-agent-orb').focus() })
     commandD()
@@ -90,59 +89,44 @@ describe('desktop agent panel: the orb', () => {
     await waitFor(() => expect(document.activeElement).toBe(field()))
   })
 
-  it('the empty typing face folds to the orb when its field loses the keys, with no timer, and stays', async () => {
+  it('the summoned field folds to the icon when the window loses the keys, words or not, and the words are there again', async () => {
+    fx.attends = false
     mount(state('idle'))
     await ready()
-    expect(panel()).toHaveAttribute('data-view', 'pill')
+    expect(panel()).toHaveAttribute('data-view', 'orb')
+    expect(screen.queryByTestId('desktop-agent-field')).toBeNull()
+    act(() => shortcut())
+    await viewIs('pill')
     act(() => { keysLeave() })
     await viewIs('orb')
-    expect(screen.queryByTestId('desktop-agent-field')).toBeNull()
     const orb = screen.getByTestId('desktop-agent-orb')
     expect(orb).toHaveAccessibleName(i18nT('desktopAgent.ask'))
     expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'idle')
     expect(screen.queryByTestId('desktop-agent-ring')).toBeNull()
+    expect(screen.queryByTestId('desktop-agent-icon-mark')).toBeNull()
+    act(() => shortcut())
+    await viewIs('pill')
+    type('open Notes')
+    act(() => { keysLeave() })
+    await viewIs('orb')
+    expect(screen.getByTestId('desktop-agent-icon-mark')).toHaveAttribute('data-mark', 'draft')
+    for (const back of [() => fireEvent.pointerEnter(screen.getByTestId('desktop-agent-frame'), { pointerType: 'mouse' }), () => fireEvent.click(screen.getByTestId('desktop-agent-orb')), () => shortcut()]) {
+      act(() => { back() })
+      await viewIs('pill')
+      expect(field()).toHaveValue('open Notes')
+      act(() => { keysLeave() })
+      fireEvent.pointerLeave(screen.getByTestId('desktop-agent-frame'), { pointerType: 'mouse' })
+      await viewIs('orb')
+    }
+    expect(fx.sendTurn).not.toHaveBeenCalled()
     expect(bridge.hidePanel).not.toHaveBeenCalled()
   })
 
-  it('a typing face with words, or a press inside the panel, does not fold', async () => {
-    mount(state('idle'))
-    await ready()
-    type('open Notes')
-    act(() => { keysLeave() })
-    expect(panel()).toHaveAttribute('data-view', 'pill')
-    type('')
-    // The keys go to a control on the face: still the panel's.
-    act(() => { fireEvent.blur(field(), { relatedTarget: screen.getByTestId('desktop-agent-mode') }) })
-    expect(panel()).toHaveAttribute('data-view', 'pill')
-  })
-
-  it('so it does when a control beside the field loses them, and not for a move between the two', async () => {
-    mount(state('idle'))
-    await ready()
-    act(() => { field().focus() })
-    const other = screen.getByTestId('desktop-agent-mode')
-    act(() => { other.focus() })
-    expect(panel()).toHaveAttribute('data-view', 'pill')
-    act(() => { other.blur() })
-    await viewIs('orb')
-  })
-
-  it('a listening face never folds', async () => {
-    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'voice')
-    mount(state('idle'))
-    await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
-    act(() => shortcut())
-    await waitFor(() => expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'listening'))
-    act(() => { keysLeave() })
-    expect(panel()).toHaveAttribute('data-view', 'pill')
-    expect(screen.getByTestId('desktop-agent-voice-row')).toBeInTheDocument()
-  })
-
   it('a press on the orb at rest opens typing with the keys, never the microphone', async () => {
+    fx.attends = false
     localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'voice')
     mount(state('idle'))
     await ready()
-    act(() => { keysLeave() })
     await viewIs('orb')
     fireEvent.click(screen.getByTestId('desktop-agent-orb'))
     await viewIs('pill')
@@ -152,9 +136,9 @@ describe('desktop agent panel: the orb', () => {
   })
 
   it('a summons on the orb shows the input again', async () => {
+    fx.attends = false
     mount(state('idle'))
     await ready()
-    act(() => { keysLeave() })
     await viewIs('orb')
     await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
     act(() => shortcut())
@@ -166,9 +150,9 @@ describe('desktop agent panel: the orb', () => {
     ['a press on the orb', () => fireEvent.click(screen.getByTestId('desktop-agent-orb'))],
     ['a summons', () => shortcut()],
   ])('%s gives the field the keys without scrolling it into view: the surface is still the orb\'s size, and a scroll would slide the ghost out of it', async (_, open) => {
+    fx.attends = false
     mount(state('idle'))
     await ready()
-    act(() => { keysLeave() })
     await viewIs('orb')
     await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
     const focus = vi.spyOn(HTMLElement.prototype, 'focus')
@@ -318,7 +302,7 @@ describe('desktop agent panel: the reading-aloud face', () => {
   })
 })
 
-describe('desktop agent panel: the opened run says each new step', () => {
+describe('desktop agent panel: a screen reader hears each new step', () => {
   const said = () => screen.getByTestId('desktop-agent-step-said')
   const clickInNotes = i18nT('desktopAgent.step.click', { app: 'Notes' })
 
@@ -333,9 +317,9 @@ describe('desktop agent panel: the opened run says each new step', () => {
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(i18nT('desktopAgent.panel.status_working'))
     act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') })) })
     await waitFor(() => expect(said()).toHaveTextContent(clickInNotes))
-    // The face's one live region: the step list and the visible status words say nothing of their own.
+    // The face itself has no live region: the step list and the visible status words say nothing of their own.
     const island = screen.getByTestId('desktop-agent-island')
-    expect([...island.querySelectorAll('[aria-live], [role="status"], [role="log"]')]).toEqual([said()])
+    expect([...island.querySelectorAll('[aria-live], [role="status"], [role="log"]')]).toEqual([])
     expect(screen.getByTestId('desktop-agent-now')).toHaveAttribute('aria-hidden', 'true')
     // A pause changes the status line and not the step: nothing is said twice.
     act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('paused')) })
@@ -343,52 +327,61 @@ describe('desktop agent panel: the opened run says each new step', () => {
     expect(said()).toHaveTextContent(clickInNotes)
   })
 
-  it('the one-row face keeps its own announcer, the caption, and has no second one', async () => {
+  it('the same region says each step and then the result while only the icon shows, once', async () => {
+    fx.attends = false
     const view = mount(state('running'))
+    await iconRuns()
+    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) })) })
+    await waitFor(() => expect(said()).toHaveTextContent(clickInNotes))
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(i18nT('desktopAgent.panel.status_working'))
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { role: 'assistant', content: 'It is 4.', cls: 'msg msg-a' } }))
+      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } })
+    })
+    await waitFor(() => expect(said()).toHaveTextContent('It is 4.'))
+    expect(panel()).toHaveAttribute('data-view', 'orb')
+    fireEvent.pointerEnter(screen.getByTestId('desktop-agent-frame'), { pointerType: 'mouse' })
     await viewIs('mark')
-    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') })) })
-    const caption = await screen.findByTestId('desktop-agent-caption')
-    expect(caption).toHaveTextContent(clickInNotes)
-    expect(caption.closest('[aria-live="polite"]')).not.toBeNull()
-    expect(screen.queryByTestId('desktop-agent-step-said')).toBeNull()
+    expect(screen.getByTestId('desktop-agent-caption').closest('[aria-live]')).toBeNull()
   })
 })
 
-describe('desktop agent panel: the working face reveals its step, never Pause', () => {
+describe('desktop agent panel: the icon opens the run, and closes it', () => {
   const frame = () => screen.getByTestId('desktop-agent-frame')
-  const revealed = () => screen.getByTestId('desktop-agent-mark-face').dataset.revealed
   /** What the page asked of the shell, apart from the window's size and the
    *  state it reports: its calls, not the flags it declares. */
-  const asked = () => Object.entries(bridge).filter(([name, fn]) => typeof fn === 'function' && name !== 'setPanelSize' && name !== 'reportState').map(([name, fn]) => [name, fn.mock.calls.length])
+  const asked = () => Object.entries(bridge).filter(([name, fn]) => typeof fn === 'function' && name !== 'setPanelSize' && name !== 'reportState' && name !== 'getConfig').map(([name, fn]) => [name, fn.mock.calls.length])
 
-  it('a hover on the frame reveals the face with no Pause, leaving hides it, and neither moves the keys nor asks the shell for them', async () => {
+  it('a hover shows Stop and the step, leaving folds it, and neither moves the keys nor asks the shell for them', async () => {
+    fx.attends = false
     mount(state('running'))
-    await viewIs('mark')
-    expect(revealed()).toBe('false')
+    await iconRuns()
+    expect(screen.queryByTestId('desktop-agent-stop')).toBeNull()
+    // No word on the screen: what is left of any is hidden, or for a screen reader alone.
+    for (const id of ['desktop-agent-chip-word', 'desktop-agent-hide-tip', 'desktop-agent-field', 'desktop-agent-open-cue']) expect(screen.queryByTestId(id)).toBeNull()
     const keys = document.activeElement
     const before = asked()
     fireEvent.pointerEnter(frame(), { pointerType: 'mouse' })
-    await waitFor(() => expect(revealed()).toBe('true'))
+    await viewIs('mark')
+    expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
     expect(screen.getByTestId('desktop-agent-chip-word')).toHaveTextContent(/\S/)
     expect(screen.queryByTestId('desktop-agent-pause')).toBeNull()
     expect(document.activeElement).toBe(keys)
     expect(asked()).toEqual(before)
     fireEvent.pointerLeave(frame(), { pointerType: 'mouse' })
-    await waitFor(() => expect(revealed()).toBe('false'))
+    await viewIs('orb')
   })
 
-  it('a Tab into the face reveals it with no Pause, a program\'s focus reveals nothing, and Pause is on the opened run\'s head row', async () => {
+  it('a press on it opens the run, Pause on its head row, and it folds once the keys leave', async () => {
+    fx.attends = false
     mount(state('running'))
-    await viewIs('mark')
-    act(() => { screen.getByTestId('desktop-agent-mark').focus() })
-    expect(revealed()).toBe('false')
-    act(() => { screen.getByTestId('desktop-agent-mark').blur() })
-    press({ key: 'Tab', code: 'Tab' })
-    act(() => { screen.getByTestId('desktop-agent-stop').focus() })
-    expect(revealed()).toBe('true')
-    expect(screen.queryByTestId('desktop-agent-pause')).toBeNull()
-    await openIsland()
-    fireEvent.click(screen.getByTestId('desktop-agent-run-row').querySelector('[data-testid="desktop-agent-pause"]') as HTMLElement)
+    await iconRuns()
+    expect(screen.getByTestId('desktop-agent-orb')).toHaveAccessibleName(i18nT('desktopAgent.panel.steps'))
+    fireEvent.click(screen.getByTestId('desktop-agent-orb'))
+    await viewIs('island')
+    fireEvent.click(screen.getByTestId('desktop-agent-pause'))
     await waitFor(() => expect(api.pauseDesktopAgent).toHaveBeenCalledTimes(1))
+    act(() => { keysLeave() })
+    await viewIs('orb')
   })
 })

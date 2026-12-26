@@ -38,11 +38,11 @@ const revealed = () => screen.getByTestId('desktop-agent-rest').dataset.revealed
 /** A whole press of the pointer on *el*. */
 const click = (el: Element) => { fireEvent.pointerDown(el, { pointerId: 1, button: 0 }); fireEvent.pointerUp(el, { pointerId: 1, button: 0 }); fireEvent.click(el, { detail: 1 }) }
 
-/** The panel at rest: its empty field lost the keys to another app. */
+/** The panel at rest: the icon. */
 async function rest() {
+  fx.attends = false
   const view = mount(state('idle'))
   await ready()
-  act(() => { fireEvent.blur(field(), { relatedTarget: null }) })
   await viewIs('orb')
   return view
 }
@@ -95,14 +95,17 @@ describe('desktop agent panel: the button that hides the resting orb', () => {
     expect(bridge.hidePanel).not.toHaveBeenCalled()
   })
 
-  it('shows while the panel has the keyboard, however it came, and not once it lost it', async () => {
+  it('shows while the person has the keyboard in the panel, and not once the window lost it', async () => {
     await rest()
-    act(() => { (document.activeElement as HTMLElement | null)?.blur() })
-    act(() => { screen.getByTestId('desktop-agent-orb').focus() })
-    expect(revealed()).toBe('true')
+    // The window gives the focus back to what has it: nobody asked for anything.
+    act(() => { screen.getByTestId('desktop-agent-orb').focus(); })
+    fireEvent.pointerDown(document.body)
+    expect(revealed()).toBe('false')
+    press({ key: 'Tab', code: 'Tab' })
     act(() => { hide().focus() })
-    expect(revealed()).toBe('true')
-    act(() => { hide().blur() })
+    await viewIs('pill')
+    act(() => { fireEvent.blur(window) })
+    await viewIs('orb')
     expect(revealed()).toBe('false')
   })
 
@@ -128,10 +131,13 @@ describe('desktop agent panel: the button that hides the resting orb', () => {
 describe('desktop agent panel: an older app, whose window keeps its center', () => {
   it('has no button on the resting ghost, which a hover leaves as it is, and keeps the one on the typing row', async () => {
     delete (bridge as { pinsPanelOrigin?: boolean }).pinsPanelOrigin
+    fx.attends = false
     mount(state('idle'))
     await ready()
+    act(() => shortcut())
+    await viewIs('pill')
     expect(hide()).toBeInTheDocument()
-    act(() => { fireEvent.blur(field(), { relatedTarget: null }) })
+    act(() => { fireEvent.blur(window) })
     await viewIs('orb')
     vi.useFakeTimers()
     fireEvent.pointerEnter(frame(), { pointerType: 'mouse' })
@@ -156,9 +162,8 @@ describe('desktop agent panel: the button that hides the other faces', () => {
 
   it('after a run the typing row holds New until there are words, then Send in its place: three buttons at most, the way to hide in a group of its own', async () => {
     const view = await ended('done')
+    // Read on its face, so a summons is for the next request.
     act(() => shortcut())
-    await waitFor(() => expect(panel()).toHaveAttribute('data-view', 'island'))
-    press({ key: 'Escape', code: 'Escape' })
     await viewIs('pill')
     const row = () => [...screen.getByTestId('desktop-agent-field-row').querySelectorAll('button')].map(b => b.dataset.testid)
     const group = () => hide().closest('[data-desktop-agent-group="panel"]')
@@ -326,6 +331,7 @@ describe('desktop agent panel: the click that activates its window', () => {
     click1(screen.getByTestId('desktop-agent-orb'))
     expect(panel()).toHaveAttribute('data-view', 'orb')
     view.unmount()
+    fx.attends = true
     mount(state('running'))
     await viewIs('mark')
     click1(screen.getByTestId('desktop-agent-stop'))
@@ -352,6 +358,13 @@ describe('desktop agent panel: a recording the shortcut sent, still written down
     act(() => { fx.setRecording?.(false) })
     await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith(expect.objectContaining({ live: false })))
     expect(hide()).toBeInTheDocument()
+  })
+
+  it('shows on the icon as a send on its way', async () => {
+    fx.attends = false
+    await sent()
+    expect(screen.getByTestId('desktop-agent-panel')).toHaveAttribute('data-view', 'orb')
+    expect(screen.getByTestId('desktop-agent-ring')).toHaveAttribute('data-ring', 'sending')
   })
 
   it('Escape leaves the panel too', async () => {
