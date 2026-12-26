@@ -34,12 +34,14 @@ META = {
 }
 
 
-def _exchange(tmp_path: Path, messages: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+def _exchange(
+    tmp_path: Path, messages: list[dict[str, Any]], args: tuple[str, ...] = ("-m", "kirocrew_watch")
+) -> dict[int, dict[str, Any]]:
     env = dict(os.environ, KIROCREW_HOME=str(tmp_path / "home"))
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(SRC), env.get("PYTHONPATH", "")) if p)
     wanted = {m["id"] for m in messages if "id" in m}
     proc = subprocess.Popen(
-        [sys.executable, "-m", "kirocrew_watch"],
+        [sys.executable, *args],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,

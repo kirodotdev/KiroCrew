@@ -64,11 +64,9 @@ class WatchEvents(Extension):
         return self._watch.list_events()
 
     async def _poll(self, ctx: Any, params: _PollParams) -> dict[str, Any]:
-        # ``maxAgeMs`` bounds a replay, and there is none: a cursor names only the
-        # last value seen, and the next read reports the state now.
         try:
             return await self._watch.poll(
-                params.name, params.arguments, params.cursor, params.max_events
+                params.name, params.arguments, params.cursor, params.max_events, params.max_age_ms
             )
         except WatchError as exc:
             raise _rpc_error(exc) from None
