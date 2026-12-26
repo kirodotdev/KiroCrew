@@ -988,15 +988,12 @@ async def test_an_app_whose_folder_is_gone_is_refused_before_the_start_reconcile
     token = _tok(store, APP)
     resp = await real.get("/v1/conversations", headers=_bearer(token))
     assert resp.status == 200
-    held = Mock()
-    monkeypatch.setattr(crew_api_grant, "reconcile_at_start", held)
     shutil.rmtree(manager.app_dir(APP))
     resp = await real.get("/v1/conversations", headers=_bearer(token))
     assert resp.status == 403 and (await resp.json())["error"]["code"] == "grant_paused"
     with pytest.raises(installed.NoInstalledGrant) as refused:
         installed.access_token(store, APP, ISSUER)
     assert refused.value.reason == installed.PAUSED
-    held.assert_not_called()
     assert store.grant(gid)["status"] == la.ACTIVE
 
 
@@ -1022,7 +1019,7 @@ async def test_a_secret_rotation_that_is_not_a_reinstall_does_not_strand_the_gra
     monkeypatch.setattr(crew_api_grant, "_store", lambda: store)
     # The Apps here have a folder and no install record; the start reads one.
     monkeypatch.setattr("kiro_crew.apps.manager._read_installed", lambda name: Mock())
-    crew_api_grant.reconcile_at_start()
+    await crew_api_grant.reconcile_after_listen()
     assert store.grant(old) is None
     row = rows.log_api_access.call_args.kwargs
     assert (row["operation"], row["outcome"]) == ("local_auth.installed.revoke", "revoked")

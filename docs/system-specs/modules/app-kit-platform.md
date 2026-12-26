@@ -19776,8 +19776,10 @@ on every request, the next enable never keeps a grant made for an earlier instal
 the name,
 and the next gateway start revokes it (`crew_api_grant.reconcile_after_listen`, a tracked
 task after the listener serves, from `app_platform._kick_interrupted_update_sweep`, which
-holds each listed App's lifecycle lock and only revokes, pauses or narrows). It goes through
-the Apps that have a grant, one by one (`crew_api_grant._reconcile_app`). That start revokes
+only revokes, pauses or narrows). It goes through
+the Apps that have a grant, one by one (`crew_api_grant.reconcile_app`), and holds the
+lifecycle lock of the one it judges only, so a change of another App does not wait for that
+App's locks; two changes of the grant record still take turns. That start revokes
 a grant whose App folder is gone, holds only the `data/` an uninstall kept, or holds
 another install; an App whose files are still
 there but whose record or install cannot be read keeps its grant, and so does one whose
@@ -19786,8 +19788,9 @@ of an App that is on to its approval, read and settled. It reads the App's folde
 enable marker and approval and writes the
 grant under the App's record lock, taken before the grant record's lock as an enable takes
 them, so what another process installs, updates, enables or approves meanwhile is kept. It
-does not wait for that lock: the grant of an App another writer is changing is left to that
-writer or a later start, with a log line, and each request still refuses the token of an App
+waits for that lock at most `RECORD_LOCK_SECS` (10 s), since some holders change no grant:
+the grant of an App whose lock is still held then is left to the App's
+next record write or a later start, with a log line, and each request still refuses the token of an App
 that is gone or off and bounds the others by the live approval. While its install
 cannot be read `verify` refuses that grant's token, and while its record cannot be read
 the grant has no effective scope. An unreadable or unparsable protected approval record,
