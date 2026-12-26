@@ -670,7 +670,8 @@ the adapter's tool-call, plan and permission frames to AIR shapes. Members of
   not kept. After the bare answer is classified as sent, its text is reworded
   (`name_codex_turn_reason`), so the user reads
   `Codex turn failed: <reason>`, the retry verdict and tags stay those of the
-  bare answer, and the credential-mask note can match it.
+  bare answer, and the credential-mask note can match it (for a failed credential
+  export, `credential_mask_export_note`).
 
 claude-agent-acp (`ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR`) does it the other way
 round for the same client: it forwards Claude Code's synthetic API-error assistant

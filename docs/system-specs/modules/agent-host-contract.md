@@ -363,9 +363,12 @@ the `~/.ssh/known_hosts` every enforced harness gets back read-only, so ssh can
 verify the host. When a harness with the `.aws/config`
 re-exposure fails `initialize` or `session/new` and its stderr says the AWS SDK
 could not load a credential under that mask, or a turn fails with that error in
-its own text, or the error says codex's credential export command timed out or
-exited (it runs under the same mask), `providers/acp_runtime_start.py` appends
-`credential_mask_auth_note(backend, hidden)` to the surfaced error once, so the
+its own text, `providers/acp_runtime_start.py` appends
+`credential_mask_auth_note(backend, hidden)` to the surfaced error once (when the
+error says codex's own credential export command timed out or exited, which runs
+under the same mask, it appends `credential_mask_export_note(backend, hidden)`
+instead: the hidden stores and the step to pick another harness in Settings →
+Agent Harness), so the
 deliberate layout is not reported as a broken control. The note is built from
 the mask that spawn ran under: it names every entry the mask hides directly
 under the home (`~/.aws`, `~/.ssh`, `~/.midway`, ...), because a

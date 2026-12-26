@@ -315,9 +315,10 @@ async def test_an_aws_auth_failure_at_a_turn_names_the_cookie_store_the_mask_hid
     [
         "AWS credential export command timed out after 30s",
         "AWS credential export command exited with exit status: 1",
+        "failed to load AWS credentials: AWS credential export command timed out",
     ],
 )
-async def test_a_failed_credential_export_at_a_turn_names_the_mask_once(reason):
+async def test_a_failed_credential_export_at_a_turn_gets_the_export_note_once(reason):
     # The bare ``Codex turn failed.``, reworded with the turn's retried reason
     # the way the session handle does (``name_codex_turn_reason``, covered in
     # test_codex_terminal_error_fidelity): codex runs the export under the mask.
@@ -335,9 +336,19 @@ async def test_a_failed_credential_export_at_a_turn_names_the_mask_once(reason):
     provider._handle.prompt = prompt
     error = await _turn_error(provider)
     text = str(error)
+    export_note = acp_runtime_start.credential_mask_export_note(ACP_BACKEND_CODEX, _COOKIE_MASK)
     assert text.startswith(f"Codex turn failed: {reason}")
-    assert text.count(_note(hidden=_COOKIE_MASK)) == 1
-    assert "credential export command" in _note(hidden=_COOKIE_MASK)
+    assert text.count(export_note) == 1
+    # The credential_process advice is not this user's fix.
+    assert _note(hidden=_COOKIE_MASK) not in text
+
+
+def test_the_export_note_names_the_hidden_stores_and_the_dashboard_step():
+    note = acp_runtime_start.credential_mask_export_note(ACP_BACKEND_CODEX, _COOKIE_MASK)
+    assert "~/.midway" in note
+    assert "~/.aws (all but ~/.aws/config)" in note
+    assert note.endswith("pick another harness in Settings \u2192 Agent Harness.")
+    assert "credential_process" not in note
 
 
 @pytest.mark.asyncio
