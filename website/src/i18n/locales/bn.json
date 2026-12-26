@@ -21668,7 +21668,9 @@
       "bot_channels_status_unreachable": "WeCom-এ পৌঁছানো যাচ্ছে না। আবার চেষ্টা চলছে।",
       "bot_channels_wecom_hears_nobody": "সংযুক্ত, কিন্তু এখনও কাউকে শোনে না। WeCom-এ এই Bot-কে মেসেজ করো: তোমার ID এখানে দেখা যাবে।",
       "bot_channels_wecom_refused": "তালিকায় নেই: {{id}}, {{ago}}",
-      "bot_channels_wecom_add": "যোগ করো"
+      "bot_channels_wecom_add": "যোগ করো",
+      "bot_channels_status_connecting": "WeCom-এর সঙ্গে যুক্ত হচ্ছে।",
+      "bot_channels_status_inbox_unreadable": "যুক্ত নয়: এই সংযোগের সেভ করা মেসেজ পড়া যাচ্ছে না। আবার চেষ্টা হচ্ছে।"
     },
     "tasksCapacityCard": {
       "title": "কাজ ও সামর্থ্য",

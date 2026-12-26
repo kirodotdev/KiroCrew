@@ -21668,7 +21668,9 @@
       "bot_channels_status_unreachable": "WeCom ist nicht erreichbar. Neuer Versuch läuft.",
       "bot_channels_wecom_hears_nobody": "Verbunden, hört aber noch niemanden. Schreib diesem Bot in WeCom: Deine ID erscheint hier.",
       "bot_channels_wecom_refused": "Nicht auf der Liste: {{id}}, {{ago}}",
-      "bot_channels_wecom_add": "Hinzufügen"
+      "bot_channels_wecom_add": "Hinzufügen",
+      "bot_channels_status_connecting": "Verbindung mit WeCom wird hergestellt.",
+      "bot_channels_status_inbox_unreadable": "Nicht verbunden: Die gespeicherten Nachrichten dieser Verbindung können nicht gelesen werden. Neuer Versuch läuft."
     },
     "tasksCapacityCard": {
       "title": "Aufgaben & Kapazität",

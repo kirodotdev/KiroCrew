@@ -21668,7 +21668,9 @@
       "bot_channels_status_unreachable": "WeCom तक नहीं पहुँच पा रहे। फिर से कोशिश हो रही है।",
       "bot_channels_wecom_hears_nobody": "जुड़ा है, पर अभी किसी को नहीं सुनता। WeCom में इस Bot को मैसेज करो: तुम्हारी ID यहाँ दिखेगी।",
       "bot_channels_wecom_refused": "सूची में नहीं: {{id}}, {{ago}}",
-      "bot_channels_wecom_add": "जोड़ें"
+      "bot_channels_wecom_add": "जोड़ें",
+      "bot_channels_status_connecting": "WeCom से जुड़ रहा है।",
+      "bot_channels_status_inbox_unreadable": "जुड़ा नहीं: इस कनेक्शन के सेव मैसेज पढ़े नहीं जा सकते। फिर से कोशिश हो रही है।"
     },
     "tasksCapacityCard": {
       "title": "कार्य और क्षमता",

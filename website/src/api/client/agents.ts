@@ -94,6 +94,10 @@ export interface BotChannelConnection {
   credentials_rejected?: boolean
   /** WeCom: the server has failed to reach WeCom for about a minute and keeps trying. */
   unreachable?: boolean
+  /** WeCom: started, and WeCom has not answered its first sign-in yet. */
+  connecting?: boolean
+  /** WeCom: an inbox this connection kept cannot be read; it tries again. */
+  inbox_unreadable?: boolean
   /** WeCom: the last senders (at most 5) its server refused and the list still lacks,
    *  each with when it last wrote (epoch seconds), so an owner finds their own id. */
   refused_senders?: { id: string; at: number }[]

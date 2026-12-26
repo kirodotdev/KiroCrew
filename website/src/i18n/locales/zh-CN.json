@@ -21161,7 +21161,9 @@
       "bot_channels_status_unreachable": "无法连接企业微信，正在重试。",
       "bot_channels_wecom_hears_nobody": "已连接，但还没有允许任何人。在企业微信里给这个 Bot 发一条消息，你的 ID 会显示在这里。",
       "bot_channels_wecom_refused": "不在名单上：{{id}}，{{ago}}",
-      "bot_channels_wecom_add": "添加"
+      "bot_channels_wecom_add": "添加",
+      "bot_channels_status_connecting": "正在连接企业微信。",
+      "bot_channels_status_inbox_unreadable": "未连接：这个连接保存的消息无法读取，正在重试。"
     },
     "tasksCapacityCard": {
       "title": "任务与容量",

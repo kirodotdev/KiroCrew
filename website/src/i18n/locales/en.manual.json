@@ -12202,7 +12202,9 @@
       "bot_channels_status_unreachable": "Can't reach WeCom. Trying again.",
       "bot_channels_wecom_hears_nobody": "Connected, but it hears nobody yet. Message this Bot in WeCom: your ID shows up here.",
       "bot_channels_wecom_refused": "Not on the list: {{id}}, {{ago}}",
-      "bot_channels_wecom_add": "Add"
+      "bot_channels_wecom_add": "Add",
+      "bot_channels_status_connecting": "Connecting to WeCom.",
+      "bot_channels_status_inbox_unreadable": "Not connected: this connection's saved messages can't be read. Trying again."
     },
     "telemetryPanel": {
       "window_footer_shards_one": "OTEL sections · period: {{period}} · {{n}} shard · source: <dir/>",

@@ -386,3 +386,25 @@ def test_a_named_restart_holds_a_wecom_server_on_a_bot_id_a_kept_one_runs_on() -
     assert _takes_kept_bot_id(wanted, frozenset({"wecom-b"})) == {"wecom-b": "wecom-a"}
     # Both restart together: the host's own check (held_back) decides then.
     assert _takes_kept_bot_id(wanted, frozenset({"wecom-a", "wecom-b"})) == {}
+
+
+@pytest.mark.parametrize(
+    ("state", "flag"), [("connecting", "connecting"), ("inbox_unreadable", "inbox_unreadable")]
+)
+def test_the_bots_page_reads_connecting_and_an_unreadable_inbox(
+    state: str, flag: str, tmp_path: Path
+) -> None:
+    from kiro_crew.channel_host.host import runtime_file
+
+    raw = _entry("wecom", WECOM_BOT_ID="secret://x", WECOM_BOT_SECRET="secret://y")
+    folder = server_dir(tmp_path, "wecom-momo")
+    folder.mkdir(parents=True)
+    (folder / "status.json").write_text(json.dumps({"state": state}), encoding="utf-8")
+    key = runtime_file(tmp_path, "wecom-momo", "momo")
+    key.parent.mkdir(parents=True)
+    key.write_text("{}", encoding="utf-8")
+    applied = {"wecom-momo": entry_fingerprint(raw)}
+    [row] = bot_channels.connections_for(
+        {"wecom-momo": raw}, "Momo", "momo", tmp_path, applied, listening=lambda name: True
+    )
+    assert row[flag] is True and row["credentials_rejected"] is False

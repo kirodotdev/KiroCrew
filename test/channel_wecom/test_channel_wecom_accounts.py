@@ -263,3 +263,42 @@ def test_a_long_message_id_gives_a_file_handle_that_downloads(tmp_path: Path) ->
             await fake.stop()
 
     anyio.run(main)
+
+
+def test_an_unreadable_inbox_holds_the_queue_until_it_can_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The host's cursor is the entry's: ids must start above every inbox this entry
+    # kept. One that exists but cannot be read is not taken for zero; the server waits.
+    monkeypatch.setattr(wecom_server, "INBOX_RETRY_S", 0.05)  # flake-ok: polled below
+    state = tmp_path / "servers" / "wecom-momo"
+    other = wecom_server.account_dir(state, "aib-old") / "inbox.json"
+    other.parent.mkdir(parents=True)
+    other.write_text("{not json", encoding="utf-8")
+    status_path = state / wecom_server.STATUS_FILE
+
+    def status() -> str:
+        try:
+            return str(json.loads(status_path.read_text(encoding="utf-8"))["state"])
+        except (OSError, ValueError, KeyError):
+            return ""
+
+    async def main() -> None:
+        fake = FakeWeCom()
+        await fake.start()
+        try:
+            mcp = wecom_server.create_server(_env(state, fake.url))
+            async with mcp.settings.lifespan(mcp):
+                await async_wait_until(
+                    lambda: status() == wecom_server.INBOX_UNREADABLE, off_loop=True
+                )
+                # Not signed in while the floor is unknown: nothing is taken in.
+                assert fake.subscribes == 0
+                other.write_text(json.dumps({"fetched": 50}), encoding="utf-8")
+                event = await _one_dm(fake, mcp, "m1")
+                assert int(event["cursor"]) > 50
+                assert status() != wecom_server.INBOX_UNREADABLE
+        finally:
+            await fake.stop()
+
+    anyio.run(main)

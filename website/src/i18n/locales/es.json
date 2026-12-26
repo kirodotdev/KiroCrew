@@ -22175,7 +22175,9 @@
       "bot_channels_status_unreachable": "No se puede conectar con WeCom. Reintentando.",
       "bot_channels_wecom_hears_nobody": "Conectado, pero aún no escucha a nadie. Escribe a este Bot en WeCom: tu ID aparecerá aquí.",
       "bot_channels_wecom_refused": "No está en la lista: {{id}}, {{ago}}",
-      "bot_channels_wecom_add": "Añadir"
+      "bot_channels_wecom_add": "Añadir",
+      "bot_channels_status_connecting": "Conectando con WeCom.",
+      "bot_channels_status_inbox_unreadable": "Sin conectar: no se pueden leer los mensajes guardados de esta conexión. Reintentando."
     },
     "tasksCapacityCard": {
       "title": "Tareas y capacidad",

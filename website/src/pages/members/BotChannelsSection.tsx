@@ -177,6 +177,8 @@ function statusLine(c: BotChannelConnection, slackRelay: boolean, t: TFn, live: 
   if (c.taken_over) return t('pages.membersPage.bot_channels_status_taken_over')
   if (c.credentials_rejected) return t('pages.membersPage.bot_channels_status_credentials_rejected')
   if (c.unreachable) return t('pages.membersPage.bot_channels_status_unreachable')
+  if (c.inbox_unreadable) return t('pages.membersPage.bot_channels_status_inbox_unreadable')
+  if (c.connecting) return t('pages.membersPage.bot_channels_status_connecting')
   // Bots on one Slack app share its connection. Two that would both take one
   // channel are not started: a save fixes that, a restart does not.
   if (c.refused === 'shared_conversation') {

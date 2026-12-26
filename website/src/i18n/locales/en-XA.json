@@ -14836,7 +14836,9 @@
       "bot_channels_status_unreachable": "[Çàñ'ţ ŕèàçĥ ẀèÇøɱ. Ţŕýìñğ àğàìñ. ················]",
       "bot_channels_wecom_hears_nobody": "[Çøññèçţèð, ƀùţ ìţ ĥèàŕş ñøƀøðý ýèţ. Ṁèşşàğè ţĥìş Ɓøţ ìñ ẀèÇøɱ: ýøùŕ ÌÐ şĥøẁş ùþ ĥèŕè. ··························]",
       "bot_channels_wecom_refused": "[Ñøţ øñ ţĥè ĺìşţ: {{id}}, {{ago}} ·················]",
-      "bot_channels_wecom_add": "[Àðð ·····]"
+      "bot_channels_wecom_add": "[Àðð ·····]",
+      "bot_channels_status_connecting": "[Çøññèçţìñğ ţø ẀèÇøɱ. ··················]",
+      "bot_channels_status_inbox_unreadable": "[Ñøţ çøññèçţèð: ţĥìş çøññèçţìøñ'ş şàṽèð ɱèşşàğèş çàñ'ţ ƀè ŕèàð. Ţŕýìñğ àğàìñ. ·······················]"
     },
     "migrationPage": {
       "app_migration": "[Àþþ Ṁìğŕàţìøñ ············]",

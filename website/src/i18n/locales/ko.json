@@ -21161,7 +21161,9 @@
       "bot_channels_status_unreachable": "WeCom에 연결할 수 없습니다. 다시 시도하는 중입니다.",
       "bot_channels_wecom_hears_nobody": "연결됨. 아직 아무의 말도 듣지 않습니다. WeCom에서 이 Bot에게 메시지를 보내면 내 ID가 여기에 표시됩니다.",
       "bot_channels_wecom_refused": "목록에 없음: {{id}}, {{ago}}",
-      "bot_channels_wecom_add": "추가"
+      "bot_channels_wecom_add": "추가",
+      "bot_channels_status_connecting": "WeCom에 연결하는 중입니다.",
+      "bot_channels_status_inbox_unreadable": "연결 안 됨: 이 연결에 저장된 메시지를 읽을 수 없습니다. 다시 시도하는 중입니다."
     },
     "tasksCapacityCard": {
       "title": "작업 및 용량",

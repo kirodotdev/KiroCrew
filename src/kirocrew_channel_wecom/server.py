@@ -85,6 +85,12 @@ _USER_ID = re.compile(r"^[A-Za-z0-9_.@-]{1,64}$")
 TAKEN_OVER = "taken_over"
 CREDENTIALS_REJECTED = "credentials_rejected"
 UNREACHABLE = "unreachable"
+#: Until WeCom answers the first subscribe of this start.
+CONNECTING = "connecting"
+#: An inbox this entry kept cannot be read, so no id is handed out yet.
+INBOX_UNREADABLE = "inbox_unreadable"
+#: How long the server waits before it reads an unreadable inbox again.
+INBOX_RETRY_S = 5.0
 #: The longest one file's fetch and decrypt may take.
 FETCH_LIMIT_S = 120.0
 #: What a write says when Kiro Crew's grant or policy went while the call ran.
@@ -131,17 +137,27 @@ def account_dir(state_dir: Path, bot_id: str) -> Path:
     return state_dir / "bots" / hashlib.sha256(bot_id.encode("utf-8")).hexdigest()[:16]
 
 
+class InboxUnreadable(Exception):
+    """An inbox of this entry exists and its highest id cannot be read."""
+
+
 def _highest_id(state_dir: Path, skip: Path | None = None) -> int:
     """The highest event id any bot id of this entry handed out (but *skip*'s): ids
-    keep rising across bot ids, so the host's cursor, which is the entry's, hides none."""
+    keep rising across bot ids, so the host's cursor, which is the entry's, hides none.
+
+    Raises :class:`InboxUnreadable` for an inbox that exists and cannot be read: taken
+    for zero, it would let new ids start below the host's cursor, which skips them. A
+    missing file is no inbox."""
     best = 0
     for path in (state_dir / "bots").glob("*/inbox.json"):
         if skip is not None and path.parent == skip:
             continue
         try:
             best = max(best, int(json.loads(path.read_text(encoding="utf-8")).get("fetched", 0)))
-        except (OSError, ValueError, TypeError, AttributeError):
+        except FileNotFoundError:
             continue
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            raise InboxUnreadable(path.parent.name) from exc
     return best
 
 
@@ -294,13 +310,26 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             json_env(env, "CHANNEL_CONVERSATIONS") if "CHANNEL_CONVERSATIONS" in env else None
         ),
     )
-    if state_dir is not None and account is not None:
-        # Back on a bot id after another one's ids moved the host's cursor on: what
-        # this one still holds gets ids above them, so it is read, never acked unseen.
-        inbox.lift_above(_highest_id(state_dir, skip=account))
-    # Ids keep rising across a restart and across bot ids: the queue starts after
-    # what any of this entry's inboxes saved.
-    queue.next_id = max(inbox.fetched, _highest_id(state_dir) if state_dir else 0) + 1
+
+    def set_floor() -> None:
+        """Number from above every id this entry's inboxes handed out. Raises
+        :class:`InboxUnreadable` while one cannot be read (``start_when_ready``)."""
+        if state_dir is not None and account is not None:
+            # Back on a bot id after another one's ids moved the host's cursor on: what
+            # this one still holds gets ids above them, so it is read, never acked unseen.
+            inbox.lift_above(_highest_id(state_dir, skip=account))
+        # Ids keep rising across a restart and across bot ids: the queue starts after
+        # what any of this entry's inboxes saved.
+        queue.next_id = max(inbox.fetched, _highest_id(state_dir) if state_dir else 0) + 1
+
+    #: Whether every inbox's highest id was read, so ids are handed out from above it.
+    ready = {"floor": False}
+    try:
+        set_floor()
+        ready["floor"] = True
+    except InboxUnreadable:
+        # Held: nothing is shown or acked until the floor is known (``start_when_ready``).
+        inbox.admit(False)
 
     #: One message at a time per chat, in arrival order: the client starts each
     #: callback as its own task, and a file's fetch must not let a later message of
@@ -457,7 +486,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
 
     #: What a minute of failed attempts may replace: nothing, or an earlier refused
     #: Secret, which later attempts failing on the network no longer explain.
-    replaceable = ("", CREDENTIALS_REJECTED)
+    replaceable = ("", CONNECTING, CREDENTIALS_REJECTED)
 
     def mark_unreachable() -> None:
         unreachable_mark.clear()
@@ -505,15 +534,31 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             await anyio.sleep(3600.0 if left is None else min(left, 3600.0))
             store.expire()
 
+    async def start_when_ready(tg: Any) -> None:
+        """Sign in and run the inbox once every inbox's highest id is read: until then
+        nothing is taken in, and the Bots page says why. Tried again, never skipped."""
+        while not ready["floor"]:
+            try:
+                await anyio.to_thread.run_sync(set_floor)
+                ready["floor"] = True
+                inbox.admit(True)
+            except InboxUnreadable as exc:
+                log("inbox_unreadable", account=str(exc))
+                if shown["state"] != INBOX_UNREADABLE:
+                    show(INBOX_UNREADABLE)
+                await anyio.sleep(INBOX_RETRY_S)
+        # "Connecting" until WeCom answers the first subscribe; a start that never
+        # signs in reads "cannot reach" after a minute.
+        show(CONNECTING)
+        arm_unreachable()
+        await client.start()
+        tg.start_soon(inbox.run)
+
     @asynccontextmanager
     async def lifespan(_server: Any):  # type: ignore[no-untyped-def]
         async with anyio.create_task_group() as tg:
-            # Until WeCom accepts the first subscribe the wait runs too: a start that
-            # never signs in reads "cannot reach" after a minute, not "Connected".
-            arm_unreachable()
-            await client.start()
             tg.start_soon(expire_files)
-            tg.start_soon(inbox.run)
+            tg.start_soon(start_when_ready, tg)
             try:
                 yield {}
             finally:

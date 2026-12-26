@@ -214,6 +214,8 @@ class TestCatalog:
                 "taken_over": False,
                 "credentials_rejected": False,
                 "unreachable": False,
+                "connecting": False,
+                "inbox_unreadable": False,
                 "has_bot_token": True,
                 "has_app_token": True,
                 "needs_tokens": False,

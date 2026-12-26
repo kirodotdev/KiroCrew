@@ -625,6 +625,10 @@ def connections_for(
             row["taken_over"] = stopped == "taken_over"
             row["credentials_rejected"] = stopped == "credentials_rejected"
             row["unreachable"] = stopped == "unreachable"
+            # Until WeCom answers this start's first subscribe, not "Connected".
+            row["connecting"] = stopped == "connecting"
+            # An inbox it kept cannot be read: nothing is taken in until it can.
+            row["inbox_unreadable"] = stopped == "inbox_unreadable"
             if group:
                 row["shared_with"] = list(group["with"])
                 row["direct_messages"] = str(group["direct"])

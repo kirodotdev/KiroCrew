@@ -22682,7 +22682,9 @@
       "bot_channels_status_unreachable": "Не удаётся связаться с WeCom. Пробуем снова.",
       "bot_channels_wecom_hears_nobody": "Подключено, но пока никого не слушает. Напиши этому Bot в WeCom: твой ID появится здесь.",
       "bot_channels_wecom_refused": "Нет в списке: {{id}}, {{ago}}",
-      "bot_channels_wecom_add": "Добавить"
+      "bot_channels_wecom_add": "Добавить",
+      "bot_channels_status_connecting": "Подключение к WeCom.",
+      "bot_channels_status_inbox_unreadable": "Не подключено: сохранённые сообщения этого подключения не читаются. Повторная попытка."
     },
     "tasksCapacityCard": {
       "title": "Задачи и ёмкость",

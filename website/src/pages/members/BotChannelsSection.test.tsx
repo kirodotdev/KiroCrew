@@ -75,6 +75,8 @@ describe('BotChannelsSection', () => {
       [{ taken_over: true }, 'pages.membersPage.bot_channels_status_taken_over', true],
       [{ credentials_rejected: true }, 'pages.membersPage.bot_channels_status_credentials_rejected', true],
       [{ unreachable: true }, 'pages.membersPage.bot_channels_status_unreachable', true],
+      [{ connecting: true }, 'pages.membersPage.bot_channels_status_connecting', true],
+      [{ inbox_unreadable: true }, 'pages.membersPage.bot_channels_status_inbox_unreadable', true],
     ])('says why a connection is not running: %o', async (over, key, restartable) => {
       setPreviewFlag(PREVIEW_WECOM_V2, true)
       vi.mocked(api.botChannels).mockResolvedValue({

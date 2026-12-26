@@ -21161,7 +21161,9 @@
       "bot_channels_status_unreachable": "WeCom に接続できません。再試行しています。",
       "bot_channels_wecom_hears_nobody": "接続済みですが、まだ誰の声も聞きません。WeCom でこの Bot にメッセージを送ると、あなたの ID がここに表示されます。",
       "bot_channels_wecom_refused": "リストにない ID：{{id}}、{{ago}}",
-      "bot_channels_wecom_add": "追加"
+      "bot_channels_wecom_add": "追加",
+      "bot_channels_status_connecting": "WeCom に接続しています。",
+      "bot_channels_status_inbox_unreadable": "未接続：この接続に保存されたメッセージを読み込めません。再試行しています。"
     },
     "tasksCapacityCard": {
       "title": "タスクと処理能力",

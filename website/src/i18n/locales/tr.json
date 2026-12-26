@@ -16352,7 +16352,9 @@
       "bot_channels_status_unreachable": "WeCom'a ulaşılamıyor. Yeniden deneniyor.",
       "bot_channels_wecom_hears_nobody": "Bağlı, ama henüz kimseyi dinlemiyor. WeCom'da bu Bot'a mesaj yaz: kimliğin burada görünür.",
       "bot_channels_wecom_refused": "Listede yok: {{id}}, {{ago}}",
-      "bot_channels_wecom_add": "Ekle"
+      "bot_channels_wecom_add": "Ekle",
+      "bot_channels_status_connecting": "WeCom'a bağlanılıyor.",
+      "bot_channels_status_inbox_unreadable": "Bağlı değil: bu bağlantının kayıtlı mesajları okunamıyor. Yeniden deneniyor."
     },
     "migrationPage": {
       "app_migration": "Uygulama Taşıma",

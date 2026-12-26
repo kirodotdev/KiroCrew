@@ -14,6 +14,8 @@
  *   10-wrong-id-error-<theme>   the dialog after a save with an ID WeCom cannot have
  *   11-bots-page-preview-off-<theme> the Channels group with the WeCom v2 preview off
  *   06-credentials-rejected-<theme> WeCom refused the Bot ID or Secret
+ *   14-connecting-<theme>       WeCom has not answered this start's sign-in yet
+ *   15-inbox-unreadable-<theme> an inbox it kept cannot be read; it tries again
  *   12-refused-senders-<theme>  saved hearing nobody: the ids its server refused, each with Add
  *   05-settings-row-<theme>     Feature previews: the WeCom v2 row (MCP events off)
  *
@@ -164,6 +166,20 @@ for (const theme of ['dark', 'light']) {
   check(`${theme} nobody: says when each wrote`, /ago/.test(await page.getByTestId('bot-channel-wecom-refused').first().textContent()))
   check(`${theme} nobody: offers Add`, (await page.getByTestId('bot-channel-wecom-add-zhangsan').count()) === 1)
   await shot(page, `12-refused-senders-${theme}`)
+  await page.close()
+
+  page = await botPage(theme, read([{ ...ROW, connecting: true }]))
+  const connecting = page.getByTestId('bot-channel-wecom')
+  await connecting.waitFor()
+  check(`${theme} connecting: says so`, /Connecting to WeCom\./.test(await connecting.textContent()))
+  await shot(page, `14-connecting-${theme}`)
+  await page.close()
+
+  page = await botPage(theme, read([{ ...ROW, inbox_unreadable: true }]))
+  const unreadable = page.getByTestId('bot-channel-wecom')
+  await unreadable.waitFor()
+  check(`${theme} inbox unreadable: says so`, /saved messages can't be read/.test(await unreadable.textContent()))
+  await shot(page, `15-inbox-unreadable-${theme}`)
   await page.close()
 
   page = await botPage(theme, read([{ ...ROW, unreachable: true }]))

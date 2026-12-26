@@ -238,8 +238,11 @@ class Inbox:
         self._save()
 
     def ack(self, bot: str, cursor: int) -> None:
-        """*bot* has every event up to *cursor*; drop what no bot still needs."""
-        if cursor <= self.acked.get(bot, 0):
+        """*bot* has every event up to *cursor*; drop what no bot still needs.
+
+        Not while held: nothing was shown, so a cursor from before the hold (another
+        range of ids, say) must not drop what is parked."""
+        if self.held or cursor <= self.acked.get(bot, 0):
             return
         self.acked[bot] = cursor
         floor = min(self.acked.get(b, 0) for b in self.allow) if self.allow else cursor

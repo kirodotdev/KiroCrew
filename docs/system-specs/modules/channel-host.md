@@ -114,7 +114,7 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
 - **Takeover.** WeCom keeps one connection per bot; a new one gets the bot and the
   old one is told `disconnected_event`. The client then stops for good and the
   server writes `status.json` (`{"state": "taken_over"}`) in its state folder; the
-  Bots page row says so and offers its restart button. A start clears it. The file is always written whole (`replace_with_retry`), never deleted: on Windows a delete or a rename fails while the Bots page reads it, and a failed write is tried again after `STATUS_RETRY_S` (1 s), so the page never keeps a state the server left. Nothing
+  Bots page row says so and offers its restart button. A start clears it, then reads `connecting` until WeCom answers the first subscribe (the row says "Connecting to WeCom."). Before it signs in, the server reads the highest id of every inbox this entry kept (`_highest_id`): one that exists and cannot be read holds the start (`inbox_unreadable`, the inbox held so nothing is shown or acked, `Inbox.ack` does nothing while held) and is read again every `INBOX_RETRY_S` (5 s); a missing file is no inbox. The file is always written whole (`replace_with_retry`), never deleted: on Windows a delete or a rename fails while the Bots page reads it, and a failed write is tried again after `STATUS_RETRY_S` (1 s), so the page never keeps a state the server left. Nothing
   reconnects in a loop. A Bot ID or Secret WeCom refuses writes
   `credentials_rejected` the same way, so the row does not read "Connected". A
   reconnect that keeps failing for `UNREACHABLE_AFTER_S` (60 s) writes
