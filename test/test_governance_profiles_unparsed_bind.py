@@ -39,7 +39,7 @@ def profiles_dir(tmp_path, monkeypatch):
 
 
 def _write(d, name, body):
-    (d / f"{name}.json").write_text(json.dumps(body))
+    (d / f"{name}.json").write_text(json.dumps(body), encoding="utf-8")
 
 
 def _cut_after_bind(body: dict) -> str:
@@ -56,20 +56,22 @@ def _spawn_permitted(prof) -> bool:
 class TestACutFileKeepsItsBind:
     def test_a_cut_task_profile_denies_its_task_on_first_load(self, profiles_dir):
         _write(profiles_dir, "subagents", _SURFACE)
-        (profiles_dir / "researcher.json").write_text(_cut_after_bind(_TASK))
+        (profiles_dir / "researcher.json").write_text(_cut_after_bind(_TASK), encoding="utf-8")
         prof = gp.resolve_active_scope("subagent:abc", agent="researcher")
         assert prof is not None and prof.name != "subagents"
         assert not _spawn_permitted(prof)
 
     def test_a_cut_surface_profile_denies_its_surface(self, profiles_dir):
-        (profiles_dir / "subagents.json").write_text(_cut_after_bind(_SURFACE))
+        (profiles_dir / "subagents.json").write_text(_cut_after_bind(_SURFACE), encoding="utf-8")
         prof = gp.resolve_active_scope("subagent:abc")
         assert prof is not None
         assert not resolve(None, prof, "tools", "read").permitted
 
     def test_a_bom_before_a_cut_file_is_read_as_json_is(self, profiles_dir):
         _write(profiles_dir, "subagents", _SURFACE)
-        (profiles_dir / "researcher.json").write_text("\ufeff" + _cut_after_bind(_TASK))
+        (profiles_dir / "researcher.json").write_text(
+            "\ufeff" + _cut_after_bind(_TASK), encoding="utf-8"
+        )
         prof = gp.resolve_active_scope("subagent:abc", agent="researcher")
         assert prof is not None and prof.name != "subagents"
 
@@ -94,7 +96,9 @@ class TestWhatStaysAsItWas:
     def test_a_cut_file_with_no_readable_bind_stays_unbound(self, profiles_dir):
         # No bind is guessed from the file name.
         _write(profiles_dir, "subagents", _SURFACE)
-        (profiles_dir / "researcher.json").write_text('{"name": "researcher", "bind": {"ty')
+        (profiles_dir / "researcher.json").write_text(
+            '{"name": "researcher", "bind": {"ty', encoding="utf-8"
+        )
         prof = gp.resolve_active_scope("subagent:abc", agent="researcher")
         assert prof is not None and prof.name == "subagents"
         assert gp._store().unrecoverable_files() == ("researcher.json",)
@@ -105,18 +109,18 @@ class TestWhatStaysAsItWas:
             '{"name": "researcher", "note": "\\"bind\\": {\\"type\\": \\"task\\"}", '
             '"x": {"bind": {"type": "task", "id": "researcher"}}, "tools": {'
         )
-        (profiles_dir / "researcher.json").write_text(text)
+        (profiles_dir / "researcher.json").write_text(text, encoding="utf-8")
         prof = gp.resolve_active_scope("subagent:abc", agent="researcher")
         assert prof is not None and prof.name == "subagents"
 
     def test_a_standalone_host_with_a_cut_file_still_starts(self, profiles_dir):
-        (profiles_dir / "researcher.json").write_text(_cut_after_bind(_TASK))
+        (profiles_dir / "researcher.json").write_text(_cut_after_bind(_TASK), encoding="utf-8")
         gp.assert_profiles_within_ceiling(None)
 
     def test_a_governed_fleet_still_aborts_boot(self, profiles_dir):
         from kiro_crew.platform.context import PlatformCompositionError
 
-        (profiles_dir / "researcher.json").write_text(_cut_after_bind(_TASK))
+        (profiles_dir / "researcher.json").write_text(_cut_after_bind(_TASK), encoding="utf-8")
         with pytest.raises(PlatformCompositionError):
             gp.assert_profiles_within_ceiling(
                 parse_policy({"version": 1, "boot": {"fail_closed": True}})

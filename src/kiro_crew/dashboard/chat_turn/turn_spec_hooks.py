@@ -27,6 +27,7 @@ from kiro_crew.agent_sdk.spec_hooks import (
     kas_project_hooks_state,
     kas_session_folder,
     merge_user_hook_files,
+    names_per_tool_exclusions_of,
     observer_spec_hooks,
     overlong_spec_hook_commands,
     post_tool_matchers_no_builtin_meets,
@@ -90,7 +91,6 @@ from kiro_crew.hooks import (
 from kiro_crew.mcp_oauth_projection import oauth_servers_in
 from kiro_crew.messaging.driver import strip_steering_markers
 from kiro_crew.platform import redact_via_context
-from kiro_crew.providers.mirrors.strands import BACKENDS_NAMING_UNAPPLIED_EXCLUSIONS
 from kiro_crew.slack.outbound import PostedOptions
 from kiro_crew.validation import _PATTERN_MAX_LEN
 
@@ -341,8 +341,7 @@ async def _prepare_spec_hooks(
                 governance_session_key=provider_session_key(client),
                 governance_app=app if isinstance(app, str) else None,
                 # Strands withholds a server only whole (``mirrors.strands``).
-                names_per_tool_exclusions=capabilities_of(client).backend
-                in BACKENDS_NAMING_UNAPPLIED_EXCLUSIONS,
+                names_per_tool_exclusions=names_per_tool_exclusions_of(client),
                 kas_checkout=kas_hook_checkout(client),
                 kas_folder=kas_session_folder(client),
                 **by_session,

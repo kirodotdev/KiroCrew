@@ -1649,7 +1649,7 @@ async def turn_spec_hooks(
                 session_key=session_key,
                 kas_checkout=kas_hook_checkout(provider) if project_hooks else None,
                 kas_folder=kas_session_folder(provider),
-                names_per_tool_exclusions=_names_per_tool_exclusions(provider),
+                names_per_tool_exclusions=names_per_tool_exclusions_of(provider),
             )
         )
     except HookFilesUnreadable as exc:
@@ -1675,7 +1675,7 @@ async def turn_spec_hooks(
     return TurnSpecHooks(hooks, work_dir, False, True, tuple(lost))
 
 
-def _names_per_tool_exclusions(provider: object) -> bool:
+def names_per_tool_exclusions_of(provider: object) -> bool:
     """Whether *provider*'s backend applies only a whole-server ``excludedTools`` entry."""
     from kiro_crew.providers.mirrors.strands import BACKENDS_NAMING_UNAPPLIED_EXCLUSIONS
 

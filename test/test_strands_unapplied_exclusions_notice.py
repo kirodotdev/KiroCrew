@@ -133,9 +133,9 @@ def test_builtin_selectors_are_named_since_no_server_carries_them():
 
 
 def test_a_non_chat_turn_on_strands_names_them_too(agents_dir):
-    from kiro_crew.agent_sdk.spec_hooks import _names_per_tool_exclusions
+    from kiro_crew.agent_sdk.spec_hooks import names_per_tool_exclusions_of
 
     client = SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_STRANDS), cwd="")
-    assert _names_per_tool_exclusions(client) is True
+    assert names_per_tool_exclusions_of(client) is True
     other = SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS), cwd="")
-    assert _names_per_tool_exclusions(other) is False
+    assert names_per_tool_exclusions_of(other) is False
