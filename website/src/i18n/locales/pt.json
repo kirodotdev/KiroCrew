@@ -7840,7 +7840,7 @@
       },
       "owner_action_pod_hint": "Um pod é uma cópia do {{productName}} que faz o trabalho deste app; {{user}} é a conta que ele usa nessa máquina.",
       "owner_action_undo_attach": "Para desfazer depois, peça ao app para desconectar esta máquina.",
-      "owner_action_undo_key": "Para desfazer depois, peça ao app para remover a chave dos pods salva; novos pods deixam de recebê-la.",
+      "owner_action_undo_key": "Para desfazer depois, peça ao app para remover a chave dos pods salva: ela é então apagada de cada máquina conectada, e um pod que já está rodando continua entrando com ela até reiniciar.",
       "owner_action_key_hint": "Cada pod novo guarda uma cópia desta chave na sua máquina e entra no Kiro com ela. Um pod é uma cópia do {{productName}} que faz o trabalho de um app.",
       "owner_action_unanswered": "Se ninguém responder a tempo, o cartão expira e nada muda.",
       "kind_owner_action_grant": "Permitir sem perguntar?",

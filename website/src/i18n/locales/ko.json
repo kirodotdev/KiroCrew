@@ -7562,7 +7562,7 @@
       },
       "owner_action_pod_hint": "Pod는 이 앱의 작업을 하는 {{productName}} 사본입니다. {{user}}은(는) 그 머신에서 Pod가 쓰는 계정입니다.",
       "owner_action_undo_attach": "나중에 되돌리려면 앱에 이 머신의 연결 해제를 요청하세요.",
-      "owner_action_undo_key": "나중에 되돌리려면 앱에 저장된 Pod 키 제거를 요청하세요. 새 Pod는 더 이상 키를 받지 않습니다.",
+      "owner_action_undo_key": "나중에 되돌리려면 앱에 저장된 Pod 키 제거를 요청하세요. 그러면 연결된 모든 머신에서 키가 지워지지만, 이미 실행 중인 Pod는 다시 시작할 때까지 그 키로 계속 로그인합니다.",
       "owner_action_key_hint": "새 Pod는 각각 이 키의 사본을 자기 머신에 보관하고 그 키로 Kiro에 로그인합니다. Pod는 앱의 작업을 하는 {{productName}} 사본입니다.",
       "owner_action_unanswered": "제때 아무도 응답하지 않으면 카드가 만료되고 아무것도 바뀌지 않습니다.",
       "kind_owner_action_grant": "묻지 않고 허용할까요?",

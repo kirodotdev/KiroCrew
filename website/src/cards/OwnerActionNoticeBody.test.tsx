@@ -44,7 +44,7 @@ describe('OwnerActionNoticeBody', () => {
       </>,
     )
     const hint = "Each new pod keeps a copy of this key on its machine and signs in to Kiro with it. A pod is a copy of Kiro Crew that does an app's work."
-      + ' To take this back later, ask the app to remove the saved pod key; new pods then get no key.'
+      + ' To take this back later, ask the app to remove the saved pod key: it is then deleted from every attached machine, and a pod already running keeps signing in with it until it restarts.'
     expect(screen.getAllByTestId('owner-action-pod-hint').map(el => el.textContent)).toEqual([hint, hint])
     expect(container.textContent).not.toContain('{{')
   })

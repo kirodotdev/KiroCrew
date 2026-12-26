@@ -7840,7 +7840,7 @@
       },
       "owner_action_pod_hint": "Un pod è una copia di {{productName}} che svolge il lavoro di questa app; {{user}} è l'account che usa su quella macchina.",
       "owner_action_undo_attach": "Per annullare più tardi, chiedi all'app di scollegare questa macchina.",
-      "owner_action_undo_key": "Per annullare più tardi, chiedi all'app di rimuovere la chiave dei pod salvata; i nuovi pod non la ricevono più.",
+      "owner_action_undo_key": "Per annullare più tardi, chiedi all'app di rimuovere la chiave dei pod salvata: viene allora cancellata da ogni macchina collegata, e un pod già in esecuzione continua ad accedere con essa finché non si riavvia.",
       "owner_action_key_hint": "Ogni nuovo pod conserva una copia di questa chiave sulla sua macchina e la usa per accedere a Kiro. Un pod è una copia di {{productName}} che svolge il lavoro di un'app.",
       "owner_action_unanswered": "Se nessuno risponde in tempo, la scheda scade e non cambia nulla.",
       "kind_owner_action_grant": "Consentire senza chiedere?",

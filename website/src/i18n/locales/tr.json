@@ -3017,7 +3017,7 @@
       },
       "owner_action_pod_hint": "Pod, bu uygulamanın işini yapan bir {{productName}} kopyasıdır; {{user}}, onun o makinede kullandığı hesaptır.",
       "owner_action_undo_attach": "Bunu daha sonra geri almak için uygulamadan bu makinenin bağlantısını kesmesini iste.",
-      "owner_action_undo_key": "Bunu daha sonra geri almak için uygulamadan kayıtlı pod anahtarını kaldırmasını iste; yeni pod'lar artık anahtarı almaz.",
+      "owner_action_undo_key": "Bunu daha sonra geri almak için uygulamadan kayıtlı pod anahtarını kaldırmasını iste: anahtar o zaman bağlı her makineden silinir, zaten çalışan bir pod ise yeniden başlayana kadar onunla oturum açmaya devam eder.",
       "owner_action_key_hint": "Her yeni pod bu anahtarın bir kopyasını kendi makinesinde tutar ve onunla Kiro'da oturum açar. Pod, bir uygulamanın işini yapan bir {{productName}} kopyasıdır.",
       "owner_action_unanswered": "Kimse zamanında yanıtlamazsa kartın süresi dolar ve hiçbir şey değişmez.",
       "kind_owner_action_grant": "Sormadan izin verilsin mi?",

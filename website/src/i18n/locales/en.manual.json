@@ -4358,7 +4358,7 @@
       },
       "owner_action_pod_hint": "A pod is a copy of {{productName}} that does this app's work. {{user}} is the account it uses on that machine.",
       "owner_action_undo_attach": "To take this back later, ask the app to detach this machine.",
-      "owner_action_undo_key": "To take this back later, ask the app to remove the saved pod key; new pods then get no key.",
+      "owner_action_undo_key": "To take this back later, ask the app to remove the saved pod key: it is then deleted from every attached machine, and a pod already running keeps signing in with it until it restarts.",
       "owner_action_key_hint": "Each new pod keeps a copy of this key on its machine and signs in to Kiro with it. A pod is a copy of {{productName}} that does an app's work.",
       "owner_action_unanswered": "If nobody answers in time, the card expires and nothing changes.",
       "kind_owner_action_grant": "Allow without asking?",

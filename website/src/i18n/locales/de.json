@@ -7701,7 +7701,7 @@
       },
       "owner_action_pod_hint": "Ein Pod ist eine Kopie von {{productName}}, die die Arbeit dieser App erledigt; {{user}} ist das Konto, das er auf diesem Rechner nutzt.",
       "owner_action_undo_attach": "Zurücknehmen kannst du das später, indem du die App bittest, diesen Rechner zu trennen.",
-      "owner_action_undo_key": "Zurücknehmen kannst du das später, indem du die App bittest, den gespeicherten Pod-Schlüssel zu entfernen; neue Pods bekommen dann keinen Schlüssel.",
+      "owner_action_undo_key": "Zurücknehmen kannst du das später, indem du die App bittest, den gespeicherten Pod-Schlüssel zu entfernen: Er wird dann von jedem angebundenen Rechner gelöscht, und ein bereits laufender Pod meldet sich damit an, bis er neu startet.",
       "owner_action_key_hint": "Jeder neue Pod behält eine Kopie dieses Schlüssels auf seinem Rechner und meldet sich damit bei Kiro an. Ein Pod ist eine Kopie von {{productName}}, die die Arbeit einer App erledigt.",
       "owner_action_unanswered": "Antwortet niemand rechtzeitig, läuft die Karte ab und nichts ändert sich.",
       "kind_owner_action_grant": "Ohne Nachfrage erlauben?",
