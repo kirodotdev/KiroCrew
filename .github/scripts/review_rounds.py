@@ -13,6 +13,11 @@ review may still block on:
 * a push that changes nothing in the pull request's own patch (a rebase) carries the
   verdict over without a model call.
 
+Two lanes, ``VERDICT_LANES``, give one verdict on the whole change and no list. There a
+pass stays until the pull request is a different change: its goal text changed, or the
+author changed more lines since the pass than ``stay_limit`` allows. A block is never
+carried.
+
 Git says what the author changed (``round_delta`` in ``review-round.sh``): it merges the
 change the last review read onto the current base and compares the result with the code
 now. A rebase leaves nothing there, and this script only reads the answer.
@@ -38,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import difflib
 import hashlib
 import json
 import os
@@ -45,7 +51,7 @@ import re
 import secrets
 import sys
 import zlib
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 BOT_LOGIN = "github-actions[bot]"
 STATE_MARKER = "<!-- ai-review-round v=1 "
@@ -80,6 +86,15 @@ MAX_ITEM_CHARS = 1500
 # All candidates together have to fit one falsification prompt beside the contract.
 MAX_CANDIDATE_CHARS = 45000
 DISCOVERY_PASSES = 8
+# Lanes that judge the change as a whole. The header is the verdict line CI reads.
+VERDICT_LANES = {
+    "design": "Design-Verdict: PASS",
+    "first-principles": "First-Principles-Verdict: PASS",
+}
+# A pass of such a lane stays while the author changed at most this many lines since it,
+# or this share of the patch it judged, whichever is more.
+STAY_LINES = 100
+STAY_SHARE = 0.5
 # A comment holds 65,536 characters; the review needs most of them.
 MAX_STATE_CHARS = 12000
 
@@ -90,6 +105,12 @@ ANCHOR_RE = re.compile(r"^\s*[-*]?\s*(?:\*\*)?Anchor:(?:\*\*)?[\s`*]*([\w/\-]+)"
 # The template's section on how the change is made. An author updates it with every fix.
 APPROACH_RE = re.compile(r"^#{1,6}\s*what changed\b", re.M | re.I)
 ITEM_ID_RE = re.compile(r"\[(R\d+-\d+)\]")
+# The validation pass marks a finding it adds itself. A reader sees the mark, and the match
+# of two claims does not.
+ORIGIN_RE = re.compile(r"\s+[`*_]*\(origin: validation\)[`*_]*\s*$")
+# What a review writes between the path of a finding and its claim.
+TITLE_LEAD = r"^[`*]*\s*(?:(?:--|[-—–:])\s+)?(?:\[R\d+-\d+\]\s*)?"
+TRIGGER_RE = re.compile(r"^\s*[-*]?\s*(?:\*\*)?Trigger:(?:\*\*)?\s*(.+)", re.M | re.I)
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 
@@ -151,13 +172,12 @@ def read_state(comments: Iterable[dict[str, Any]], marker: str, lane: str) -> Op
 # ── what the author changed ─────────────────────────────────────────────────
 
 
-def changed_lines(patch: str) -> dict[str, list[int]]:
-    """``path -> the place of each added and removed line``, in new-file line numbers.
+def edits(patch: str) -> Iterator[tuple[str, str, int]]:
+    """``(path, sign, place)`` of each added and removed line, in new-file line numbers.
 
     Place 0 means "somewhere in this file": a mode change, a rename, a binary body and a
-    deleted file have no line to name.
+    deleted file have no line to name. It has no sign.
     """
-    files: dict[str, list[int]] = {}
     path = ""
     place: Optional[int] = None
     for line in patch.split("\n"):
@@ -166,21 +186,40 @@ def changed_lines(patch: str) -> dict[str, list[int]]:
             place = None
             named = re.match(r'diff --git "?a/.*?"? "?b/(.*?)"?$', line)
             path = named.group(1) if named else ""
-            files.setdefault(path, [])
         elif header:
             place = int(header.group(1))
         elif place is None:
             if line.startswith("+++ b/"):
                 path = line[6:].rstrip("\t")
-                files.setdefault(path, [])
             elif line and not line.startswith(("index ", "--- ", "+++ ")):
-                files[path].append(0)
+                yield path, "", 0
         elif line[:1] in ("+", "-"):
-            files[path].append(place)
+            yield path, line[0], place
             place += line[0] == "+"
         elif line[:1] == " ":
             place += 1
-    return {name: places for name, places in files.items() if places}
+
+
+def changed_lines(patch: str) -> dict[str, list[int]]:
+    """``path -> the place of each edit`` of a patch."""
+    files: dict[str, list[int]] = {}
+    for path, _, place in edits(patch):
+        files.setdefault(path, []).append(place)
+    return files
+
+
+def patch_size(patch: str) -> int:
+    """How many lines a patch changes. A line that was rewritten counts once."""
+    total = added = removed = 0
+    following: Optional[tuple[str, int]] = None  # where the same edit would go on
+    for path, sign, place in edits(patch):
+        if (path, place) != following:
+            total += max(added, removed)
+            added = removed = 0
+        added += sign == "+"
+        removed += sign == "-"
+        following = path, place + (sign == "+")
+    return total + max(added, removed)
 
 
 # ── findings ────────────────────────────────────────────────────────────────
@@ -207,9 +246,15 @@ def split_findings(text: str) -> tuple[list[Any], list[dict[str, Any]]]:
         where = LOCATION_RE.search(re.sub(r"^\s*[-*]?\s*(\*\*)?BLOCKING", "", first))
         anchor = ANCHOR_RE.search(body)
         known = ITEM_ID_RE.search(first)
+        title = ORIGIN_RE.sub("", first).strip()
+        trigger = TRIGGER_RE.search(body)
+        if where and trigger and not title_text({"title": title}):
+            # A title that is only a location names the place, not the defect.
+            title = f"{title.rstrip('* ')} -- {trigger.group(1).strip()}"
+        title = title[:240] + (" (origin: validation)" if ORIGIN_RE.search(first) else "")
         item.update(
             text=body.strip(),
-            title=first.strip()[:240],
+            title=title,
             file=where.group(1) if where else "",
             line=int(where.group(2) or 0) if where else 0,
             anchor=anchor.group(1).lower() if anchor else "",
@@ -218,9 +263,8 @@ def split_findings(text: str) -> tuple[list[Any], list[dict[str, Any]]]:
     return parts, found
 
 
-def _words(title: str) -> set[str]:
-    tail = re.split(r"\s(?:--|—|–)\s", title)[-1]
-    return set(re.findall(r"[a-z_]{4,}", tail.lower()))
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z_]{4,}", text.lower()))
 
 
 def same_file(name: str, path: str) -> bool:
@@ -228,21 +272,76 @@ def same_file(name: str, path: str) -> bool:
     return name == path or bool(name) and path.endswith(f"/{name}")
 
 
+def same_files(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    one, two = str(a.get("file") or ""), str(b.get("file") or "")
+    return same_file(one, two) or same_file(two, one)
+
+
+def same_id(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    return bool(a.get("id")) and a.get("id") == b.get("id")
+
+
+def title_text(item: dict[str, Any]) -> str:
+    """The claim as written: what stands after the path, the line and the id.
+
+    Those change between two reviews, and so does the markup around them. Case and signs
+    of the claim stay, so ``-v`` and ``-V`` are two titles.
+    """
+    title = ORIGIN_RE.sub("", item.get("title", ""))
+    head = re.match(r"\W*BLOCKING", title)
+    text = re.sub(TITLE_LEAD, "", title[head.end() :]) if head else title
+    where = LOCATION_RE.search(text)
+    if where:
+        # Some reviews name the place after the claim, so both sides of it count.
+        before, after = text[: where.start()], text[where.end() :]
+        text = f"{before.strip('`* ')} {re.sub(TITLE_LEAD, '', after)}"
+    if head and "**" in head.group(0):
+        text = re.sub(r"\*\*\s*$", "", text)
+    return " ".join(text.split())
+
+
+def title_match(a: dict[str, Any], b: dict[str, Any]) -> float:
+    """How alike two claims read: 1.0 for the same text, 0 when they share few words.
+
+    The words decide whether it is the same defect. The text as written then tells two
+    claims with the same words apart.
+    """
+    one, two = title_text(a), title_text(b)
+    x, y = _words(one), _words(two)
+    if one != two and (not x | y or len(x & y) < SAME_TITLE * len(x | y)):
+        return 0.0
+    return difflib.SequenceMatcher(None, one, two, autojunk=False).ratio() if one else 0.0
+
+
 def same_item(a: dict[str, Any], b: dict[str, Any]) -> bool:
     """The same defect: the id the lane gave it, or the same file and most of the title."""
-    if a.get("id") and a.get("id") == b.get("id"):
-        return True
-    one, two = str(a.get("file") or ""), str(b.get("file") or "")
-    if not same_file(one, two) and not same_file(two, one):
-        return False
-    x, y = _words(a.get("title", "")), _words(b.get("title", ""))
-    return bool(x | y) and len(x & y) >= SAME_TITLE * len(x | y)
+    return same_id(a, b) or same_files(a, b) and title_match(a, b) > 0
 
 
 def same_place(a: dict[str, Any], b: dict[str, Any]) -> bool:
     """Two items within ``NEAR_LINES`` of each other, or one that names no line."""
     one, two = int(a.get("line") or 0), int(b.get("line") or 0)
     return not one or not two or abs(one - two) <= NEAR_LINES
+
+
+def mark_repeats(found: list[dict[str, Any]], open_items: list[dict[str, Any]]) -> None:
+    """Set ``repeat`` on each item to the open item it tells again, or to None.
+
+    An open item is told again once, so the surest pairs go first: the same id, then the
+    most alike titles, then the nearest lines. What is left over is a new item.
+    """
+    pairs = []
+    for n, item in enumerate(found):
+        item["repeat"] = None
+        for m, old in enumerate(open_items):
+            if same_item(item, old):
+                gap = abs(int(item["line"] or 0) - int(old.get("line") or 0))
+                pairs.append((not same_id(item, old), -title_match(item, old), gap, n, m))
+    told: set[int] = set()
+    for *_, n, m in sorted(pairs):
+        if m not in told and not found[n]["repeat"]:
+            told.add(m)
+            found[n]["repeat"] = open_items[m]
 
 
 def is_dangerous(item: dict[str, Any]) -> bool:
@@ -307,6 +406,28 @@ def intent_digest(path: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
+def stay_limit(size: int) -> int:
+    return max(STAY_LINES, int(STAY_SHARE * size))
+
+
+def judge_again(state: dict[str, Any], delta: str, intent: str) -> tuple[str, str]:
+    """``carry`` or ``first`` for a lane with one verdict, and why.
+
+    ``delta`` runs from the head the lane judged, not from the last push, so many small
+    pushes add up.
+    """
+    head, who = state["head"], "a person released" if state.get("released") else "the lane passed"
+    if intent != state.get("intent", ""):
+        return "first", f"the goal in the description changed since {who} {head}"
+    size = int(state.get("size") or 0)
+    changed, limit = patch_size(delta), stay_limit(size)
+    if changed > limit:
+        return "first", f"{changed} lines changed since {who} {head}, more than {limit}"
+    if not delta:
+        return "carry", f"{who} this patch at {head}"
+    return "carry", f"{who} {head}, and {changed} of its {size} lines changed since"
+
+
 def cmd_previous(args: argparse.Namespace) -> int:
     state = read_state(_load_comments(args.comments), args.marker, args.lane)
     print(f"{state['fork']}..{state['head']}" if state else "")
@@ -324,7 +445,9 @@ def cmd_plan(args: argparse.Namespace) -> int:
         why = f"the last reviewed head {state['head']} could not be read"
     elif state:
         delta = _read(args.delta)
-        if not state["open"] and intent != state.get("intent", ""):
+        if args.lane in VERDICT_LANES:
+            mode, why = judge_again(state, delta, intent)
+        elif not state["open"] and intent != state.get("intent", ""):
             why = f"the goal in the description changed since the review of {state['head']}"
         elif not delta and not state["open"]:
             mode, why = "carry", f"the patch is the one reviewed at {state['head']}"
@@ -332,11 +455,12 @@ def cmd_plan(args: argparse.Namespace) -> int:
             # A new goal waits until the list is empty: a first review would drop the list.
             mode, why = "delta", f"the lane reviewed {state['head']} in full"
             plan["intent"] = state.get("intent", "")
-    ranges = changed_lines(delta)
+    patch, ranges = _read(args.patch), changed_lines(delta)
     plan.update(
         mode=mode,
         why=why,
-        lines=changed_lines(_read(args.patch)),
+        size=patch_size(patch),
+        lines=changed_lines(patch),
         ranges=ranges,
         state=state if mode != "first" else None,
     )
@@ -361,10 +485,9 @@ def cmd_classify(args: argparse.Namespace) -> int:
     parts, found = split_findings(_read(args.review))
     later: list[dict[str, Any]] = []
     if plan["mode"] == "delta":
+        mark_repeats(found, state.get("open", []))
         for item in found:
-            if any(same_item(item, old) for old in state.get("open", [])):
-                item["repeat"] = True
-            elif is_dangerous(item) or not is_covered(item, plan):
+            if item["repeat"] or is_dangerous(item) or not is_covered(item, plan):
                 continue
             elif any(same_item(item, old) for old in state.get("ruled", [])):
                 item["moved"] = "ruled on in an earlier round, and the code did not change"
@@ -378,8 +501,12 @@ def cmd_classify(args: argparse.Namespace) -> int:
         if isinstance(part, str) or not part.get("moved")
     )
     if later and not kept:
+        # What stands above the first item is the reason the review blocked.
+        after = parts[next(n for n, part in enumerate(parts) if not isinstance(part, str)) :]
         text = "\n".join(
-            line for line in text.split("\n") if not line.strip().startswith("[BLOCK-MERGE]")
+            part
+            for part in after
+            if isinstance(part, str) and not part.strip().startswith("[BLOCK-MERGE]")
         )
         text = f"No findings.\n\n{text.strip()}\n"
     if later:
@@ -395,23 +522,34 @@ def cmd_classify(args: argparse.Namespace) -> int:
 
 def cmd_prompt(args: argparse.Namespace) -> int:
     plan = json.loads(_read(os.path.join(args.out, "plan.json")))
-    if plan["mode"] == "first":
-        print(_read(os.path.join(args.out, "gpt-first-review.md")))
+    first = os.path.join(args.out, f"{args.lane}-first-review.md")
+    if plan["mode"] == "first" and os.path.isfile(first):
+        print(_read(first))
     elif plan["mode"] == "delta":
         nonce = secrets.token_hex(16)
-        ask = _read(os.path.join(args.out, "gpt-re-review.md"))
+        ask = _read(os.path.join(args.out, f"{args.lane}-re-review.md"))
         print(ask.replace("__DELTA_FILE__", args.delta).replace("__HEAD_SHA__", plan["head"]))
         print(f"OPEN_BEGIN::{nonce}\n{_read(os.path.join(args.out, 'open.md'))}OPEN_END::{nonce}")
     return 0
 
 
 def cmd_carry(args: argparse.Namespace) -> int:
-    state = json.loads(_read(os.path.join(args.out, "plan.json")))["state"]
-    print("No findings.\n")
-    print(
-        f"This pull request's own patch is the one this lane reviewed at {state['head']}, and "
-        "nothing it raised is open. A rebase gives it nothing new to read, so no model ran.\n"
-    )
+    plan = json.loads(_read(os.path.join(args.out, "plan.json")))
+    if args.lane in VERDICT_LANES:
+        print(f"{VERDICT_LANES[args.lane]}\n")
+        print(f"The earlier verdict stands, and no model ran: {plan['why']}.\n")
+        print(
+            "This lane judges the change again when the goal in the description changes, or when "
+            f"the author changes more than {STAY_LINES} lines and more than {STAY_SHARE:.0%} of "
+            "the patch it judged.\n"
+        )
+    else:
+        print("No findings.\n")
+        print(
+            f"This pull request's own patch is the one this lane reviewed at "
+            f"{plan['state']['head']}, and nothing it raised is open. A rebase gives it nothing "
+            "new to read, so no model ran.\n"
+        )
     print(f"[{args.lane.upper()}-REVIEWED] {args.head}")
     return 0
 
@@ -498,11 +636,37 @@ def _merge(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> list[dict[st
     return out[:MAX_ITEMS]
 
 
+def _record_verdict(
+    args: argparse.Namespace, prior: Optional[dict[str, Any]], plan: dict[str, Any]
+) -> Optional[dict[str, Any]]:
+    """What a lane with one verdict remembers: the head it passed. A block is forgotten.
+
+    A carried verdict keeps the head that was judged, so what changes after it adds up. A
+    person's override counts as a pass: the decision is about the goal, not about one push.
+    """
+    empty: dict[str, Any] = {"open": [], "later": [], "ruled": []}
+    rounds = (prior or {}).get("round", 0)
+    seen = {"round": rounds + 1, "head": args.head, "fork": args.fork, **empty}
+    if args.outcome == "none":
+        return prior
+    if args.outcome == "blocked" or not plan:
+        return None
+    if plan["mode"] == "carry":
+        return dict(plan["state"])
+    released = {"released": True} if args.outcome == "override" else {}
+    return {**seen, "intent": plan["intent"], "size": plan["size"], **released}
+
+
 def cmd_record(args: argparse.Namespace) -> int:
     """The state after this run. A run with no verdict keeps the state it was given."""
     prior = read_state(_load_comments(args.comments), args.marker, args.lane)
     plan_path = os.path.join(args.out, "plan.json")
     plan = json.loads(_read(plan_path)) if os.path.isfile(plan_path) else {}
+    if args.lane in VERDICT_LANES:
+        verdict_state = _record_verdict(args, prior, plan)
+        if verdict_state:
+            print(encode_state(args.lane, verdict_state))
+        return 0
     if args.outcome == "none":
         if prior:
             print(encode_state(args.lane, prior))
@@ -522,16 +686,12 @@ def cmd_record(args: argparse.Namespace) -> int:
     round_no = state["round"] + (state["head"] != args.head)
     _, found = split_findings(_read(args.review))
     cleared = set(args.cleared.split()) if args.cleared else set()
-    known = list(state["open"])
+    mark_repeats(found, state["open"])
     opened: list[dict[str, Any]] = []
     ruled: list[dict[str, Any]] = []
     for number, item in enumerate(found, 1):
-        same = [o for o in known if same_item(item, o)]
-        old = next((o for o in same if o.get("id") == item["id"] or same_place(item, o)), None)
-        old = old or next(iter(same), None)
-        item["id"] = old["id"] if old and old.get("id") else f"R{round_no}-{number}"
-        if old:
-            known.remove(old)
+        old = item["repeat"]
+        item["id"] = (old and old["id"]) or f"R{round_no}-{number}"
         if args.outcome == "cleared" or f"F{number}" in cleared:
             ruled.append(brief(item))
         elif args.outcome == "blocked":
@@ -562,7 +722,7 @@ def cmd_footer(args: argparse.Namespace) -> int:
     """The round and the non-blocking list for the comment, from the state line on stdin."""
     state = decode_state(sys.stdin.readline(), args.lane)
     plan_path = os.path.join(args.out, "plan.json")
-    if not state or not os.path.isfile(plan_path):
+    if not state or args.lane in VERDICT_LANES or not os.path.isfile(plan_path):
         return 0
     plan = json.loads(_read(plan_path))
     did = {
@@ -578,7 +738,8 @@ def cmd_footer(args: argparse.Namespace) -> int:
             "your next push, or list them in one follow-up issue.\n"
         )
         for item in state["later"][:20]:
-            title = re.sub(r"^\W*BLOCKING\W*", "", str(item.get("title", ""))).replace("\n", " ")
+            title = re.sub(r"^\W*BLOCKING\W*", "", str(item.get("title", "")))
+            title = title.replace("\n", " ").replace("**", "")
             print(f"- LATER {title}")
     return 0
 
@@ -613,6 +774,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     record.add_argument(
         "--outcome", choices=("blocked", "clear", "cleared", "override", "none"), required=True
     )
+    record.add_argument("--fork", default="", help="needed by a lane with one verdict")
     record.add_argument("--cleared", default="", help="F<n> ids the adjudicator downgraded")
     add("footer", cmd_footer, "out")
     args = parser.parse_args(argv)

@@ -209,6 +209,75 @@ class TestTheListOnlyShrinks:
         assert "[BLOCK-MERGE]" in text
         assert [i["id"] for i in lane.state["open"]] == ["R1-1"]
 
+    @pytest.mark.parametrize(
+        ("told", "other"),
+        [
+            (("src/a.py:200", "[R1-1] export skips page 1"), (200, "export skips page 1 of 2")),
+            (("src/a.py:204", "export skips page 1"), (200, "export skips the last page")),
+            (("src/a.py:204", "export skips page 1"), (200, "export skips page 2")),
+            (("src/a.py:204", "export skips page 1"), (200, "page 1 skips export")),
+            (("src/a.py:204", "export skips page 1"), (200, "export skips page -1")),
+            (("`src/a.py:204`", "export skips page 1"), (200, "export skips page 2")),
+        ],
+        ids=["id", "closer-title", "number", "word-order", "sign", "markup"],
+    )
+    @pytest.mark.parametrize("turn", [1, -1])
+    def test_an_open_item_vouches_for_one_item_only(
+        self, lane: Lane, told: tuple[str, str], other: tuple[int, str], turn: int
+    ) -> None:
+        lane.plan(V1, OLD_HEAD)
+        lane.finish(_review(_item("src/a.py:200", "export skips page 1")))
+        lane.plan(V2)
+        text = lane.finish(
+            _review(*[_item(*told), _item(f"src/a.py:{other[0]}", other[1])][::turn])
+        )
+        assert f"{told[0]} -- {told[1]}\n" in text and "[BLOCK-MERGE]" in text
+        assert f"- LATER src/a.py:{other[0]} -- {other[1]}" in lane.shown
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "BLOCKING -- src/a.py:2 -- -v drops *.py",
+            "BLOCKING -- `src/a.py:14` -- [R2-1] -v drops *.py",
+            "**BLOCKING — src/a.py:2 — -v drops *.py**",
+            "- **BLOCKING: `src/a.py`: -v  drops *.py**",
+            "BLOCKING -- -v drops *.py src/a.py:14",
+        ],
+    )
+    def test_the_claim_of_a_title_is_read_without_its_frame(self, title: str) -> None:
+        assert rr.title_text({"title": title}) == "-v drops *.py"
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "**BLOCKING — src/a.py:{}** (origin: validation)",
+            "**BLOCKING — src/a.py:{} (origin: validation)**",
+            "BLOCKING -- `src/a.py:{}` **(origin: validation)**",
+        ],
+    )
+    def test_the_mark_of_an_added_finding_is_no_claim(self, title: str) -> None:
+        """Two findings that validation added in one file read as one, whatever they said."""
+        told = [
+            rr.split_findings(f"{title.format(line)}\nTrigger: {trigger}\nAnchor: defect")[1][0]
+            for line, trigger in ((5, "two saves race"), (300, "an empty name arrives"))
+        ]
+        assert [rr.title_text(item) for item in told] == ["two saves race", "an empty name arrives"]
+        assert not rr.same_item(*told)
+
+    @pytest.mark.parametrize("claim", ["it skips `__init__`", "it rejects refs/heads/*"])
+    def test_the_mark_is_shown_and_the_claim_stays_whole(self, claim: str) -> None:
+        title = f"BLOCKING -- src/a.py:5 -- {claim} (origin: validation)"
+        found = rr.split_findings(f"{title}\nAnchor: defect")[1]
+        assert found[0]["title"] == title and rr.title_text(found[0]) == claim
+
+    def test_a_long_path_does_not_make_two_claims_alike_or_different(self) -> None:
+        place = "src/client/vendors/github/errors.py:10"
+        told = {"title": f"BLOCKING: {place}: Retry on HTTP 401"}
+        again = {"title": f"BLOCKING -- `{place}` -- Retry on HTTP 401"}
+        assert rr.title_match(told, again) == 1.0
+        assert 0 < rr.title_match(told, {"title": f"BLOCKING: {place}: Retry on HTTP 403"}) < 1
+        assert rr.title_match(told, {"title": f"BLOCKING: {place}: Rows are lost"}) == 0
+
     def test_only_the_moved_item_leaves_a_mixed_review(self, lane: Lane) -> None:
         _blocked_first_round(lane)
         lane.plan(V2)
