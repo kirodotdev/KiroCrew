@@ -209,8 +209,15 @@ class ServerProcess:
         permitted: Callable[[str], Awaitable[bool]] | None = None,
         bot_permitted: Callable[[str, str], Awaitable[bool]] | None = None,
         host_env: dict[str, str] | None = None,
+        bot_id_holder: Callable[[str, str], str] | None = None,
     ):
         self.spec = spec
+        #: ``(this server, WeCom Bot ID)`` -> another server that started on that id,
+        #: or ``""`` (``ChannelHost.bot_id_holder``).
+        self.bot_id_holder = bot_id_holder
+        #: The WeCom Bot ID this server's last start was given, as resolved then: it is
+        #: this server's until the host drops it, whatever its reference reads now.
+        self.signed_in_as = ""
         #: ``CHANNEL_*`` values the gateway sets for this server beside the host's own
         #: (the relay door's address and key, ``channel_host.slack_relay``).
         self.host_env = dict(host_env or {})
@@ -464,6 +471,14 @@ class ServerProcess:
         if not self.port:
             self.port = _free_loopback_port()
         env = await asyncio.to_thread(self._child_env)
+        if self.spec.policy_member == "wecom":
+            bot_id = env.get("WECOM_BOT_ID", "")
+            holder = self.bot_id_holder(self.spec.name, bot_id) if self.bot_id_holder else ""
+            if bot_id and holder:
+                # WeCom keeps one connection per bot: this start would sign the other out.
+                env.clear()
+                raise OSError(f"{holder} runs on the same WeCom Bot ID")
+            self.signed_in_as = bot_id
         log = await asyncio.to_thread(self._open_log)
         if self._started_keys != self.keys_version:
             # Replaced during the two waits above: nothing is spawned from a mix of
@@ -762,8 +777,16 @@ class ChannelHost:
         #: Cancels the turn running in a session, for a chat app's Stop press.
         self.stop = stop
         self._server = lambda spec: ServerProcess(
-            spec, state_root, resolve_env, permitted, bot_permitted, (host_env or {}).get(spec.name)
+            spec,
+            state_root,
+            resolve_env,
+            permitted,
+            bot_permitted,
+            (host_env or {}).get(spec.name),
+            self.bot_id_holder,
         )
+        #: Servers removed but not yet reaped: their Bot ID stays theirs till then.
+        self._stopping: list[ServerProcess] = []
         self.servers = [self._server(s) for s in specs]
         #: ``{(server, bot): its shim's ``taking`` lock}``, held while it delivers a page.
         self._taking: dict[tuple[str, str], asyncio.Lock] = {}
@@ -800,6 +823,22 @@ class ChannelHost:
 
     def server(self, name: str) -> ServerProcess | None:
         return next((s for s in self.servers if s.spec.name == name), None)
+
+    def bot_id_holder(self, name: str, bot_id: str) -> str:
+        """The server other than *name* that started on WeCom *bot_id* and is not
+        reaped yet, or ``""``."""
+        return next(
+            (
+                s.spec.name
+                for s in (*self.servers, *self._stopping)
+                if s.spec.name != name and bot_id and s.signed_in_as == bot_id
+            ),
+            "",
+        )
+
+    def signed_in(self) -> dict[str, str]:
+        """``{server: the WeCom Bot ID its last start was given}`` for each it runs."""
+        return {s.spec.name: s.signed_in_as for s in self.servers if s.signed_in_as}
 
     def _shim(self, server: ServerProcess, bot: str, session_key: str) -> EventsShim:
         routes = self.routed.get(server.spec.name)
@@ -935,10 +974,15 @@ class ChannelHost:
             run = self._server_tasks.pop(name, None)
             if server is not None:
                 self.servers.remove(server)
-            if run is not None:
-                # Its own ``finally`` reaps the process and drops the key files.
-                run.cancel()
-                await asyncio.gather(run, return_exceptions=True)
+                self._stopping.append(server)
+            try:
+                if run is not None:
+                    # Its own ``finally`` reaps the process and drops the key files.
+                    run.cancel()
+                    await asyncio.gather(run, return_exceptions=True)
+            finally:
+                if server is not None:
+                    self._stopping.remove(server)
             return
         if server is None:
             server = self._server(spec)

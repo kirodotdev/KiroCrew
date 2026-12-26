@@ -30,6 +30,7 @@ from aiohttp import web
 
 from kiro_crew import bot_channels
 from kiro_crew import members as members_mod
+from kiro_crew.channel_host.settings import valid_name
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.origin import is_direct_local_request
@@ -224,6 +225,11 @@ async def api_bot_channels_get(request: web.Request) -> web.Response:
     return web.json_response(await asyncio.to_thread(_payload, cfg, slug, bot))
 
 
+def _seen_entry(value: object) -> str:
+    """The entry name a request says it was read from, "" when it names none."""
+    return value if isinstance(value, str) and valid_name(value) else ""
+
+
 def _mutate_entry(
     kind: str,
     slug: str,
@@ -232,6 +238,7 @@ def _mutate_entry(
     *,
     creating: bool,
     wecom_bot_id: str = "",
+    seen: str = "",
 ):
     """The ``update_config_locked`` mutation that sets (*build*) or drops Bot *slug*'s
     *kind* entry, found under the lock (``bot_channels.own_entry``). A typed WeCom
@@ -253,26 +260,35 @@ def _mutate_entry(
         if not isinstance(servers, dict):
             servers = {}
         old = bot_channels.own_entry(servers, kind, slug)
+        if seen and seen != old:
+            # Read from a connection another save has replaced since (a new Bot ID):
+            # never applied to the one there now.
+            raise bot_channels.ChannelRequestError(
+                "not_found", "this connection changed since it was opened"
+            )
         server = (
             bot_channels.entry_name(kind, slug, wecom_bot_id)
             if wecom_bot_id
             else old or bot_channels.server_name(kind, slug)
         )
-        # The entry as this save finds it: the old one when the Bot ID changes, which
-        # goes; a hand-written entry under the name this save writes is refused below.
-        current = servers.get(old) if old else servers.get(server)
-        if old and old != server and server in servers:
-            current = servers[server]
-        if current is not None and (
-            not isinstance(current, dict) or current.get("managed_by") != bot_channels.MANAGED_BY
-        ):
+        # Only this Bot's own entry (found by its grant) is edited or removed: any other
+        # entry under the name this save writes, hand-written or another Bot's, is
+        # refused, never taken over.
+        occupant = servers.get(server) if server != old else None
+        if occupant is not None:
+            managed = isinstance(occupant, dict)
+            if not managed or occupant.get("managed_by") != bot_channels.MANAGED_BY:
+                raise bot_channels.ChannelRequestError(
+                    "not_managed", "this connection was written by hand; edit it in config.json"
+                )
             raise bot_channels.ChannelRequestError(
-                "not_managed", "this connection was written by hand; edit it in config.json"
+                "exists", "another connection already has this name"
             )
+        current = servers.get(old) if old else None
         if build is None:
             if current is None:
                 raise bot_channels.ChannelRequestError("not_found", "no such connection")
-            servers.pop(old or server)
+            servers.pop(old)
         else:
             if creating != (current is None):
                 raise bot_channels.ChannelRequestError(
@@ -443,7 +459,15 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
         )
 
     failed = await _write_config(
-        _mutate_entry(kind, slug, build, cfg, creating=creating, wecom_bot_id=typed_bot_id)
+        _mutate_entry(
+            kind,
+            slug,
+            build,
+            cfg,
+            creating=creating,
+            wecom_bot_id=typed_bot_id,
+            seen="" if creating else _seen_entry(body.get("entry")),
+        )
     )
     if failed is not None:
         await _drop_unpublished(vault, set(fresh.values()))
@@ -475,7 +499,11 @@ async def api_bot_channel_delete(request: web.Request) -> web.Response:
         bot_channels.server_name(kind, slug)  # a Bot name too long for any entry
     except bot_channels.ChannelRequestError as exc:
         return _refuse(exc.code, str(exc))
-    failed = await _write_config(_mutate_entry(kind, slug, None, cfg, creating=False))
+    failed = await _write_config(
+        _mutate_entry(
+            kind, slug, None, cfg, creating=False, seen=_seen_entry(request.query.get("entry"))
+        )
+    )
     if failed is not None:
         return failed
     logger.info("bot channels: removed %s for Bot slug %s", kind, slug)

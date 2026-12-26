@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -173,17 +174,60 @@ def _channel_referenced_names() -> frozenset[str] | None:
     )
 
 
+def _channel_server_referenced_names() -> frozenset[str] | None:
+    """The vault names a ``channel_servers.servers`` entry's env references.
+
+    Read from ``config.json`` and ``config.local.json`` as they are on disk, the
+    Bots page's entries and hand-written ones alike: each reference reserves its
+    whole text and, for a ``NAME#FIELD`` one, the item it names, as the resolver may
+    read either. A missing file references nothing; one that exists and cannot be
+    read or parsed returns ``None``, so the caller fails closed. Blocking file IO.
+    """
+    from kiro_crew.config.loader_locations import read_config_text
+    from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX
+
+    names: set[str] = set()
+    home = Path(config_dir())
+    for path in (home / "config.json", home / "config.local.json"):
+        try:
+            data = json.loads(read_config_text(path))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return None
+        section = data.get("channel_servers") if isinstance(data, dict) else None
+        servers = section.get("servers") if isinstance(section, dict) else None
+        for entry in (servers or {}).values() if isinstance(servers, dict) else ():
+            env = entry.get("env") if isinstance(entry, dict) else None
+            for value in (env or {}).values() if isinstance(env, dict) else ():
+                if isinstance(value, str) and value.startswith(SECRET_URI_PREFIX):
+                    whole = value[len(SECRET_URI_PREFIX) :]
+                    names.update((whole, items.parse_reference(whole)[0]))
+    return frozenset(names)
+
+
+def _channel_reserved_names() -> frozenset[str] | None:
+    """Every vault name a channel credential resolves from; ``None`` when one of
+    the files naming them cannot be read."""
+    env_names = _channel_referenced_names()
+    server_names = _channel_server_referenced_names()
+    if env_names is None or server_names is None:
+        return None
+    return env_names | server_names
+
+
 async def _remote_channel_reserved(request: web.Request) -> Callable[[str], bool]:
     """Whether *request* may not write a vault name, by the channel-credential rule.
 
     Always ``False`` for the machine running the gateway. For any other caller,
-    a name in ``VAULT_CHANNEL_CREDENTIAL_KEYS`` or one a channel key's ``.env``
-    line or environment value references; an unreadable ``.env`` reserves every
-    name. The ``.env`` is read once, so the predicate itself never blocks.
+    a name in ``VAULT_CHANNEL_CREDENTIAL_KEYS``, one a channel key's ``.env``
+    line or environment value references, or one a channel server's entry
+    references; an unreadable ``.env`` or config file reserves every name. The
+    files are read once, so the predicate itself never blocks.
     """
     if is_direct_local_request(request):
         return lambda _name: False
-    referenced = await asyncio.to_thread(_channel_referenced_names)
+    referenced = await asyncio.to_thread(_channel_reserved_names)
     return lambda name: (
         name in VAULT_CHANNEL_CREDENTIAL_KEYS or referenced is None or name in referenced
     )

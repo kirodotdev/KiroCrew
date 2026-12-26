@@ -84,6 +84,7 @@ def held_back(
     orch: Any,
     running: Mapping[str, ServerSpec] | None = None,
     holders: dict[str, str] | None = None,
+    started: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """``{entry name: why}`` for each of *specs* the host does not start now. Blocking.
 
@@ -93,6 +94,9 @@ def held_back(
     A WeCom AI bot belongs to the entry *running* (``{name: the spec it runs}``) has on
     that bot id now, so a save never takes it from the Bot that has it, even when the
     saved entry runs too, on another bot. Name order decides only when neither runs on it.
+    *started* (``ChannelHost.signed_in``) is the Bot ID each running server was started
+    on: it wins over what the entry's reference reads now, for the running server and
+    for an unchanged saved entry it runs, so a vault edit never frees a bot in use.
     shortcut: a restart forgets who ran, so name order decides then; keep a record of
     the owner if that ever matters."""
     builtin_bot = str(getattr(orch, "_wecom_bot_id", "") or "")
@@ -101,11 +105,21 @@ def held_back(
     #: WeCom bot id -> the entry that runs it: one connection per AI bot.
     taken: dict[str, str] = {}
     owners: dict[str, str] = {}
-    for name, ran in sorted((running or {}).items()):
-        ran_id = entry_bot_id(ran.env) if ran.policy_member == "wecom" else ""
+    started = started or {}
+    running = running or {}
+
+    def bot_id_of(spec: ServerSpec) -> str:
+        if spec.policy_member != "wecom":
+            return ""
+        if spec.name in started and running.get(spec.name) == spec:
+            return started[spec.name]
+        return entry_bot_id(spec.env)
+
+    for name, ran in sorted(running.items()):
+        ran_id = started.get(name) or bot_id_of(ran)
         if ran_id:
             owners.setdefault(ran_id, name)
-    ids = {s.name: entry_bot_id(s.env) if s.policy_member == "wecom" else "" for s in specs}
+    ids = {s.name: bot_id_of(s) for s in specs}
     for spec in sorted(specs, key=lambda s: (owners.get(ids[s.name]) != s.name, s.name)):
         member = spec.policy_member
         bot_id = ids[spec.name]

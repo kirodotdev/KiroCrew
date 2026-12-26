@@ -21393,6 +21393,7 @@
       "bot_channels_wecom_add": "Ajouter",
       "bot_channels_status_connecting": "Connexion à WeCom en cours.",
       "bot_channels_status_inbox_unreadable": "Non connecté : les messages enregistrés de cette connexion sont illisibles. Nouvel essai en cours.",
+      "bot_channels_status_bot_id_changed": "Non connecté : ce Bot ID a été modifié en dehors de cette page. Saisis à nouveau le Bot ID ici, ou donne un nouveau nom à une entrée écrite à la main.",
       "bot_channels_connect": "Connecter {{channel}}",
       "bot_channels_restart_caption": "Les modifications prennent effet au redémarrage de {{productName}}.",
       "bot_channels_restart_note": "Les discussions ouvertes se déconnectent brièvement. Si un travail est en cours, {{productName}} demande avant de l'arrêter.",

@@ -21225,7 +21225,8 @@
       "bot_channels_wecom_refused": "不在名单上：{{id}}，{{ago}}",
       "bot_channels_wecom_add": "添加",
       "bot_channels_status_connecting": "正在连接企业微信。",
-      "bot_channels_status_inbox_unreadable": "未连接：这个连接保存的消息无法读取，正在重试。"
+      "bot_channels_status_inbox_unreadable": "未连接：这个连接保存的消息无法读取，正在重试。",
+      "bot_channels_status_bot_id_changed": "未连接：这个 Bot ID 是在本页之外修改的。在这里重新输入 Bot ID，或给手写的条目换一个新名称。"
     },
     "tasksCapacityCard": {
       "title": "任务与容量",

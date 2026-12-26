@@ -21732,7 +21732,8 @@
       "bot_channels_wecom_refused": "তালিকায় নেই: {{id}}, {{ago}}",
       "bot_channels_wecom_add": "যোগ করো",
       "bot_channels_status_connecting": "WeCom-এর সঙ্গে যুক্ত হচ্ছে।",
-      "bot_channels_status_inbox_unreadable": "যুক্ত নয়: এই সংযোগের সেভ করা মেসেজ পড়া যাচ্ছে না। আবার চেষ্টা হচ্ছে।"
+      "bot_channels_status_inbox_unreadable": "যুক্ত নয়: এই সংযোগের সেভ করা মেসেজ পড়া যাচ্ছে না। আবার চেষ্টা হচ্ছে।",
+      "bot_channels_status_bot_id_changed": "যুক্ত নয়: এই Bot ID এই পেজের বাইরে বদলানো হয়েছে। এখানে আবার Bot ID দাও, অথবা হাতে লেখা এন্ট্রিকে নতুন নাম দাও।"
     },
     "tasksCapacityCard": {
       "title": "কাজ ও সামর্থ্য",

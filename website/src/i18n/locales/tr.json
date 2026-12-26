@@ -16411,7 +16411,8 @@
       "bot_channels_wecom_refused": "Listede yok: {{id}}, {{ago}}",
       "bot_channels_wecom_add": "Ekle",
       "bot_channels_status_connecting": "WeCom'a bağlanılıyor.",
-      "bot_channels_status_inbox_unreadable": "Bağlı değil: bu bağlantının kayıtlı mesajları okunamıyor. Yeniden deneniyor."
+      "bot_channels_status_inbox_unreadable": "Bağlı değil: bu bağlantının kayıtlı mesajları okunamıyor. Yeniden deneniyor.",
+      "bot_channels_status_bot_id_changed": "Bağlı değil: bu Bot ID bu sayfanın dışında değiştirildi. Bot ID'yi buraya yeniden gir ya da elle yazılmış bir girdiye yeni bir ad ver."
     },
     "migrationPage": {
       "app_migration": "Uygulama Taşıma",

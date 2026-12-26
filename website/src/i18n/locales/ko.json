@@ -21225,7 +21225,8 @@
       "bot_channels_wecom_refused": "목록에 없음: {{id}}, {{ago}}",
       "bot_channels_wecom_add": "추가",
       "bot_channels_status_connecting": "WeCom에 연결하는 중입니다.",
-      "bot_channels_status_inbox_unreadable": "연결 안 됨: 이 연결에 저장된 메시지를 읽을 수 없습니다. 다시 시도하는 중입니다."
+      "bot_channels_status_inbox_unreadable": "연결 안 됨: 이 연결에 저장된 메시지를 읽을 수 없습니다. 다시 시도하는 중입니다.",
+      "bot_channels_status_bot_id_changed": "연결 안 됨: 이 Bot ID는 이 페이지 밖에서 바뀌었습니다. 여기서 Bot ID를 다시 입력하거나, 직접 작성한 항목에 새 이름을 붙이세요."
     },
     "tasksCapacityCard": {
       "title": "작업 및 용량",

@@ -69,7 +69,8 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
 - **Messages.** `send_message` is a push (`aibot_send_msg`, chat_type 1) that WeCom
   confirms on its own `req_id`; an error means WeCom did not confirm it, and the
   person may have it all the same. There is no
-  reply on the callback's `req_id`. WeCom's push has the same limit as a reply (30
+  reply on the callback's `req_id`. A callback without a `msgid` is named by its
+  request id (`req-<req_id>`), as the built-in channel's dispatcher names it. WeCom's push has the same limit as a reply (30
   messages a minute and 1,000 an hour per chat, shared; developer.work.weixin.qq.com
   document 101463) and reaches only a chat that wrote to the bot first.
 - **Policy.** The live conversation policy (`channels.posture.wecom.allowed_channel_ids`)
@@ -114,14 +115,15 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
 - **Takeover.** WeCom keeps one connection per bot; a new one gets the bot and the
   old one is told `disconnected_event`. The client then stops for good and the
   server writes `status.json` (`{"state": "taken_over"}`) in its state folder; the
-  Bots page row says so and offers its restart button. A start clears it, then reads `connecting` until WeCom answers the first subscribe (the row says "Connecting to WeCom."). Before it signs in, the server reads its saved inbox (`Inbox(defer_load=True)`, `Inbox.load`): one that exists and cannot be read holds the start (`inbox_unreadable`, the inbox held so nothing is shown, acked or written over, `Inbox.ack` does nothing while held) and is read again every `INBOX_RETRY_S` (5 s); a missing file is no inbox. A start keeps the refused senders an earlier run wrote, less any listed now. The file is always written whole (`replace_with_retry`), never deleted: on Windows a delete or a rename fails while the Bots page reads it, and a failed write is tried again after `STATUS_RETRY_S` (1 s), so the page never keeps a state the server left. Nothing
+  Bots page row says so and offers its restart button. A start clears it, then reads `connecting` until WeCom answers the first subscribe (the row says "Connecting to WeCom."). Before it signs in, the server reads its saved inbox (`Inbox(defer_load=True)`, `Inbox.load`): one that exists and cannot be read, or holds a queued event without its cursor or record, holds the start (`inbox_unreadable`, the inbox held so nothing is shown, acked or written over, `Inbox.ack` does nothing while held) and is read again every `INBOX_RETRY_S` (5 s); a missing file is no inbox. A start writes `connecting` (never "Connected" before WeCom answers) and keeps the refused senders an earlier run wrote, less any listed now; while that file cannot be read it is never written over, and each write tries the read again first (`STATUS_RETRY_S`). A state folder that holds another Bot ID's inbox (`inbox-<other hash>.json`) means the entry's Bot ID was changed in place, in `config.json` or in the vault: the host's cursor and queue for that name count the old Bot ID's messages, so the server never signs in and writes `bot_id_changed` ("Enter the Bot ID here again, or give a hand-written entry a new name"); the page's own save makes a new entry. The file is always written whole (`atomic_write`: a fresh temp renamed over it, the rename retried), never deleted: on Windows a delete or a rename fails while the Bots page reads it, and a failed write is tried again after `STATUS_RETRY_S` (1 s), so the page never keeps a state the server left. Nothing
   reconnects in a loop. A Bot ID or Secret WeCom refuses writes
   `credentials_rejected` the same way, so the row does not read "Connected". A
   reconnect that keeps failing for `UNREACHABLE_AFTER_S` (60 s) writes
   `unreachable` ("Can't reach WeCom. Trying again."); a shorter drop writes nothing.
   The next good connection clears any of the three but a takeover, which ends the
   client. The Bots page reads `status.json` only for the entry the host applied,
-  while its server runs: a file an earlier run left says nothing. Slack's row has
+  while its server runs: a file an earlier run left says nothing, and one that is
+  missing or cannot be read then reads `connecting`. Slack's row has
   no such state: it reads "Connected" while its server listens, whatever Slack's
   own connection does.
 - **A held entry keeps its group's state.** `boot.read` infers an orphaned group (`grouping.clear_stale`, which drops its inbox, queue and cursors) only when every configured entry is among the servers it groups: an entry held back (its preview off, its Bot ID in use, no tokens over Socket Mode) is still configured, so its group's state waits for it. A named restart (`apply_config(restart=...)`) holds a WeCom server whose Bot ID a server it keeps still runs on (`_takes_kept_bot_id`, `same_bot_twice`), so the kept Bot is not signed out by WeCom. Each `same_bot_twice` hold records the entry that has the id as the host runs it (`held_back(holders=...)`, `host_held_by`), which the Bots page names; a named restart keeps every other entry's hold as the host last decided it.
@@ -143,14 +145,27 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   types another Bot ID replaces the Bot's entry with a new one (`_mutate_entry`
   finds the old one by `own_entry`, keeps its senders and Secret, and drops it); a
   save that keeps the Bot ID keeps the name, so a new Secret keeps the inbox. Coming
-  back to a Bot ID finds its old folder and cursor again. The entry is found by its grant
+  back to a Bot ID finds its old folder and cursor again. An edit, an **Add** and a
+  remove name the entry they were read from (`entry`, in the body or the query); one
+  another save has replaced since is refused 409 `not_found`, never applied to the
+  entry there now. The entry is found by its grant
   (`own_entry`: `bots: {<Bot>: ...}`), never by its name, and a long name is cut before
   the hash. The inbox file is named by the bot id too (`inbox-<hash>.json`), and one
   without a whole-number `fetched` holds the start. Vault names stay on the
   Bot's base name, and the facade alias stays `wecom`. shortcut: a left-over folder
   of an earlier Bot ID stays on disk, as a removed entry's does; a sweep of folders
-  no entry names would end that. A hand-written entry that changes its Bot ID under
-  one name keeps the old cursor: give it a new name.
+  no entry names would end that. A Bot ID changed under one name (a hand edit, or a
+  vault edit) is refused by the server (`bot_id_changed`, above): give it a new name.
+  An edit, **Add** or remove names the entry it was read from; under the lock it must
+  still be this Bot's own (by grant), and a name the save would write that another
+  entry holds, hand-written or another Bot's, is refused (`not_managed`, `exists`).
+- **A started Bot ID is reserved.** Each WeCom server records the Bot ID its start
+  resolved (`ServerProcess.signed_in_as`), and keeps it until the host drops the
+  server and reaps it (`ChannelHost._stopping`). A start or respawn on a Bot ID
+  another server holds is refused (`ChannelHost.bot_id_holder`), and the holds
+  (`held_back(started=...)`, `boot._takes_kept_bot_id`) read the recorded Bot ID of a
+  running server and of an unchanged entry it runs, never the vault again: a vault
+  edit never makes a Bot ID in use look free.
   The server itself refuses to start an entry with more than one Bot: one Bot's named
   sender would reach the other through its `*`.
 - **Approvals.** On the dashboard card only; WeCom gets no card.
@@ -161,7 +176,8 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
 (`wecom` -> `wecom_v2`); any other follows the host's own `slack_v2`. The host
 starts when either is on at gateway start (`previews_on`), and each read holds
 back the entries whose preview is off (`held_back`, `boot.config_held`, read by
-the Bots page as `held: "preview_off"`). The Bots page offers a chat app only
+the Bots page as `held: "preview_off"`; once that preview is turned on, the row
+asks for a restart instead of leading to Feature Previews). The Bots page offers a chat app only
 while its preview is on, and a save for one whose preview is off answers 409
 `preview_off`.
 
@@ -1674,7 +1690,11 @@ A read returns only `has_bot_token` /
 host takes that grant: a list the host rejects reads as empty. The entry carries `managed_by: "bots_page"` and `updated_at`; one
 without that mark is hand-written, listed read-only, and never edited or removed
 from the page. A write from anywhere but the gateway's own machine is refused
-(`403 local_only`), as every channel settings save is.
+(`403 local_only`), as every channel settings save is, and so is a remote write
+through `POST`/`DELETE /api/secrets` of a vault name any `channel_servers` entry
+references, the page's or a hand-written one, in `config.json` or
+`config.local.json` (409 `managed_by_channels`; a file that cannot be read refuses
+every name, `secrets._channel_server_referenced_names`).
 
 While a host runs, a save or a remove is applied at once (`boot.apply_config`):
 the config is read again, the tables each message is judged by (the sender and

@@ -166,11 +166,13 @@ function sharedClaim(e: unknown): { bot: string; channel: string } {
 
 /** *live*: a channel host runs, so a saved entry it does not run yet is one
  *  connection restart away, not a restart of the whole product. */
-function statusLine(c: BotChannelConnection, slackRelay: boolean, t: TFn, live: boolean): string {
+function statusLine(c: BotChannelConnection, slackRelay: boolean, t: TFn, live: boolean, previewOn: (kind: string) => boolean = () => false): string {
   if (c.denied) return t('pages.membersPage.bot_channels_status_denied')
   // WeCom keeps one connection per AI bot: the built-in's, or another that took it.
   if (c.held === 'builtin_same_bot') return t('pages.membersPage.bot_channels_status_builtin_same_bot')
   if (c.held === 'same_bot_twice') return t('pages.membersPage.bot_channels_status_same_bot_twice', { name: c.held_by ?? '' })
+  // The preview was turned on since the gateway started: only a restart starts it.
+  if (c.held === 'preview_off' && previewOn(c.channel_type)) return t('pages.membersPage.bot_channels_status_restart')
   if (c.held === 'preview_off') {
     return t('pages.membersPage.bot_channels_status_preview_off', { place: t('pages.settings.developerPanel.feature_previews') })
   }
@@ -178,6 +180,7 @@ function statusLine(c: BotChannelConnection, slackRelay: boolean, t: TFn, live: 
   if (c.credentials_rejected) return t('pages.membersPage.bot_channels_status_credentials_rejected')
   if (c.unreachable) return t('pages.membersPage.bot_channels_status_unreachable')
   if (c.inbox_unreadable) return t('pages.membersPage.bot_channels_status_inbox_unreadable')
+  if (c.bot_id_changed) return t('pages.membersPage.bot_channels_status_bot_id_changed')
   if (c.connecting) return t('pages.membersPage.bot_channels_status_connecting')
   // Bots on one Slack app share its connection. Two that would both take one
   // channel are not started: a save fixes that, a restart does not.
@@ -231,6 +234,8 @@ export default function BotChannelsSection({ slug, member, name, onChooseHarness
   const wecomV2 = usePreviewFlag(PREVIEW_WECOM_V2)
   const mcpEvents = usePreviewFlag(PREVIEW_MCP_EVENTS)
   const on = (slackV2 || wecomV2) && mcpEvents
+  // Each chat app's preview as saved now, which a row held for it at start reads.
+  const previewOn = (kind: string) => mcpEvents && (kind === 'wecom' ? wecomV2 : kind === 'slack' ? slackV2 : false)
   const previewsLocked = useControlLocked(LOCKED_FEATURE_PREVIEWS)
   const navigate = useNavigate()
   const { t } = useTranslation()
@@ -303,19 +308,19 @@ export default function BotChannelsSection({ slug, member, name, onChooseHarness
                 <Row
                   icon={<ChannelBrandIcon channel={c.channel_type} size={16} />}
                   label={label}
-                  sub={statusLine(c, slackRelay, t, live)}
+                  sub={statusLine(c, slackRelay, t, live, previewOn)}
                   // A shared or refused connection's line names Bots and a channel:
                   // it wraps so none of it is cut off.
                   wrap
                   onClick={() => setEditing({ kind: c.channel_type, connection: c })}
                   testId={`bot-channel-${c.channel_type}`}
                 />
-                {c.channel_type === 'wecom' && <BotChannelWecomNotes slug={slug} member={member} name={name} connection={c} />}
+                {c.channel_type === 'wecom' && <BotChannelWecomNotes slug={slug} member={member} name={name} connection={c} previewOnNow={previewOn(c.channel_type)} />}
               </Fragment>
             ) : (
               <div key={c.server} className="flex items-center gap-3 w-full px-3.5 py-3 border-t border-border first:border-t-0" data-testid={`bot-channel-${c.server}`}>
                 <RowIcon icon={<ChannelBrandIcon channel={c.channel_type} size={16} />} />
-                <RowText label={label} sub={statusLine(c, slackRelay, t, live)} />
+                <RowText label={label} sub={statusLine(c, slackRelay, t, live, previewOn)} />
               </div>
             )
           })}
@@ -351,7 +356,7 @@ export default function BotChannelsSection({ slug, member, name, onChooseHarness
             built-in's bot needs once the built-in is turned off. */}
         {/* Also a stopped WeCom row while no host applies saves (over the Slack relay,
             say): its own restart button is not offered then, and a restart is what it needs. */}
-        {((waiting && !live) || connections.some((c) => c.held === 'builtin_same_bot' || (!live && c.taken_over))) && <BotChannelsRestart />}
+        {((waiting && !live) || connections.some((c) => c.held === 'builtin_same_bot' || (!live && c.taken_over) || (c.held === 'preview_off' && previewOn(c.channel_type)))) && <BotChannelsRestart />}
         {restartable.map((c) => (
           <BotChannelRestartConnection
             key={c.server}
@@ -570,7 +575,7 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
     onSuccess: settle,
   })
   const remove = useMutation({
-    mutationFn: () => api.removeBotChannel(slug, kind, member),
+    mutationFn: () => api.removeBotChannel(slug, kind, member, connection?.entry ?? ''),
     onSuccess: settle,
   })
   const busy = save.isPending || remove.isPending
@@ -610,6 +615,7 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
   const submit = () => save.mutate({
     member,
     create: creating,
+    ...(connection ? { entry: connection.entry } : {}),
     // Only the fields the form shows: over the relay none, even if typed before a switch.
     tokens: Object.fromEntries(tokenForms.map((f) => [f.id, tokens[f.id] ?? '']).filter(([, v]) => v.trim())),
     ...senderEdit,

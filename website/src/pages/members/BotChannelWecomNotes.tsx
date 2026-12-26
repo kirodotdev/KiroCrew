@@ -11,12 +11,14 @@ import { CHANNEL_FORMS, botChannelsQueryKey, saveErrorText } from './BotChannels
 /** What a WeCom row needs under its status line: the ids its server last refused,
  *  each with an Add button (an owner rarely knows their own WeCom id, so they find
  *  it here after one message), and a way to the Feature preview it is held for. */
-export default function BotChannelWecomNotes({ slug, member, name, connection }: {
+export default function BotChannelWecomNotes({ slug, member, name, connection, previewOnNow = false }: {
   slug: string
   member: string
   /** The Bot's name, for the save error's words. */
   name: string
   connection: BotChannelConnection
+  /** The preview was turned on since the gateway started: the row asks for a restart. */
+  previewOnNow?: boolean
 }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -28,13 +30,15 @@ export default function BotChannelWecomNotes({ slug, member, name, connection }:
     mutationFn: (id: string) => api.saveBotChannel(slug, connection.channel_type, {
       member,
       create: false,
+      // The row this id was refused on: never added to a connection that replaced it.
+      entry: connection.entry,
       tokens: {},
       add_senders: [id],
     }),
     onSuccess: (data: BotChannelsRead) => queryClient.setQueryData(botChannelsQueryKey(slug, member), data),
   })
   const refused = connection.refused_senders ?? []
-  const previewOff = connection.held === 'preview_off'
+  const previewOff = connection.held === 'preview_off' && !previewOnNow
   if (!refused.length && !previewOff) return null
   return (
     <div className="flex flex-col gap-1 px-3.5 pb-3 pl-[58px] text-[12px]" data-testid="bot-channel-wecom-notes">

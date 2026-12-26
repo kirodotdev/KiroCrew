@@ -102,16 +102,23 @@ def wildcard_bot_turn_limit(orch: Any) -> int:
     return max(1, (live.snapshot() or orch._cfg).slack.trusted_bot_turn_limit)
 
 
-def _takes_kept_bot_id(wanted: dict[str, Any], names: frozenset[str]) -> dict[str, str]:
+def _takes_kept_bot_id(
+    wanted: dict[str, Any], names: frozenset[str], started: dict[str, str]
+) -> dict[str, str]:
     """``{server: the kept server that runs on its bot id}`` for the servers of *names*
     in *wanted* that sign in on a WeCom bot id a server of *wanted* outside *names*
-    runs on. Blocking (a ``secret://`` id is read)."""
+    runs on: the id that server was started on (*started*), else its entry's.
+    Blocking (a ``secret://`` id is read)."""
     from kiro_crew.channel_host.app_previews import entry_bot_id
 
     def bot_id(spec: Any) -> str:
         return entry_bot_id(spec.env) if spec.policy_member == "wecom" else ""
 
-    kept = {bot_id(s): n for n, s in wanted.items() if n not in names and bot_id(s)}
+    kept = {
+        started.get(n) or bot_id(s): n
+        for n, s in wanted.items()
+        if n not in names and (started.get(n) or bot_id(s))
+    }
     return {n: kept[bot_id(s)] for n, s in wanted.items() if n in names and bot_id(s) in kept}
 
 
@@ -385,6 +392,8 @@ async def _start_channel_host(
     #: The entries the last read held back, and why (``app_previews.held_back``).
     held: dict[str, str] = {}
     held_by: dict[str, str] = {}
+    #: The host, once made: a read asks it which WeCom Bot ID each server started on.
+    hosts: list[ChannelHost] = []
 
     def regroup_once() -> None:
         nonlocal regroup
@@ -498,7 +507,14 @@ async def _start_channel_host(
         nonlocal held, held_by
         held_by = {}
         held = await asyncio.to_thread(
-            held_back, specs, on, PREVIEW_NAME, orch, dict(running), held_by
+            held_back,
+            specs,
+            on,
+            PREVIEW_NAME,
+            orch,
+            dict(running),
+            held_by,
+            hosts[0].signed_in() if hosts else {},
         )
         specs = [s for s in specs if s.name not in held]
         # An entry left out above (held, or with no tokens) is still configured: a
@@ -827,6 +843,7 @@ async def _start_channel_host(
         turn=lambda session_key: running_turn(orch, session_key),
         **host_kwargs,
     )
+    hosts.append(host)
 
     def listens(name: str) -> bool:
         server = host.server(name)
@@ -896,7 +913,9 @@ async def _start_channel_host(
                     **{n: h for n, h in host_held_by.items() if n not in names},
                     **{n: h for n, h in held_by.items() if n in names},
                 }
-                taking = await asyncio.to_thread(_takes_kept_bot_id, wanted, names)
+                taking = await asyncio.to_thread(
+                    _takes_kept_bot_id, wanted, names, host.signed_in()
+                )
                 for name, holder in taking.items():
                     wanted.pop(name, None)
                     held[name] = SAME_BOT_TWICE

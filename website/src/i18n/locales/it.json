@@ -22239,7 +22239,8 @@
       "bot_channels_wecom_refused": "Non in elenco: {{id}}, {{ago}}",
       "bot_channels_wecom_add": "Aggiungi",
       "bot_channels_status_connecting": "Connessione a WeCom in corso.",
-      "bot_channels_status_inbox_unreadable": "Non collegato: i messaggi salvati di questa connessione non si possono leggere. Nuovo tentativo in corso."
+      "bot_channels_status_inbox_unreadable": "Non collegato: i messaggi salvati di questa connessione non si possono leggere. Nuovo tentativo in corso.",
+      "bot_channels_status_bot_id_changed": "Non collegato: questo Bot ID è stato cambiato fuori da questa pagina. Inserisci di nuovo qui il Bot ID, oppure dai un nuovo nome a una voce scritta a mano."
     },
     "tasksCapacityCard": {
       "title": "Attività e capacità",

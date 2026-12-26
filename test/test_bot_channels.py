@@ -216,6 +216,7 @@ class TestCatalog:
                 "unreachable": False,
                 "connecting": False,
                 "inbox_unreadable": False,
+                "bot_id_changed": False,
                 "has_bot_token": True,
                 "has_app_token": True,
                 "needs_tokens": False,
@@ -861,6 +862,39 @@ class TestRoute:
         assert len(_Vault.store) == 3
 
     @pytest.mark.asyncio
+    async def test_an_edit_or_remove_read_from_a_replaced_connection_is_refused(self):
+        with _Patched():
+            async with TestClient(TestServer(_app())) as client:
+                put = await client.put(
+                    f"/api/members/{MOMO}/channels/slack",
+                    json={"member": MOMO, "create": True, **_request()},
+                )
+                assert put.status == 200, await put.json()
+                entry = (await put.json())["connections"][0]["entry"]
+                before = config_path().read_text()
+                stored = dict(_Vault.store)
+                # A dialog opened on a connection another save replaced since.
+                stale = await client.put(
+                    f"/api/members/{MOMO}/channels/slack",
+                    json={
+                        "member": MOMO,
+                        "entry": "slack-gone",
+                        **_request(tokens={"bot_token": "xoxb-stale"}),
+                    },
+                )
+                assert stale.status == 409 and (await stale.json())["code"] == "not_found"
+                gone = await client.delete(
+                    f"/api/members/{MOMO}/channels/slack?member={MOMO}&entry=slack-gone"
+                )
+                assert gone.status == 409 and (await gone.json())["code"] == "not_found"
+                # Neither reached the connection there now, nor kept the stale token.
+                assert config_path().read_text() == before and _Vault.store == stored
+                fresh = await client.delete(
+                    f"/api/members/{MOMO}/channels/slack?member={MOMO}&entry={entry}"
+                )
+                assert fresh.status == 200 and (await fresh.json())["connections"] == []
+
+    @pytest.mark.asyncio
     async def test_a_save_refused_at_the_config_floor_leaves_no_tokens(self):
         from kiro_crew.config.loader_document import PendingEditBlocksSave
 
@@ -910,6 +944,35 @@ class TestRoute:
                 assert _Vault.store == {}
         stored = json.loads(config_path().read_text())["channel_servers"]["servers"]
         assert stored["slack-momo"] == hand
+
+    @pytest.mark.asyncio
+    async def test_another_bots_entry_under_this_bots_name_is_never_taken(self):
+        # A page-written entry whose name this Bot's save would write, granted to
+        # another Bot (a cut-off long name, say): found by grant, so never this Bot's.
+        config_path().parent.mkdir(parents=True, exist_ok=True)
+        other = {
+            "command": [PY],
+            "managed_by": bot_channels.MANAGED_BY,
+            "channel_type": "slack",
+            "bots": {"nana": {"bot": "nana"}},
+        }
+        config_path().write_text(
+            json.dumps({"channel_servers": {"servers": {"slack-momo": other}}})
+        )
+        with _Patched():
+            async with TestClient(TestServer(_app())) as client:
+                gone = await client.delete(f"/api/members/{MOMO}/channels/slack?member={MOMO}")
+                edit = await client.put(
+                    f"/api/members/{MOMO}/channels/slack", json={"member": MOMO, **_request()}
+                )
+                add = await client.put(
+                    f"/api/members/{MOMO}/channels/slack",
+                    json={"member": MOMO, "create": True, **_request()},
+                )
+                for resp in (gone, edit, add):
+                    assert resp.status == 409 and (await resp.json())["code"] == "exists"
+        stored = json.loads(config_path().read_text())["channel_servers"]["servers"]
+        assert stored == {"slack-momo": other} and _Vault.store == {}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

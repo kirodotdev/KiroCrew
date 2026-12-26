@@ -142,6 +142,31 @@ def test_two_bots_on_one_wecom_bot_are_never_grouped_and_the_second_is_held() ->
     assert held == {"wecom-a": app_previews.SAME_BOT_TWICE}
 
 
+def test_a_vault_edit_never_frees_the_bot_id_a_running_server_started_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # wecom-a started on aib-1; its stored Bot ID now reads aib-2, and its spec (the
+    # reference) is unchanged, so it still runs on aib-1. wecom-b saved onto aib-1 waits.
+    reads = {"secret://a-id": "aib-2", "secret://b-id": "aib-1"}
+    monkeypatch.setattr(
+        app_previews, "entry_bot_id", lambda env: reads.get(env["WECOM_BOT_ID"], "")
+    )
+    a = _spec(
+        "wecom-a", _entry("wecom", WECOM_BOT_ID="secret://a-id", WECOM_BOT_SECRET="secret://s")
+    )
+    b = _spec(
+        "wecom-b", _entry("wecom", WECOM_BOT_ID="secret://b-id", WECOM_BOT_SECRET="secret://s")
+    )
+    on = frozenset({"wecom_v2"})
+    holders: dict[str, str] = {}
+    held = app_previews.held_back(
+        [a, b], on, "slack_v2", ORCH_OFF, {"wecom-a": a}, holders, {"wecom-a": "aib-1"}
+    )
+    assert held == {"wecom-b": app_previews.SAME_BOT_TWICE} and holders == {"wecom-b": "wecom-a"}
+    # Read fresh, as before, it looked free.
+    assert app_previews.held_back([a, b], on, "slack_v2", ORCH_OFF, {"wecom-a": a}) == {}
+
+
 def test_the_bots_page_reads_rejected_credentials(tmp_path: Path) -> None:
     raw = _entry("wecom", WECOM_BOT_ID="secret://x", WECOM_BOT_SECRET="secret://y")
     folder = server_dir(tmp_path, "wecom-momo")
@@ -182,6 +207,34 @@ def test_only_the_wecom_server_gets_the_gateway_s_proxy(
     spec = ServerSpec(member, (), {}, "momo", (BotSpec("momo", "", ("alice",)),), member)
     env = host.ServerProcess(spec, tmp_path, dict)._child_env()
     assert ("HTTPS_PROXY" in env and "NO_PROXY" in env) is gets_proxy
+
+
+def test_a_start_or_respawn_on_a_bot_id_another_server_started_on_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from kiro_crew.channel_host import host
+    from kiro_crew.channel_host.settings import BotSpec, ServerSpec
+
+    monkeypatch.setattr(host, "_gate_env", lambda: {})
+
+    def spec(name: str) -> ServerSpec:
+        return ServerSpec(
+            name, (), {"WECOM_BOT_ID": "aib-1"}, "default", (BotSpec(name, "", ()),), "wecom"
+        )
+
+    channel = host.ChannelHost([spec("wecom-a"), spec("wecom-b")], tmp_path, None, dict)
+    a, b = channel.servers
+    a.signed_in_as = "aib-1"
+    assert channel.signed_in() == {"wecom-a": "aib-1"}
+    with pytest.raises(OSError, match="wecom-a runs on the same WeCom Bot ID"):
+        asyncio.run(b._start())
+    assert b.signed_in_as == "" and channel.bot_id_holder("wecom-a", "aib-1") == ""
+    # Removed but not reaped yet: the id stays wecom-a's till then.
+    channel.servers.remove(a)
+    channel._stopping.append(a)
+    assert channel.bot_id_holder("wecom-b", "aib-1") == "wecom-a"
 
 
 def test_a_save_names_the_entry_that_already_uses_a_wecom_bot_id() -> None:
@@ -385,23 +438,40 @@ def test_a_named_restart_holds_a_wecom_server_on_a_bot_id_a_kept_one_runs_on() -
     slack = _spec("slack-c", _entry("slack"))
     # Only B restarts; A keeps running on X, so B waits.
     wanted = {"wecom-a": a_old, "wecom-b": b_new, "slack-c": slack}
-    assert _takes_kept_bot_id(wanted, frozenset({"wecom-b"})) == {"wecom-b": "wecom-a"}
+    assert _takes_kept_bot_id(wanted, frozenset({"wecom-b"}), {}) == {"wecom-b": "wecom-a"}
     # Both restart together: the host's own check (held_back) decides then.
-    assert _takes_kept_bot_id(wanted, frozenset({"wecom-a", "wecom-b"})) == {}
+    assert _takes_kept_bot_id(wanted, frozenset({"wecom-a", "wecom-b"}), {}) == {}
+    # A's stored Bot ID now reads Y, but A started on X and still runs on it.
+    a_now = _spec("wecom-a", _entry("wecom", WECOM_BOT_ID="aib-y"))
+    wanted = {"wecom-a": a_now, "wecom-b": b_new}
+    assert _takes_kept_bot_id(wanted, frozenset({"wecom-b"}), {}) == {}
+    assert _takes_kept_bot_id(wanted, frozenset({"wecom-b"}), {"wecom-a": "aib-x"}) == {
+        "wecom-b": "wecom-a"
+    }
 
 
 @pytest.mark.parametrize(
-    ("state", "flag"), [("connecting", "connecting"), ("inbox_unreadable", "inbox_unreadable")]
+    ("state", "flag"),
+    [
+        ("connecting", "connecting"),
+        ("inbox_unreadable", "inbox_unreadable"),
+        ("bot_id_changed", "bot_id_changed"),
+        # No status, or one that cannot be read, proves no sign-in: not "Connected".
+        (None, "connecting"),
+        ("{not json", "connecting"),
+    ],
 )
 def test_the_bots_page_reads_connecting_and_an_unreadable_inbox(
-    state: str, flag: str, tmp_path: Path
+    state: str | None, flag: str, tmp_path: Path
 ) -> None:
     from kiro_crew.channel_host.host import runtime_file
 
     raw = _entry("wecom", WECOM_BOT_ID="secret://x", WECOM_BOT_SECRET="secret://y")
     folder = server_dir(tmp_path, "wecom-momo")
     folder.mkdir(parents=True)
-    (folder / "status.json").write_text(json.dumps({"state": state}), encoding="utf-8")
+    if state is not None:
+        body = state if state.startswith("{") else json.dumps({"state": state})
+        (folder / "status.json").write_text(body, encoding="utf-8")
     key = runtime_file(tmp_path, "wecom-momo", "momo")
     key.parent.mkdir(parents=True)
     key.write_text("{}", encoding="utf-8")

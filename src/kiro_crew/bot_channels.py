@@ -678,6 +678,8 @@ def connections_for(
             row["connecting"] = stopped == "connecting"
             # An inbox it kept cannot be read: nothing is taken in until it can.
             row["inbox_unreadable"] = stopped == "inbox_unreadable"
+            # Its Bot ID changed in place: it needs a new entry, so it never starts.
+            row["bot_id_changed"] = stopped == "bot_id_changed"
             if group:
                 row["shared_with"] = list(group["with"])
                 row["direct_messages"] = str(group["direct"])
@@ -705,15 +707,16 @@ def grant_bot(raw: Any) -> str:
 
 
 def _status(folder: Path) -> dict[str, Any]:
-    """The ``status.json`` of the server in *folder* (``kirocrew_channel_wecom``), {} when
-    none. Its ``state`` is why it stopped talking to its chat app: ``taken_over``,
-    ``credentials_rejected`` or ``unreachable`` (while it keeps retrying), "" when it
-    did not; ``refused_senders`` the last sender ids it refused."""
+    """The ``status.json`` of the running server in *folder* (``kirocrew_channel_wecom``).
+    Its ``state`` is why it is not talking to its chat app: ``taken_over``,
+    ``credentials_rejected`` or ``unreachable`` (while it keeps retrying), "" once WeCom
+    accepted its sign-in; ``refused_senders`` the last sender ids it refused. A file
+    that is missing or cannot be read proves no sign-in, so it reads ``connecting``."""
     try:
         raw = json.loads((folder / "status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}
-    return raw if isinstance(raw, dict) else {}
+        raw = None
+    return raw if isinstance(raw, dict) else {"state": "connecting"}
 
 
 #: The most refused senders a row names, as the server keeps them.

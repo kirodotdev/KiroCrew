@@ -21225,7 +21225,8 @@
       "bot_channels_wecom_refused": "リストにない ID：{{id}}、{{ago}}",
       "bot_channels_wecom_add": "追加",
       "bot_channels_status_connecting": "WeCom に接続しています。",
-      "bot_channels_status_inbox_unreadable": "未接続：この接続に保存されたメッセージを読み込めません。再試行しています。"
+      "bot_channels_status_inbox_unreadable": "未接続：この接続に保存されたメッセージを読み込めません。再試行しています。",
+      "bot_channels_status_bot_id_changed": "未接続：この Bot ID はこのページの外で変更されました。ここで Bot ID を入力し直すか、手書きのエントリに新しい名前を付けてください。"
     },
     "tasksCapacityCard": {
       "title": "タスクと処理能力",

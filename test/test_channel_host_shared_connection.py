@@ -88,6 +88,9 @@ async def _running(
     run: dict[str, Any] = {}
 
     class FakeHost:
+        def signed_in(self) -> dict[str, str]:
+            return {}
+
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             captured["args"] = args
             run.update({spec.name: spec for spec in args[0]})

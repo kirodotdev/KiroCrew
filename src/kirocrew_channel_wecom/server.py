@@ -89,6 +89,9 @@ UNREACHABLE = "unreachable"
 CONNECTING = "connecting"
 #: The saved inbox cannot be read, so no id is handed out yet.
 INBOX_UNREADABLE = "inbox_unreadable"
+#: The entry's state folder holds another Bot ID's inbox: its Bot ID was changed in
+#: place, and the host's cursor and queue for this entry are that Bot ID's.
+BOT_ID_CHANGED = "bot_id_changed"
 #: How long the server waits before it reads an unreadable inbox again.
 INBOX_RETRY_S = 5.0
 #: The longest one file's fetch and decrypt may take.
@@ -135,6 +138,10 @@ class InboxUnreadable(Exception):
     """This connection's saved inbox exists and cannot be read."""
 
 
+class BotIdChanged(Exception):
+    """This entry's state belongs to another Bot ID: it needs a new entry name."""
+
+
 def _kept_refused(
     state_dir: Path | None, named: Callable[[str], bool]
 ) -> list[dict[str, Any]] | None:
@@ -175,13 +182,13 @@ def _write_status(
     if state_dir is None:
         return
     path = state_dir / STATUS_FILE
-    from kiro_crew.atomic_write import replace_with_retry
+    from kiro_crew.atomic_write import atomic_write
 
-    # Whole or not at all: the Bots page reads it at any moment.
-    part = path.with_suffix(".part")
+    # Whole or not at all: the Bots page reads it at any moment. A random temp made
+    # with O_EXCL and renamed over the file (the rename retried on Windows): a link
+    # planted at the path or at a fixed temp name is replaced, never written through.
     body = {"state": state, "at": time.time(), "refused_senders": list(refused or [])}
-    part.write_text(json.dumps(body), encoding="utf-8")
-    replace_with_retry(part, path)
+    atomic_write(path, json.dumps(body))
 
 
 def chat_of(conversation: str) -> str:
@@ -289,7 +296,8 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     kept_refused = _kept_refused(state_dir, named)
     if kept_refused is not None:
         try:
-            _write_status(state_dir, "", kept_refused)
+            # Not signed in yet: "Connected" waits for WeCom's answer.
+            _write_status(state_dir, CONNECTING, kept_refused)
         except OSError as exc:
             log("status_write_failed", reason=type(exc).__name__)
     file_dirs = kit_files.work_dirs(env.get("CHANNEL_WORK_DIRS", ""))
@@ -329,6 +337,12 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     def read_inbox() -> None:
         """Read the saved inbox and number from above it. Raises :class:`InboxUnreadable`
         while it cannot be read (``start_when_ready``); nothing is shown or acked before."""
+        if inbox_file is not None and any(
+            p.name != inbox_file.name for p in inbox_file.parent.glob("inbox-*.json")
+        ):
+            # Another Bot ID's inbox: the host's cursor for this entry counts that
+            # Bot ID's messages, so this one's first ones would read as taken.
+            raise BotIdChanged(inbox_file.parent.name)
         try:
             if inbox_file is not None and inbox_file.exists():
                 # A saved inbox always holds its highest id: without one it is not
@@ -347,7 +361,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         read_inbox()
         ready["inbox"] = True
         inbox.admit(True)
-    except InboxUnreadable:
+    except (InboxUnreadable, BotIdChanged):
         pass  # held: nothing is shown or acked until it is read (``start_when_ready``)
 
     #: One message at a time per chat, in arrival order: the client starts each
@@ -378,7 +392,10 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             log("dropped_group")
             return
         conversation = DM_PREFIX + m.userid
-        if not m.userid or not m.msgid:
+        # A callback with no msgid is still a message: its request id names it, as the
+        # built-in channel's dispatcher takes it.
+        msgid = m.msgid or (f"req-{m.req_id}" if m.req_id else "")
+        if not m.userid or not msgid:
             return
         # A one-to-one chat needs the sender listed by id. The client's redelivery
         # window is kept free of traffic nobody reads.
@@ -397,12 +414,12 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             # The administrator's posture refuses this chat: nothing from it is kept.
             log("dropped_by_policy")
             return
-        if client.already_delivered(m.msgid):
+        if client.already_delivered(msgid):
             return
         rows = []
         missed = ""
         for n, (att, aeskey) in enumerate(m.attachments[: kit_files.MAX_FILES_PER_MESSAGE]):
-            fid = file_id(m.msgid, n)
+            fid = file_id(msgid, n)
             name = kit_files.safe_name(att.name)
             kept = await keep_file(fid, conversation, name, att.mimetype, att.url, aeskey)
             if isinstance(kept, str):
@@ -417,7 +434,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                 "user": m.userid,
                 "conversation": conversation,
                 "thread": "",
-                "message_id": m.msgid,
+                "message_id": msgid,
                 "text": m.text + missed,
                 "files": rows,
                 # A single chat is addressed to the bot.
@@ -473,22 +490,30 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         """Write what the page should show now; a failed write is tried again, so the
         page never keeps a state the server has left."""
         retrying.clear()
-        if unread["refused"]:
-            again = _kept_refused(state_dir, named)
-            if again is not None:
-                unread["refused"] = False
-                ids = {r["id"] for r in refused}
-                refused[:0] = [r for r in again if r["id"] not in ids]
-                del refused[:-REFUSED_SHOWN]
-        try:
-            _write_status(state_dir, shown["state"], refused)
-        except OSError as exc:
-            log("status_write_failed", reason=type(exc).__name__)
+
+        def again_later() -> None:
             try:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
                 return
             retrying.append(loop.call_later(STATUS_RETRY_S, persist))
+
+        if unread["refused"]:
+            again = _kept_refused(state_dir, named)
+            if again is None:
+                # The ids an earlier run kept are still unread: never written over.
+                log("status_unreadable")
+                again_later()
+                return
+            unread["refused"] = False
+            ids = {r["id"] for r in refused}
+            refused[:0] = [r for r in again if r["id"] not in ids]
+            del refused[:-REFUSED_SHOWN]
+        try:
+            _write_status(state_dir, shown["state"], refused)
+        except OSError as exc:
+            log("status_write_failed", reason=type(exc).__name__)
+            again_later()
 
     def show(state: str) -> None:
         for handle in unreachable_mark:
@@ -571,6 +596,12 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                 await anyio.to_thread.run_sync(read_inbox)
                 ready["inbox"] = True
                 inbox.admit(True)
+            except BotIdChanged:
+                # Never signed in: only a new entry name (or the Bots page's own save,
+                # which makes one) ends it.
+                log("bot_id_changed")
+                show(BOT_ID_CHANGED)
+                return
             except InboxUnreadable:
                 log("inbox_unreadable")
                 if shown["state"] != INBOX_UNREADABLE:

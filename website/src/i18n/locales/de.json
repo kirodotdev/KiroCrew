@@ -21732,7 +21732,8 @@
       "bot_channels_wecom_refused": "Nicht auf der Liste: {{id}}, {{ago}}",
       "bot_channels_wecom_add": "Hinzufügen",
       "bot_channels_status_connecting": "Verbindung mit WeCom wird hergestellt.",
-      "bot_channels_status_inbox_unreadable": "Nicht verbunden: Die gespeicherten Nachrichten dieser Verbindung können nicht gelesen werden. Neuer Versuch läuft."
+      "bot_channels_status_inbox_unreadable": "Nicht verbunden: Die gespeicherten Nachrichten dieser Verbindung können nicht gelesen werden. Neuer Versuch läuft.",
+      "bot_channels_status_bot_id_changed": "Nicht verbunden: Diese Bot ID wurde außerhalb dieser Seite geändert. Gib die Bot ID hier neu ein oder gib einem von Hand geschriebenen Eintrag einen neuen Namen."
     },
     "tasksCapacityCard": {
       "title": "Aufgaben & Kapazität",

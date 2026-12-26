@@ -12266,7 +12266,8 @@
       "bot_channels_wecom_refused": "Not on the list: {{id}}, {{ago}}",
       "bot_channels_wecom_add": "Add",
       "bot_channels_status_connecting": "Connecting to WeCom.",
-      "bot_channels_status_inbox_unreadable": "Not connected: this connection's saved messages can't be read. Trying again."
+      "bot_channels_status_inbox_unreadable": "Not connected: this connection's saved messages can't be read. Trying again.",
+      "bot_channels_status_bot_id_changed": "Not connected: this Bot ID was changed outside this page. Enter the Bot ID here again, or give a hand-written entry a new name."
     },
     "telemetryPanel": {
       "window_footer_shards_one": "OTEL sections · period: {{period}} · {{n}} shard · source: <dir/>",

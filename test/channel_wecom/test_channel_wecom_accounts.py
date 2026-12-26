@@ -228,7 +228,14 @@ def test_a_long_message_id_gives_a_file_handle_that_downloads(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize(
-    "damage", ["{not json", json.dumps({"acked": {"momo": 50}, "pending": []})]
+    "damage",
+    [
+        "{not json",
+        json.dumps({"acked": {"momo": 50}, "pending": []}),
+        # A queued event without its record: a poll would fail on it past the hold.
+        json.dumps({"fetched": 50, "pending": [{"cursor": "7"}]}),
+        json.dumps({"fetched": 50, "pending": [{"data": {"message_id": "m0"}}]}),
+    ],
 )
 def test_an_unreadable_inbox_holds_the_start_and_is_never_written_over(
     damage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -271,6 +278,31 @@ def test_an_unreadable_inbox_holds_the_start_and_is_never_written_over(
     anyio.run(main)
 
 
+def test_a_dm_with_no_msgid_is_named_by_its_request_id(tmp_path: Path) -> None:
+    state = tmp_path / "servers" / "wecom-momo"
+
+    async def main() -> None:
+        fake = FakeWeCom()
+        await fake.start()
+        try:
+            mcp = wecom_server.create_server(_env(state, fake.url))
+            async with mcp.settings.lifespan(mcp):
+                await _tool(mcp, "set_posting", HARNESS, allowed=True)
+                body = text_body("", "hi")
+                del body["msgid"]
+                rid = await fake.callback(body)
+                for _ in range(100):
+                    events = await _pending(mcp)
+                    if events:
+                        break
+                    await anyio.sleep(0.05)
+                assert [e["data"]["message_id"] for e in events] == [f"req-{rid}"]
+        finally:
+            await fake.stop()
+
+    anyio.run(main)
+
+
 def test_the_refused_ids_outlive_a_restart_less_any_listed_now(tmp_path: Path) -> None:
     # An Add restarts the server: the other refused senders stay on the row.
     state = tmp_path / "servers" / "wecom-momo"
@@ -281,15 +313,23 @@ def test_the_refused_ids_outlive_a_restart_less_any_listed_now(tmp_path: Path) -
     )
     wecom_server.create_server(_env(state, "ws://127.0.0.1:1"))
     raw = json.loads((state / wecom_server.STATUS_FILE).read_text(encoding="utf-8"))
-    # A start clears the takeover; alice is listed now, so she is left out.
-    assert raw["state"] == "" and raw["refused_senders"] == [{"id": "bob", "at": 10.0}]
+    # A start clears the takeover, and reads "connecting" until WeCom answers; alice
+    # is listed now, so she is left out.
+    assert raw["state"] == wecom_server.CONNECTING
+    assert raw["refused_senders"] == [{"id": "bob", "at": 10.0}]
 
 
-def test_a_hand_written_entry_on_another_bot_id_never_gets_the_first_one_s_messages(
-    tmp_path: Path,
-) -> None:
-    # One entry name, two bot ids: each reads only the inbox named by its own bot id.
+def test_a_bot_id_changed_in_place_is_refused_and_signs_in_to_nothing(tmp_path: Path) -> None:
+    # One entry name, two bot ids: the host's cursor for the name counts the first
+    # one's messages, so the second never starts there and the row says why.
     state = tmp_path / "servers" / "wecom-hand"
+    status_path = state / wecom_server.STATUS_FILE
+
+    def status() -> str:
+        try:
+            return str(json.loads(status_path.read_text(encoding="utf-8"))["state"])
+        except (OSError, ValueError, KeyError):
+            return ""
 
     async def main() -> None:
         fake = FakeWeCom()
@@ -299,9 +339,13 @@ def test_a_hand_written_entry_on_another_bot_id_never_gets_the_first_one_s_messa
             first = wecom_server.create_server(_env(state, fake.url))
             async with first.settings.lifespan(first):
                 await _one_dm(fake, first, "m1")
+            signed_in = fake.subscribes
             other = wecom_server.create_server(_env(state, fake.url, bot_id="aib-2"))
             async with other.settings.lifespan(other):
-                assert await _pending(other) == []
+                await async_wait_until(
+                    lambda: status() == wecom_server.BOT_ID_CHANGED, off_loop=True
+                )
+                assert await _pending(other) == [] and fake.subscribes == signed_in
         finally:
             await fake.stop()
 
@@ -327,3 +371,52 @@ def test_a_status_file_that_cannot_be_read_is_not_written_over_at_the_start(
     wecom_server.create_server(_env(state, "ws://127.0.0.1:1"))
     monkeypatch.setattr(Path, "read_text", real)
     assert path.read_text(encoding="utf-8") == body
+
+
+def test_an_unreadable_status_keeps_its_refused_ids_until_it_can_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Unreadable at the start and at each state shown: never written over, so the ids
+    # an earlier run kept come back once it reads again, with the new one.
+    monkeypatch.setattr(wecom_server, "STATUS_RETRY_S", 0.05)  # flake-ok: polled below
+    state = tmp_path / "servers" / "wecom-momo"
+    state.mkdir(parents=True)
+    path = state / wecom_server.STATUS_FILE
+    path.write_text(
+        json.dumps({"state": "", "refused_senders": [{"id": "bob", "at": 10.0}]}),
+        encoding="utf-8",
+    )
+    real = Path.read_text
+    blocked = {"on": True}
+
+    def unreadable(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == path and blocked["on"]:
+            raise PermissionError(13, "denied")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+
+    def ids() -> list[str]:
+        try:
+            raw = json.loads(real(path, encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        return [r["id"] for r in raw.get("refused_senders", [])]
+
+    async def main() -> None:
+        fake = FakeWeCom()
+        await fake.start()
+        try:
+            mcp = wecom_server.create_server(_env(state, fake.url))
+            async with mcp.settings.lifespan(mcp):
+                with anyio.fail_after(default_timeout()):
+                    await fake.subscribed.wait()
+                await fake.callback(text_body("m1", "hi", user="carol"))
+                await anyio.sleep(0.2)  # flake-ok: proves nothing is written meanwhile
+                assert ids() == ["bob"]
+                blocked["on"] = False
+                await async_wait_until(lambda: ids() == ["bob", "carol"], off_loop=True)
+        finally:
+            await fake.stop()
+
+    anyio.run(main)

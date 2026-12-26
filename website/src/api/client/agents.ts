@@ -98,6 +98,8 @@ export interface BotChannelConnection {
   connecting?: boolean
   /** WeCom: an inbox this connection kept cannot be read; it tries again. */
   inbox_unreadable?: boolean
+  /** WeCom: its Bot ID was changed outside the Bots page; it needs a new connection. */
+  bot_id_changed?: boolean
   /** WeCom: the last senders (at most 5) its server refused and the list still lacks,
    *  each with when it last wrote (epoch seconds), so an owner finds their own id. */
   refused_senders?: { id: string; at: number }[]
@@ -162,6 +164,9 @@ export interface BotChannelSave {
   add_senders?: string[]
   /** Ids the gateway takes out of the stored list under its config lock. */
   remove_senders?: string[]
+  /** On an edit, the connection the dialog or row was read from: a save made after
+   *  another tab replaced it (a new Bot ID) is refused, never applied to the new one. */
+  entry?: string
   /** Empty is every conversation; left out keeps the stored list. */
   allow_conversations?: string[]
   /** The owner's own member id on the chat app; empty clears it, left out keeps it. */
@@ -857,8 +862,10 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
       ).then(j) as Promise<BotChannelsRead>,
     saveBotChannel: (slug: string, kind: string, body: BotChannelSave) =>
       put('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind), body).then(j) as Promise<BotChannelsRead>,
-    removeBotChannel: (slug: string, kind: string, member: string) =>
-      del('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind) + '?member=' + encodeURIComponent(member)).then(j) as Promise<BotChannelsRead>,
+    // *entry* is the connection the dialog was opened on: a remove made after another
+    // tab replaced it is refused instead of removing the new one.
+    removeBotChannel: (slug: string, kind: string, member: string, entry = '') =>
+      del('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind) + '?member=' + encodeURIComponent(member) + (entry ? '&entry=' + encodeURIComponent(entry) : '')).then(j) as Promise<BotChannelsRead>,
     // Restarts one connection's server from its saved entry; no other server restarts.
     restartBotChannel: (slug: string, member: string, server: string) =>
       post('/api/members/' + encodeURIComponent(slug) + '/channels/restart', { member, server }).then(j) as Promise<BotChannelsRead>,

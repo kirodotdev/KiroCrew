@@ -22239,7 +22239,8 @@
       "bot_channels_wecom_refused": "No está en la lista: {{id}}, {{ago}}",
       "bot_channels_wecom_add": "Añadir",
       "bot_channels_status_connecting": "Conectando con WeCom.",
-      "bot_channels_status_inbox_unreadable": "Sin conectar: no se pueden leer los mensajes guardados de esta conexión. Reintentando."
+      "bot_channels_status_inbox_unreadable": "Sin conectar: no se pueden leer los mensajes guardados de esta conexión. Reintentando.",
+      "bot_channels_status_bot_id_changed": "Sin conectar: este Bot ID se cambió fuera de esta página. Vuelve a escribir aquí el Bot ID o da un nombre nuevo a una entrada escrita a mano."
     },
     "tasksCapacityCard": {
       "title": "Tareas y capacidad",

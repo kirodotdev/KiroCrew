@@ -22746,7 +22746,8 @@
       "bot_channels_wecom_refused": "Нет в списке: {{id}}, {{ago}}",
       "bot_channels_wecom_add": "Добавить",
       "bot_channels_status_connecting": "Подключение к WeCom.",
-      "bot_channels_status_inbox_unreadable": "Не подключено: сохранённые сообщения этого подключения не читаются. Повторная попытка."
+      "bot_channels_status_inbox_unreadable": "Не подключено: сохранённые сообщения этого подключения не читаются. Повторная попытка.",
+      "bot_channels_status_bot_id_changed": "Не подключено: этот Bot ID изменили вне этой страницы. Введи Bot ID здесь заново или дай записи, написанной вручную, новое имя."
     },
     "tasksCapacityCard": {
       "title": "Задачи и ёмкость",
