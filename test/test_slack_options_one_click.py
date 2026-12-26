@@ -302,6 +302,37 @@ class TestReviewEdges:
         assert "<!date^1760000000^{time}|" in text and text.endswith(" UTC>")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "choice", [_LONG, "Approve" + " " * 80 + "and also delete production DB"]
+    )
+    async def test_the_answered_card_shows_the_whole_choice_that_was_sent(self, world, choice):
+        orch, sent = world
+        await interactions.dispatch(_click([choice, "Other"], 0))
+        await _settle()
+        assert sent.call_args.args[3] == choice
+        line = orch.slack.update_message.call_args.kwargs["blocks"][-1]["elements"][0]["text"]
+        assert f"chose *{choice}* · " in line
+
+    @pytest.mark.parametrize(
+        "chosen",
+        [
+            ["a" * 1500, "b" * 1500],
+            # Fits as written, but not once each "&" is escaped to "&amp;".
+            ["&" * 600],
+        ],
+    )
+    def test_choices_too_long_for_the_line_show_as_their_buttons_did(self, chosen):
+        from kiro_crew.slack.format import (
+            build_options_answered_blocks,
+            escape_mrkdwn,
+            options_button_label,
+        )
+
+        text = build_options_answered_blocks("U1", chosen, 1_760_000_000)[0]["elements"][0]["text"]
+        names = ", ".join(f"*{escape_mrkdwn(options_button_label(c))}*" for c in chosen)
+        assert text.startswith(f"✅ <@U1> chose {names} · <!date^")
+
+    @pytest.mark.asyncio
     async def test_cancelling_the_modal_frees_the_held_card(self, world):
         orch, _ = world
         await interactions.dispatch(_open(["A", "B"], msg_ts="m-cancel"))
