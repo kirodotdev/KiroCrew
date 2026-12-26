@@ -215,8 +215,9 @@ def with_codex_turn_reason(error: object, reason: str | None) -> object:
 
     Any other error, or no reason, is returned unchanged. The reason goes
     through the same envelope unwrap as a failure written as text, redacted and
-    bounded, so ``_raise_acp_error`` renders ``Codex turn failed.: <reason>``
-    and the credential-mask note can match it.
+    bounded. The message loses its final period, so ``_raise_acp_error``
+    renders ``Codex turn failed: <reason>`` and the credential-mask note can
+    match it.
     """
     if (
         not reason
@@ -226,7 +227,7 @@ def with_codex_turn_reason(error: object, reason: str | None) -> object:
     ):
         return error
     detail = redact_text(_service_error_detail(reason)[:_CODEX_TURN_REASON_MAX])
-    return {**error, "data": detail}
+    return {**error, "message": CODEX_BARE_TURN_FAILURE.rstrip("."), "data": detail}
 
 
 #: How many launch labels one session's record keeps for the recycle notice. A

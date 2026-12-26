@@ -424,14 +424,14 @@ class TestABareTurnFailureKeepsTheReason:
         _events, exc = await _run(_handle([_retry_error(_EXPORT_TIMEOUT), BARE_FAILURE]))
 
         assert isinstance(exc, AcpError)
-        assert str(exc) == f"Codex turn failed.: {_EXPORT_TIMEOUT}"
+        assert str(exc) == f"Codex turn failed: {_EXPORT_TIMEOUT}"
 
     @pytest.mark.asyncio
     async def test_the_last_reason_of_the_turn_wins_and_its_envelope_is_unwrapped(self):
         frames = [_retry_error("first"), LATE_ERROR, BARE_FAILURE]
         _events, exc = await _run(_handle(frames))
 
-        assert str(exc) == f"Codex turn failed.: {_PROVIDER_MESSAGE} (HTTP 400)"
+        assert str(exc) == f"Codex turn failed: {_PROVIDER_MESSAGE} (HTTP 400)"
 
     @pytest.mark.asyncio
     async def test_with_no_reason_the_failure_is_unchanged(self):

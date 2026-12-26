@@ -665,8 +665,9 @@ the adapter's tool-call, plan and permission frames to AIR shapes. Members of
   said one, came earlier only as a `session_info_update` with
   `_meta.codex.error` (an error that will be retried). The handle keeps the
   last such message of the turn (`codex_reported_error`) and puts it in the bare
-  answer's `data` (`with_codex_turn_reason`, redacted, 2000 chars at most), so
-  the user reads `Codex turn failed.: <reason>` and the credential-mask note can
+  answer's `data` (`with_codex_turn_reason`, redacted, 2000 chars at most) and
+  drops the message's final period, so the user reads
+  `Codex turn failed: <reason>` and the credential-mask note can
   match it.
 
 claude-agent-acp (`ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR`) does it the other way

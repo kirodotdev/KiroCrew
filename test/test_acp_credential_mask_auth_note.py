@@ -318,12 +318,12 @@ async def test_an_aws_auth_failure_at_a_turn_names_the_cookie_store_the_mask_hid
     ],
 )
 async def test_a_failed_credential_export_at_a_turn_names_the_mask_once(reason):
-    # The bare ``Codex turn failed.`` with the reason the handle carried onto it
-    # (``with_codex_turn_reason``): codex runs the export under the same mask.
-    frame = {"code": -32603, "message": "Codex turn failed.", "data": reason}
+    # The bare ``Codex turn failed.`` as ``with_codex_turn_reason`` rewrites it,
+    # with the turn's reason: codex runs the export under the same mask.
+    frame = {"code": -32603, "message": "Codex turn failed", "data": reason}
     error = await _turn_error(_turn_provider(frame, hidden=_COOKIE_MASK))
     text = str(error)
-    assert text.startswith(f"Codex turn failed.: {reason}")
+    assert text.startswith(f"Codex turn failed: {reason}")
     assert text.count(_note(hidden=_COOKIE_MASK)) == 1
     assert "credential export command" in _note(hidden=_COOKIE_MASK)
 
