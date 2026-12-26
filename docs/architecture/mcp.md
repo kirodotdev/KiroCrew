@@ -1912,6 +1912,50 @@ own spec. One record keyed by template name.
   below (`live_sessions_apply_mcp_live`); a session that cannot apply it live picks it
   up on the next session.
 
+### A Bot's servers over the Crew API
+
+`/v1/crew/owner/bots/{slug}/mcp-servers` (`dashboard/crew_api_owner_bot_mcp.py`) lets the
+machine owner list and read the servers of a Bot's own agent file
+(`mates/agents/<id>.json`) with no dashboard. It reads through the service behind the
+Bot's Capabilities page and writes nothing.
+
+- **Who gets the server.** The Bot's worker sessions (`kirocrew-mate-worker`). The Bot's
+  own chat runs `kirocrew-mate-conductor` and does not get it, and neither does a
+  `POST /v1/responses` turn that names the Bot.
+- **Values.** A read never gives back the value of an environment variable or a header,
+  only whether it is set and where it is kept (`stored_in`): in the vault (`vault`), in
+  the Bot's file (`agent_file`), or, for a server an enabled app brought, in the app's
+  registration (`app_registration`), since the worker starts that server as the app
+  registers it and editing the file would not change the value. A client treats a value
+  it does not know as an unknown source.
+- **A bad file.** The shown fields of every server in the Bot's file are checked, and
+  `autoApprove` must be a list of tool names. One wrong type makes the whole file 409
+  `invalid_spec`. A field no read shows (`_meta`, `timeout`, `disabledTools`) is not
+  looked at. A file the safe read refuses (a link, broken or not, a hard link, a file
+  over the size limit) or one that is not an agent is the same 409. A disk that fails the
+  read (no permission, an I/O error, a Windows link that could not be read, a file that
+  was seen and then was gone) is 503 `capabilities_unavailable`, and so is an unreadable
+  worker template, whose message says the Bot's own file is not at fault. The answer
+  comes from one read: nothing opens the file again to guess why. The gates that answer
+  before routing (the sign-in lock, the prune hold) match the path as sent, so a server
+  name holding `%2F` still gets the contract's error body.
+- **Which file is read.** `mate_capabilities._load_spec` judges the file it opened, not
+  only the name. It has to be the same file as the one at the Bot's name, by identity and
+  not by spelling, and a link at the name is refused, so a link put there after the checks
+  is never read. Every caller of `_load_spec` gets this.
+- **An app's registration.** The app wrote it, so a wrong type there does not refuse the
+  Bot's file. The whole registration is masked first. The row then shows what the launch
+  starts, from the launch's own reader (`acp.session_mcp.acp_server_element`, through
+  `agent_sdk.agent_specs.started_server`): arguments that are not a list read as `[]`, and
+  an `env` that is not a map as `{}`. A `command` that is not text shows no launch line,
+  and neither does a list of arguments that holds anything but text: the launch starts
+  such an argument as its JSON text, where a credential cannot be told from the rest.
+- **Deadline.** Both routes run their read on the Capabilities page's pool
+  (`handlers/_bounded_read.py`), so a drive that hangs is answered 503
+  `capabilities_unavailable` and holds no thread the rest of the gateway shares.
+- **Status.** `disabled`, or `not_checked`: no route tries a server, so an answer never
+  says that one works, nor why one does not start.
+
 ### Live reconcile: when no restart is needed at all
 
 kiro-cli 2.10.0+ watches `~/.kiro/agents` and `mcp.json` and reconciles a

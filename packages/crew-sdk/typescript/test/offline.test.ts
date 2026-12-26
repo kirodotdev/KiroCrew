@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import * as sdk from '../src/index.js';
-import { createChat, createChatMessage, createCrew, createInboundWebhook, CrewApiError, getConversation, listModels, StreamClosedError, unwrap } from '../src/index.js';
+import { createChat, createChatMessage, createCrew, createInboundWebhook, CrewApiError, getConversation, listModels, listOwnerBotMcpServers, StreamClosedError, unwrap } from '../src/index.js';
 
 // Compiled to dist/test/, so the spec is three levels up.
 const spec = JSON.parse(
@@ -368,4 +368,26 @@ test("a Responses stream's error event is yielded, not thrown", async () => {
 test('openaiOptions change only the address and the key', async () => {
   const crew = createCrew({ baseUrl: 'http://127.0.0.1:5476/', token: 'tok-1' });
   assert.deepEqual(await crew.openaiOptions(), { baseURL: 'http://127.0.0.1:5476/v1', apiKey: 'tok-1' });
+});
+
+test("a Bot's servers decode whatever an app registered", async () => {
+  const row = { object: 'crew.bot_mcp_server', revision: 'r1', status: { state: 'not_checked' } };
+  const data = [
+    { ...row, name: 'notes:args', command: '/n', args: [], env: {} },
+    { ...row, name: 'notes:text', command: '/n', args: ['80'], env: { PORT: { set: true, stored_in: 'app_registration' } } },
+    { ...row, name: 'notes:none' },
+    { ...row, name: 'later', url: 'https://a.example.com/', headers: { A: { set: true, stored_in: 'somewhere_new' } } },
+  ];
+  const { fetch } = fake(() => json(200, { object: 'list', revision: 'r1', data }));
+  const crew = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  const listed = unwrap(await listOwnerBotMcpServers({ client: crew.client, path: { slug: 'desk' } }));
+  assert.deepEqual(
+    listed.data.map((server) => server.args),
+    [[], ['80'], undefined, undefined],
+  );
+  // Assigned to a string: a closed union would not compile with the last one.
+  const later: string | undefined = listed.data[3]?.headers?.['A']?.stored_in;
+  assert.equal(later, 'somewhere_new');
+  assert.equal(listed.data[1]?.env?.['PORT']?.stored_in, 'app_registration');
+  assert.equal(listed.data[2]?.command, undefined);
 });

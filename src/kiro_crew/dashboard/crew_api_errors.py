@@ -68,13 +68,19 @@ CONTRACT_REFUSAL_PREFIXES = (
     "/v1/crew/chats",
     "/v1/crew/inbound-webhooks",
 )
-#: The same for the one-Bot routes ``/v1/crew/owner/bots/{slug}``, its ``/avatar`` and ``/wake``,
-#: matched whole: the Bot's other routes, such as ``/goals``, keep their shape.
-_CONTRACT_REFUSAL_PATHS = re.compile(r"/v1/crew/owner/bots/[^/]+(?:/avatar|/wake)?")
+#: The same for the one-Bot routes ``/v1/crew/owner/bots/{slug}``, its ``/avatar``, ``/wake`` and
+#: ``/mcp-servers``, matched whole: the Bot's other routes, such as ``/goals``, keep their shape.
+_CONTRACT_REFUSAL_PATHS = re.compile(
+    r"/v1/crew/owner/bots/[^/]+(?:/avatar|/wake|/mcp-servers(?:/[^/]+)?)?"
+)
 
 
 def answers_refusals_in_contract_shape(path: str) -> bool:
-    """Whether a gate's refusal of *path* is written as a contract error."""
+    """Whether a gate's refusal of *path* is written as a contract error.
+
+    *path* is the path as sent, not decoded: a server name such as ``npm:@a/b`` is sent
+    as ``npm:@a%2Fb`` and stays one segment.
+    """
     return _CONTRACT_REFUSAL_PATHS.fullmatch(path) is not None or any(
         path == p or path.startswith(p + "/") for p in CONTRACT_REFUSAL_PREFIXES
     )

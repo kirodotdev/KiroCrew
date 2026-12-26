@@ -8,7 +8,9 @@ The shared execution-prompt reader (``context_assembly.agent_spec``) takes KAS's
 prompt spelling, ``file://`` expansion and path check here too, the dashboard's
 unread-prompt notice its wording and backend gate, and a script cron's MCP client
 (``cron_script_mcp``) reads how KAS's header bridge dials a remote entry, and a channel
-turn's spec-hook gate (``channel_spec_hooks``) asks whether its read finds a spec.
+turn's spec-hook gate (``channel_spec_hooks``) asks whether its read finds a spec. The
+Crew API's read of a Bot's servers (``dashboard.crew_api_owner_bot_mcp``) shows an
+app's server as a session would start it.
 Application code may not import ``kiro_crew.acp``
 (``scripts/check_agent_sdk_boundary.py``), so this module is the one seam they
 reach those reads through.
@@ -160,6 +162,26 @@ def session_mcp_server_is_disabled(
     return session_mcp.session_mcp_server_is_disabled(
         name, agent, work_dir=work_dir, session_key=session_key
     )
+
+
+def started_server(name: str, entry: Any) -> dict[str, Any] | None:
+    """What a session starts for the ``mcpServers`` *entry*, or ``None`` when it starts nothing.
+
+    ``acp.session_mcp.acp_server_element``, the launch's own reading of an entry written by
+    hand, with ``env`` and ``headers`` given back as maps. The launch reads arguments that
+    are not a list as none, and a number as its text, so a caller that shows a server says
+    what runs.
+    """
+    from kiro_crew.acp import session_mcp
+
+    element = session_mcp.acp_server_element(name, entry)
+    if element is None:
+        return None
+    return {
+        key: {pair["name"]: pair["value"] for pair in value} if key in ("env", "headers") else value
+        for key, value in element.items()
+        if key != "name"
+    }
 
 
 def switched_off_tools(spec: dict[str, Any] | None) -> frozenset[tuple[str, str]]:
