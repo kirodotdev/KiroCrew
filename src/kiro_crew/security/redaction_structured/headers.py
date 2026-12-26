@@ -11,7 +11,7 @@ scheme, the cookie name, the flag, the keyword and every other field stay.
 - ``cookie``: in a ``Cookie:`` header every ``name=value`` pair, in ``Set-Cookie:``
   the first, whose name marks a session or a token (a CSRF token grants nothing alone);
 - ``curl_user``: the password of ``curl -u user:password`` (also ``--user``), only when
-  ``curl`` is the command word on that line;
+  ``curl`` is the command word on that line or of the quoted string around it;
 - ``mysql_password``: ``-p<password>`` glued to its flag (a blank after ``-p`` makes the
   client prompt, and the next word names a database) and ``--password=<password>``;
 - ``docker_login``: ``-p <password>`` and ``--password <password>`` (or ``=``) of a
@@ -34,6 +34,7 @@ import base64
 import binascii
 import bisect
 import functools
+import itertools
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import replace
@@ -396,6 +397,7 @@ class _Walk:
         "_cur_lo",
         "_head_lo",
         "_head_words",
+        "_quoted",
         "_raw",
         "_raw_read",
         "_scan",
@@ -439,6 +441,7 @@ class _Walk:
         self._cur_hi = -1
         self._head_lo = -1
         self._head_words: list[tuple[int, int]] = []
+        self._quoted: tuple[list[int], list[int]] = ([], [])
 
     def _enter(self, pos: int) -> None:
         """Make the value's own line current. Lines are entered in rising order and never
@@ -531,7 +534,8 @@ class _Walk:
     def runs_curl(self, at: int) -> bool:
         """Whether one of the first three words of ``text[line_start:at]`` (``|`` read as a
         blank) is ``curl`` or ends in ``/curl``, where ``line_start`` follows the last line
-        break before *at*.
+        break before *at*, or whether *at* lies in a string of that line that starts with
+        ``curl`` (:func:`_quoted_curls`).
 
         Those words are the line's own first three words, the last one cut at *at*: a blank
         or ``|`` splits the head exactly where it splits the whole line. So the line's first
@@ -550,6 +554,7 @@ class _Walk:
                 spans.append((lo + p, lo + p + len(word)))
                 p += len(word)
             self._head_lo, self._head_words = lo, spans
+            self._quoted = _quoted_curls(line)
         text = self.text
         for ws, we in self._head_words:
             if ws >= at:
@@ -559,7 +564,31 @@ class _Walk:
                 e - ws >= 5 and text.startswith("/curl", e - 5)
             ):
                 return True
-        return False
+        starts, ends = self._quoted
+        k = bisect.bisect_left(starts, at - lo)
+        return k > 0 and ends[k - 1] > at - lo
+
+
+def _quoted_curls(line: str) -> tuple[list[int], list[int]]:
+    """Where the strings of *line* that start with ``curl`` and a blank begin, in order, and
+    for each the furthest end of those up to it. A string ends at its own quote with no more
+    backslashes before it than its first quote has, else with the line. One pass per quote."""
+    spans: list[tuple[int, int]] = []
+    for quote in _QUOTES:
+        if quote + "curl " not in line:
+            continue
+        opened: list[tuple[int, int]] = []  # (start, backslashes), backslashes rising
+        at, last = line.find(quote), -1
+        while at != -1:
+            depth = at - (last + 1) - len(line[last + 1 : at].rstrip("\\"))
+            while opened and opened[-1][1] >= depth:
+                spans.append((opened.pop()[0], at))
+            if line.startswith("curl ", at + 1):
+                opened.append((at, depth))
+            last, at = at, line.find(quote, at + 1)
+        spans.extend((start, len(line)) for start, _ in opened)
+    spans.sort()
+    return [s for s, _ in spans], list(itertools.accumulate((e for _, e in spans), max))
 
 
 def _walk_keep(text: str, start: int, end: int, row: HeaderRow, walk: _Walk) -> bool:
