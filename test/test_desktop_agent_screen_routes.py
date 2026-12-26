@@ -290,7 +290,9 @@ async def test_a_turn_that_fails_calls_off_what_it_has_in_the_making(gateway) ->
     from kiro_crew.dashboard.chat_turn import queue_cycle
 
     slot = gateway.state._slots["desk"]
-    gateway.world.child.measuring = lambda: queue_cycle._end_desktop_agent_turn(slot, failed=True)
+    gateway.world.child.measuring = lambda: queue_cycle._end_desktop_agent_turn(
+        gateway.state, slot, failed=True
+    )
     status, answer = await gateway.call(routes.DRAW_PATH, DRAW)
     assert (status, answer["code"]) == (409, "not_drawn") and gateway.world.child.scenes == []
 
@@ -314,7 +316,7 @@ async def test_the_gateways_own_hooks_take_a_drawing_down(gateway, how) -> None:
         hold.turn_ended(DESK)  # it outlives its run, so the hold alone would miss it
         cuda.computer_use_turned_off()
     elif how == "failed turn":
-        queue_cycle._end_desktop_agent_turn(slot, failed=True)
+        await queue_cycle._end_desktop_agent_turn(gateway.state, slot, failed=True)
     else:
         hold.start_run("dashboard:next")
     await gateway.world.settle()
@@ -329,8 +331,10 @@ async def test_a_turn_that_completed_leaves_it_and_the_gateways_end_does_not(wor
     try:
         await gateway.call(routes.DRAW_PATH, DRAW)
         # The turn's own end, and then its queue's.
-        queue_cycle._end_desktop_agent_turn(gateway.state._slots["desk"], failed=False)
-        queue_cycle._end_desktop_agent_turn(gateway.state._slots["desk"])
+        await queue_cycle._end_desktop_agent_turn(
+            gateway.state, gateway.state._slots["desk"], failed=False
+        )
+        await queue_cycle._end_desktop_agent_turn(gateway.state, gateway.state._slots["desk"])
         await world.settle()
         assert hold_mod.get_hold().snapshot().state == "idle" and world.child.up
     finally:
