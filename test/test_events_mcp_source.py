@@ -227,14 +227,14 @@ async def test_a_gone_chat_ends_its_rows(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_subscribe_refusals_name_the_cause(tmp_path: Path) -> None:
-    push_only = [{"name": "thing.happened", "delivery": ["push"]}]
+    webhook_only = [{"name": "thing.happened", "delivery": ["webhook"]}]
     holders = _Holders(
-        {"fake": _Holder(LISTED), "push": _Holder(push_only), "down": _Holder([], fail="x")}
+        {"fake": _Holder(LISTED), "hook": _Holder(webhook_only), "down": _Holder([], fail="x")}
     )
     source = _source(tmp_path, _Inbox(), holders)
     cases = {
         "nobody": "server_not_attached",
-        "push": "unsupported_delivery",
+        "hook": "unsupported_delivery",
         "down": "unavailable",
     }
     for server, code in cases.items():
@@ -243,6 +243,19 @@ async def test_subscribe_refusals_name_the_cause(tmp_path: Path) -> None:
         assert refused.value.code == code, server
     # Every hold a call took is given back, refused or not.
     assert all(count == 0 for count in holders.held.values()), holders.held
+
+
+@pytest.mark.asyncio
+async def test_a_type_offered_by_push_is_subscribed_as_push(tmp_path: Path) -> None:
+    pushed = [{"name": "thing.happened", "delivery": ["push"], "inputSchema": SCHEMA}]
+    holders = _Holders({"fake": _Holder(LISTED), "push": _Holder(pushed)})
+    source = _source(tmp_path, _Inbox(), holders)
+    for server, mode in (("fake", "poll"), ("push", "push")):
+        held = await source.subscribe(
+            SESSION, ADDRESS, server, "thing.happened", {"topic": "a"}, "Check it."
+        )
+        assert held["mode"] == mode, server
+    await source.close()
 
 
 @pytest.mark.asyncio
