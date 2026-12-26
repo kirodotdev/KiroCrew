@@ -76,6 +76,7 @@ claim that a hostile in-process agent is fully contained.
 |--------|------|
 | `aws.py` | The `run_aws` chokepoint for captured AWS CLI calls — fixed argv, no shell, sandbox-wrapped, `--profile` only (never boto3, never a raw key), and a child environment without the gateway's Python interpreter settings (`sandbox.without_python_env`), because aws-cli v1 is a Python program, and without the gateway-owned credentials the standard launcher keeps (`sandbox.scrub_agent_denied_env`). On Linux a launch that another process's config save refused under the sandbox pin runs once more (`sandbox.refused_by_config_save`, see [security](security.md)), unless a signal ended it. `checked`/`checked_json`; `AccessDenied → exact IAM action` mapping; `env_credentials_hint()`; `configured_region(profile)`, the profile's own Region from the AWS config file (`aws configure get region`, "" when unset or in an agent session), which `cloud doctor` compares with the default Region it checks; `warn_if_started_from_agent_session()`, the gateway's log-only post-READY WARNING when its own process reads as an agent session (`_in_agent_session`, the check `assert_human_action` refuses on), e.g. restarted from an agent's shell. |
 | `ec2.py` | `deploy`/`status`/`stop`/`start`/`destroy` via `aws cloudformation` + `ec2`; AZ- **and egress-**aware `discover_network` + `resolve_explicit_subnet` (`--subnet` pin, same guarantees); tag-based stateless discovery (`list_instances` drops an instance EC2 reports terminated, shutting down, or no longer has, so a crew whose stack was deleted leaves `list` as `status`/`destroy` already report it absent); `_validate_cidr`. `find_stack` verifies BOTH `kirocrew:managed=true` AND `kirocrew:instance==<tag>` before status/stop/start/destroy touch a stack — so a same-prefix managed stack with a different instance tag can't be acted on by the wrong `--tag`. It reads a stack as absent only on CloudFormation's own `Stack with id <name> does not exist`; any other failure, an expired SSO sign-in's `Token for ... does not exist` included, raises, so `destroy` never reports a stack it could not read as already gone. |
+| `ec2_block_public_access.py` | Whether VPC Block Public Access drops a subnet's internet-gateway traffic: `blocked_subnets` reads each subnet's own `BlockPublicAccessStates` from the `describe-subnets` rows (exclusions and the owner's setting already applied); `refusal` is the error `discover_network` and `resolve_explicit_subnet` raise for a blocked internet-gateway subnet. A row with no state is one INFO log line and "not blocked". |
 | `ec2_failure.py` | The plain-words cause `ec2.deploy` puts ahead of a failed `cloudformation deploy`: a denied action, an EC2 account refusal (vCPU quota, account validation) or no capacity in a zone, and the zone a capacity refusal names, which `deploy` uses to retry in another zone. |
 | `instance_types.py` | The launch form's custom instance type: `list_offered` reads `describe-instance-type-offerings` (per Availability Zone) and `describe-instance-types` (current generation, not bare metal), keeps the m, t, c and r families with an arm64 or x86_64 CPU and lists those with at least 16 GiB (Kiro Crew's memory floor, the one every size tier keeps; `find_offered` refuses a smaller offered type saying Kiro Crew needs at least 16 GB memory), and caches the list per (profile, Region) for five minutes; `custom_tier` turns an offered type into a `SizeTier` whose architecture picks the AMI and whose type drives `discover_network`'s zone filter. Offered is not in stock: capacity is known only at launch. |
 | `github_tag_probe.py` | `public_tag_exists`: confirms a release tag on the default public repository with one HTTPS GET of GitHub's exact-ref API, for `ec2.release_tag_exists` when this machine has no trusted `git`. Spawns nothing; a 404 is a WARNING and a miss, any other non-200 or error a WARNING and "could not tell" (`None`). |
@@ -255,6 +256,32 @@ interface it points to was deleted, or the IGW detached) gives no egress either,
 `_subnet_egress_kinds` returns its target beside the egress map, so both
 refusals name the dead route (subnet and target) instead of only asking for a
 route the table already has.
+
+An internet-gateway subnet also needs **VPC Block Public Access** to let its
+traffic through. In `block-ingress` or `block-bidirectional` mode a host's traffic
+through an internet gateway is dropped unless an `allow-bidirectional` exclusion covers
+its VPC or subnet (an `allow-egress` exclusion lets traffic out only through a NAT
+gateway or an egress-only internet gateway), so a host there gets a public address but
+reaches neither the internet nor SSM through the internet gateway, and the launch would
+wait for its `WaitCondition` until it times out. When discovery finds no NAT subnet,
+`ec2_block_public_access.blocked_subnets` reads each internet-gateway subnet's own
+state (`BlockPublicAccessStates` in the `describe-subnets` rows it already has; EC2
+applies the exclusions and, for a shared subnet, the owner's setting, so an excluded
+subnet reads `off`) and leaves out every subnet in either blocking mode. With none
+left it refuses before any stack is created (the source uploaded for the launch is
+deleted, best effort; the account-wide boundary policy and source bucket stay, as for
+any refused launch): an `AWSError` whose `action` is `ec2:DescribeVpcBlockPublicAccessOptions` and
+whose `summary` names the subnet's mode, what was refused (the pinned subnet, or the
+VPC's internet-gateway subnets this launch can use) and the Region, says what the internet gateway can no
+longer carry (downloads and SSM; it says nothing of SSM endpoints), and gives the fix:
+a subnet routed to a NAT gateway that Block Public Access lets out (in
+`block-bidirectional` mode the gateway's subnet needs an `allow-egress` exclusion), or
+an allow-bidirectional exclusion for the VPC or subnet. A `--subnet` pin to
+such a subnet is refused the same way, so the dashboard's subnet check answers it as
+`invalid_subnet` under the Subnet ID field. A NAT subnet is still picked first without
+this check. A row with no state (an `aws` CLI too old to know the field) logs one INFO
+line and counts as not blocked, so the launch chooses as before. The check makes no
+new AWS call, so the launcher policy needs nothing new.
 
 With no default VPC, discovery falls back to the Region's only VPC (none, or two
 or more, is the "no default VPC" error, which gives the Region and the count of
