@@ -59,6 +59,8 @@ LINUX_SOCKETS = (
     str(PurePosixPath("/", "run", "tailscale", "tailscaled.sock")),
 )
 MACOS_SOCKETS = (str(PurePosixPath("/", "var", "run", "tailscaled.socket")),)
+#: The fixed id of macOS's system group ``daemon``, the group of ``/var/run``.
+MACOS_DAEMON_GID = 1
 #: The standalone macOS app publishes its LocalAPI port as a symlink target here
 #: and the matching token in ``sameuserproof-<port>``. Root-owned.
 MACOS_MACSYS_DIR = "/Library/Tailscale"
@@ -90,10 +92,15 @@ class Answer:
 
 
 def _root_owned_and_sealed(path: str) -> bool:
-    """Whether *path* and its directory are owned by root and not writable by others.
+    """Whether *path* and its directory are owned by root and sealed from the gateway user.
 
     The LocalAPI is an identity oracle here, so a socket or token file someone
-    else could replace is not one to trust.
+    else could replace is not one to trust. A world-writable directory is
+    refused. A group-writable one is accepted only for the macOS daemon socket
+    in a directory of group ``daemon`` (stock ``/var/run`` is ``root:daemon``
+    ``0775``) that the gateway user cannot write; a root gateway, for whom the
+    access check says nothing, still refuses it. Every other socket, the macOS
+    token file and the CLI check refuse any group-writable directory.
     """
     try:
         st_file = os.lstat(path)
@@ -104,7 +111,16 @@ def _root_owned_and_sealed(path: str) -> bool:
         return False
     if st_file.st_uid != 0 or st_dir.st_uid != 0:
         return False
-    return not (st_dir.st_mode & 0o022)
+    if st_dir.st_mode & 0o002:
+        return False
+    if not st_dir.st_mode & 0o020:
+        return True
+    if not IS_MACOS or path not in MACOS_SOCKETS or st_dir.st_gid != MACOS_DAEMON_GID:
+        return False
+    # getattr: os.geteuid does not exist on Windows.
+    if getattr(os, "geteuid", lambda: -1)() == 0:
+        return False
+    return not os.access(os.path.dirname(path) or "/", os.W_OK)
 
 
 class _UnixHTTPConnection(http.client.HTTPConnection):
@@ -158,6 +174,7 @@ def _unix_socket_paths() -> tuple[str, ...]:
 
 
 def _localapi_unix(path: str) -> Answer | None:
+    failed = False
     for sock_path in _unix_socket_paths():
         if not os.path.exists(sock_path):
             continue
@@ -167,7 +184,8 @@ def _localapi_unix(path: str) -> Answer | None:
         answer = _http_get(_UnixHTTPConnection(sock_path, TIMEOUT_SECS), path, {})
         if answer is not None and answer.data is not None:
             return Answer(answer.data, METHOD_LOCALAPI_UNIX)
-    return None
+        failed = failed or answer is None
+    return Answer(None, METHOD_NONE, transient=True) if failed else None
 
 
 def _macsys_port_and_token() -> tuple[int, str] | None:
@@ -207,7 +225,7 @@ def _localapi_macsys(path: str) -> Answer | None:
     answer = _http_get(conn, path, {"Authorization": f"Basic {auth}"})
     if answer is not None and answer.data is not None:
         return Answer(answer.data, METHOD_LOCALAPI_MACSYS)
-    return None
+    return Answer(None, METHOD_NONE, transient=True) if answer is None else None
 
 
 def cli_candidates() -> list[tuple[str, str]]:
@@ -239,15 +257,16 @@ def _run_cli(cli: str, args: list[str]) -> tuple[Any | None, bool]:
 
 
 def _ask(localapi_path: str, cli_args: list[str]) -> Answer:
+    transient = False
     for transport in (_localapi_unix, _localapi_macsys):
         try:
             answer = transport(localapi_path)
         except Exception:  # noqa: BLE001 - a transport that cannot run answers nothing
             logger.debug("tailscale LocalAPI transport failed", exc_info=True)
             answer = None
-        if answer is not None:
+        if answer is not None and answer.data is not None:
             return answer
-    transient = False
+        transient = transient or (answer is not None and answer.transient)
     for cli, method in cli_candidates():
         data, was_transient = _run_cli(cli, cli_args)
         if data is not None:
@@ -258,7 +277,24 @@ def _ask(localapi_path: str, cli_args: list[str]) -> Answer:
 
 def whois(addr: str) -> Answer:
     """``whois`` of *addr* (``ip:port`` or ``ip``) from the daemon."""
-    return _ask(f"/localapi/v0/whois?addr={quote(addr, safe='')}", ["whois", "--json", addr])
+    return _ask(_whois_path(addr), ["whois", "--json", addr])
+
+
+def whois_unix(addr: str) -> Answer:
+    """``whois`` of *addr* from the vetted unix socket alone.
+
+    The standalone app's loopback port is not asked: the token proves this
+    process to the listener, never the listener to this process.
+    """
+    try:
+        path = _whois_path(addr)
+    except UnicodeEncodeError:  # a forwarded IPv6 scope that is not UTF-8
+        return Answer(None, METHOD_NONE)
+    return _localapi_unix(path) or Answer(None, METHOD_NONE)
+
+
+def _whois_path(addr: str) -> str:
+    return f"/localapi/v0/whois?addr={quote(addr, safe='')}"
 
 
 def status() -> Answer:
@@ -282,4 +318,5 @@ __all__ = [
     "status",
     "status_with_peers",
     "whois",
+    "whois_unix",
 ]

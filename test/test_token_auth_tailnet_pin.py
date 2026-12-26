@@ -67,6 +67,8 @@ def _tailnet_env(monkeypatch):
     def set_whois(result):
         mock = MagicMock(return_value=(result, False))
         monkeypatch.setattr(tailnet, "_run_json_detail", mock)
+        # With a trusted CLI, a missing answer never asks this machine's own daemon socket.
+        monkeypatch.setattr(tailnet, "_cli_path", lambda: "/usr/bin/tailscale")
         # The loopback client stands in for the daemon behind ``tailscale serve``.
         monkeypatch.setattr(tailnet, "loopback_client_is_daemon", lambda *_a: True)
         return mock

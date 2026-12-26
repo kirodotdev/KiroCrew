@@ -60,19 +60,34 @@ def test_a_symlink_is_not_trusted(tmp_path: Path) -> None:
     assert la._root_owned_and_sealed(str(link)) is False
 
 
-def _stat(uid: int, mode: int) -> SimpleNamespace:
-    return SimpleNamespace(st_uid=uid, st_mode=mode)
+def _stat(uid: int, mode: int, gid: int = la.MACOS_DAEMON_GID) -> SimpleNamespace:
+    return SimpleNamespace(st_uid=uid, st_gid=gid, st_mode=mode)
 
 
 @pytest.mark.parametrize(
-    ("dir_mode", "expected"),
-    [(0o040755, True), (0o040775, False), (0o040757, False)],
-    ids=["sealed", "group-writable-dir", "world-writable-dir"],
+    ("dir_mode", "euid", "writable", "expected"),
+    [
+        (0o040755, 1001, True, True),
+        (0o040775, 1001, False, True),
+        (0o040775, 1001, True, False),
+        (0o040775, 0, False, False),
+        (0o040757, 1001, False, False),
+    ],
+    ids=[
+        "sealed",
+        "group-writable-dir-gateway-cannot-write",
+        "group-writable-dir-gateway-can-write",
+        "group-writable-dir-root-gateway",
+        "world-writable-dir",
+    ],
 )
-def test_root_ownership_needs_a_directory_nobody_else_writes(
-    monkeypatch: pytest.MonkeyPatch, dir_mode: int, expected: bool
+def test_root_ownership_needs_a_directory_the_gateway_user_cannot_write(
+    monkeypatch: pytest.MonkeyPatch, dir_mode: int, euid: int, writable: bool, expected: bool
 ) -> None:
-    sock = "/run/tailscale/tailscaled.sock"
+    # Stock macOS /var/run is root:daemon 0775; the gateway user is not in daemon.
+    sock = "/var/run/tailscaled.socket"
+    monkeypatch.setattr(la.os, "geteuid", lambda: euid, raising=False)
+    monkeypatch.setattr(la.os, "access", lambda p, _m: writable and p == os.path.dirname(sock))
     real_lstat, real_stat = os.lstat, os.stat
 
     def lstat(p: Any, *a: Any, **kw: Any) -> Any:
@@ -83,7 +98,37 @@ def test_root_ownership_needs_a_directory_nobody_else_writes(
 
     monkeypatch.setattr(la.os, "lstat", lstat)
     monkeypatch.setattr(la.os, "stat", stat_)
+    monkeypatch.setattr(la, "IS_MACOS", True)
     assert la._root_owned_and_sealed(sock) is expected
+
+
+@pytest.mark.parametrize(
+    ("path", "macos", "gid"),
+    [
+        (la.MACOS_SOCKETS[0], True, 20),
+        (la.MACOS_SOCKETS[0], False, la.MACOS_DAEMON_GID),
+        (la.LINUX_SOCKETS[0], False, la.MACOS_DAEMON_GID),
+        (la.MACOS_MACSYS_DIR + "/sameuserproof-41112", True, la.MACOS_DAEMON_GID),
+    ],
+    ids=["other-group", "not-macos", "linux-socket", "macos-token-file"],
+)
+def test_only_the_macos_socket_in_a_daemon_group_directory_may_be_group_writable(
+    monkeypatch: pytest.MonkeyPatch, path: str, macos: bool, gid: int
+) -> None:
+    real_lstat, real_stat = os.lstat, os.stat
+
+    def lstat(p: Any, *a: Any, **kw: Any) -> Any:
+        return _stat(0, 0o140755) if p == path else real_lstat(p, *a, **kw)
+
+    def stat_(p: Any, *a: Any, **kw: Any) -> Any:
+        return _stat(0, 0o040775, gid) if p == os.path.dirname(path) else real_stat(p, *a, **kw)
+
+    monkeypatch.setattr(la, "IS_MACOS", macos)
+    monkeypatch.setattr(la.os, "geteuid", lambda: 1001, raising=False)
+    monkeypatch.setattr(la.os, "access", lambda _p, _m: False)
+    monkeypatch.setattr(la.os, "lstat", lstat)
+    monkeypatch.setattr(la.os, "stat", stat_)
+    assert la._root_owned_and_sealed(path) is False
 
 
 # -- _http_get ------------------------------------------------------------- #
@@ -369,6 +414,27 @@ def test_ask_falls_back_to_the_cli_and_reports_a_transient_miss(
 
     answers["/b"] = (None, False)
     assert la._ask("/p", ["status"]) == la.Answer(None, la.METHOD_NONE, True)
+
+
+@pytest.mark.parametrize(
+    ("reply", "transient"),
+    [(None, True), (la.Answer(None, la.METHOD_NONE), False)],
+    ids=["transport-failed", "daemon-replied-no"],
+)
+@pytest.mark.parametrize("transport", ["unix", "macsys"])
+def test_a_localapi_that_cannot_answer_is_transient_and_a_refusal_is_not(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, transport: str, reply: Any, transient: bool
+) -> None:
+    sock = tmp_path / "d.sock"
+    sock.write_text("")
+    unix = transport == "unix"
+    monkeypatch.setattr(la, "IS_MACOS", True)
+    monkeypatch.setattr(la, "_unix_socket_paths", lambda: (str(sock),) if unix else ())
+    monkeypatch.setattr(la, "_root_owned_and_sealed", lambda _p: True)
+    monkeypatch.setattr(la, "_macsys_port_and_token", lambda: None if unix else (41112, "tok"))
+    monkeypatch.setattr(la, "_http_get", lambda *_a: reply)
+    monkeypatch.setattr(la, "cli_candidates", lambda: [])
+    assert la.whois("100.64.0.5") == la.Answer(None, la.METHOD_NONE, transient)
 
 
 def test_whois_quotes_the_address_and_status_omits_peers(monkeypatch: pytest.MonkeyPatch) -> None:
