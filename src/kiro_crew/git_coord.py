@@ -12,7 +12,7 @@ import stat
 import uuid
 import weakref
 from ctypes import wintypes
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 try:  # Windows-only module; absent on POSIX.
@@ -177,8 +177,10 @@ async def commit_step(run: Project, step: Task) -> str:
     is not the run's own worktree (see :func:`_git_runs_in_own_worktree`).
     A commit that raises sets ``step.uncommitted_work`` while the worktree
     holds changes. ``git add -A`` stages all that git does not ignore, so a
-    commit that succeeds, or finds nothing to commit, clears every mark.
-    One commit of a run runs at a time (:data:`_COMMIT_LOCKS`).
+    commit that succeeds, or finds nothing to commit, clears every mark, unless
+    the branch then holds a nested repository only as a pointer
+    (:func:`_holds_a_nested_repo_pointer`). One commit of a run runs at a time
+    (:data:`_COMMIT_LOCKS`).
     """
     if not _git_runs_in_own_worktree(run):
         return ""
@@ -198,8 +200,14 @@ async def _commit_in_turn(run: Project, step: Task) -> str:
     except Exception:
         step.uncommitted_work = await _worktree_has_changes(run)
         raise
+    # The branch can hold a nested repository only as a pointer, so its files stay
+    # marked as this step's, every passed step's and any step's already marked (one
+    # still in review) while a commit holds one.
+    pointer_only = await _holds_a_nested_repo_pointer(run)
     for task in run.tasks:
-        task.uncommitted_work = False
+        task.uncommitted_work = pointer_only and (
+            task is step or task.status is TaskStatus.PASSED or task.uncommitted_work
+        )
     if head_tree == idx_tree:
         return ""
     sha = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
@@ -497,8 +505,68 @@ async def _worktree_has_changes(run: Project) -> bool:
     return bool(status.strip())
 
 
+async def _gitlinks(work_dir: str) -> list[str]:
+    """The path of each gitlink (mode 160000) in ``HEAD``'s tree.
+
+    ``ls-tree -d`` lists trees and gitlinks only, so the read grows with the folders a
+    tree has, not its files.
+    """
+    out = await _git(work_dir, "ls-tree", "-r", "-d", "-z", "HEAD", errors="surrogateescape")
+    return [entry.partition("\t")[2] for entry in out.split("\0") if entry.startswith("160000 ")]
+
+
+def _any_folder_holds_files(work_dir: str, paths: list[str]) -> bool:
+    """True when one of *paths* under *work_dir* is a folder with anything in it.
+
+    A link or junction on the way is never followed and counts as holding files, so
+    nothing outside the worktree is listed.
+    """
+    for path in paths:
+        folder = work_dir
+        for part in PurePosixPath(path).parts:
+            folder = os.path.join(folder, part)
+            if platform_compat.is_link_or_junction(folder):
+                return True
+        try:
+            with os.scandir(folder) as entries:
+                if next(entries, None) is not None:
+                    return True
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True  # a folder that cannot be read may hold files
+    return False
+
+
+async def _holds_a_nested_repo_pointer(run: Project) -> bool:
+    """True when the branch holds a folder of the run's worktree only as a pointer.
+
+    ``git add -A`` records a folder that is a git repository (one a step made with
+    ``git init``, a clone, a checked-out submodule) as a gitlink (mode 160000): the
+    branch then holds that repository's commit id, never the folder's files, their
+    uncommitted edits or the repository's own history. So a gitlink of ``HEAD`` whose
+    folder holds anything counts. One whose folder is empty, as ``git worktree add``
+    leaves a submodule, is a bare pointer and keeps nothing. Whether a checked-out
+    folder could be fetched again is not asked: telling a clean checkout from an
+    edited one means running git in that repository, whose own config can run
+    commands. A tree or folder that cannot be read counts: keeping the worktree
+    costs a folder, removing it could delete a step's work.
+    """
+    try:
+        links = await _gitlinks(run.work_dir)
+    except Exception:
+        logger.warning("could not list the gitlinks of %s", run.work_dir, exc_info=True)
+        return True
+    if not links:
+        return False
+    return await asyncio.to_thread(_any_folder_holds_files, run.work_dir, links)
+
+
 def keeps_worktree(run: Project) -> bool:
     """True when the run's worktree holds a passed step's work that no commit took.
+
+    That is a step whose commit failed, or one whose nested repository the branch
+    holds only as a pointer (:func:`_holds_a_nested_repo_pointer`).
 
     :func:`finalize` keeps such a worktree, and the completion notice
     (``task_reporter.format_completion_summary``) names it as the folder.

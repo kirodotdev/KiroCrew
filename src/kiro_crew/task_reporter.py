@@ -390,12 +390,13 @@ def format_completion_summary(run: Project) -> str:
     # A git run works in its own worktree, which the run removes as it ends
     # (git_coord.finalize, after this notice); its work stays on the branch in the
     # repository the worktree came from, so that is the folder to name. A worktree
-    # that holds a passed step's uncommitted work is kept instead, and the work is
+    # that holds a passed step's work the branch lacks (a failed commit, or a nested
+    # repository the branch holds only as a pointer) is kept instead, and the work is
     # only there (git_coord.keeps_worktree, which finalize asks too).
     own_worktree = bool(run.worktree_path and run.branch_name and run.repo_root)
     if git_coord.keeps_worktree(run):
         lines.append(f"Folder: `{run.worktree_path}`")
-        lines.append("Not committed: a step's commit failed, so its work is only in this folder")
+        lines.append("Not on the branch: a step's work is only in this folder")
         lines.append(f"Branch: `{run.branch_name}` (checked out in that folder)")
     else:
         lines.append(f"Folder: `{run.repo_root if own_worktree else run.work_dir}`")
