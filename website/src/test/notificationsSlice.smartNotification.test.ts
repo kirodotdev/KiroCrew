@@ -12,6 +12,7 @@ import reducer, {
   ackNotification,
   addNotification,
   clearNotifications,
+  dismissInboxItems,
   fetchNotifications,
   noteShown,
   NOTIFICATIONS_RING_CAP,
@@ -38,6 +39,7 @@ vi.mock('../api/client', () => ({
   api: {
     notifications: vi.fn(async () => ({ notifications: [], unread: 0 })),
     clearNotifications: vi.fn(async () => ({})),
+    dismissInboxItems: vi.fn(async (ids: readonly string[]) => ({ dismissed: [...ids], refused: 0 })),
     ackAllNotifications: vi.fn(async () => ({})),
     ackNotification: vi.fn(async () => ({})),
     unackNotification: vi.fn(async () => ({})),
@@ -53,6 +55,36 @@ const smart = (on: boolean) => { if (on) localStorage.setItem(SMART_NOTIFICATION
 // Each test's answers end with it: a reset keeps the `vi.fn(impl)` defaults above.
 beforeEach(() => { vi.resetAllMocks() })
 afterEach(() => { smart(false); vi.clearAllMocks() })
+
+describe('taking items off the inbox', () => {
+  it('clears only the named notes once Smart notification is off', async () => {
+    const store = mkStore()
+    for (const n of [note('1', 'waiting'), note('2')]) store.dispatch(addNotification(n))
+    vi.mocked(api.clearNotifications).mockResolvedValueOnce({ ok: true, cleared: ['1'] })
+    await store.dispatch(clearNotifications({ listed: ['1'], only: true }))
+    expect(vi.mocked(api.clearNotifications).mock.calls).toEqual([[['1']]])
+    expect(store.getState().notifications.items.map(n => n.ts)).toEqual(['2'])
+  })
+
+  it('names at most 500 waits in a request and keeps the ones that went through', async () => {
+    const store = mkStore()
+    const ids = Array.from({ length: 501 }, (_, i) => `options:s:${i}`)
+    vi.mocked(api.dismissInboxItems).mockImplementationOnce(async named => ({ dismissed: [...named], refused: 0 })).mockRejectedValueOnce(new Error('no'))
+    const result = await store.dispatch(dismissInboxItems(ids))
+    expect(result.meta.requestStatus).toBe('rejected')
+    expect(vi.mocked(api.dismissInboxItems).mock.calls.map(c => c[0].length)).toEqual([500, 1])
+    expect(store.getState().notifications.inboxDismissed).toEqual(ids.slice(0, 500))
+  })
+
+  it('takes off the waits a full gateway had room for, and says the rest stay', async () => {
+    const store = mkStore()
+    const ids = Array.from({ length: 501 }, (_, i) => `options:s:${i}`)
+    vi.mocked(api.dismissInboxItems).mockImplementationOnce(async named => ({ dismissed: named.slice(0, 499), refused: 1 }))
+    expect(await store.dispatch(dismissInboxItems(ids)).unwrap()).toEqual({ full: true })
+    expect(api.dismissInboxItems).toHaveBeenCalledTimes(1)
+    expect(store.getState().notifications.inboxDismissed).toEqual(ids.slice(0, 499))
+  })
+})
 
 describe('noteShown', () => {
   it('lists every note with Smart notification off', () => {

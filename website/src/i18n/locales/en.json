@@ -1956,6 +1956,14 @@
         "done_unknown": "Couldn't check whether you can take this off the list. The button shows once that check works.",
         "chat_only": "This can only be answered in its chat.",
         "chat_only_options": "Some options can only be answered in the chat.",
+        "remove_item": "Take off this list",
+        "clear_list": "Remove all from list",
+        "clear_list_note": "Removing an item answers nothing. Its chat still waits.",
+        "removed": "Removed.",
+        "removed_waits": "Removed. Still waiting in the chat.",
+        "clear_items_one": "Remove {{count}}? The chat still waits",
+        "clear_items_other": "Remove {{count}}? Chats still wait",
+        "show_read_count": "Show read ({{count}})",
         "waiting_title": "Waiting for your reply",
         "row_meta": "{{chat}} · {{time}}",
         "bell_count_one": "{{count}} item waiting on you",
@@ -1970,6 +1978,7 @@
         "approve_leads_to": "Approve once: this one call runs now. The next call that needs approval asks again.",
         "approve_request_leads_to": "Approve: the request above runs now. A later request that needs approval asks again.",
         "approve_session_leads_to": "{{button}}: the request above runs now. Later requests of the same kind run without asking until this session ends.",
+        "clear_full": "Some items are still here: at most 500 waiting items can be off this list. Answer a few of them, then try again.",
         "reject_leads_to": "Reject once: this call does not run, and the agent is told. It can ask again or try another way.",
         "reject_request_leads_to": "Reject: the request does not run, and what asked for it is told it was refused."
       }
