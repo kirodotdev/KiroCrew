@@ -8732,6 +8732,10 @@
       "stop_failed_named": "{{name}} को रोका नहीं जा सका",
       "stop_unknown_named": "{{name}} शायद अभी भी चल रहा है। रोको फिर से दबाओ।",
       "stop_unconfirmed": "रोका जा रहा है… अभी पुष्टि नहीं हुई"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} फ़ील्ड",
+      "heading_other": "Frontmatter · {{count}} फ़ील्ड"
     }
   },
   "hooks": {

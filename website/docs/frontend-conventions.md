@@ -433,6 +433,7 @@ so the panel's effects keep one order.
 | `useMarkdownPanelFileState.ts` | the file's knowledge-library and artifact-library state |
 | `MarkdownPanelBody.tsx` | the body's blocks: comment hint, missing-file banner, empty-diff notice, diff view, comment overlay, find bar |
 | `markdownPanelSourcePos.ts` | where a selection sits in the source (`resolveSourcePos`, `findCoords`) |
+| `markdownPanelFrontmatterAnchor.ts` | where a comment sits relative to the frontmatter strip: the part (and the strip field) a new comment records, and where a saved comment's quote is found again |
 | `useMarkdownPanelFind.ts` | the CSS Custom Highlight registry and preview find (Cmd+F) |
 | `useMarkdownPanelDisk.ts` | the disk truth (the panel's reads, the catch-up latch, the watch, the missing-file retry, the last-copy rescue) and the working-tree diff against HEAD |
 | `useImageBoxComments.tsx` | image box comments: the box draft and its typed text (`useImageBoxDraft`), and the host the rendered images read plus the box composer (`useImageBoxHost`) |

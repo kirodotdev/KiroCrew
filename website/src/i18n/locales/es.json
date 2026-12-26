@@ -8897,6 +8897,11 @@
       "stop_failed_named": "No se pudo detener {{name}}",
       "stop_unknown_named": "Puede que {{name}} siga en curso. Pulsa Detener de nuevo.",
       "stop_unconfirmed": "Deteniendo… aún sin confirmar"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} campo",
+      "heading_many": "Frontmatter · {{count}} campos",
+      "heading_other": "Frontmatter · {{count}} campos"
     }
   },
   "hooks": {

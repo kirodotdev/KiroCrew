@@ -18,9 +18,10 @@ import MarkdownOutlineRail from './MarkdownToc'
 import { usePersistedBool } from '../hooks/usePersistedBool'
 import { useDiffSplit } from '../hooks/useDiffSplit'
 import { countLines } from './FileChangeChips'
-import { findBestOccurrence, findLooseSpan, indexPage, rangesForSpan, unselectableSpans, type PageIndex, type TextSpan } from '../hooks/useMarkdownCommentHighlights'
+import { indexPage, rangesForSpan, unselectableSpans, type PageIndex, type TextSpan } from '../hooks/useMarkdownCommentHighlights'
 import { detectFileType, BinaryFileCard, BYTE_BACKED_FILE_TYPES } from './FileRenderers'
 import { ContentRenderer, MD_EXTS, extOf, langFor, wrapCode } from './ContentRenderer'
+import { STRIP_SELECTOR, frontmatterAnchor, frontmatterLayout, frontmatterLocator } from './markdownPanelFrontmatterAnchor'
 import { downloadFileName } from '../utils/fileReadUrl'
 import { dropDeliveredComments, loadCommentDrafts, persistFileComments } from '../utils/commentDrafts'
 import { copyToClipboard } from '../utils/clipboard'
@@ -59,6 +60,13 @@ interface SelectionInfo {
   inCode?: boolean
   /** Where in the preview's code blocks (see `InlineComment.codePosition`). */
   codePosition?: number
+  /** See `InlineComment.inFrontmatter`. */
+  inFrontmatter?: boolean
+  /** See `InlineComment.bodyStart`. */
+  bodyStart?: number
+  /** See `InlineComment.frontmatterKey`. */
+  frontmatterKey?: string
+  frontmatterIndex?: number
 }
 
 interface Props {
@@ -356,7 +364,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // while the DOM selection was still live (focus in the input collapses it).
   // A ref, not state: it is read only by the submit handler, and nothing renders
   // from it.
-  const pendingAnchorRef = useRef<{ anchor: string; line?: number; column?: number; startOffset?: number; renderedQuote?: string; inCode?: boolean; codePosition?: number } | null>(null)
+  const pendingAnchorRef = useRef<{ anchor: string; line?: number; column?: number; startOffset?: number; renderedQuote?: string; inCode?: boolean; codePosition?: number; inFrontmatter?: boolean; bodyStart?: number; frontmatterKey?: string; frontmatterIndex?: number } | null>(null)
   // Whether the annotation box is open — read by the panel's document-level
   // Escape handler so it yields the key to the box instead of closing the panel.
   const composerOpenRef = useRef(false)
@@ -469,6 +477,8 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
 
   const lang = langFor(ext)
   const displayContent = isMarkdown ? content : wrapCode(content, ext)
+  // The leading frontmatter block's size, for placing comments around the strip.
+  const layout = useMemo(() => frontmatterLayout(isMarkdown ? displayContent : ''), [isMarkdown, displayContent])
 
   const {
     diskReadAbortRef, readFromDisk, setMissingOnDisk, partialCopy, partialCopyRef, bufferIsLastCopy,
@@ -634,8 +644,18 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
         if (root.contains(range.startContainer) && root.contains(range.endContainer)) {
           const anchor = raw.trim()
           const rect = range.getBoundingClientRect()
+          // A strip value can show text its source spells differently (an
+          // escaped `\n` shown as a line break), which `resolveSourcePos` cannot
+          // align; its own element's line then beats the first copy of the text
+          // anywhere in the file, which can be another field's.
+          const stripLine = () => {
+            const el = range.startContainer.parentElement?.closest('[data-sourcepos]')
+            if (!el || !el.closest(STRIP_SELECTOR)) return undefined
+            const m = /^(\d+):(\d+)-/.exec(el.getAttribute('data-sourcepos') ?? '')
+            return m ? { line: +m[1], column: +m[2] } : undefined
+          }
           const coords = isMarkdown
-            ? (resolveSourcePos(range, root, displayContent) ?? findCoords(displayContent, raw) ?? findCoords(displayContent, anchor))
+            ? (resolveSourcePos(range, root, displayContent) ?? stripLine() ?? findCoords(displayContent, raw) ?? findCoords(displayContent, anchor))
             : (findCoords(content, raw) ?? findCoords(content, anchor))
           // The offset and the text to find come from `anchorFromRange`, which
           // reads `Range.toString()`: the space the highlighter searches.
@@ -649,7 +669,10 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             startOffset = ra?.startOffset
             if (ra && ra.quote !== anchor) renderedQuote = ra.quote
           } catch { /* leave both undefined */ }
-          return { anchor, rect, range: range.cloneRange(), line: coords?.line, column: coords?.column, startOffset, renderedQuote }
+          // Which part of the preview the reader selected in, and in the strip
+          // which field, kept with the comment so its restore finds it there.
+          const fm = isMarkdown ? frontmatterAnchor(root, range, startOffset, renderedQuote ?? anchor, layout) : {}
+          return { anchor, rect, range: range.cloneRange(), line: coords?.line, column: coords?.column, startOffset, renderedQuote, ...fm }
         }
       }
     }
@@ -659,7 +682,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       return { anchor: fallbackText, rect: new DOMRect(0, 0, 0, 0), range: undefined, line: coords?.line, column: coords?.column }
     }
     return undefined
-  }, [content, displayContent, isMarkdown])
+  }, [content, displayContent, isMarkdown, layout])
 
   // Where an in-progress comment lives between teardowns the toolbar cannot
   // guard (a chat-slot switch replaces the side panel wholesale). Per file,
@@ -728,7 +751,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     if (info) {
       if (info.range) applyHighlightMarks(info.range)
       else clearHighlightMarks()
-      pendingAnchorRef.current = { anchor: info.anchor, line: info.line, column: info.column, startOffset: info.startOffset, renderedQuote: info.renderedQuote, inCode: info.inCode, codePosition: info.codePosition }
+      pendingAnchorRef.current = { anchor: info.anchor, line: info.line, column: info.column, startOffset: info.startOffset, renderedQuote: info.renderedQuote, inCode: info.inCode, codePosition: info.codePosition, inFrontmatter: info.inFrontmatter, bodyStart: info.bodyStart, frontmatterKey: info.frontmatterKey, frontmatterIndex: info.frontmatterIndex }
     } else {
       // No DOM selection to map — anchor on the text the toolbar captured.
       clearHighlightMarks()
@@ -762,7 +785,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
 
   const handleComposerSubmit = useCallback((comment: string, text: string) => {
     const info = pendingAnchorRef.current ?? { anchor: text }
-    const newComment: InlineComment = { id: Math.random().toString(36).substring(2), anchor: info.anchor, text: comment, line: info.line, column: info.column, startOffset: info.startOffset, ...(info.renderedQuote ? { renderedQuote: info.renderedQuote } : {}), inCode: info.inCode, codePosition: info.codePosition }
+    const newComment: InlineComment = { id: Math.random().toString(36).substring(2), anchor: info.anchor, text: comment, line: info.line, column: info.column, startOffset: info.startOffset, ...(info.renderedQuote ? { renderedQuote: info.renderedQuote } : {}), inCode: info.inCode, codePosition: info.codePosition, ...(info.inFrontmatter != null ? { inFrontmatter: info.inFrontmatter } : {}), ...(info.bodyStart != null ? { bodyStart: info.bodyStart } : {}), ...(info.frontmatterKey != null ? { frontmatterKey: info.frontmatterKey, frontmatterIndex: info.frontmatterIndex } : {}) }
     setComments(prev => [...prev, newComment])
     composerOpenRef.current = false
     composerDraftRef.current = false
@@ -1020,6 +1043,8 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       const skipped = () => (unselectable ??= unselectableSpans(textRoot, textNodes))
       let pageIndex: PageIndex | undefined
       const page = () => (pageIndex ??= indexPage(fullText, skipped()))
+      // Where each comment's quote is now, kept to the part it was made in.
+      const locate = frontmatterLocator({ root: textRoot, text: fullText, nodes: textNodes, skipped, page }, layout)
       for (const comment of comments) {
         // An image comment's anchor is the image's alt text, which is not text
         // in the document; its box is drawn by the image's overlay.
@@ -1030,15 +1055,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
           if (r) { ranges.push(r); hits.push({ range: r, comment }) }
           continue
         }
-        const quote = comment.renderedQuote || comment.anchor
-        const bestIdx = findBestOccurrence(fullText, quote, comment.startOffset)
-        // A comment with no `renderedQuote` (saved before it existed, or made on
-        // the toolbar's fallback path) quotes the browser's selection string,
-        // which an exact search misses once it crosses cells, rows or
-        // paragraphs (see `findLooseSpan`).
-        const span = bestIdx >= 0
-          ? { start: bestIdx, end: bestIdx + quote.length }
-          : comment.renderedQuote ? null : findLooseSpan(page(), comment.anchor, comment.startOffset)
+        const span = locate(comment)
         if (!span) continue
         // A span that runs out of a table into the next paragraph covers the
         // table's Copy buttons, which the reader couldn't select: paint around them.
@@ -1115,7 +1132,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       scrollRoot.removeEventListener('click', onClick)
       removeCommentTooltip()
     }
-  }, [comments, displayContent, editing, fullscreen, removeCommentTooltip, showCommentTooltip, flashCommentRow])
+  }, [comments, displayContent, layout, editing, fullscreen, removeCommentTooltip, showCommentTooltip, flashCommentRow])
 
   /** Bumped by every local edit (handleChange). A save clears `dirty` only if
    *  no edit landed while its write was in flight: the file holds `content` as
@@ -1558,7 +1575,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             )}
             {viewBuilt && previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer flush isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
               diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
-              previewRef={previewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} markdownClassName="msg-content text-sm leading-relaxed" editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
+              previewRef={previewRef} displayContent={displayContent} isMarkdown={isMarkdown} frontmatterStrip onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} markdownClassName="msg-content text-sm leading-relaxed" editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
           {viewBuilt && isMarkdown && !editing && <MarkdownOutlineRail containerRef={sidePanelScrollRef} />}
         </div>}
@@ -1658,7 +1675,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             {!showBinaryCard && !zeroDiff && !diffUnavailable && !(diffChecking && diffData == null) && <DiffViewBlock sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} pagedPath={pagedDiffPath} pagedView={pagedDiffView} gatewayPath={gatewayPairPath} />}
             {previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
               diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
-              previewRef={fullscreenPreviewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={fullscreenFileOpen} onFolderOpen={fullscreenFolderOpen} previewStyle={mdPreviewStyle} editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
+              previewRef={fullscreenPreviewRef} displayContent={displayContent} isMarkdown={isMarkdown} frontmatterStrip onFileOpen={fullscreenFileOpen} onFolderOpen={fullscreenFolderOpen} previewStyle={mdPreviewStyle} editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
           {isMarkdown && !editing && <MarkdownOutlineRail containerRef={fullscreenBodyRef} />}
         </div>

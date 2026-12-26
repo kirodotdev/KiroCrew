@@ -8732,6 +8732,10 @@
       "stop_failed_named": "{{name}} konnte nicht gestoppt werden",
       "stop_unknown_named": "{{name}} läuft vielleicht noch. Drücke erneut auf Stoppen.",
       "stop_unconfirmed": "Wird gestoppt… noch nicht bestätigt"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} Feld",
+      "heading_other": "Frontmatter · {{count}} Felder"
     }
   },
   "hooks": {

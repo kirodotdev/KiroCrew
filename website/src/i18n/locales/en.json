@@ -3807,6 +3807,10 @@
       "reason_live_off": "Live view stopped: turned off in Settings",
       "reason_unsupported": "Live view not available here",
       "reason_other": "Live view paused"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} field",
+      "heading_other": "Frontmatter · {{count}} fields"
     }
   },
   "connectedComputers": {
