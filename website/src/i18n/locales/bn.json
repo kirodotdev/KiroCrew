@@ -3952,7 +3952,7 @@
       "how_to_fix": "কীভাবে ঠিক করবেন",
       "if_this_keeps_happening": "যদি এটি বারবার ঘটে",
       "if_you_are_diagnosing_this_from_a_terminal_kiro": "আপনি যদি টার্মিনাল থেকে এটি নির্ণয় করছেন, তবে মনে রাখবেন যে Kiro CLI অ্যাপটি নিজে চালু না থাকা পর্যন্ত kiro-cli diagnostic কিছুই জানায় না — প্রথমে kiro-cli launch দিয়ে এটি চালু করুন। ওই প্রত্যাখ্যান এটির কারণ নয়।",
-      "install_kiro_cli_and_sign_in_to_it": "Kiro CLI ইনস্টল করে তাতে সাইন ইন করুন। বাকিটা {{productName}} সামলে নেবে।",
+      "install_kiro_cli_and_sign_in_to_it": "Kiro CLI ইনস্টল করে তাতে সাইন ইন করো। বাকিটা {{productName}} সামলে নেবে।",
       "kiro_cli_is_installed_but_too_old": "Kiro CLI ইনস্টল করা আছে, তবে এই সংস্করণটি সেই acp কমান্ডের চেয়ে পুরনো যা দিয়ে {{productName}} প্রতিটি সেশন চালায়। এটি আপডেট করো, আর এই পৃষ্ঠাটি নিজে থেকেই এগিয়ে যাবে।",
       "the_agent_sandbox_could_not_be_started": "এজেন্ট স্যান্ডবক্স চালু করা যায়নি",
       "kiro_cli_is_installed_finish_signing_in_to_conti": "Kiro CLI ইনস্টল করা আছে। চালিয়ে যেতে সাইন-ইন শেষ করো।",
@@ -7660,8 +7660,8 @@
       "load_failed": "ড্যাশবোর্ডের একটি অংশ লোড হয়নি। আবার চেষ্টা করতে পৃষ্ঠাটি রিলোড করো।"
     },
     "kiroCliCopiedNotice": {
-      "message_company": "আপনার Kiro CLI অ্যাকাউন্ট দিয়ে সাইন ইন করা হয়েছে ({{host}})।",
-      "message_builder_id": "আপনার Kiro CLI অ্যাকাউন্ট দিয়ে সাইন ইন করা হয়েছে (AWS Builder ID)।",
+      "message_company": "তোমার Kiro CLI অ্যাকাউন্ট দিয়ে সাইন ইন করা হয়েছে ({{host}})।",
+      "message_builder_id": "তোমার Kiro CLI অ্যাকাউন্ট দিয়ে সাইন ইন করা হয়েছে (AWS Builder ID)।",
       "switch_account": "অ্যাকাউন্ট বদলান",
       "dismiss_failed": "এই বিজ্ঞপ্তি বন্ধ করা সংরক্ষণ করা যায়নি। এটি আবার দেখাবে।"
     },
