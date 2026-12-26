@@ -427,7 +427,7 @@ jobs:
           github.actor != 'dependabot[bot]' && steps.human_override.outputs.active != 'true'
           && steps.round.outputs.mode != 'carry'
           )
-        uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b # v1.0.247
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           use_bedrock: "true"
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -522,7 +522,7 @@ jobs:
           && steps.round.outputs.mode != 'carry'
           && steps.discover_done.outputs.resume == 'true'
           )
-        uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b # v1.0.247
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           use_bedrock: "true"
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -742,7 +742,7 @@ jobs:
           github.actor != 'dependabot[bot]' && steps.human_override.outputs.active != 'true'
           && steps.round.outputs.mode != 'carry'
           )
-        uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b # v1.0.247
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           use_bedrock: "true"
           github_token: ${{ secrets.GITHUB_TOKEN }}
