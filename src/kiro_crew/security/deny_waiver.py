@@ -93,9 +93,10 @@ def deny_key_is_self_guard(key: str) -> bool:
     against the root or home directory itself, the git-publish
     floor's unverifiable-target key, the substitution-depth cap's key (past it no
     floor can read the command, so a waiver would only refuse again), the substitution
-    budget's key (past it the floors read less than the shell runs), and every rule of
-    the self-protection or credential-exfil family, by category or id prefix. No
-    override reaches one:
+    budget's key (past it the floors read less than the shell runs), the
+    interpreter-copy budget's key (the two rows it stands in for are self-guard
+    rules), and every rule of the self-protection or credential-exfil family, by
+    category or id prefix. No override reaches one:
     waiving the credential-mint rule would hand the agent the owner credential
     that answers override cards, and waiving the unverifiable-target key would let
     a push to a protected branch through behind any ``$(...)``. A pattern resolves
@@ -103,6 +104,7 @@ def deny_key_is_self_guard(key: str) -> bool:
     """
     from kiro_crew.security.deny_gate import (  # the gate imports this module
         _DEPTH_REFUSAL,
+        _INTERP_COPY_REFUSAL,
         _UNCHECKABLE_REFUSAL,
     )
     from kiro_crew.security.rm_floor import RM_UNGATED_FLOOR_IDS
@@ -110,7 +112,14 @@ def deny_key_is_self_guard(key: str) -> bool:
     rule_id = _rule_id_for_pattern(key) or key
     rule = _RULES_BY_ID.get(rule_id)
     return bool(key) and (
-        key in (_UNVERIFIABLE_PUSH_KEY, _DEPTH_REFUSAL, _SUBSTITUTION_REFUSAL, _UNCHECKABLE_REFUSAL)
+        key
+        in (
+            _UNVERIFIABLE_PUSH_KEY,
+            _DEPTH_REFUSAL,
+            _SUBSTITUTION_REFUSAL,
+            _UNCHECKABLE_REFUSAL,
+            _INTERP_COPY_REFUSAL,
+        )
         or rule_id in _SELF_PROTECTION_UNGATED_FLOOR_IDS
         or rule_id in _SELF_PROTECTION_FLOOR_RULE_IDS
         or rule_id in RM_UNGATED_FLOOR_IDS.values()
