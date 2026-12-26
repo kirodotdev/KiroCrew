@@ -323,6 +323,29 @@ def pod_work_runs(state: Any, job_id: str) -> bool:
     return any(jid == job_id for jid, _ in _pending_names(state))
 
 
+def _calls(state: Any) -> dict[str, int]:
+    """How many calls that may reach each host run now (:func:`_host` counts them)."""
+    calls = getattr(state, "app_host_calls_running", None)
+    if calls is None:
+        calls = state.app_host_calls_running = {}
+    return calls
+
+
+def host_calls_run(state: Any, job_id: str) -> bool:
+    """Whether a call of an app that may run a script on host *job_id* still runs."""
+    return _calls(state).get(job_id, 0) > 0
+
+
+def _call_ended(row: hs._Row) -> None:
+    if row.host_call is not None:
+        state, jid = row.host_call
+        calls = _calls(state)
+        calls[jid] -= 1
+        if calls[jid] <= 0:
+            del calls[jid]
+        row.host_call = None
+
+
 async def _reserve(state: Any, job_id: str, name: str, row: hs._Row) -> bool:
     """Record *name* on the job under the launch lock and mark its up running; return
     whether the name was new. The caller drops the mark when its up ends.
@@ -344,6 +367,8 @@ async def _reserve(state: Any, job_id: str, name: str, row: hs._Row) -> bool:
         _refuse_going(fresh, row)
         if fresh.status != lj.DONE:
             raise hs._refuse(row, HOST_NOT_READY, f"the host is {fresh.status}")
+        # A Check may have replaced the preflight since: admit on the one that holds now.
+        _preflight_refusal(fresh, row)
         # A name already there is a rebuild: the pod runs again once this up starts it, so
         # a down waits too.
         if name not in fresh.app_pods:
@@ -568,6 +593,10 @@ async def _host(
 
     await sdk._granted(row)
     state = sdk._state(row)
+    # Counted before the record is read: a detach that marks the host after that read
+    # waits for this call (``hosts_attach._after_running_ups``); one before it is refused.
+    _calls(state)[jid] = _calls(state).get(jid, 0) + 1
+    row.host_call = (state, jid)
     job = await sdk._own_job(state, jid, row)
     parts = await asyncio.to_thread(lane_pod_parts, job.provider_id)
     _ready(job, row, parts)
@@ -597,6 +626,7 @@ async def _run_call(sdk: "AppHostsSDK", row: hs._Row, body: Callable[[], Awaitab
         except Exception as exc:  # noqa: BLE001 - an unforeseen failure is still one row
             raise hs._failed(row, exc, _hidden(row)) from None
         finally:
+            _call_ended(row)
             await sdk._finish(row)
 
     return await run_to_completion(audited())

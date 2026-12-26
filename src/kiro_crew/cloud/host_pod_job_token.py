@@ -76,7 +76,7 @@ def _serve_job(j: Any, unit_name: str, name: str, port: str, digest: str, asked:
     if asked:
         # Another read of this pod still holds this port: never stop it, the gateway
         # draws another port. A token handout replaces the one before it.
-        systemd = j.backend() == "systemd"
+        systemd = j.job_runner(unit_name, name) == "systemd"
         info = j.unit_info_of(unit_name) if systemd else j.detached_info(unit_name, name)
         if j.job_alive(info):
             raise j.JobError("port_busy", port)

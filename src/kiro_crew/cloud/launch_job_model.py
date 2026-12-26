@@ -428,7 +428,7 @@ class LaunchJob:
             removal_error_detail=str(d.get("removal_error_detail") or ""),
             removal_checks=_count_field(d.get("removal_checks")),
             app_pod_tips=_commits_field(d.get("app_pod_tips")),
-            attach=dict(d["attach"]) if isinstance(d.get("attach"), dict) else {},
+            attach=_attach_field(d),
             lane_state=_scalars_field(d.get("lane_state")),
         )
 
@@ -436,6 +436,19 @@ class LaunchJob:
 #: The lane state key whose sentence the provision step shows below the machine's id once
 #: provisioning is done (``LaneState.note``).
 LANE_NOTE = "note"
+
+
+def _attach_field(d: Mapping[str, Any]) -> dict:
+    """A stored ``attach``; an attached host's record without one is unreadable (ValueError):
+    its ownership facts are gone, so it must not count as a host that has none."""
+    value = d.get("attach")
+    if isinstance(value, dict):
+        return dict(value)
+    from kiro_crew.cloud.attach_engine import ATTACH_PROVISIONER_ID
+
+    if d.get("provider_id") == ATTACH_PROVISIONER_ID:
+        raise ValueError("an attached host's record has no attach facts")
+    return {}
 
 
 def _scalars_field(value: object) -> dict:

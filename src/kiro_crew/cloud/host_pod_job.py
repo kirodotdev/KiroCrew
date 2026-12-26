@@ -226,8 +226,9 @@ def kirocrew() -> str:
 
 
 def git_bin() -> str:
-    """The host's ``git`` on either ``PATH`` (``host_pod_job_env``), or ``no_tools``."""
-    found = job_env.which("git", ROOT)
+    """The host's ``git`` on either ``PATH``, a new enough one first (``host_pod_job_env``),
+    or ``no_tools``."""
+    found = job_env.best_git(ROOT)
     if not found:
         raise JobError("no_tools", "missing: git")
     return found
@@ -241,6 +242,15 @@ def installed_kirocrew() -> str:
         if os.path.isfile(path) and os.access(path, os.X_OK):
             return path
     return job_env.which("kirocrew", ROOT)
+
+
+def installed_kirocrews() -> list:
+    """Every host ``kirocrew`` :func:`installed_kirocrew` looks at, in its order, once per file."""
+    fixed = [os.path.expanduser(c) for c in KIROCREW_CANDIDATES]
+    found = [p for p in fixed if os.path.isfile(p) and os.access(p, os.X_OK)]
+    found += job_env.which_all("kirocrew", ROOT)
+    real = [os.path.realpath(p) for p in found]
+    return [p for i, p in enumerate(found) if real[i] not in real[:i]]
 
 
 #: The options and verbs the job passes the pod driver; one lacking any is not used.
@@ -291,8 +301,9 @@ def able(launcher: str, runner: str) -> str:
     return job_up.able(sys.modules[__name__], launcher, runner)
 
 
-def bootstrap_python() -> str:
-    """A Python new enough to install the sent checkout, with ``venv`` and ``ensurepip``."""
+def bootstrap_python(skip: tuple = ()) -> str:
+    """A Python new enough to install the sent checkout, with ``venv`` and ``ensurepip``;
+    none of *skip*, the ones a bootstrap already saw fail."""
     names = ["python3"] + ["python3.%d" % m for m in range(20, BOOTSTRAP_PYTHON[1] - 1, -1)]
     installed = installed_kirocrew()
     candidates = [path for n in names for path in job_env.which_all(n, ROOT)]
@@ -301,8 +312,13 @@ def bootstrap_python() -> str:
     wanted = "import sys, ensurepip, venv; sys.exit(0 if sys.version_info >= (%d, %d) else 1)"
     wanted %= BOOTSTRAP_PYTHON
     for path in candidates:
-        if path and run([path, "-c", wanted], timeout=30, pod=True).returncode == 0:
-            return path
+        try:
+            if path in skip or not path:
+                continue
+            if run([path, "-c", wanted], timeout=30, pod=True).returncode == 0:
+                return path
+        except JobError:  # one that cannot start or hangs is passed over, as one too old is
+            continue
     return ""
 
 
@@ -788,15 +804,23 @@ def detached_info(unit_name: str, name: str) -> dict:
     }
 
 
+def job_runner(unit_name: str, name: str) -> str:
+    """The runner that launched the job *unit_name*, which :func:`launch` keeps, else
+    :func:`backend`: lingering may have changed since, and a verb acts where the job runs."""
+    kept = read_json(os.path.join(pod_dir(name), unit_name + ".runner.json")).get("runner")
+    return kept if kept in ("systemd", "detached") else backend()
+
+
 def job_info(name: str) -> dict:
     """The job ``kchp-NAME``'s :data:`UNIT_PROPERTIES`, from whichever runner keeps it."""
-    if backend() == "systemd":
+    if job_runner(unit(name), name) == "systemd":
         return unit_info(name)
     return detached_info(unit(name), name)
 
 
 def launch(unit_name: str, name: str, max_secs: int, body: list) -> None:
     """Start this file with *body* as the job *unit_name*, lasting at most *max_secs*."""
+    write_json(os.path.join(pod_dir(name), unit_name + ".runner.json"), {"runner": backend()})
     if backend() == "systemd":
         systemd_run(unit_name, max_secs, body)
         return
@@ -845,7 +869,7 @@ def stop_job(unit_name: str, name: str, *, if_active: bool = False) -> None:
     gives no answer, or when ``stop`` fails and the unit still reads as running or
     ``deactivating``: the ``down`` then keeps the name of a job that may still run.
     """
-    if backend() == "systemd":
+    if job_runner(unit_name, name) == "systemd":
         if if_active and _systemd_state(unit_name) not in STOPPABLE_STATES:
             return
         done = run(["systemctl", "--user", "stop", unit_name], timeout=60)
@@ -880,7 +904,7 @@ def _signal_group(pgid: int, sig: int) -> bool:
 
 def reset_job(unit_name: str, name: str) -> None:
     """Forget a job that ended, so the next one of the name starts clean."""
-    if backend() == "systemd":
+    if job_runner(unit_name, name) == "systemd":
         run(["systemctl", "--user", "reset-failed", unit_name], timeout=30)
         return
     if _detached_pid(unit_name, name):
@@ -892,7 +916,7 @@ def reset_job(unit_name: str, name: str) -> None:
 
 def job_log(name: str, lines: int) -> str:
     """The newest *lines* of the job ``kchp-NAME``'s own output."""
-    if backend() == "systemd":
+    if job_runner(unit(name), name) == "systemd":
         return journal(name, lines)
     try:
         with open(_files(unit(name), name)[1], encoding="utf-8", errors="replace") as fh:
@@ -976,12 +1000,12 @@ def own_pod(bin_: str, name: str) -> dict:
     ``already_running``) only: a verb that acts on the pod runs through :func:`own_run`."""
     pod = pod_json([bin_, "pod", "status", name, "--json"], "status_failed")
     if not pinned_here(name, pod):
-        raise JobError(NOT_OWN_POD, "the pod of that name is not pinned to this job's checkout")
+        raise NotOwnPod(str(pod.get("pin") or ""))
     return pod
 
 
 class NotOwnPod(JobError):
-    """The pod CLI refused ``--expect-checkout``: *pin* is the pin it read (``absent`` …)."""
+    """Not this job's pod (``--expect-checkout``, :func:`own_pod`): *pin* is the pin read."""
 
     def __init__(self, pin: str) -> None:
         super().__init__(NOT_OWN_POD, "the pod of that name is not pinned to this job's checkout")
@@ -1143,7 +1167,11 @@ def _start(args: list) -> dict:
         phase_at=now,
     )
     body = ["run", name, commit, mode, port, size, digest, repo, claimed, branch, key]
-    launch(unit(name), name, JOB_MAX_SECS, body)
+    try:
+        launch(unit(name), name, JOB_MAX_SECS, body)
+    except JobError:
+        _forget_first(name, first)
+        raise
     if mode != "bundle":
         # Nothing to upload, so nothing to wait for: the job is started and ``status``
         # tells the rest (a rebuild's stop of its pod may take longer than this poll).
@@ -1153,12 +1181,23 @@ def _start(args: list) -> dict:
         seen = read_state(name)
         phase = seen.get("phase", "")
         if phase == "failed" and str(seen.get("error", "")).startswith("port_busy"):
+            _forget_first(name, first)
             raise JobError("port_busy", port)
         if phase != "starting":
             answer["phase"] = phase
             return answer
         time.sleep(0.5)
+    _forget_first(name, first)
     raise JobError("job_not_started", "the job did not start listening")
+
+
+def _forget_first(name: str, first: bool) -> None:
+    """Stop and forget a first start that failed: the gateway gives the name back, and a
+    record left in ``pods/`` would make the owner's clean refuse ``pods_left``."""
+    if first:
+        stop_job(unit(name), name)
+        reset_job(unit(name), name)
+        shutil.rmtree(pod_dir(name), ignore_errors=True)
 
 
 # ── run: the unit's body ──
@@ -1461,19 +1500,26 @@ def run_job(args: list) -> dict:
         # judges the rebuild by that budget, not by the receiving or starting one it has left.
         write_state(name, phase="fetching")
         deadline = time.monotonic() + PHASE_SECS["fetching"]
-        if os.path.isdir(os.path.join(ROOT, "wt", name)):
-            # A rebuild: this job's own pod stops first, with the driver its up chose, and
-            # its checkout changes only once it reported stopped. A first up stops nothing:
-            # a pod of that name the owner runs is the owner's, and `pod up` refuses a
-            # checkout it does not pin. A worktree a failed first up left proves nothing:
-            # `stop_own` acts only on the pod pinned to it.
+        rebuild = os.path.isdir(os.path.join(ROOT, "wt", name))
+        with repo_lock(deadline):
+            repo = fetch(repo_url, commit, bundle, deadline, branch, name)
+            tree = "" if rebuild else checkout(repo, name, commit, deadline)
+        if rebuild:
+            # A rebuild: the target is fetched and checked first, then this job's own pod
+            # stops, with the driver its up chose, and its checkout changes only once it
+            # reported stopped. A first up stops nothing: a pod of that name the owner runs
+            # is the owner's, and `pod up` refuses a checkout it does not pin. A worktree a
+            # failed first up left proves nothing: `stop_own` acts only on the pod pinned to it.
+            job_probe.old_target(sys.modules[__name__], repo, commit)
             bin_ = stopping_bin(name)
             if bin_:
                 stop_own(bin_, name)
                 write_state(name, pod_up_ran=False)  # nothing runs until the next pod up
-        with repo_lock(deadline):
-            repo = fetch(repo_url, commit, bundle, deadline, branch, name)
-            tree = checkout(repo, name, commit, deadline)
+            with repo_lock(deadline):
+                # The commit is kept by now: this fetch only points origin at this up's
+                # upstream again, which the checkout fetches missing blobs from.
+                repo = fetch(repo_url, commit, "", deadline, branch, name)
+                tree = checkout(repo, name, commit, deadline)
         write_state(name, phase="provisioning")
         deadline = time.monotonic() + PHASE_SECS["provisioning"]
         out = up_pod(name, tree, deadline, key=key == "key")
@@ -1567,6 +1613,8 @@ def status(name: str) -> dict:
         except JobError as exc:
             # Another checkout's pod: nothing of it is told. A failed read is ``unknown``.
             pod = {} if exc.code == NOT_OWN_POD else {"status": "unknown"}
+            if isinstance(exc, NotOwnPod) and exc.pin == "absent":
+                pod = {"status": "down"}  # no pod of the name at all
     state = job_probe.gone_since_up(sys.modules[__name__], name, state, pod)
     return {
         "phase": state.get("phase", ""),
@@ -1728,7 +1776,10 @@ def _down(name: str, deadline: float) -> dict:
     repo = os.path.join(ROOT, "repo")
     with repo_lock(deadline, "down"):
         if os.path.isdir(tree):
-            run([git, "-C", repo, "worktree", "remove", "--force", tree])
+            run(
+                [git, "-C", repo, "worktree", "remove", "--force", tree],
+                timeout=_until(deadline, "down"),
+            )
             shutil.rmtree(tree, ignore_errors=True)
         if os.path.isdir(os.path.join(repo, ".git")):
             run([git, "-C", repo, "update-ref", "-d", IN_REF + name], timeout=60)
@@ -1825,6 +1876,11 @@ def main(argv: list) -> int:
             status = 2
             emit({"ok": False, "code": "invalid_argument", "detail": type(exc).__name__})
             return 2
+        except OSError as exc:
+            # A file this host cannot open (a lock, a state) fails this verb alone, with an
+            # answer: no answer reads to the gateway as a host it cannot reach.
+            emit({"ok": False, "code": "host_failed", "detail": str(exc.strerror or "")})
+            return 1
         payload["ok"] = True
         emit(payload)
         status = 0
@@ -1834,4 +1890,5 @@ def main(argv: list) -> int:
 
 
 if __name__ == "__main__":
+    job_probe.note_python(__file__)
     sys.exit(main(sys.argv[1:]))

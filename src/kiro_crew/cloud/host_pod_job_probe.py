@@ -8,6 +8,7 @@ module as its first argument and reads every helper from it at call time.
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import os
 import platform
@@ -23,12 +24,13 @@ def probe(j: Any, repo_url: str) -> dict:
     """
     j.check(j.REPO_RE, repo_url, "repo")
     j.job_env.refresh(j.ROOT)
-    git = j.job_env.which("git", j.ROOT)
+    git = j.job_env.best_git(j.ROOT)
     version = j.run([git, "--version"], timeout=30).stdout.strip() if git else ""
     node = j.job_env.best_node(j.ROOT)
     npm = os.path.join(os.path.dirname(node), "npm") if node else ""
     npm = npm if npm and os.access(npm, os.X_OK) else j.job_env.which("npm", j.ROOT)
-    node_version = j.run([node, "--version"], timeout=30).stdout.strip() if node else ""
+    # Asked where the dashboard build runs them (``pod_env``), whose HOME may be moved.
+    node_version, npm_works = pod_version(j, node), bool(pod_version(j, npm))
     launcher = j.installed_kirocrew()
     installed_version = ""
     try:
@@ -44,15 +46,21 @@ def probe(j: Any, repo_url: str) -> dict:
     except j.JobError:  # a timeout is no egress, a warning, as a refused connection is
         egress = False
     try:
-        free = shutil.disk_usage(os.path.expanduser("~")).free
+        # The pods folder may be a volume of its own; ``refresh`` made it just above.
+        free = shutil.disk_usage(j.ROOT if os.path.isdir(j.ROOT) else os.path.expanduser("~")).free
     except OSError:
         free = 0
     systemd = os.path.isdir(j.SYSTEMD_MARK)
     driver = j.choose_driver()
     python = j.bootstrap_python()
     found = {"git": git, "node": node, "npm": npm, "kirocrew": launcher, "python": python}
+    # A tool the job found at a fixed place of its own (an install's ``kirocrew``, the
+    # Python beside it) needs no login shell either.
+    where = {
+        k: j.job_env.origin(v, j.ROOT) or (v and j.job_env.NON_LOGIN) for k, v in found.items()
+    }
     return {
-        "tool_paths": {k: j.job_env.origin(v, j.ROOT) for k, v in found.items()},
+        "tool_paths": where,
         "platform": platform.system(),
         "arch": platform.machine(),
         "systemd": systemd,
@@ -63,7 +71,7 @@ def probe(j: Any, repo_url: str) -> dict:
         "python": "%d.%d" % sys.version_info[:2],
         "bootstrap_python": bool(python),
         "node": node_version[-30:],
-        "npm": bool(npm),
+        "npm": npm_works,
         "kirocrew": installed_version,
         "driver": driver["driver"],
         "driver_reason": driver["reason"],
@@ -72,6 +80,65 @@ def probe(j: Any, repo_url: str) -> dict:
         "egress": egress,
         "free_bytes": int(free),
     }
+
+
+def pod_version(j: Any, tool: str) -> str:
+    """What *tool* ``--version`` prints in the pod CLI's environment, ``""`` when it fails.
+
+    A HOME-keyed shim (asdf, mise) found under the job's own HOME may not resolve there.
+    """
+    if not tool:
+        return ""
+    try:
+        done = j.run([tool, "--version"], timeout=30, pod=True)
+    except j.JobError:
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+#: The file beside the job that names the Python it runs with (``hosts_attach.recover_down``).
+PYTHON_FILE = "python"
+
+
+def note_python(job_file: str) -> None:
+    """Write :data:`PYTHON_FILE` beside *job_file* once, so the owner's recovery command runs
+    the job with the Python the script found. Only in a ``job-*`` folder a script wrote, so
+    a run from a source tree writes nothing there. Never raises."""
+    folder = os.path.dirname(os.path.abspath(job_file))
+    path = os.path.join(folder, PYTHON_FILE)
+    if not os.path.basename(folder).startswith("job-") or os.path.exists(path):
+        return
+    if not sys.executable:
+        return
+    tmp = "%s.%d" % (path, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(sys.executable)
+        os.replace(tmp, path)  # rename-ok: runs on the host, stdlib only
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+
+
+#: A file every checkout that boots as a detached pod carries (``pod/detached.py``'s own
+#: ``DETACHED_BOOT_FILE``, written out because this file is stdlib only).
+DETACHED_BOOT_FILE = "src/kiro_crew/pod/detached.py"
+
+
+def old_target(j: Any, repo: str, commit: str) -> None:
+    """Refuse a rebuild onto *commit* before the running pod stops, when that pod runs
+    detached and *commit* predates detached pods: ``pod up`` would refuse it only after the
+    stop. Only trees are read, which a partial clone keeps."""
+    if j.pod_runner() != "detached":
+        return
+    argv = [j.git_bin(), "-C", repo, "ls-tree", "--name-only", commit, "--", DETACHED_BOOT_FILE]
+    done = j.run(argv, timeout=60)
+    if done.returncode != 0 or done.stdout.strip() != DETACHED_BOOT_FILE:
+        raise j.JobError(
+            "checkout_too_old",
+            "commit %s predates detached pods, so it cannot run without systemd; the running "
+            "pod was left as it was. Up a newer commit." % commit[:12],
+        )
 
 
 #: Where Linux says which boot this is; it changes on every boot.
@@ -149,5 +216,7 @@ __all__ = [
     "BOOT_ID_FILE",
     "boot_id",
     "gone_since_up",
+    "note_python",
+    "old_target",
     "probe",
 ]

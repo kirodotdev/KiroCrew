@@ -22,6 +22,8 @@ points at provision); provision / ``--provision`` does the full chain.
 from __future__ import annotations
 
 import collections
+import contextlib
+import contextvars
 import itertools
 import json
 import os
@@ -49,6 +51,24 @@ _STEPERR_TAIL = 4
 #: survivor keeps it open and EOF never arrives; late lines are dropped instead
 #: of wedging the provision.
 _STEPERR_DRAIN_S = 5.0
+#: Seconds an optional step (pip's own upgrade, the dev tools) may run before it is stopped
+#: and provisioning goes on without it, so a slow package index cannot use up the time the
+#: caller gave the whole provision (a host job's phase). A required step has no such bound.
+OPTIONAL_STEP_SECS = 600
+_step_limit: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "_step_limit", default=None
+)
+
+
+@contextlib.contextmanager
+def _optional_step():
+    """Run the :func:`_run` calls inside with the :data:`OPTIONAL_STEP_SECS` bound."""
+    token = _step_limit.set(OPTIONAL_STEP_SECS)
+    try:
+        yield
+    finally:
+        _step_limit.reset(token)
+
 
 #: The Dev Fleet gateway reads this process's merged output with
 #: ``asyncio.StreamReader.readline()``, whose limit is 64 KiB of BYTES
@@ -769,7 +789,13 @@ def _run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> int:
     for pump in pumps:
         pump.start()
     try:
-        rc = proc.wait()
+        limit = _step_limit.get()
+        try:
+            rc = proc.wait() if limit is None else proc.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            rc = proc.wait()
+            _say(f"  step pid={proc.pid} stopped after {limit:.0f}s")
         # AFTER wait(): the child is gone, so the pumps are draining what is
         # left in the pipes and reach EOF unless a surviving grandchild holds
         # one open.
@@ -1041,19 +1067,16 @@ def ensure_venv(checkout: Path) -> bool:
     pip = venv_bin_dir(checkout) / ("pip.exe" if platform_compat.IS_WINDOWS else "pip")
     # Upgrade pip first — `pip install --group` (PEP 735) needs pip >= 25.1, and a
     # fresh `python -m venv` ships an older pip on many hosts.
-    _run([str(pip), "install", "--quiet", "--upgrade", "pip"], checkout)
+    with _optional_step():
+        _run([str(pip), "install", "--quiet", "--upgrade", "pip"], checkout)
     # Install runtime deps AND the PEP 735 `dev` dependency-group (pytest, flake8,
     # isort, mypy, …) so the documented build gate can run inside the pod venv.
     # If `--group` is unsupported (pip < 25.1) the command exits
-    # nonzero, so fall back to a runtime-only editable install and warn — never
+    # nonzero, as it does past OPTIONAL_STEP_SECS, so fall back to a runtime-only editable install and warn — never
     # hard-fail provisioning just because the dev extras could not be installed.
-    if (
-        _run(
-            [str(pip), "install", "--editable", str(checkout), "--group", "dev"],
-            checkout,
-        )
-        != 0
-    ):
+    with _optional_step():
+        dev = _run([str(pip), "install", "--editable", str(checkout), "--group", "dev"], checkout)
+    if dev != 0:
         _say(
             "[provision] `pip install --group dev` failed (pip < 25.1?) — falling "
             "back to a runtime-only editable install; dev tools (pytest/flake8) "

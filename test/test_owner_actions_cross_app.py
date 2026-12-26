@@ -391,7 +391,7 @@ def test_an_attach_a_tool_asked_for_records_the_asking_app(monkeypatch) -> None:
         seen.append(kw["facts"])
         return SimpleNamespace(id="j1")
 
-    async def preflight(job: Any) -> dict:
+    async def preflight(state: Any, job: Any) -> dict:
         return {"ok": True}
 
     async def update_facts(state: Any, job_id: str, facts: dict) -> Any:
@@ -404,11 +404,16 @@ def test_an_attach_a_tool_asked_for_records_the_asking_app(monkeypatch) -> None:
         st,
         "read_config",
         lambda dest, port: SimpleNamespace(
-            user="u", hostname="h", port=22, host_key_checked=True, via_proxy=False
+            user="u",
+            hostname="h",
+            port=22,
+            host_key_checked=True,
+            via_proxy=False,
+            host_key_name="h",
         ),
     )
     monkeypatch.setattr(ha, "create", create)
-    monkeypatch.setattr(ha, "preflight", preflight)
+    monkeypatch.setattr(ha, "checked_preflight", preflight)
     monkeypatch.setattr(ha, "preflight_facts", lambda p: {})
     monkeypatch.setattr(ha, "update_facts", update_facts)
     monkeypatch.setattr(hosts_sdk, "host_view", lambda job: {})
@@ -419,3 +424,5 @@ def test_an_attach_a_tool_asked_for_records_the_asking_app(monkeypatch) -> None:
     _run(kinds_hosts.attach(None, {**args, "page_app": CALLER}, Actor(via="card", app=CALLER)))
     _run(kinds_hosts.attach(None, {**args, "page_app": CALLER}, Actor(via="page")))
     assert [f["asked_by"] for f in seen] == [CALLER, ""]
+    # Every later call checks the host key under the name it was looked up under now.
+    assert [f["host_key_name"] for f in seen] == ["h", "h"]

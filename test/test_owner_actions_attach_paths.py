@@ -22,6 +22,7 @@ from kiro_crew.apps import hosts_attach as ha
 from kiro_crew.dashboard import handlers_hosts_attach as routes
 from kiro_crew.owner_actions import executor
 from kiro_crew.owner_actions.model import Actor
+from kiro_crew.testing.wait import async_wait_until
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the attach lane is POSIX")
 
@@ -128,11 +129,16 @@ async def test_both_paths_attach_for_the_install_they_looked_at(
 async def test_a_machine_detached_while_it_is_checked_is_no_success(
     world, path, end, monkeypatch  # noqa: F811
 ) -> None:
-    """An uninstall only asks for the detach; the sweep does it later."""
+    """An uninstall only asks for the detach; the sweep does it later. A detach that starts
+    while the check runs waits for it to end."""
+    detaches: list[Any] = []
 
     async def detached_meanwhile(job: Any) -> dict:
         if end == "detached":
-            await ha.detach(world.state, job)
+            detaches.append(asyncio.ensure_future(ha.detach(world.state, job)))
+            store = world.state.cloud_launch_store
+            await async_wait_until(lambda: store.get(job.id).removal_requested_at)
+            assert not detaches[0].done()
         else:
             ha.ask_to_detach(world.state.cloud_launch_store, APP)
         return {"ok": True, "reached": True}
@@ -145,6 +151,8 @@ async def test_a_machine_detached_while_it_is_checked_is_no_success(
         body.pop("page_app")
         status, answer = await _by_card(world, "host.attach", body)
     assert status == 409 and answer["code"] == "unknown_host"
+    for detach in detaches:
+        assert (await detach)[0].removed_at
 
 
 @pytest.mark.asyncio
