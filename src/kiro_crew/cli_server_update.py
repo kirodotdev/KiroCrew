@@ -42,7 +42,7 @@ from kiro_crew.git_divergence import (
 )
 from kiro_crew.git_tmp_packs import UPDATE_FETCH_TIMEOUT_S, reap_stale_tmp_packs
 from kiro_crew.kiro_cli import PATH_ONLY_INSTALL_NOTE, is_bundled_kiro_cli, pin_kiro_cli
-from kiro_crew.platform import release_apply
+from kiro_crew.platform import release_apply, update_pending
 from kiro_crew.platform.update_capability import (
     EXTERNALLY_MANAGED_MESSAGES,
     MANAGED_BY_GIT,
@@ -83,6 +83,11 @@ def _snapshot_memory_or_exit() -> None:
 _DETACHED_BRANCH_ORDER = ("main", "mainline", "master")  # wokeignore:rule=master
 
 
+#: How long one ``git ls-remote`` of origin may take: the listing before a fetch
+#: and the release finish's proof of HEAD's tag.
+_ORIGIN_READ_TIMEOUT_S = 60
+
+
 def _remote_refs_present(
     proj: str, fetch_env: dict[str, str], refs: list[str], what: str
 ) -> set[str]:
@@ -100,7 +105,7 @@ def _remote_refs_present(
             env=fetch_env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            timeout=60,
+            timeout=_ORIGIN_READ_TIMEOUT_S,
             **UTF8_TEXT,
         )
     except subprocess.TimeoutExpired as exc:
@@ -207,13 +212,12 @@ def _release_tag_checkout(proj: str, env: dict[str, str]) -> tuple[str, list[str
 
 def _release_update_tag(
     proj: str, fetch_env: dict[str, str], release: str, head_tags: list[str]
-) -> str | None:
-    """The release tag ``kirocrew update --release`` moves a release-tag checkout to.
+) -> tuple[str, str]:
+    """The release tag to move to, and the already-current message when there is none.
 
-    The first of ``release_refs(release)`` origin has. ``None`` when that tag is
-    not strictly newer than every release tag at HEAD: an update never moves to
-    an older release. Exits 1 when no tag maps onto *release* or origin has none
-    of them, before anything is fetched.
+    The tag is the first of ``release_refs(release)`` origin has. An empty tag means
+    the checkout is already on that release or a newer one. Exits 1 when no tag maps
+    onto *release* or origin has none of them, before anything is fetched.
     """
     from kiro_crew.release_channel import _is_newer, release_refs
 
@@ -230,14 +234,151 @@ def _release_update_tag(
         print(f"      {', '.join(candidates)}")
         sys.exit(1)
     if not all(_is_newer(tag[1:], at[1:]) is True for at in head_tags):
-        print(
-            f"\n✅ This checkout is already on release {tag} or a newer one ({', '.join(head_tags)})."
-        )
-        return None
+        return "", _already_on_release_message(tag, head_tags)
     print(
         f"  ℹ  This checkout is on release {', '.join(head_tags)}; updating to release tag {tag}."
     )
-    return tag
+    return tag, ""
+
+
+def _already_on_release_message(tag: str, head_tags: list[str]) -> str:
+    return (
+        f"\n✅ This checkout is already on release {tag} or a newer one ({', '.join(head_tags)})."
+    )
+
+
+def _origin_tag_commits(proj: str, tags: list[str], env: dict[str, str]) -> set[str]:
+    """The commits origin names for *tags*, peeled for annotated tags; empty on failure."""
+    if not tags:
+        return set()
+    refs = [f"refs/tags/{tag}{suffix}" for tag in tags for suffix in ("", "^{}")]
+    try:
+        result = platform_compat.run_killing_tree_on_timeout(
+            # Same reason as the fetch: the repository's upload-pack must not run.
+            ["git", "ls-remote", "--upload-pack=git-upload-pack", "origin", *refs],
+            cwd=proj,
+            env=dict(env),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=_ORIGIN_READ_TIMEOUT_S,
+            **UTF8_TEXT,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    if result.returncode != 0:
+        return set()
+    # An annotated tag contributes its object and its peel; a lightweight tag
+    # contributes its commit. HEAD is a commit, so its match is the peel.
+    return {line.split("\t", 1)[0] for line in (result.stdout or "").splitlines() if "\t" in line}
+
+
+def _build_up_to_date(
+    proj: str,
+    git_env: dict[str, str],
+    announce: str,
+    *,
+    release_tags: tuple[str, ...] = (),
+    fetch_env: dict[str, str] | None = None,
+) -> bool:
+    """Run the up-to-date build path; whether it reached the build and install.
+
+    This is main's #59082 path for a stale dashboard, shared with the pending
+    finish so the two cannot drift: re-check repo-named git drivers after the
+    fetch, refuse a tracked edit, snapshot memory, then build and install.
+    """
+    from kiro_crew.platform.update_governance import repo_exec_config_reason
+    from kiro_crew.platform.update_stale_dashboard import has_tracked_changes
+
+    print(announce)
+    _exec_config = repo_exec_config_reason(proj, git="git", human_transport=True)
+    if _exec_config:
+        print(f"  🛡️  Update refused: {_exec_config}, which git would run during the update.")
+        print("      Remove it from the checkout's git config, then retry.")
+        sys.exit(1)
+    if has_tracked_changes(proj, git_env):
+        print("  ⚠️  Not rebuilt, because this checkout has uncommitted changes.")
+        print(f"      To build the dashboard with them, run `make build` in {proj}")
+        return False
+    if release_tags:
+        head = _head_oid(proj, git_env)
+        if not head or head not in _origin_tag_commits(
+            proj, list(release_tags), fetch_env or git_env
+        ):
+            print("  ❌ Could not confirm this release on origin; not finishing the update.")
+            sys.exit(1)
+    _snapshot_memory_or_exit()
+    _build_and_install(proj)
+    return True
+
+
+#: The line a pending finish prints first: neutral about what happens next,
+#: because a checkout with local code is not finished and one without it is.
+_PENDING_ANNOUNCE = (
+    "  ⚠️  An earlier update of this checkout did not finish its install and dashboard build."
+)
+
+#: The second line when local commits (or an unreadable count) stop the finish.
+_FINISH_LOCAL_CODE = "      Run `make build` in {proj} if you have not done so since."
+
+
+def _refuse_finish(proj: str, message: str) -> None:
+    """Print the exit's own message and why the pending update stays pending."""
+    print(message)
+    print(_PENDING_ANNOUNCE)
+    print(_FINISH_LOCAL_CODE.format(proj=proj))
+
+
+def _finish_pending(
+    proj: str,
+    git_env: dict[str, str],
+    message: str,
+    *,
+    target: str = "",
+    release_tags: tuple[str, ...] = (),
+    fetch_env: dict[str, str] | None = None,
+) -> None:
+    """Finish an update that stopped after its reset, or print *message*.
+
+    No record is the ordinary up-to-date exit. A record runs the shared
+    up-to-date build path and is removed only after it succeeds. That build
+    runs the checkout's own scripts, so it is allowed only while the checkout
+    holds the revision this run fetched: no local commit ahead of the pinned
+    *target*, no uncommitted edit (the build path's own check), and, for a
+    release, origin naming HEAD's tag. A local commit, or a count that cannot
+    be read, prints *message*, the pending notice and the `make build` line,
+    and leaves the record. A release exit before any fetch has no *target*;
+    its origin tag check is the guard.
+    """
+    marker = update_pending.marker_path(proj, git_env)
+    if marker is None or not update_pending.present(marker):
+        print(message)
+        return
+    if target:
+        # Against the commit this run fetched, never a ref name a concurrent
+        # fetch could move. An unreadable count is a refusal, not a zero.
+        counts = count_divergence_sync(proj, target, env=git_env)
+        if isinstance(counts, DivergenceUnreadable) or counts.ahead:
+            _refuse_finish(proj, message)
+            return
+    if not _build_up_to_date(
+        proj,
+        git_env,
+        _PENDING_ANNOUNCE,
+        release_tags=release_tags,
+        fetch_env=fetch_env,
+    ):
+        return
+    _clear_pending(marker)
+
+
+def _clear_pending(marker: Path) -> None:
+    try:
+        update_pending.remove(marker)
+    except OSError as exc:
+        print(
+            f"  ⚠️  Could not clear the in-progress record ({exc});"
+            " the next kirocrew update will finish this one again."
+        )
 
 
 def _untracked_collisions(proj: str, target: str, env: dict[str, str]) -> list[str] | None:
@@ -428,7 +569,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
         update_blocked_reason,
     )
     from kiro_crew.platform.update_partial_clone import fetch_missing_objects
-    from kiro_crew.platform.update_stale_dashboard import dashboard_is_stale, has_tracked_changes
+    from kiro_crew.platform.update_stale_dashboard import dashboard_is_stale
 
     # One env for every git call below, built first: it strips an inherited
     # `GIT_DIR`, so the branch, the guards and the reset all judge `proj`, and it
@@ -491,6 +632,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
     fetch_opts: list[str] = []
     # The OID HEAD had when a release-tag update started; "" on every other path.
     release_head = ""
+    head_tags: list[str] = []
     release_tag = ""
     if (
         release is not None
@@ -498,8 +640,15 @@ def _update(force: bool = False, release: str | None = None) -> None:
         and (at_release := _release_tag_checkout(proj, _git_env)) is not None
     ):
         release_head, head_tags = at_release
-        release_tag = _release_update_tag(proj, _fetch_env, release, head_tags) or ""
+        release_tag, already_message = _release_update_tag(proj, _fetch_env, release, head_tags)
         if not release_tag:
+            _finish_pending(
+                proj,
+                _git_env,
+                already_message,
+                release_tags=tuple(head_tags),
+                fetch_env=_fetch_env,
+            )
             return
         # Only that tag: origin's branches share no history with it. Depth 1 only
         # on a shallow clone: on a complete one `--depth` would make it shallow.
@@ -604,6 +753,17 @@ def _update(force: bool = False, release: str | None = None) -> None:
         print("  ⚠️  git diff timed out — continuing to the divergence check")
         up_to_date = False
     if up_to_date:
+        marker = update_pending.marker_path(proj, _git_env)
+        if marker is not None and update_pending.present(marker):
+            _finish_pending(
+                proj,
+                _git_env,
+                "\n✅ Already up to date!",
+                target=target,
+                release_tags=tuple(head_tags) if release_tag else (),
+                fetch_env=_fetch_env,
+            )
+            return
         if not dashboard_is_stale(proj, _git_env):
             print("\n✅ Already up to date!")
             return
@@ -611,18 +771,11 @@ def _update(force: bool = False, release: str | None = None) -> None:
         # build did not finish. The build runs the checkout's own scripts, as it does
         # after a reset, so it gets the reset's guarantee: the files are the upstream
         # revision's.
-        print("  ℹ️  The code is up to date, but the dashboard was built from another version.")
-        _exec_config = repo_exec_config_reason(proj, git="git", human_transport=True)
-        if _exec_config:
-            print(f"  🛡️  Update refused: {_exec_config}, which git would run during the update.")
-            print("      Remove it from the checkout's git config, then retry.")
-            sys.exit(1)
-        if has_tracked_changes(proj, _git_env):
-            print("  ⚠️  Not rebuilt, because this checkout has uncommitted changes.")
-            print(f"      To build the dashboard with them, run `make build` in {proj}")
-            return
-        _snapshot_memory_or_exit()
-        _build_and_install(proj)
+        _build_up_to_date(
+            proj,
+            _git_env,
+            "  ℹ️  The code is up to date, but the dashboard was built from another version.",
+        )
         return
 
     # Divergence guard. The hard reset below discards local COMMITTED work,
@@ -680,18 +833,26 @@ def _update(force: bool = False, release: str | None = None) -> None:
             return "diverged", ahead, behind
         return "fast_forward", ahead, behind
 
-    def _report_up_to_date(ahead: int) -> None:
+    def _up_to_date_message(ahead: int) -> str:
         suffix = f" ({ahead} local commit(s) ahead of {upstream})" if ahead else ""
-        print(f"\n✅ Already up to date!{suffix}")
+        message = f"\n✅ Already up to date!{suffix}"
         if dashboard_is_stale(proj, _git_env):
-            print("  ⚠️  The dashboard was built from another version.")
-            print(f"      To build it from this checkout, run `make build` in {proj}")
+            message += "\n  ⚠️  The dashboard was built from another version."
+            message += f"\n      To build it from this checkout, run `make build` in {proj}"
+        return message
 
     verdict, ahead, behind = _divergence_verdict()
     if verdict == "unreadable":
         sys.exit(1)
     if verdict == "up_to_date":
-        _report_up_to_date(ahead)
+        _finish_pending(
+            proj,
+            _git_env,
+            _up_to_date_message(ahead),
+            target=target,
+            release_tags=tuple(head_tags) if release_tag else (),
+            fetch_env=_fetch_env,
+        )
         return
     if verdict == "diverged":
         if not force:
@@ -827,7 +988,14 @@ def _update(force: bool = False, release: str | None = None) -> None:
     if verdict == "up_to_date":
         # Not an error: the operator's own commits made the update unnecessary.
         # Unresettable even under --force, exactly as in the first pass.
-        _report_up_to_date(ahead)
+        _finish_pending(
+            proj,
+            _git_env,
+            _up_to_date_message(ahead),
+            target=target,
+            release_tags=tuple(head_tags) if release_tag else (),
+            fetch_env=_fetch_env,
+        )
         return
     if verdict == "diverged" and not force:
         print(f"  ⚠️  Refusing to reset: {ahead} local commit(s) appeared on HEAD while")
@@ -861,6 +1029,18 @@ def _update(force: bool = False, release: str | None = None) -> None:
         sys.exit(1)
 
     _snapshot_memory_or_exit()
+    marker = update_pending.marker_path(proj, _git_env)
+    recorded = False
+    try:
+        if marker is None:
+            raise OSError("git named no location for it")
+        update_pending.write(marker, target)
+        recorded = True
+    except OSError as exc:
+        print(
+            f"  ⚠️  Could not record this update as in progress ({exc}); if it is"
+            " interrupted, the next kirocrew update will not notice."
+        )
     print(f"  🔄 git reset --hard {upstream} ({target[:12]})…")
     # No timeout. A timeout's kill lands mid-checkout: git has removed the old
     # revision's files but not yet written the new ones, so HEAD stays put,
@@ -949,6 +1129,8 @@ def _update(force: bool = False, release: str | None = None) -> None:
             print(f"  ⚠️  kiro-cli update could not run ({exc}) — run manually: kiro-cli update")
 
     _build_and_install(proj)
+    if recorded and marker is not None:
+        _clear_pending(marker)
 
 
 def _build_and_install(proj: str) -> None:

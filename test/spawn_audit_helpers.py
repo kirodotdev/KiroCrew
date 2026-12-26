@@ -716,6 +716,13 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # 60s timeout. Pinned by the `checkout_on_no_branch` tests in
         # test_cli_server_more_coverage.py and test_cli_update_release_tag.py.
         "cli_server_update.py::_remote_refs_present",
+        # The release finish's origin proof: the same fixed
+        # `git ls-remote --upload-pack=git-upload-pack origin` shape, asking for
+        # each validated release tag and its peeled `^{}` form. The refs are
+        # literals plus names release_refs/head_tags already validated; the fetch
+        # env, cwd the checkout, stdin=DEVNULL, 60s tree-killing timeout,
+        # read-only. Pinned by test_cli_update_small_mend.py.
+        "cli_server_update.py::_origin_tag_commits",
         # The release-tag probes for `kirocrew update --release`: `git rev-parse
         # --verify HEAD^{commit}` and `git for-each-ref --points-at=HEAD` over
         # refs/tags. Literal argv, the update's own git env, cwd the detected
@@ -1087,6 +1094,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # Must NOT be sandboxed: the answer is about the real checkout's own
         # metadata.
         "platform/update_capability.py::_git_toplevel",
+        # The interrupted-update record's location: fixed
+        # `git rev-parse --git-path kirocrew-update-pending`, cwd the checkout,
+        # the update's own git env, stdin=DEVNULL, 10s timeout, read-only. The
+        # only variable is the constant MARKER_NAME. Must NOT be sandboxed: it
+        # answers about the checkout's own git directory.
+        "platform/update_pending.py::git_path",
         # Signature verification for both signed documents: the feed manifest
         # gating the forced-update floor, and the feature-video manifest. Both
         # verifiers share this one helper, which is where the spawn lives.
