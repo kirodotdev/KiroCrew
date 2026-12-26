@@ -1407,7 +1407,11 @@ export function useWebSocket() {
 
   useEffect(() => {
     socket.resume()
-    const foldWatch = createFoldWatch(queryClient, (payload) => socket.sendIfOpen(payload))
+    const foldWatch = createFoldWatch(
+      queryClient,
+      (payload) => socket.sendIfOpen(payload),
+      () => store.getState().dashboard.slots.map(s => s.key),
+    )
     foldWatchRef.current = foldWatch
     const chunkWatch = createChunkWatch({
       queryClient,
@@ -1417,7 +1421,14 @@ export function useWebSocket() {
     }, (payload) => socket.sendIfOpen(payload))
     chunkWatchRef.current = chunkWatch
     let watchedActive = store.getState().chat.activeSlot
+    let watchedSlots = store.getState().dashboard.slots
     const detachActiveWatch = store.subscribe(() => {
+      // A Bot page's roots are its thread's slot keys, read from the slot list.
+      const slots = store.getState().dashboard.slots
+      if (slots !== watchedSlots) {
+        watchedSlots = slots
+        foldWatch.sync()
+      }
       const active = store.getState().chat.activeSlot
       if (active === watchedActive) return
       watchedActive = active

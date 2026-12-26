@@ -26,6 +26,7 @@ import { CHANGE_CARDS_QUERY_PREFIX } from '../../api/cards'
 import { TITLE_PROMPT_QUERY_KEY } from '../../api/client/chat'
 import { slotChangeUrls } from '../../utils/pullRequestLinks'
 import { dashboardSessionKey, SESSION_CONTROL_STATUS_KEY } from '../useSessionControls'
+import { memberSlugOfSlot } from '../unreadOnAttention'
 import { NOTIFICATION_DND_KEY } from '../useNotificationDnd'
 import { DESKTOP_AGENT_CONFIG_QUERY_KEY, DESKTOP_AGENT_STATE_QUERY_KEY, DUPLEX_VOICE_CHOICE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import type { ChatSlot, PullRequestStatusBatch } from '../../types'
@@ -683,7 +684,8 @@ export function handleDashboardMoved(queryClient: QueryClient, data: FrameData):
 }
 
 /** A slot's crew log grew (`slot_projection` or `slot_fold`), so the root session
- *  pages over it must re-read. *roots* is the frame's slot and every slot it was
+ *  pages over it, and the Bot page over a Bot's thread, must re-read. *roots* is
+ *  the frame's slot and every slot it was
  *  created under, as for the work board: a worker's report moves its conductor's
  *  items. The gateway sends no `dashboard_instance_changed` for a ledger write --
  *  that frame is only for an adopted or moved page -- so without this an open
@@ -691,10 +693,16 @@ export function handleDashboardMoved(queryClient: QueryClient, data: FrameData):
 export function handleSlotFoldMoved(queryClient: QueryClient, roots: readonly string[]): void {
   const cache = queryClient.getQueryCache()
   for (const root of roots) {
-    const key = [SESSION_DASHBOARD_QUERY_PREFIX, root]
+    if (!root) continue
+    // A Bot's thread (`member-<slug>`, or `member-<slug>.memory-<store>`) also
+    // moves that Bot's page, which is read by slug.
+    const slug = memberSlugOfSlot(root)
+    const keys = [[SESSION_DASHBOARD_QUERY_PREFIX, root], ...(slug ? [[MEMBER_DASHBOARD_QUERY_PREFIX, slug]] : [])]
     // Most slots have no Overview cached: skip them rather than send a no-op
     // invalidate per ancestor on every crew-log write.
-    if (root && cache.findAll({ queryKey: key }).length > 0) refreshDashboardReads(queryClient, key)
+    for (const key of keys) {
+      if (cache.findAll({ queryKey: key }).length > 0) refreshDashboardReads(queryClient, key)
+    }
   }
 }
 
