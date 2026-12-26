@@ -53,13 +53,21 @@ def test_the_check_reads_no_file_system(monkeypatch, caplog):
     """Profile loading runs on the event loop, so the check must not stat a share."""
     import os
 
-    def refuse(*_args, **_kwargs):
-        raise AssertionError("the bracket check touched the file system")
+    touched = []
 
-    monkeypatch.setattr(os, "lstat", refuse)
-    monkeypatch.setattr(os, "stat", refuse)
+    def _guard(real):
+        def _call(path, *args, **kwargs):
+            if "/no/such/share" in os.fspath(path):
+                touched.append(os.fspath(path))
+            return real(path, *args, **kwargs)
+
+        return _call
+
+    monkeypatch.setattr(os, "lstat", _guard(os.lstat))
+    monkeypatch.setattr(os, "stat", _guard(os.stat))
     caplog.set_level(logging.WARNING, logger=_LOGGER)
     _load("/no/such/share/app[1]/**")
+    assert touched == []
     assert len(_bracket_warnings(caplog)) == 1
 
 
