@@ -1001,7 +1001,7 @@ class TestTrustedGrantBounds:
                 )
             ),
         )
-        monkeypatch.setattr("kiro_crew.apps.manager.get_app", lambda name: None)
+        monkeypatch.setattr("kiro_crew.apps.manager.get_app", lambda name, **_: None)
 
         denied = execution.app_execution_denied(
             "legacy-app", action="local_install", repository=""
@@ -1032,7 +1032,7 @@ class TestTrustedGrantBounds:
         )
         monkeypatch.setattr(
             "kiro_crew.apps.manager.get_app",
-            lambda name: {"name": name, "source": "C:/reviewed/local", "sourceUrl": ""},
+            lambda name, **_: {"name": name, "source": "C:/reviewed/local", "sourceUrl": ""},
         )
 
         assert (
@@ -1064,7 +1064,7 @@ class TestTrustedGrantBounds:
         )
         monkeypatch.setattr(
             "kiro_crew.apps.manager.get_app",
-            lambda name: {
+            lambda name, **_: {
                 "name": name,
                 "source": f"registry:{name}",
                 "sourceUrl": "https://example.test/owner/repository",
@@ -1107,7 +1107,7 @@ class TestTrustedGrantBounds:
         )
         monkeypatch.setattr(
             "kiro_crew.apps.manager.get_app",
-            lambda name: {
+            lambda name, **_: {
                 "name": name,
                 "source": f"registry:{name}",
                 "sourceUrl": "",
@@ -1163,7 +1163,7 @@ class TestTrustedGrantBounds:
         )
         monkeypatch.setattr(
             "kiro_crew.apps.manager.get_app",
-            lambda name: {
+            lambda name, **_: {
                 "name": name,
                 "source": f"registry:{name}",
                 "sourceUrl": source_url,
@@ -1210,7 +1210,7 @@ class TestTrustedGrantBounds:
         )
         monkeypatch.setattr(
             "kiro_crew.apps.manager.get_app",
-            lambda name: {
+            lambda name, **_: {
                 "name": name,
                 "source": f"registry:{name}",
                 "sourceUrl": safe_repository,
@@ -1231,7 +1231,7 @@ class TestTrustedGrantBounds:
 
         secret_shaped_name = "secrettoken123"
 
-        def _resolution_failure(name):
+        def _resolution_failure(name, **_):
             raise RuntimeError(f"failed for {name}")
 
         monkeypatch.setattr(manager, "get_app", _resolution_failure)
@@ -1313,7 +1313,7 @@ class TestGrantKeepsGitSuffixSpelling:
     ) -> None:
         from kiro_crew.apps import execution, manager
 
-        monkeypatch.setattr(manager, "get_app", lambda name: {"name": name, "sourceUrl": source_url})
+        monkeypatch.setattr(manager, "get_app", lambda name, **_: {"name": name, "sourceUrl": source_url})
         denied = execution._repository_grant_denied_for_binding(
             "demo", binding="https://example.test/o/r", repository=target
         )
@@ -1331,7 +1331,7 @@ class TestGrantKeepsGitSuffixSpelling:
         )
         from kiro_crew.apps import manager
 
-        monkeypatch.setattr(manager, "get_app", lambda name: SimpleNamespace(name=name))
+        monkeypatch.setattr(manager, "get_app", lambda name, **_: SimpleNamespace(name=name))
         assert (
             execution._repository_grant_denied_for_binding(
                 "demo", binding="https://example.test/o/r"

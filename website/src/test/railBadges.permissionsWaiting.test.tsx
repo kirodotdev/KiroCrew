@@ -3,8 +3,8 @@
 //
 // Contract under test:
 // - the rail reads the waiting apps from the `['apps']` rows with the detail
-//   page's own test (`hasPermissionsWaiting`): an approved, disabled or
-//   unavailable app is not among them.
+//   page's banner test plus an unread approval (`hasPermissionsWaiting`): an
+//   approved, disabled or unavailable app is not among them.
 // - the row draws a mark that says what is waiting, in both rail modes, and none
 //   without one. It is not a count, so the count badges are untouched.
 import { describe, it, expect, vi, afterEach } from 'vitest'
@@ -48,6 +48,7 @@ describe('the sidebar mark for an app with permissions waiting', () => {
       row('waiting', true, ['/api/apps/x/*']),
       row('approved', true, ['/api/apps/x/*', '/api/sessions']),
       row('disabled', false, ['/api/apps/x/*']),
+      { ...row('unread', true, ['/api/apps/x/*', '/api/sessions']), crewApiGrant: { approved: [], staged: [], unknown: true } },
       { ...row('unavailable', true, ['/api/apps/x/*']), unavailable: { reason: 'OSError: unreadable' } },
     ])
     const store = createTestStore()
@@ -55,7 +56,7 @@ describe('the sidebar mark for an app with permissions waiting', () => {
       <QueryClientProvider client={qc}><Provider store={store}>{children}</Provider></QueryClientProvider>
     )
     const { result } = renderHook(() => useRailBadges(0), { wrapper })
-    expect([...result.current.railAppPermissionsWaiting]).toEqual(['waiting'])
+    expect([...result.current.railAppPermissionsWaiting]).toEqual(['waiting', 'unread'])
   })
 
   it.each([true, false])('draws a mark that says what waits (collapsed: %s)', collapsed => {

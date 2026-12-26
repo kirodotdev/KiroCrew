@@ -1544,6 +1544,45 @@ The first operations an installed App needs, in this order:
    takes none of the gateway's auto-approvals". With this amendment, a turn of a grant of kind
    `installed` that holds `turns.unattended` is the one exception, and only for a call on that
    grant's list. The OpenAPI text changes in the change that builds `turns.unattended`.
+
+   **An App's turns on its own Bots** (amendment, 2026-12-22, accepted by maintainer
+   buluoray on 2026-12-23, as recorded in
+   https://github.com/kirodotdev/KiroCrew/pull/57202#issuecomment-8005210820; two later edits
+   accepted by maintainer bolichen97 on 2026-12-25, as recorded in
+   https://github.com/kirodotdev/KiroCrew/pull/57202#issuecomment-8057591645; the decision is in
+   [#56788](https://github.com/kirodotdev/KiroCrew/issues/56788#issuecomment-7962971496)).
+   An App can also run a turn on a Bot it created, with `ctx.members.run`. That turn runs a tool call
+   without asking when the call is on the `turns.unattended` list of the App's own grant of kind
+   `installed`. The gateway applies the checks it applies to a Crew API turn of that grant,
+   through the same code:
+
+   - It reads the grant, the App and the list again for every call.
+   - A governance check it cannot run refuses the call.
+   - It writes the audit row before it approves the call. When it cannot write the row, the call
+     waits for the owner.
+   - When the owner pauses or revokes the grant, turns the App off or takes a tool off the list,
+     the list no longer runs that tool: the next call only the list would have run waits for
+     the owner.
+   - The App's page tells the owner, and no App credential, which Bots the part covers: the ones
+     the App created, and any it creates later.
+
+   The owner approves this apart from the App's own chats. The gateway stores which of the two
+   an approval covers and decides from that, never from a version number. An install shows both.
+   It approves the part for the App's own chats as it does today for everything an App declares,
+   and the part for the App's Bots only where its prompt listed it. When the owner already trusts
+   the App, or allows all third-party Apps, a new install opens no prompt: the part for the App's
+   own chats is approved as today, and the part for its Bots waits for the owner in the App page's
+   existing approval of new permissions.
+   An approval given before this amendment covers the App's own chats and stays in force; the
+   part for the App's Bots waits for the owner in the App page's existing approval of new
+   permissions. Until then such a call asks the owner, as before.
+
+   A call that is not on the list waits for the owner, as before. So does a call that a held Bot
+   limit, a person-only rule or the operator's `confirm_tools` names, or that one of the owner's
+   own hooks blocks. The approval-mode policy and the owner's security policy still apply, and
+   an App still never answers an approval. This covers only a Bot the App itself created: a turn
+   on a Bot the owner made is not covered. With this amendment, "a turn of a grant of kind
+   `installed`" in the paragraph above includes such a turn.
 3. **GitHub commands.** `POST /v1/crew/github/commands/{command_id}` runs one command from the
    gateway's fixed catalog that the grant holds, with the scope `github:run`, issued only to a
    grant of kind `installed`. The answer carries the exit code and the redacted output, never a

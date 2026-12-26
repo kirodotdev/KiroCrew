@@ -204,6 +204,7 @@ export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fet
     }).then(j),
     // Takes approved `agentTools` entries out; owner only, and it does not enable the app.
     revokeAgentTools: (name: string, entries: string[]) => post('/api/apps/' + encodeURIComponent(name) + '/enable', { agentToolsRevoke: entries }).then(j),
+    // Turns the whole app off and pauses its grant, so its Bots ask again too.
     disableApp: (name: string) => post('/api/apps/' + encodeURIComponent(name) + '/disable').then(j),
     /** `POST /api/browser/recipe-watch-off`: takes back one watch recipe's run-by-itself yes (owner only). */
     stopAppRecipeWatch: (name: string, recipe: string) => post('/api/browser/recipe-watch-off', { app: name, recipe }).then(j) as Promise<{ ok: boolean; removed?: boolean; error?: string }>,

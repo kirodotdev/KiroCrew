@@ -473,6 +473,75 @@ def test_approval_against_an_unreadable_manifest_is_refused(tmp_path, app_home):
     assert _allowlist() == (OLD_API,)
 
 
+@pytest.mark.parametrize("how", ["unreadable", "unparsable"])
+def test_approval_against_a_set_that_cannot_be_read_keeps_what_was_approved(
+    tmp_path, app_home, monkeypatch, how
+):
+    # The approval is merged into the stored set, so a set read as empty would be
+    # stored back as the new entry alone.
+    from kiro_crew.apps import protected_app_state
+
+    _installed_v1(tmp_path)
+    assert _widen(tmp_path).ok
+    good = protected_app_state.read_grants_text(APP)
+    real_read = protected_app_state.read_grants_text
+    writes: list[str] = []
+
+    def _broken(name):
+        if how == "unreadable":
+            raise OSError("cannot read")
+        return "{ corrupt"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(protected_app_state, "read_grants_text", _broken)
+        patch.setattr(protected_app_state, "write_grants_text", lambda n, *_a: writes.append(n))
+        result = enable_app(APP, grants_consent={"api": [NEW_API], "events": []})
+
+    assert not result.ok
+    assert result.error_code == "agent_tools_not_saved"
+    assert writes == []
+    assert real_read(APP) == good
+    assert get_app(APP)["approvedGrants"]["api"] == [OLD_API]
+    assert enable_app(APP, grants_consent={"api": [NEW_API], "events": []}).ok
+    assert get_app(APP)["approvedGrants"]["api"] == [OLD_API, NEW_API]
+
+
+@pytest.mark.parametrize("damage", [{"events": "slots:own"}, {"api": [OLD_API, 7]}])
+def test_no_read_of_a_damaged_set_changes_it_or_approves_more(tmp_path, app_home, damage):
+    # A set from before a family existed is fixed to the manifest at its first read. With
+    # a value that parsing drops, that write would erase it before any approval checks it.
+    _installed_v1(tmp_path)
+    manifest_path = app_dir(APP) / APP_MANIFEST_FILENAME
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["contributes"] = {
+        "linkPreviews": [{"id": "cards", "entry": "dist/lp.mjs", "hosts": ["example.com"]}]
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    stored = {"api": [OLD_API], "events": ["slots:own"], **damage}
+    _grants_path().write_text(json.dumps(stored), encoding="utf-8")
+    before = _grants_path().read_bytes()
+
+    row = get_app(APP)
+    assert _grants_path().read_bytes() == before
+    listed = next(app for app in manager_mod.list_apps() if app["name"] == APP)
+
+    kept = [OLD_API]
+    kept_events = [] if "events" in damage else ["slots:own"]
+    for shown in (row, listed):
+        assert shown["approvedGrants"] == {"api": kept, "events": kept_events}
+    assert _allowlist() == (OLD_API,)
+    assert _events() == (True, frozenset(kept_events))
+    approved = manager_mod._read_approved_grants(APP)
+    assert {family for family, entries in approved.items() if entries} == (
+        {"api"} | ({"events"} if kept_events else set())
+    )
+    assert staged_app_grants(APP, "linkPreviewHosts", lambda: ["example.com"]) == []
+    result = enable_app(APP, grants_consent={"api": [], "events": ["slots:own"]})
+    assert not result.ok
+    assert result.error_code == "agent_tools_not_saved"
+    assert _grants_path().read_bytes() == before
+
+
 def test_a_record_that_stored_a_set_reads_a_missing_file_as_nothing_approved(
     tmp_path, app_home, monkeypatch
 ):

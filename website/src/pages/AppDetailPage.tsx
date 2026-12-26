@@ -31,7 +31,7 @@ import { desktopRequestOf } from '../components/appstore/desktopRequest'
 import { REGISTRY_STALE_MS, registryQueryFn } from './apps/useAppsData'
 import AppSource from '../components/appstore/AppSource'
 import { consentTierFor } from '../components/appstore/registryTier'
-import { appActionNotice, backendRefusedNotice, botChatStopFailedSlugs } from '../components/appstore/backendRefused'
+import { appActionNotice, backendRefusedNotice, botChatStopFailedSlugs, approvalNotInEffect } from '../components/appstore/backendRefused'
 import { botStopAppState, carryState, stopResultOf, useBotChatStop } from '../components/appstore/useBotChatStop'
 import { recordEvent } from '../rum'
 import { useTheme } from '../hooks/useTheme'
@@ -66,10 +66,12 @@ import type { AppInfo, NormalizedRegistryEntry, RegistryEntry } from './appDetai
 import { actionGrant } from '../composerActions/composerActionRegistry'
 import { managerLabel, originLabel } from './appDetailPageLabels'
 import { OwnerActionList } from '../components/appstore/OwnerActionList'
-import { AgentToolsStaged, CrewApiScopeList, crewApiScopeLine, GrantsReconsentUndo, StagedBrowserRecipes, BrowserVerbsStaged, StagedCodeList, DesktopCapabilitiesStaged, HostDataStaged, hostDataLabels, UserSessionReachStaged, WorkerAutoApproveStaged, MembersStaged, UnattendedStaged, SlackStaged, PodsStaged, PullRequestsStaged, HostsStaged, WebhookConnectionsStaged, browserVerbLine } from './AppDetailGrantBoxes'
+import { AgentToolsStaged, crewApiScopeLine, runsToolsUnasked, GrantsReconsentUndo, StagedBrowserRecipes, BrowserVerbsStaged, StagedCodeList, DesktopCapabilitiesStaged, HostDataStaged, HostsStaged, hostDataLabels, UserSessionReachStaged, WorkerAutoApproveStaged, MembersStaged, UnattendedStaged, SlackStaged, PodsStaged, PullRequestsStaged, WebhookConnectionsStaged, browserVerbLine } from './AppDetailGrantBoxes'
+import { ApprovalsUnreadable, CrewApiWaiting, OwnBotsUnreadableHint, confirmOwnBots } from './AppDetailOwnBotNames'
 import { agentToolEntries, trustGrants } from '../components/appstore/trustGrants'
 import { recipeLine } from '../components/appstore/browserRecipes'
-import { PODS_GRANT_ENTRIES, hasPermissionsWaiting, stagedBotScopes, stagedGrantsOf } from './appDetailPageStagedGrants'
+import { OWN_BOTS_PREFIX } from '../components/appstore/stagedGrants'
+import { PODS_GRANT_ENTRIES, hasApprovalBanner, stagedBotScopes, stagedGrantsOf } from './appDetailPageStagedGrants'
 // The page's parts live in sibling owners that never import this module:
 // `AppDetailPageArt.tsx` (the hero banner and the screenshot gallery, each with
 // its local-art second chance), `appDetailPageTypes.ts` (the page's view
@@ -110,12 +112,12 @@ export default function AppDetailPage() {
     stagedApi, stagedEvents, stagedLinkHosts, stagedLinkPatterns, stagedFullUrl,
     stagedMessageActions, declaredMessageActions, stagedOpenHosts, stagedOpenFullUrl,
     stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack, stagedPods, stagedPullRequests, stagedHosts, stagedWebhookConnections,
-    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedHarnessRequirements, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, stagedOwnerActions, firstKiroApproval: firstKiroOnly, firstApproval,
+    onlyOwnBots, firstBesideOwnBots, stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedHarnessRequirements, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, stagedOwnerActions, firstKiroApproval: firstKiroOnly, firstApproval,
   } = stagedGrantsOf(app)
   // Bot scopes the owner has not approved wait the same way (the Bot card is `AppDetailBotGrants.tsx`).
   const stagedBots = stagedBotScopes(app)
-  // The one banner test, which the Library tile and the sidebar marks read too.
-  const hasStagedGrants = !!app && hasPermissionsWaiting(app)
+  // The banner test. The Library tile and the sidebar marks add an unread approval to it.
+  const hasStagedGrants = !!app && hasApprovalBanner(app)
   const firstKiroApproval = firstKiroOnly && stagedBots.length === 0
   const reconsentInGrantsBox = !!reconsentMsg && !!app?.installed && !app.enabled && hasStagedGrants
   // Shown where the notice was once the owner approves, so the moment is confirmed.
@@ -962,6 +964,15 @@ export default function AppDetailPage() {
   const light = app.screenshots || []
   const useDark = resolvedMode === 'dark' && dark.length > 0
   // Pair fallback and primary screenshots by index within the same theme.
+  // What waits for the app's own Bots: alone it leads the notice, and nothing approves it
+  // while the gateway cannot read which Bots the app made.
+  const ownBotsWait = stagedCrewApi.some(e => e.startsWith(OWN_BOTS_PREFIX))
+  const ownBotsUnreadable = ownBotsWait && app.crewApiGrant?.ownBots === null
+  const approvalsUnreadable = !!app.crewApiGrant?.unknown
+  // A self-managed app's page has no Disable button.
+  const offInLibrary = isSelfManaged && !isBuiltin
+  const ownBotsLead = !!app.enabled && onlyOwnBots
+  const crewApiWaiting = <CrewApiWaiting waiting={stagedCrewApi} grant={app.crewApiGrant} onlyOwnBots={onlyOwnBots} approvable={!!app.enabled} label={appDisplayName(app)} />
   const screenshots = (
     <ScreenshotGallery
       screenshots={useDark ? dark : light}
@@ -1102,15 +1113,14 @@ export default function AppDetailPage() {
           >
             <ShieldAlert size={14} className="mt-[3px] shrink-0 text-warn" />
             <div className="text-text text-sm flex-[1_1_14rem] min-w-0 grid gap-2">
+              {ownBotsLead && <><strong>{i18nT('pages.appDetailPage.own_bots_title')}</strong>{crewApiWaiting}</>}
               <span>
                 {app.enabled
-                  ? i18nT(firstKiroApproval ? 'pages.appDetailPage.kiro_operations_first_notice' : firstApproval ? 'pages.appDetailPage.grants_first_notice' : 'pages.appDetailPage.grants_reconsent_notice', { name: appDisplayName(app) })
+                  ? i18nT(firstKiroApproval ? 'pages.appDetailPage.kiro_operations_first_notice' : firstApproval || firstBesideOwnBots ? 'pages.appDetailPage.grants_first_notice' : onlyOwnBots ? 'pages.appDetailPage.grants_reconsent_notice_own_bots' : 'pages.appDetailPage.grants_reconsent_notice', { name: appDisplayName(app) })
                   : reconsentInGrantsBox ? reconsentMsg
                   : i18nT(firstKiroApproval || firstApproval ? 'pages.appDetailPage.grants_first_notice_disabled' : 'pages.appDetailPage.grants_reconsent_notice_disabled', { name: appDisplayName(app) })}
               </span>
-              {app.enabled && !firstKiroApproval && !firstApproval && (
-                <span className="text-[13px] text-text">{i18nT('pages.appDetailPage.grants_reconsent_keep', { name: appDisplayName(app) })}</span>
-              )}
+              {app.enabled && !firstKiroApproval && !firstApproval && <span className="text-[13px] text-text">{onlyOwnBots ? i18nT('pages.appDetailPage.own_bots_keep') : i18nT('pages.appDetailPage.grants_reconsent_keep', { name: appDisplayName(app) })}</span>}
               {stagedApi.length > 0 && (
                 <div>
                   <div className="text-[13px]">{i18nT('pages.appDetailPage.grants_reconsent_api')}</div>
@@ -1186,7 +1196,7 @@ export default function AppDetailPage() {
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_kiro_operations')} entries={stagedKiroOperations} testId="staged-kiro-operations" />
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_harness_requirements')} entries={stagedHarnessRequirements} testId="staged-harness-requirements" />
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_github_cli')} entries={stagedGithubCli} testId="staged-github-cli" />
-              <CrewApiScopeList label={i18nT('pages.appDetailPage.grants_reconsent_crew_api')} scopes={stagedCrewApi} testId="staged-crew-api" />
+              {!ownBotsLead && crewApiWaiting}
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_aws_cli')} entries={stagedAwsCli.map(op => `aws ${op}`)} testId="staged-aws-cli" />
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_workflows')} entries={stagedWorkflows} testId="staged-workflows" />
               <HostDataStaged staged={stagedHostData} />
@@ -1216,17 +1226,19 @@ export default function AppDetailPage() {
               <UserSessionReachStaged staged={stagedUserSessionReach} />
               <DesktopCapabilitiesStaged staged={stagedDesktopCapabilities} />
               <BrowserVerbsStaged staged={stagedBrowser} first={firstApproval} /><AgentToolsStaged staged={stagedAgentTools} /><OwnerActionList actions={stagedOwnerActions} testId="staged-owner-actions" />
-              {app.enabled && <GrantsReconsentUndo agentTools={stagedAgentTools.length > 0} name={appDisplayName(app)} />}
+              {app.enabled && !onlyOwnBots && <GrantsReconsentUndo agentTools={stagedAgentTools.length > 0} ownBots={ownBotsWait} name={appDisplayName(app)} offInLibrary={offInLibrary} />}
             </div>
             {/* Approval is offered only on a running app: on a disabled one the
                 enable route would also switch the app on. Enabling it first runs
                 it on the approved set, and the notice stays until approval. */}
             {app.enabled && (
+            <div className="flex flex-col items-start gap-2 sm:max-w-[16rem] sm:items-end">
             <Btn
               primary
               onClick={async () => {
+                if (onlyOwnBots && !await confirmOwnBots(stagedCrewApi, offInLibrary)) return
                 startAction('approve_grants')
-                const approved = fmtList([...stagedApi, ...stagedEvents, ...stagedBots, ...stagedLinkHosts, ...stagedLinkPatterns, ...(stagedFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_full_url')] : []), ...stagedMessageActions.map(e => messageActionGrantLabel(e, declaredMessageActions)), ...stagedOpenHosts, ...(stagedOpenFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_open_full_url')] : []), ...stagedComposerActions, ...stagedSelection.map(e => selectionActionGrantLabel(e, declaredSelectionActions)), ...(stagedWorkerAutoApprove ? [i18nT('pages.appDetailPage.grant_label_worker_auto_approve')] : []), ...(stagedMembers ? [i18nT('pages.appDetailPage.grant_label_members')] : []), ...(stagedUnattended ? [i18nT('pages.appDetailPage.grant_label_unattended')] : []), ...(stagedSlack ? [i18nT('pages.appDetailPage.grant_label_slack')] : []), ...(stagedPods ? [i18nT('pages.appDetailPage.grant_label_pods')] : []), ...(stagedPullRequests ? [i18nT('pages.appDetailPage.grant_label_pull_requests')] : []), ...(stagedHosts ? [i18nT('pages.appDetailPage.grant_label_hosts')] : []), ...(stagedWebhookConnections ? [i18nT('pages.appDetailPage.grant_label_webhook_connections')] : []), ...stagedUserSessionReach, ...stagedDesktopCapabilities, ...stagedFrameSources, ...stagedBrowserSites, ...stagedKiroOperations, ...stagedHarnessRequirements, ...stagedGithubCli, ...stagedCrewApi.map(crewApiScopeLine), ...stagedAwsCli.map(op => `aws ${op}`), ...stagedWorkflows, ...hostDataLabels(stagedHostData), ...stagedBrowserRecipes.map(e => recipeLine(e)?.name || e), ...stagedBrowser.map(v => browserVerbLine(v).replace(/\.$/, '')), ...stagedAgentTools.map(t => t.name), ...stagedOwnerActions.map(a => a.kind)], { style: 'narrow' })
+                const approved = fmtList([...stagedApi, ...stagedEvents, ...stagedBots, ...stagedLinkHosts, ...stagedLinkPatterns, ...(stagedFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_full_url')] : []), ...stagedMessageActions.map(e => messageActionGrantLabel(e, declaredMessageActions)), ...stagedOpenHosts, ...(stagedOpenFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_open_full_url')] : []), ...stagedComposerActions, ...stagedSelection.map(e => selectionActionGrantLabel(e, declaredSelectionActions)), ...(stagedWorkerAutoApprove ? [i18nT('pages.appDetailPage.grant_label_worker_auto_approve')] : []), ...(stagedMembers ? [i18nT('pages.appDetailPage.grant_label_members')] : []), ...(stagedUnattended ? [i18nT('pages.appDetailPage.grant_label_unattended')] : []), ...(stagedSlack ? [i18nT('pages.appDetailPage.grant_label_slack')] : []), ...(stagedPods ? [i18nT('pages.appDetailPage.grant_label_pods')] : []), ...(stagedPullRequests ? [i18nT('pages.appDetailPage.grant_label_pull_requests')] : []), ...(stagedHosts ? [i18nT('pages.appDetailPage.grant_label_hosts')] : []), ...(stagedWebhookConnections ? [i18nT('pages.appDetailPage.grant_label_webhook_connections')] : []), ...stagedUserSessionReach, ...stagedDesktopCapabilities, ...stagedFrameSources, ...stagedBrowserSites, ...stagedKiroOperations, ...stagedHarnessRequirements, ...stagedGithubCli, ...stagedCrewApi.map(s => crewApiScopeLine(s, runsToolsUnasked([...(app.crewApiGrant?.approved || []), ...stagedCrewApi]))), ...stagedAwsCli.map(op => `aws ${op}`), ...stagedWorkflows, ...hostDataLabels(stagedHostData), ...stagedBrowserRecipes.map(e => recipeLine(e)?.name || e), ...stagedBrowser.map(v => browserVerbLine(v).replace(/\.$/, '')), ...stagedAgentTools.map(t => t.name), ...stagedOwnerActions.map(a => a.kind)], { style: 'narrow' })
                 try {
                   const result = await api.enableApp(app.name, false, {
                     api: stagedApi,
@@ -1250,7 +1262,7 @@ export default function AppDetailPage() {
                     browser: stagedBrowser,
                   })
                   setBackendRefusedMsg(appActionNotice(appDisplayName(app), result, 'enable'))
-                  setGrantsApprovedMsg(i18nT('pages.appDetailPage.grants_approved', { entries: approved }))
+                  setGrantsApprovedMsg(approvalNotInEffect(result) ? '' : i18nT('pages.appDetailPage.grants_approved', { entries: approved }))
                   await load({ keepView: true })
                   // The Bot card's own query: `mc:apps-changed` marks it stale without a refetch.
                   if (stagedBots.length) void queryClient.invalidateQueries({ queryKey: ['apps', app.name, 'bot-grants'] })
@@ -1262,10 +1274,14 @@ export default function AppDetailPage() {
                   finishAction('approve_grants')
                 }
               }}
-              disabled={actionBusy}
+              disabled={actionBusy || ownBotsUnreadable || approvalsUnreadable}
+              aria-describedby={approvalsUnreadable ? 'approvals-unreadable' : ownBotsUnreadable ? 'own-bots-unreadable' : undefined}
             >
-              {i18nT(firstKiroApproval ? 'pages.appDetailPage.approve_kiro_operations' : firstApproval ? 'pages.appDetailPage.approve_permissions' : 'pages.appDetailPage.approve_new_permissions')}
+              {i18nT(firstKiroApproval ? 'pages.appDetailPage.approve_kiro_operations' : firstApproval ? 'pages.appDetailPage.approve_permissions' : onlyOwnBots ? 'pages.appDetailPage.own_bots_allow' : 'pages.appDetailPage.approve_new_permissions')}
             </Btn>
+            {approvalsUnreadable && <ApprovalsUnreadable id="approvals-unreadable" label={appDisplayName(app)} />}
+            {ownBotsUnreadable && <OwnBotsUnreadableHint id="own-bots-unreadable" />}
+            </div>
             )}
           </div>
         )}
@@ -1607,6 +1623,7 @@ export default function AppDetailPage() {
 
         <AppDetailContent
           app={app} state={contentState} canUpdate={canUpdate}
+          offInLibrary={offInLibrary} unreadableSaidAbove={hasStagedGrants && !!app.enabled && approvalsUnreadable}
           staged={{ stagedApi, stagedEvents, stagedWorkerAutoApprove, stagedUserSessionReach, stagedDesktopCapabilities, stagedBrowser }}
           onGrantsChanged={() => void load({ keepView: true })}
           screenshots={screenshots}

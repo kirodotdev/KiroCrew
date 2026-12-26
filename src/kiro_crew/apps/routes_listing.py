@@ -108,7 +108,8 @@ def _listed_apps_with_trust() -> list[dict[str, Any]]:
     for app in installed:
         _stamp_installed_trust_repository(app)
         # For a script listing the apps, as `kirocrew app list` prints it; absent
-        # when its read raises. The dashboard's own marks read the grant rows.
+        # when its read raises, or when nothing is found while a record cannot be
+        # read. The dashboard's own marks read the grant rows.
         waiting = permissions_waiting_note.has_permissions_waiting(app["name"])
         if waiting is not None:
             app["permissionsWaiting"] = waiting
@@ -472,6 +473,14 @@ async def handle_get_app(request: web.Request) -> web.Response:
             )
         return web.json_response({"error": f"app {name!r} not installed"}, status=404)
     detail = await asyncio.to_thread(_installed_app_detail, name, info)
+    # Imported here, as above, so the ``routes`` facade serves none of these names.
+    from kiro_crew.apps.crew_api_grant import holds_own_bots, with_own_bots_named
+    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+
+    # The names go to who may approve the Bots' part, by the same owner
+    # check those routes use. No app token gets them, the App's own included.
+    if holds_own_bots(detail) and is_owner_dashboard_request(request):
+        detail = await asyncio.to_thread(with_own_bots_named, name, detail)
     return web.json_response(_mark_unavailable(detail, _unavailable_builtins(request.app)))
 
 

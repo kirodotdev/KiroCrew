@@ -173,6 +173,7 @@ def install_app(
     held_consent: Mapping[str, list[str]] | None = None,
     hosts_consent: Sequence[str] = (),
     owner_actions_consent: Sequence[str] = (),
+    crew_api_consent: Sequence[str] = (),
 ) -> AppResult:
     """Install an app from a local directory path.
 
@@ -206,6 +207,10 @@ def install_app(
     ``owner_actions_consent`` is the ``ownerActions`` entries that card listed and the
     owner's click sent back (``owner_actions_manifest.card_consent``). Only those the
     manifest declares are approved; every other declared kind waits for the owner.
+    ``crew_api_consent`` is the ``crewApi`` entries that card listed
+    (``crew_api_grant.card_consent``). Only the entries for the app's own Bots wait for
+    it: one approves where the card listed it; with none sent, none does, and the rest
+    waits on the app's page. The app's own chats' entries are approved as declared.
     """
     # Imported here, not at module level: the MCP listing imports this module and
     # its import budget has no room (test_mcp_listing_import_budget).
@@ -597,7 +602,9 @@ def install_app(
         )
     try:
         declared = grant_source(manifest)
-        grants = _consented_grant_entries(declared, held_consent)
+        grants = _consented_grant_entries(
+            declared, {**(held_consent or {}), "crewApi": list(crew_api_consent)}
+        )
         grants["agentTools"] = _card_approved_agent_tools(name, declared, agent_tools_consent)
         # Function-local, so this facade owner gains no module name (``_facade_mirror``).
         from kiro_crew.apps.hosts_grant import GRANT_FAMILY as HOSTS
@@ -878,6 +885,10 @@ def update_app(
     )
     grant_widening = _widening_entries(name, approved_grants, grant_source(manifest), tools=tools)
     widened_grants = any(grant_widening.values())
+    # Deferred: keeps the Crew API grant code off the facade's import path.
+    from kiro_crew.apps.crew_api_grant import asked_by_manifest  # noqa: PLC0415
+
+    version_asks = asked_by_manifest(grant_widening)
     if _adoption is not None:
         if not builtin_owned:
             return AppResult(
@@ -949,7 +960,7 @@ def update_app(
         # the owner has not approved, ``ui.frameSources`` and ``contributes`` points
         # included) or turned off (session control it newly reaches) waits for the
         # owner too, named by family, so the field list above is not the only gate.
-        widened += [f for f, entries in grant_widening.items() if entries and f not in widened]
+        widened += [f for f in version_asks if f not in widened]
         if widened_session_approval and "sessionApproval" not in widened:
             widened.append("sessionApproval")
         if widened:
@@ -1275,6 +1286,18 @@ def update_app(
                 " -- review it on the app page and enable again" + startup_notice
             ),
             notice="session_approval_reconsent",
+            warnings=warnings,
+        )
+    if widened_grants and not version_asks:
+        # The page's banner says the same (``grants_reconsent_notice_own_bots``).
+        return AppResult(
+            ok=True,
+            name=name,
+            message=(
+                f"updated {name} v{old_version} -> v{manifest.version}; "
+                "it needs your OK for a new permission, which stays off until you "
+                "approve it on the app page" + startup_notice
+            ),
             warnings=warnings,
         )
     if widened_grants:

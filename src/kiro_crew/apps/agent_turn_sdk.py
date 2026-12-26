@@ -14,8 +14,10 @@ it fixes the parts an app must not choose:
   (``REJECT_ALL``). No method takes an approval policy, so an app cannot ask for
   auto-approval; the one exception is a pooled task an app that declares
   ``permissions.unattended`` runs unattended, whose calls are approved only within
-  its allowlist and work dir and never asked (``agent_turn_unattended``). A call the
-  gate neither denies nor grants goes to the owner's
+  its allowlist and work dir and never asked (``agent_turn_unattended``), and a turn an
+  app runs on its own Bot runs a call on its installed grant's ``turns.unattended`` list
+  unasked (``app_member_unattended``). A call the gate neither denies nor grants goes to
+  the owner's
   approval prompt, the one cron jobs use (:func:`set_turn_approver`), never to
   the caller-less default approve; under the gateway's ``auto`` approval mode that
   prompt approves it without asking, as a channel turn's does, but only when the
@@ -844,6 +846,7 @@ class AgentTurnSDK:
         cancel_ack_secs: float,
         model: str = "",
         reasoning_effort: str = "",
+        remote_mark: int | None = None,
     ) -> tuple[str, Any]:
         """The turn ``ctx.members.run`` runs for one of this app's own Bots; the reply and
         the ``TurnUsage`` the engine reported for it, read before the session ends.
@@ -863,7 +866,10 @@ class AgentTurnSDK:
         mapped), and it is ended when the turn ends, whatever its outcome, so nothing one
         turn was granted or said reaches another. The hook gate judges every call under the Bot's name *bot* and the agent
         the session runs, the stricter verdict holding (``also_agent``), and a call it
-        does not settle asks the owner, never following the ``auto`` approval mode.
+        does not settle asks the owner, never following the ``auto`` approval mode,
+        unless it is on the ``turns.unattended`` list of the app's installed grant
+        (``app_member_unattended``): that call runs unasked, as a Crew API turn of that
+        grant runs it.
         """
         sessions = self._manager()
         asked = await self._require_spawn_permit(key, agent, own_only=False)
@@ -894,11 +900,21 @@ class AgentTurnSDK:
         except BaseException:
             await self._end(sessions, key)
             raise
+        unattended = None
         try:
+            from kiro_crew.apps import app_member_unattended
+
+            unattended = await app_member_unattended.for_turn(
+                self._app,
+                session_key=key,
+                agent=bot,
+                hooks=self._hooks(),
+                remote_mark=remote_mark,
+            )
             # The session is this turn's alone (ended before it opened), so its billing
             # is this turn's: the total its usage row read, before the session ends. A
             # second read would find that total consumed and get the last attempt only.
-            return await self._drive(
+            result = await self._drive(
                 provider,
                 sessions,
                 key,
@@ -909,9 +925,24 @@ class AgentTurnSDK:
                 cancel_ack_secs=cancel_ack_secs,
                 gate_agent=bot,
                 release=False,
+                member_unattended=unattended,
             )
+        except BaseException:
+            try:
+                if unattended is not None:
+                    # An unattended approval in flight when the turn is cancelled or fails
+                    # is recorded as withdrawn, as a Crew API turn of the grant records it.
+                    # Awaited here, not in a task a stopping gateway could cancel unstarted.
+                    await unattended.settle(ended_early=True)
+            finally:
+                await self._end(sessions, key)
+            raise
+        try:
+            if unattended is not None:
+                await unattended.settle()
         finally:
             await self._end(sessions, key)
+        return result
 
     async def _end(self, sessions: Any, key: str, *, release: bool = True) -> None:
         """Release *key*'s lease (when held) and end its session. Never raises."""
@@ -941,6 +972,7 @@ class AgentTurnSDK:
         release: bool = True,
         observer: Callable[[Any], Awaitable[None]] | None = None,
         controls: TaskControls | None = None,
+        member_unattended: Any = None,
     ) -> tuple[str, Any]:
         """Stream *text* on the held session *key* through the gate, admitted; the reply
         and the ``TurnUsage`` the turn's usage row read (the turn's whole billed total).
@@ -963,6 +995,20 @@ class AgentTurnSDK:
             approver = _refuse_unsettled if hooks is None else None
         else:
             approver = _approver_for(app, own_agent=own_agent) or _refuse_unsettled
+        # A member turn of an app whose installed grant holds ``turns.unattended``: a
+        # listed call the gate left to the owner runs unasked, and the gate fails closed.
+        unattended_options: dict[str, Any] = {}
+        # Only on a transport that can withdraw an approval under its write lock.
+        if member_unattended is not None and getattr(
+            type(provider), "approval_withdrawable", False
+        ):
+            approver = member_unattended.approver(approver)
+            unattended_options = {
+                "unattended": True,
+                "turn_floor": member_unattended.floor,
+                "turn_withdrawal": member_unattended.withdrawal,
+                "turn_approval_answered": member_unattended.answered,
+            }
         also_agent = running if gate_agent and gate_agent != running else ""
 
         async def _run_turn() -> tuple[str, Any]:
@@ -1000,6 +1046,7 @@ class AgentTurnSDK:
                     # The session agent's own spec PreToolUse hooks, asked first.
                     spec_hooks=SessionSpecGate(provider, key),
                     **(controls.stream_options() if controls is not None else {}),
+                    **unattended_options,
                 )
                 # A directive tool result the reply quotes is protocol, not reply text.
                 reply = "\n\n".join([*refusals, strip_quoted_markers(reply)])
