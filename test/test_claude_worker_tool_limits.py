@@ -25,6 +25,7 @@ from acp_session_mcp_helpers import _pin_harness
 from kiro_crew import mate_worker
 from kiro_crew.acp import session_mcp
 from kiro_crew.acp.client import AcpClient, AcpError
+from kiro_crew.acp.harness_tool_names import CLAUDE_READ_ONLY_BUILTINS
 from kiro_crew.acp.session_mcp_crewmate import crewmate_worker_deny_rules, worker_deny_rules
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
@@ -450,6 +451,20 @@ def test_the_session_options_carry_the_list_and_keep_a_narrower_one(tmp_path):
     client._spec_zero_tools = False
     client._claude_worker_builtin_tools = None
     assert "tools" not in client._claude_session_meta()["claudeCode"]["options"]
+
+
+def test_a_side_turn_on_a_worker_keeps_only_the_read_built_ins_the_worker_keeps(tmp_path):
+    client = AcpClient(
+        work_dir=tmp_path, agent=MATE_WORKER_AGENT, acp_backend=ACP_BACKEND_CLAUDE, session_key=KEY
+    )
+    client._side_read_only = True
+    client._claude_side_read_denies = ("Read(//secret/**)",)
+    client._claude_worker_builtin_tools = ("Grep", "Glob", "Bash")
+    assert client._claude_session_meta()["claudeCode"]["options"]["tools"] == ["Grep", "Glob"]
+    client._claude_worker_builtin_tools = None
+    assert client._claude_session_meta()["claudeCode"]["options"]["tools"] == list(
+        CLAUDE_READ_ONLY_BUILTINS
+    )
 
 
 @pytest.mark.asyncio

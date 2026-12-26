@@ -746,6 +746,50 @@ async def test_side_turn_on_claude_runs_read_only_on_a_confined_session(
 
 
 @pytest.mark.asyncio
+async def test_a_claude_side_session_is_rebuilt_when_its_bots_tool_limits_change(
+    tmp_path, monkeypatch, _published_readonly_spec
+):
+    """A claude Side Chat session takes its Bot's built-in limits at start. A limit
+    the Bot gains while the Side Chat is open (``grep`` excluded) changes the
+    binding, so the next turn destroys the session and starts one without ``Grep``;
+    unchanged limits keep it."""
+    from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE
+    from kiro_crew.dashboard.handlers import side as side_mod
+
+    _configure_backend(monkeypatch, ACP_BACKEND_CLAUDE)
+    monkeypatch.setattr(side_mod, "claude_adapter_honours_session_options", lambda: True)
+    limits = {"now": ("Read", "Grep", "Glob", "ToolSearch")}
+    seen: list[tuple] = []
+
+    def _limits(agent, session_key, work_dir):
+        seen.append((agent, session_key))
+        return limits["now"]
+
+    monkeypatch.setattr(side_mod, "side_session_builtin_tools", _limits, raising=False)
+    state, parent, _events, created = _side_turn_fixture(tmp_path, "run-limits")
+    state.sessions.get_provider = MagicMock(return_value=MagicMock(name="retained provider"))
+    state.sessions.destroy = AsyncMock()
+    monkeypatch.setattr(side_mod, "stream_and_collect", AsyncMock(return_value=_SIDE_ANSWER))
+
+    async def _turn(run_id):
+        parent._side.last_run_id = run_id
+        parent._side.is_complete = False
+        await _run_side_turn(state, parent, run_id, _SIDE_QUESTION, is_first_turn=False)
+
+    await _turn("run-limits")
+    first = parent._side.binding
+    assert seen and seen[0][1] == f"side:parent:{parent._side.gen}"
+    state.sessions.destroy.reset_mock()
+    await _turn("run-limits-2")
+    state.sessions.destroy.assert_not_awaited()
+
+    limits["now"] = ("Read", "Glob", "ToolSearch")
+    await _turn("run-limits-3")
+    state.sessions.destroy.assert_awaited_once_with(f"side:parent:{parent._side.gen}")
+    assert parent._side.binding != first
+
+
+@pytest.mark.asyncio
 async def test_side_turn_on_goose_runs_read_only_on_its_own_goose_home(
     tmp_path, monkeypatch, _published_readonly_spec
 ):
