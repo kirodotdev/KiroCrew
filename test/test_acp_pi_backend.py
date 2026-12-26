@@ -298,23 +298,38 @@ class TestATooOldPiIsRefusedByName:
         assert acp_client._pi_installed_version(pi_bin) is None
         assert acp_client._pi_version_issue(pi_bin) == ""
 
-    def test_the_floor_itself_passes(self, tmp_path):
+    def test_the_floor_itself_passes(self, tmp_path, monkeypatch):
         floor = ".".join(str(part) for part in acp_client.PI_MIN_VERSION)
         pi_bin = self._linked_bin(tmp_path, acp_client.PI_NPM_PKG, floor)
+        monkeypatch.setattr(acp_client.platform_compat, "IS_WINDOWS", False)
         assert acp_client._pi_version_issue(pi_bin) == ""
 
-    def test_a_release_below_the_floor_names_the_upgrade(self, tmp_path):
+    def test_a_release_below_the_floor_names_the_upgrade(self, tmp_path, monkeypatch):
         pi_bin = self._linked_bin(tmp_path, acp_client.PI_NPM_PKG, "0.80.5")
+        monkeypatch.setattr(acp_client.platform_compat, "IS_WINDOWS", False)
         issue = acp_client._pi_version_issue(pi_bin)
         assert "0.80.5" in issue and "0.99.2" in issue
         assert f"npm i -g {acp_client.PI_NPM_PKG}" in issue
         assert "npm rm" not in issue
 
-    def test_a_release_before_the_mcp_tool_spelling_is_below_the_floor(self, tmp_path):
+    def test_windows_needs_the_release_that_reads_tool_adjustments(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(acp_client.platform_compat, "IS_WINDOWS", True)
+        pi_bin = self._linked_bin(tmp_path, acp_client.PI_NPM_PKG, "1.0.9")
+        issue = acp_client._pi_version_issue(pi_bin)
+        assert "1.0.9" in issue and "1.1.0" in issue
+        assert (
+            acp_client._pi_version_issue(
+                self._linked_bin(tmp_path / "ok", acp_client.PI_NPM_PKG, "1.1.0")
+            )
+            == ""
+        )
+
+    def test_a_release_before_the_mcp_tool_spelling_is_below_the_floor(self, tmp_path, monkeypatch):
         """0.99.0 added built-in MCP; 0.99.2 is the release whose MCP tool names the
         gate's shadow refusal matches, so a pi below it would hold no usable Crew tools."""
         assert acp_client.PI_MIN_VERSION == (0, 99, 2)
         pi_bin = self._linked_bin(tmp_path, acp_client.PI_NPM_PKG, "0.99.1")
+        monkeypatch.setattr(acp_client.platform_compat, "IS_WINDOWS", False)
         issue = acp_client._pi_version_issue(pi_bin)
         assert "0.99.1" in issue and "0.99.2" in issue
 
@@ -399,6 +414,16 @@ class TestGateLauncher:
         assert body.startswith("@echo off")
         assert "%*" in body
         assert '"C:\\tools\\pi.cmd"' in body and '"C:\\site\\gate.ts"' in body
+
+    @pytest.mark.parametrize("windows", [True, False])
+    def test_the_body_leaves_the_tool_selection_to_pi(self, monkeypatch, windows):
+        monkeypatch.setattr(acp_client.platform_compat, "IS_WINDOWS", windows)
+        assert "--tools" not in _pi_gate_launcher_body("/opt/pi", "/site/gate.ts")
+
+    def test_the_readback_child_goes_through_the_windows_mask(self):
+        source = inspect.getsource(pi_mod.PiLaunch.resolve_spawn)
+        assert "launch_mod.wrap_harness_child(" in source
+        assert "await wrap_argv_async(" not in source
 
     def test_the_windows_body_keeps_a_percent_in_either_path_literal(self, monkeypatch):
         """cmd.exe expands ``%OS%`` even inside quotes, so pi would not be found."""
@@ -564,10 +589,26 @@ class TestGateLauncher:
         source = Path(pi_gate_extension_path()).read_text(encoding="utf-8")
         assert "input: null" not in source
         assert 'bash: new Set(["command"])' in source, "the shell command is forwarded whole"
+        assert 'powershell: new Set(["command"])' in source
+        assert 'powershell: "execute"' in source
         assert 'write: new Set(["content"])' in source, "a document body is forwarded whole"
         assert 'edit: new Set(["oldText", "newText"])' in source
         assert "shellCommandIsTooLong" not in source, "a long command is judged, not refused"
         assert "too large to judge" in source
+
+    def test_every_execute_tool_in_the_extension_is_a_host_shell_tool(self):
+        from kiro_crew.acp._dispatch_parts.permission_requests import _PI_SHELL_TOOLS
+
+        source = Path(pi_gate_extension_path()).read_text(encoding="utf-8")
+        table = re.search(r"const KIND_BY_TOOL[^{]*\{(.*?)\};", source, re.S)
+        assert table is not None
+        execute = set(
+            re.findall(
+                r"^\s*[\"']?([\w-]+)[\"']?\s*:\s*[\"']execute[\"']\s*,?\s*$", table.group(1), re.M
+            )
+        )
+        assert len(re.findall(r"[\"']execute[\"']", table.group(1))) == len(execute)
+        assert execute == set(_PI_SHELL_TOOLS)
 
 
 class TestSealedExtension:

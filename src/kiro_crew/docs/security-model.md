@@ -639,13 +639,13 @@ that should drive the host-versus-container decision at the end.
   alone, with network access. Codex adds no sandbox of its own there, because it
   cannot start inside Kiro Crew's.
 
-- **On Windows, Codex, OpenCode, Copilot CLI and Strands run behind a credential mask,
+- **On Windows, Codex, OpenCode, Copilot CLI, Pi and Strands run behind a credential mask,
   not a sandbox.** They run at Low integrity: they cannot read the credential
   files Kiro Crew masks (`.aws`, `.ssh`, `.netrc`, Kiro Crew's own secrets) and
   can write only their project, state, scratch and temp folders. The rest of
   your user folder stays readable, the network stays open, and Windows
   Credential Manager is not covered. The
-  [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#codex-opencode-copilot-cli-and-strands-the-harness-mask)
+  [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#codex-opencode-copilot-cli-pi-and-strands-the-harness-mask)
   lists the limits.
 
 - **A denied-command rule can be waived by its owner.** Where the override card

@@ -910,7 +910,11 @@ element's `env` carries a member's session identity. The extension opens it and
 registers each entry with pi's built-in MCP support (`pi.registerMcpServer`, with
 `exposure: "direct"`; an `sse` element is dropped because pi rejects that transport).
 The file is republished before each `session/new` and `session/load`, because pi-acp
-starts a pi process on either. The array still travels on the wire, because the
+starts a pi process on either. It is removed once the session exists. On Windows a
+delete blocked by another process holding the file open is retried for about three
+seconds (`remove_with_retry`). A delete still blocked is logged and neither fails the
+start nor replaces the start's own error, and the file is kept for the session's
+reset. The array still travels on the wire, because the
 session report reads its roster from it. A same-named server in pi's own `mcp.json`
 outranks an extension's registration, so the extension refuses that name's tools
 rather than let another command answer for it. `mcp-stdio-mount-live.jsonl` captures the ACP side of the round trip: the call raises

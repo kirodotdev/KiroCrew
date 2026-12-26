@@ -1233,7 +1233,8 @@ async def _initialize_session(self: AcpClient, *, new_session_only: bool = False
         try:
             await verify_registration(self)
         finally:
-            await self._discard_pi_mcp_handoff()
+            with contextlib.suppress(OSError):
+                await self._discard_pi_mcp_handoff()
     # Copilot CLI read its launch MCP config when its process started; the file
     # carries a session credential and nothing reads it again. Same for the Strands CLI.
     if self._is_copilot or self._is_strands:

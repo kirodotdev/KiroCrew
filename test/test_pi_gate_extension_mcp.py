@@ -50,6 +50,10 @@ _ELEMENT = {
 _HARNESS = r"""
 import { pathToFileURL } from "node:url";
 const [, , extPath, cwd, ...calls] = process.argv;
+if (process.env.GATE_PLATFORM) {
+  Object.defineProperty(process, "platform", { value: process.env.GATE_PLATFORM });
+}
+let active = JSON.parse(process.env.GATE_ACTIVE_TOOLS || '["read","bash","edit","write"]');
 const handlers = {};
 const registered = [];
 const notes = [];
@@ -61,6 +65,8 @@ const pi = {
     if (!process.env.GATE_DROP_MCP) registered.push({ name, config, extensionPath: extPath });
   },
   getMcpServers() { return registered; },
+  getActiveTools() { return [...active]; },
+  setActiveTools(names) { active = [...names]; },
   on(event, fn) { handlers[event] = fn; },
 };
 const ctx = {
@@ -84,7 +90,7 @@ const first = await handlers.before_agent_start({ type: "before_agent_start", sy
 const prompt = first?.systemPrompt ?? base;
 const second = await handlers.before_agent_start({ type: "before_agent_start", systemPrompt: prompt }, ctx);
 const hosted = pi.hostedMcpConfig ?? null;
-console.log(JSON.stringify({ registered, notes, results, prompt, second: second ?? null, confirms, commands, hosted }));
+console.log(JSON.stringify({ registered, notes, results, prompt, second: second ?? null, confirms, commands, hosted, active }));
 """
 
 
@@ -138,6 +144,8 @@ def _run(
     handoff_bytes: bytes | None = None,
     drop_registration: bool = False,
     grant_only: bool = False,
+    platform: str = "",
+    active_tools: list[str] | None = None,
 ) -> dict:
     """Run the extension once; *mcp_json* is the text of pi's user-level ``mcp.json``."""
     agent_dir = tmp_path / "agent"
@@ -181,6 +189,8 @@ def _run(
         "KIROCREW_PI_MCP_RECEIPT": str(receipt),
         **({"GATE_DROP_MCP": "1"} if drop_registration else {}),
         **({"KIROCREW_PI_MCP_GRANT_ONLY": "1"} if grant_only else {}),
+        **({"GATE_PLATFORM": platform} if platform else {}),
+        **({"GATE_ACTIVE_TOOLS": json.dumps(active_tools)} if active_tools is not None else {}),
     }
     completed = subprocess.run(
         [*node, str(harness), str(extension), str(project), *calls],
@@ -387,6 +397,22 @@ def test_an_agent_prompt_with_the_heading_still_gets_crew_instructions(node, tmp
     assert BY_SERVER["kirocrew-cron"] in out["prompt"]
 
 
+@pytest.mark.parametrize(
+    ("platform", "selected", "offered"),
+    [
+        ("win32", ["read", "bash", "edit", "write"], ["read", "edit", "write", "powershell"]),
+        ("win32", ["read", "grep", "find", "ls"], ["read", "grep", "find", "ls"]),
+        ("win32", ["bash", "powershell"], ["powershell"]),
+        ("linux", ["read", "bash", "edit", "write"], ["read", "bash", "edit", "write"]),
+    ],
+)
+def test_a_windows_session_offers_powershell_only_in_place_of_a_selected_bash(
+    node, tmp_path, platform, selected, offered
+) -> None:
+    out = _run(node, tmp_path, mcp_json=None, calls=[], platform=platform, active_tools=selected)
+    assert out["active"] == offered
+
+
 # --- the first run's bounded wait for the handed-off servers ------------------------
 
 # One Node child for every wait case (each case loads a fresh extension instance on
@@ -396,6 +422,9 @@ _WAIT_HARNESS = r"""
 import { readFileSync, writeFileSync, rmSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 const [, , extPath, cwd, handoffPath, receiptPath, casesJson] = process.argv;
+if (process.env.GATE_PLATFORM) {
+  Object.defineProperty(process, "platform", { value: process.env.GATE_PLATFORM });
+}
 const handoffBytes = readFileSync(handoffPath);
 let now = 1_000_000;
 let sleeps = [];
@@ -417,6 +446,7 @@ for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
     registerCommand() {},
     registerMcpServer(n, config) { registered.push({ name: n, config, extensionPath: extPath }); },
     getMcpServers() { return registered; },
+    getActiveTools() { return ["read"]; },
     // pi lists a server's tools once it connected: here after the toolsAfter-th read.
     getAllTools() {
       reads += 1;
@@ -451,8 +481,8 @@ _WAIT_CASES = {
 }
 
 
-@pytest.fixture(scope="module")
-def wait_cases(tmp_path_factory) -> dict:
+@pytest.fixture(scope="module", params=["", "win32"], ids=["host", "win32"])
+def wait_cases(tmp_path_factory, request) -> dict:
     argv = _node()
     require_real_adapter(argv, what="Node 22.6 or later", install="install Node 24")
     assert argv is not None
@@ -475,6 +505,7 @@ def wait_cases(tmp_path_factory) -> dict:
         "KIROCREW_PI_MCP_HANDOFF": str(handoff),
         "KIROCREW_PI_MCP_KEY": _KEY.hex(),
         "KIROCREW_PI_MCP_RECEIPT": str(tmp / "registration.json"),
+        **({"GATE_PLATFORM": request.param} if request.param else {}),
     }
     completed = subprocess.run(
         [
