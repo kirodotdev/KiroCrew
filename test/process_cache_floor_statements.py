@@ -113,27 +113,26 @@ def _rebinds(func: ast.AST) -> set[str]:
     return found
 
 
-def _facade_parts(src_root: Path) -> dict[str, tuple[str, ...]]:
-    """Facade module -> the modules whose names it serves."""
-    parts: dict[str, tuple[str, ...]] = {}
-    for path in src_root.rglob("*.py"):
+def _facade_parts(src_root: Path, module: str) -> tuple[str, ...]:
+    """The modules whose names the facade *module* serves; ``()`` when it is not one."""
+    leaf = module[len("kiro_crew.") :].replace(".", "/")
+    for path in (src_root / f"{leaf}.py", src_root / leaf / "__init__.py"):
         try:
             text = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
+        except (OSError, UnicodeDecodeError):
             continue
-        module = module_of(path.relative_to(src_root).as_posix())
         if "_facade_compose" in text:
             found = []
             for hit in re.finditer(r"^from (kiro_crew(?:\.\w+)*) import (\w+) as _\w+", text, re.M):
                 dotted = f"{hit.group(1)}.{hit.group(2)}"
                 if (src_root / (dotted[len("kiro_crew.") :].replace(".", "/") + ".py")).exists():
                     found.append(dotted)
-            parts[module] = tuple(found)
-        elif "_facade_mirror" in text:
+            return tuple(found)
+        if "_facade_mirror" in text:
             owners = re.search(r"_OWNERS\s*(?::[^=]*)?=\s*\(([^)]*)\)", text, re.S)
-            if owners:
-                parts[module] = tuple(_DOTTED.findall(owners.group(1)))
-    return parts
+            return tuple(_DOTTED.findall(owners.group(1))) if owners else ()
+        return ()
+    return ()
 
 
 class FloorStatements:
@@ -141,7 +140,7 @@ class FloorStatements:
 
     def __init__(self, sources: Iterable[str], src_root: Path) -> None:
         self._src_root = src_root
-        self._facades = _facade_parts(src_root)
+        self._facades: dict[str, tuple[str, ...]] = {}
         self._units: list[tuple[frozenset[str], frozenset[str]]] = []
         self._functions: dict[str, dict[str, frozenset[str]]] = {}
         for text in sources:
@@ -221,7 +220,7 @@ class FloorStatements:
                     leaves.add(text)
             found.update(p + leaf for p in prefixes for leaf in leaves)
             for module in list(found):
-                found.update(self._facades.get(module, ()))
+                found.update(self._parts_of(module))
             return found
 
         def called(node: ast.AST) -> set[str]:
@@ -261,6 +260,11 @@ class FloorStatements:
                     if helper is not None and helper is not node:
                         words |= _words(helper, lines) | called(helper)
             self._add(named, words)
+
+    def _parts_of(self, module: str) -> tuple[str, ...]:
+        if module not in self._facades:
+            self._facades[module] = _facade_parts(self._src_root, module)
+        return self._facades[module]
 
     def _add(self, modules: set[str], words: set[str]) -> None:
         if modules:
