@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import stat as _stat
 import time
@@ -172,6 +173,60 @@ class CutRunNotice:
     created_by: str = ""
 
 
+#: The statuses a :class:`RunOutcome` may carry (``CronRunRecord.status``).
+_OUTCOME_STATUSES = ("success", "failure", "timeout", "cancelled")
+#: The longest summary a :class:`RunOutcome` keeps, so the marker stays under its cap
+#: (``_MARKER_MAX_BYTES``) even escaped, beside a notice.
+OUTCOME_SUMMARY_MAX_CHARS = 300
+
+
+@dataclass(frozen=True)
+class RunOutcome:
+    """How a run that ENDED came out, kept on its marker until its history row lands.
+
+    Written when a consumed one-shot's merge deleted its job (and with it the run's
+    delivery claim) and the row's append then failed: the marker is the only record
+    left. The next start files this row as it is (``_file_cut_run``): the run is not
+    interrupted, so nothing is parked and no interrupt notice goes out.
+    """
+
+    status: str
+    trigger: str = ""
+    finished_at: float = 0.0
+    summary: str = ""
+    #: The schedule the run fired for (``schedule.schedule_identity``): a next start
+    #: finishes the one-shot's consume only while the job still has it, as the merge
+    #: keeps a one-shot moved since its fire. "" on a marker written before the field.
+    schedule: str = ""
+
+
+def _outcome_from(raw: object) -> RunOutcome | None:
+    """The outcome a marker payload carries, or ``None`` for none or a bad shape."""
+    if not isinstance(raw, dict) or raw.get("status") not in _OUTCOME_STATUSES:
+        return None
+    trigger, summary, finished, schedule = (
+        raw.get("trigger", ""),
+        raw.get("summary", ""),
+        raw.get("finished_at", 0.0),
+        raw.get("schedule", ""),
+    )
+    if not all(isinstance(v, str) for v in (trigger, summary, schedule)):
+        return None
+    if (
+        isinstance(finished, bool)
+        or not isinstance(finished, (int, float))
+        or not math.isfinite(finished)
+    ):
+        return None
+    return RunOutcome(
+        str(raw["status"]),
+        trigger,
+        float(finished),
+        summary[:OUTCOME_SUMMARY_MAX_CHARS],
+        schedule[:_SCHEDULE_MAX_CHARS],
+    )
+
+
 def _notice_from(raw: object) -> CutRunNotice | None:
     """The notice a marker payload carries, or ``None`` for none or a shape this
     module never writes; a bad notice never makes the marker itself unreadable."""
@@ -220,6 +275,15 @@ class RunningMarker:
     #: next start files for a cut run copies. ``"scheduled"`` on a marker an
     #: older build wrote, as the row read before the field existed.
     trigger: str = "scheduled"
+    #: Set on the kept marker of a run that ended but whose row did not land (see
+    #: :class:`RunOutcome`); ``None`` on every other marker.
+    outcome: RunOutcome | None = None
+    #: The cron occurrence the timer fired this run for (``CronJob.last_fired_occurrence``),
+    #: 0.0 for none: a next start that files the cut run raises the job's to it, so a
+    #: delivery of that occurrence after a switch to ``delivery`` is decided.
+    fired_occurrence: float = 0.0
+    #: The schedule that fire was for (``CronJob.last_fired_schedule``), "" for none.
+    fired_schedule: str = ""
     #: There is no run-token field: the token that keys a marker to its run is
     #: carried by the file NAME alone (see :func:`marker_path`), which is where
     #: :func:`clear_marker` needs it and :attr:`run_token` reads it.
@@ -321,12 +385,18 @@ def write_marker(
     phase: str = "running",
     notice: CutRunNotice | None = None,
     trigger: str = "scheduled",
-) -> None:
+    outcome: RunOutcome | None = None,
+    fired_occurrence: float = 0.0,
+    fired_schedule: str = "",
+) -> bool:
     """Record that *job_id* is executing in this process, or with ``phase``
-    :data:`JITTER_PHASE` that its claimed run is waiting out jitter. Best-effort.
+    :data:`JITTER_PHASE` that its claimed run is waiting out jitter. Best-effort:
+    returns whether the marker was written, and never raises.
 
     ``trigger`` is how the run was started, so the row a next start files for
     a cut run says so (:attr:`RunningMarker.trigger`).
+
+    ``outcome`` is a run that ended and whose row did not land (:class:`RunOutcome`).
 
     ``notice`` is a cut run's :class:`CutRunNotice`. A payload it would take past
     the reader's cap is written without its channel fields, or without it:
@@ -357,6 +427,25 @@ def write_marker(
             "image": _IMAGE,
             "trigger": trigger,
         }
+        if fired_occurrence:
+            payload["fired_occurrence"] = float(fired_occurrence)
+            payload["fired_schedule"] = fired_schedule[:_SCHEDULE_MAX_CHARS]
+        if outcome is not None:
+            # Fitted in bytes, not characters: an escaped emoji is 12 bytes, so a summary
+            # cut by characters alone can take the marker past the reader's cap, and an
+            # unreadable marker loses the run's only record. The summary goes first, then
+            # the display name; the outcome itself always fits.
+            summary = outcome.summary[:OUTCOME_SUMMARY_MAX_CHARS]
+            while True:
+                payload["outcome"] = asdict(replace(outcome, summary=summary))
+                if len(json.dumps(payload).encode("utf-8")) <= _MARKER_MAX_BYTES:
+                    break
+                if summary:
+                    summary = summary[: len(summary) // 2]
+                elif payload["name"]:
+                    payload["name"] = str(payload["name"])[: len(str(payload["name"])) // 2]
+                else:
+                    break
         text = json.dumps(payload)
         if notice is not None:
             # Without its channel fields when the whole notice does not fit: the
@@ -373,8 +462,10 @@ def write_marker(
             elif fitted is not notice:
                 logger.warning("cron cut-run notice for %s kept without its channel", job_id)
         atomic_write(path, text, restrict_to_owner=True)
+        return True
     except Exception:
         logger.debug("cron in-flight marker not written for %s", job_id, exc_info=True)
+        return False
 
 
 def clear_marker(base_dir: Path, job_id: str, run: str) -> None:
@@ -428,7 +519,26 @@ def _marker_from(data: dict[str, Any], path: Path) -> RunningMarker:
         notice=_notice_from(data.get("notice")),
         image=data["image"] if isinstance(data.get("image"), str) else None,
         trigger=_trigger_from(data.get("trigger")),
+        outcome=_outcome_from(data.get("outcome")),
+        fired_occurrence=_fired_from(data.get("fired_occurrence")),
+        fired_schedule=(
+            data["fired_schedule"][:_SCHEDULE_MAX_CHARS]
+            if isinstance(data.get("fired_schedule"), str)
+            else ""
+        ),
     )
+
+
+def _fired_from(raw: object) -> float:
+    """The fired occurrence a marker payload names, or 0.0 for none or a bad value."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+        return 0.0
+    return float(raw)
+
+
+#: The longest schedule identity an outcome keeps (``schedule.schedule_identity``
+#: spells out 256 characters at most and digests a longer one).
+_SCHEDULE_MAX_CHARS = 320
 
 
 def _trigger_from(raw: object) -> str:
@@ -477,7 +587,9 @@ def running_since_by_job(base_dir: Path) -> dict[str, float]:
     """Start time of each job whose run is in flight, keyed by job id.
 
     Only a marker whose writer is confirmed alive here counts, so one a crashed
-    gateway left behind marks nothing; for a job with two, the newest start wins.
+    gateway left behind marks nothing; for a job with two, the newest start wins. A
+    marker that carries its run's outcome marks nothing either: that run ended, and the
+    marker stays only until its history row lands.
     """
     since: dict[str, float] = {}
     try:
@@ -485,7 +597,7 @@ def running_since_by_job(base_dir: Path) -> dict[str, float]:
     except Exception:  # noqa: BLE001 - an unreadable marker dir marks nothing
         return since
     for m in markers:
-        if m.owner_alive() is True:
+        if m.outcome is None and m.owner_alive() is True:
             since[m.job_id] = max(m.started_at, since.get(m.job_id, 0.0))
     return since
 

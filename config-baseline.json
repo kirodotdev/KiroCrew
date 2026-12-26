@@ -3274,7 +3274,8 @@
       "enumValues": null,
       "defaultValue": {
         "sign_in_notice": true,
-        "max_workers": 4
+        "max_workers": 4,
+        "dispatch": "timer"
       }
     },
     {
@@ -3304,6 +3305,24 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 4,
+      "requiresRestart": true
+    },
+    {
+      "path": "cron.dispatch",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Schedule dispatch",
+      "help": "What starts a scheduled run. 'timer' (default): this gateway's own timer. 'delivery': a cloud scheduler delivers each due run to this gateway, which then starts no scheduled run by itself; set by the host that runs it, such as a Kiro Web box. Takes effect at the next gateway start.",
+      "hasChildren": false,
+      "enumValues": [
+        "timer",
+        "delivery"
+      ],
+      "defaultValue": "timer",
       "requiresRestart": true
     },
     {

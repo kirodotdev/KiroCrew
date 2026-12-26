@@ -2,7 +2,9 @@
 
 The timer is armed for the next due job, capped at the poll interval; a tick
 refreshes the store under the lock, drains deferred removals and held run records,
-and starts every due job as its own task.
+and starts every due job as its own task. Under ``cron.dispatch = delivery`` it
+keeps that housekeeping, at the poll interval, and starts no due job: only the
+deliveries it queued (:mod:`~kiro_crew.cron_service.service.delivery`).
 
 Each function here is a :class:`~kiro_crew.cron.CronService` member: the class binds
 it by name, so it reads and writes the service's own state on the instance, and a
@@ -14,7 +16,7 @@ Instance fields written: ``_admission_deferring``, ``_admission_last_log``,
 ``_last_tick_ts``, ``_on_timer_running``, ``_timer_task``.
 
 Instance fields read: ``_breaker_deferred``, ``_dir``, ``_jobs``, ``_load_failed``, ``_loop``,
-``_path``, ``_pending_removals``, ``_running``.
+``_path``, ``_pending_removals``, ``_running``, ``_seed_unread``.
 """
 
 from __future__ import annotations
@@ -24,8 +26,14 @@ import logging
 from typing import TYPE_CHECKING
 
 from kiro_crew import cron_inflight, host_timezone, shutdown_event
+from kiro_crew.config.service_sections import CRON_DISPATCH_DELIVERY
 from kiro_crew.cron_service.model import CronJob
-from kiro_crew.cron_service.schedule import _TIMER_POLL_SECS, next_wake_secs
+from kiro_crew.cron_service.schedule import (
+    _TIMER_POLL_SECS,
+    fired_cron_minute,
+    next_wake_secs,
+    schedule_identity,
+)
 from kiro_crew.cron_service.service.stall_breaker import _cut_unsettled
 from kiro_crew.cron_service.store import CronStoreBusy
 from kiro_crew.cron_service.store_location import CronStoreMigrationError
@@ -53,9 +61,10 @@ def _effective_delay(self: CronService) -> float:
     Ensures the timer always wakes within _TIMER_POLL_SECS to _sync()
     externally-added jobs, even when the next job is far in the future.
     """
-    if self._claims_held:
+    if self._claims_held or self._dispatch == CRON_DISPATCH_DELIVERY:
         # A due job stays due while claims are held, which would re-arm at zero
-        # delay; the end of the hold re-arms the timer itself (hold_claims).
+        # delay; the end of the hold re-arms the timer itself (hold_claims). Under
+        # delivery nothing the timer could do runs a due job, so it stays due for good.
         return _TIMER_POLL_SECS
     delay = self._next_wake_secs()
     if delay is None:
@@ -101,6 +110,16 @@ def _arm_timer(self: CronService) -> None:
     # tick's `finally` re-arms once the sweep is done.
     if self._on_timer_running and current is not self._timer_task:
         return
+    if (
+        self._dispatch == CRON_DISPATCH_DELIVERY
+        and self._timer_task
+        and not self._timer_task.done()
+        and self._timer_task is not current
+    ):
+        # Under delivery every wait is the poll interval, so a re-arm would only push
+        # the next tick back; runs ending less than one interval apart would then hold
+        # the queued deliveries off for as long as they keep ending.
+        return
     if self._timer_task and not self._timer_task.done() and self._timer_task is not current:
         self._timer_task.cancel()
     if not self._running:
@@ -128,7 +147,7 @@ def _arm_timer(self: CronService) -> None:
     self._timer_task = asyncio.create_task(_tick())
 
 
-def _tick_scan_locked(self: CronService) -> list[CronJob]:
+def _tick_scan_locked(self: CronService, settling: frozenset[str] = frozenset()) -> list[CronJob]:
     """Locked store refresh + deferred-removal drain + snapshot. WORKER-THREAD ONLY.
 
     The tick's blocking work (lock spin, whole-file read + hash, deferred
@@ -150,7 +169,7 @@ def _tick_scan_locked(self: CronService) -> list[CronJob]:
         with self._file_lock():
             self._sync()
             present = self._path.exists()
-            drained = self._drain_pending_removals_locked()
+            drained = self._drain_pending_removals_locked(settling)
             self._save_held_run_records_locked()
     except CronStoreBusy:
         logger.debug("Cron timer tick: store busy, using in-memory snapshot")
@@ -226,7 +245,24 @@ async def _on_timer(self: CronService) -> None:
             # A restart's committed hold (hold_claims): claim nothing, and keep
             # the previous tick time so a cron minute passed now is caught up.
             return
-        snapshot = await asyncio.to_thread(self._tick_scan_locked)
+        snapshot = await asyncio.to_thread(self._tick_scan_locked, self._settling_runs())
+        if self._deliveries_opened and not self._deliveries_ready:
+            # The start-time settle did not complete (a busy store, say): retried here
+            # until it does, and deliveries answer retry meanwhile. Not before start()
+            # opened it: the loop-stall breaker runs first, and its hold must be known.
+            await self._settle_opening()
+        if self._dispatch == CRON_DISPATCH_DELIVERY:
+            # A cloud scheduler owns the time: the tick keeps its housekeeping above,
+            # files the rows decisions owe, and starts only deliveries it accepted while
+            # there was no room, so every run here maps to one delivery
+            # (cron_service.service.delivery).
+            if any("note" in c for j in snapshot for c in j.delivery_claims):
+                await asyncio.to_thread(self._settle_delivery_rows)
+            await self._settle_ended_deliveries()
+            if self._seed_unread:
+                await asyncio.to_thread(self._retry_unread_seeds)
+            await self._start_queued_deliveries()
+            return
         now = seams.time.time()
         # A cron minute between the previous tick and this one is due late (is_due).
         since, self._last_tick_ts = self._last_tick_ts, now
@@ -316,6 +352,17 @@ async def _on_timer(self: CronService) -> None:
         # by it: see _run_job_isolated.
         for j in due:
             claim = self._claim_run(j.id, "scheduled")
+            # The occurrence this fire is for (a late tick's is the minute it skipped),
+            # kept by the run's merge or, for a run a hard exit cut, from its marker:
+            # after a switch to a cloud scheduler, its delivery is then already decided
+            # (``delivery._same_cron_slot``).
+            fired = fired_cron_minute(j, now, since)
+            if fired is None and j.schedule.kind == "every":
+                # An interval has no grid: the fire's own time names its occurrence.
+                fired = now
+            if fired is not None:
+                j.last_fired_occurrence = fired
+                j.last_fired_schedule = schedule_identity(j)
             claim.task = asyncio.create_task(self._run_job_isolated(j, claim))
     finally:
         self._on_timer_running = False

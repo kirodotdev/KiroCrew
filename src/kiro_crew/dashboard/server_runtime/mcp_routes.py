@@ -676,6 +676,12 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_put("/api/crons/{job_id}/deny-rules", handlers.api_cron_deny_rules)
     app.router.add_post("/api/crons/{job_id}/enable", handlers.api_cron_enable)
     app.router.add_post("/api/crons/{job_id}/run", handlers.api_cron_run)
+    # A cloud scheduler's delivery of one due run (cron.dispatch = delivery). The
+    # handler admits only the host's own signed session.
+    app.router.add_post(
+        "/api/v1/crew/schedule-deliveries",
+        _deferred("schedule_deliveries", "api_cron_schedule_delivery"),
+    )
     app.router.add_post("/api/crons/{job_id}/cancel", handlers.api_cron_cancel)
     app.router.add_post("/api/crons/{job_id}/to-chat", handlers.api_cron_to_chat)
     app.router.add_post("/api/crons/{job_id}/ack", handlers.api_cron_ack)

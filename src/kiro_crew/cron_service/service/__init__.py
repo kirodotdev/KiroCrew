@@ -17,6 +17,7 @@ reaches every caller, and the service's state stays on the instance.
 * :mod:`~kiro_crew.cron_service.service.job_ownership` -- who owns a job;
 * :mod:`~kiro_crew.cron_service.service.run_registry` -- the runs in flight;
 * :mod:`~kiro_crew.cron_service.service.wake_timer` -- when the scheduler wakes;
+* :mod:`~kiro_crew.cron_service.service.delivery` -- the runs a cloud scheduler delivers;
 * :mod:`~kiro_crew.cron_service.service.run_execution` -- running one job;
 * :mod:`~kiro_crew.cron_service.service.run_merge` -- landing a run's result;
 * :mod:`~kiro_crew.cron_service.service.stall_breaker` -- the loop-stall breaker;

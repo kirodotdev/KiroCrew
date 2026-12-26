@@ -19,9 +19,10 @@ from __future__ import annotations
 
 import copy
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.cron_service.model import USAGE_LIMIT_HELD_KIND
+from kiro_crew.cron_service.schedule import schedule_identity
 from kiro_crew.executors import _CRON_QUEUE_WAIT_SECS, cron_gate_budget
 
 if TYPE_CHECKING:
@@ -199,6 +200,29 @@ def one_shot_consume_owed(record: CronJob, listed: CronJob | None) -> bool:
     )
 
 
+def one_shot_decision(run: CronJob) -> str:
+    """What the merge of the delivered run ``run`` decides for its ``delete_after_run`` one-shot.
+
+    ``retry`` (held before dispatch and still due, :func:`delivered_run_owed`), ``consume``
+    (:func:`one_shot_consume_owed`), ``park`` (a fire-time denial, :func:`run_parks_one_shot`,
+    or a failed run, :func:`auto_pause_failed_one_shot`) or ``keep`` (anything else, which
+    stays as it is); ``""`` for any other job. Written on the run's row, so a next start
+    that finds the merge lost decides as the merge would have.
+    """
+    if run.schedule.kind != "at" or not run.delete_after_run or not run.delivery_run:
+        return ""
+    if delivered_run_owed(run):
+        return "retry"
+    # None for the listed job: the merge compares the listed schedule, and the next start
+    # applies this only while the stored job still names the run's occurrence
+    # (delivery._occurrence_key), which an at-job's one time decides alone.
+    if one_shot_consume_owed(run, None):
+        return "consume"
+    if run_parks_one_shot(run) or (run.last_status == "error" and not run.run_never_started):
+        return "park"
+    return "keep"
+
+
 def auto_pause_failed_one_shot(job: CronJob, last_status: str | None) -> None:
     """Auto-pause ``job`` when this run is a failed ``delete_after_run`` one-shot.
 
@@ -327,6 +351,19 @@ def pause_changed_since_start(target: CronJob, auto_paused_at_start: bool | None
     return auto_paused_at_start is not None and target.auto_paused != auto_paused_at_start
 
 
+def delivered_run_owed(run: CronJob) -> bool:
+    """Whether a delivered one-shot's run is still owed: it never started and stays enabled.
+
+    A hold before dispatch (the host's own sign-in) leaves such a one-shot due, and the
+    timer retries it on every pass. Under delivery its occurrence is already decided,
+    so its claim is kept and the run is queued again
+    (``delivery.requeue_held_one_shot``) instead of being settled.
+    """
+    return bool(run.delivery_run) and (
+        run.schedule.kind == "at" and run.run_never_started and run.enabled
+    )
+
+
 def apply_run_record(target: CronJob, run: CronJob) -> None:
     """Copy the fields a completed run persists from its record ``run`` onto ``target``.
 
@@ -399,6 +436,47 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     target.last_retry_run_ts = run.last_retry_run_ts
     # The servers the run's agent called (``mcp_check.after_agent_run``).
     target.mcp_servers_used = dict(run.mcp_servers_used)
+    # The delivery fields belong to the delivery decision, not to the run: the run's
+    # copy is as old as its start, and a newer delivery decided since must stand, so
+    # the occurrence only ever goes up and the claims stay the store's. A settled
+    # delivered run's claim stays until its history row is filed
+    # (``delivery.forget_delivered_claim``), so a hard exit between the two still
+    # leaves a row at the next start.
+    target.last_delivered_occurrence = max(
+        target.last_delivered_occurrence, run.last_delivered_occurrence
+    )
+    if run.last_fired_occurrence > target.last_fired_occurrence:
+        target.last_fired_occurrence = run.last_fired_occurrence
+        target.last_fired_schedule = run.last_fired_schedule
+    if run.delivery_run and not delivered_run_owed(run):
+        # The run's claim says its merge landed, in the merge's own write: the next start
+        # reads a claim without the mark as a run whose job stands as before it
+        # (``delivery._merge_landed``), a filed row notwithstanding.
+        # With how the run came out, so a row the run did not get to write is filed from
+        # the run itself (``outcome``), or not at all for a quiet run.
+        row = run.delivery_row or {}
+        mark: dict[str, Any] = (
+            {"merged": True, "quiet": True}
+            if row.get("quiet") is True
+            else {"merged": True, "outcome": dict(row)} if row else {"merged": True}
+        )
+        target.delivery_claims = [
+            ({**c, **mark} if c.get("run") == run.delivery_run and "note" not in c else c)
+            for c in target.delivery_claims
+        ]
+    if run.delivery_run and delivered_run_owed(run):
+        # Held before dispatch: the mark is what tells the next start the run never went
+        # ahead, so it queues the one-shot again rather than filing it as cut.
+        target.delivery_claims = [
+            # With the schedule it fired for, so a restart's retry of an edited one-shot
+            # starts nothing (``delivery._queued_skip_reason``).
+            (
+                {**c, "held": True, "schedule": schedule_identity(run)}
+                if c.get("run") == run.delivery_run and "note" not in c
+                else c
+            )
+            for c in target.delivery_claims
+        ]
 
 
 def pause_at_current_limit(target: CronJob, run: CronJob) -> None:

@@ -10,7 +10,8 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_history``, ``_interrupt_alerts``, ``_timeout_alerts``.
+Instance fields written: ``_history``, ``_interrupt_alerts``, ``_owed_marker_rows``,
+``_timeout_alerts``.
 
 Instance fields read: ``_dir``, ``_interrupt_alert``, ``_load_failed``, ``_on_job``,
 ``_push_refresh``, ``_run_ending_alert``, ``_running``, ``_runs``, ``_timeout_alert``.
@@ -26,15 +27,23 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import cron_inflight, feature_days, platform_compat
 from kiro_crew.cron_history import CronRunRecord
-from kiro_crew.cron_service.claims import RUN_CLAIM, _RunClaim
+from kiro_crew.cron_service.claims import (
+    RUN_CLAIM,
+    TRIGGER_DELIVERED,
+    TRIGGER_MANUAL,
+    _RunClaim,
+)
 from kiro_crew.cron_service.execution import (
     auto_pause_failed_one_shot,
     close_run,
+    delivered_run_owed,
     interruption_note,
     one_shot_consume_owed,
+    one_shot_decision,
     run_parks_one_shot,
 )
 from kiro_crew.cron_service.model import CronJob
+from kiro_crew.cron_service.schedule import schedule_identity
 from kiro_crew.cron_service.store import CronStoreBusy
 from kiro_crew.cron_service.store_location import CronStoreMigrationError
 from kiro_crew.metrics.events import CRON_FIRES
@@ -45,6 +54,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from kiro_crew.cron import CronService
+    from kiro_crew.cron_service.service.delivery import OwedRow
 
 #: The cron service's logger: operators filter, and tests ``caplog``, on ``kiro_crew.cron``.
 logger = logging.getLogger("kiro_crew.cron")
@@ -149,7 +159,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
     # Set when the job was paused or removed during this run's jitter wait, so
     # the run starts nothing (_withdrawal).
     withdrawn = ""
-    marker_write: "asyncio.Future[None] | None" = None
+    marker_write: "asyncio.Future[bool] | None" = None
     # The phase of the marker last written, which a cut run's rewrite keeps.
     marker_phase = cron_inflight.JITTER_PHASE
     # The finally below is the claim's only release (the timer path never
@@ -171,8 +181,16 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         kind = job_kind(job)
         seams.emit_counter(CRON_FIRES, {"kind": kind, "trigger": trigger})
         feature_days.record_feature("schedule_run")
-        # Apply jitter to spread execution unless strict_schedule is set or manual
-        jitter = self._compute_jitter(job) if trigger != "manual" else 0
+        # Which delivered run this object carries, for the merge that settles its
+        # claim (``apply_run_record``); "" for any other run, so a later manual run
+        # on the same object settles no delivery.
+        job.delivery_run = claim.marker_run if trigger == TRIGGER_DELIVERED else ""
+        # Apply jitter to spread execution unless strict_schedule is set, the run is
+        # manual, or it was delivered: the cloud scheduler fired it on its minute,
+        # and a wait of up to 59 minutes would land the run in a later occurrence.
+        jitter = (
+            self._compute_jitter(job) if trigger not in (TRIGGER_MANUAL, TRIGGER_DELIVERED) else 0
+        )
         claim.jitter = jitter
         # An agent job's ``last_result`` carries over result-less runs as the
         # next prompt's context (cron_prior_result_context), so history must
@@ -186,6 +204,13 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # Likewise the failure marker: a run stopped in its jitter wait counted
         # no failure, so the merge must not judge the last run's against the limit.
         job.failure_recorded = False
+        # The cron occurrence the timer fired this run for, on its marker: a cut run
+        # leaves no merge to record it, so the next start does (``_file_cut_run``).
+        fired_occurrence = (
+            job.last_fired_occurrence
+            if trigger == "scheduled" and job.schedule.kind in ("cron", "every")
+            else 0.0
+        )
         # Inside the try: a cancel() during a jitter sleep of up to 59 min
         # must still reach the finally.
         if jitter > 0:
@@ -213,6 +238,8 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                     started_at,
                     run=claim.marker_run,
                     trigger=trigger,
+                    fired_occurrence=fired_occurrence,
+                    fired_schedule=job.last_fired_schedule,
                     phase=cron_inflight.JITTER_PHASE,
                 )
             )
@@ -248,6 +275,8 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 exec_started_at,
                 run=claim.marker_run,
                 trigger=trigger,
+                fired_occurrence=fired_occurrence,
+                fired_schedule=job.last_fired_schedule,
             )
         )
         marker_phase = "running"
@@ -313,6 +342,9 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # took this one holds a claim of its own.
         # The record is held BEFORE the release, so every store reload applies
         # it: the listed job is either claimed or carries the run (_hold_run_record).
+        consumed = False
+        rewrote_marker = False
+        outcome_written = False
         if terminal is not None:
             self._hold_run_record(job, terminal)
             # A consumed delete_after_run at-job stays enabled on disk until the
@@ -322,53 +354,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             # merge's own rule; a merge that deletes the row first leaves the
             # drain an absent id, which it drops. A FAILED run is parked
             # instead, by the auto-pause in the held run record.
-            if one_shot_consume_owed(terminal, self.get_job(terminal.id)):
-                self.defer_removal(terminal.id, terminal.schedule)
-        self._runs.release(job.id, claim)
-        try:
-            if self._push_refresh:
-                self._push_refresh("crons")
-        except Exception:
-            logger.debug("push_refresh failed on job end", exc_info=True)
-        if terminal is not None:
-            if interrupted and terminal.delete_after_run and marker_write is not None:
-                # The merge below may delete this one-shot, and with it all a
-                # next start could file this run from. The marker carries that,
-                # for a process that ends before the row below is written.
-                try:
-                    await asyncio.to_thread(
-                        cron_inflight.write_marker,
-                        self._dir,
-                        job.id,
-                        job.name,
-                        exec_started_at,
-                        run=claim.marker_run,
-                        trigger=trigger,
-                        phase=marker_phase,
-                        notice=cron_inflight.CutRunNotice(
-                            dispatched=claim.outcome_reset,
-                            silent=terminal.silent,
-                            channel=terminal.channel or "",
-                            channel_type=terminal.channel_type,
-                            target_id=terminal.target_id,
-                            session_key=terminal.session_key,
-                            created_by=terminal.created_by,
-                        ),
-                    )
-                except Exception:
-                    logger.debug("cut run's notice not written for %s", job.id, exc_info=True)
-            try:
-                # In a thread: _file_lock sleeps for up to _FILE_LOCK_TIMEOUT_SECS
-                # under contention, which would park the gateway loop. flock on
-                # separate fds also excludes in-process, and the self._jobs swap
-                # is atomic. CronStoreBusy is logged below; the next run re-persists.
-                await asyncio.to_thread(self._merge_job_result, terminal)
-            except (CronStoreBusy, CronStoreMigrationError) as exc:
-                # Nothing merged (a busy store, or an old-location store that cannot
-                # move yet): an owed one-shot removal was deferred before the release.
-                logger.warning("Result merge for job '%s' skipped: %s", job.name, exc)
-            except Exception:
-                logger.exception("Failed to merge result for job '%s'", job.name)
+            consumed = one_shot_consume_owed(terminal, self.get_job(terminal.id))
             # A quiet run that ended as it should leaves no row, and so does a
             # quiet one that never started (a wait for the host sign-in that its
             # notice already reports): a gateway job ticking often, or a one-shot
@@ -385,6 +371,124 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 row_error = interruption_note(dispatched=claim.outcome_reset)
             elif withdrawn:
                 row_error = WITHDRAWN_PAUSED_NOTE
+            if (
+                (interrupted or (trigger == TRIGGER_DELIVERED and consumed))
+                and terminal.delete_after_run
+                and marker_write is not None
+            ):
+                # The merge below may delete this one-shot, and with it all a
+                # next start could file this run from (a consumed delivered run's
+                # claim included). The marker carries that, for a process that ends
+                # before the row below is written. A held delivered one-shot is not
+                # consumed: its claim stays and is marked held, and a marker would
+                # file it as interrupted.
+                rewrote_marker = True
+                # A delivered run that ended was not interrupted: its marker takes its
+                # outcome, so an exit before the row files it as it came out, with no
+                # interruption notice.
+                ended = (
+                    None
+                    if interrupted
+                    else cron_inflight.RunOutcome(
+                        status=status,
+                        trigger=trigger,
+                        finished_at=finished_at,
+                        summary=run_result or row_error,
+                        schedule=schedule_identity(terminal),
+                    )
+                )
+                try:
+                    written = await asyncio.to_thread(
+                        cron_inflight.write_marker,
+                        self._dir,
+                        job.id,
+                        job.name,
+                        exec_started_at,
+                        run=claim.marker_run,
+                        trigger=trigger,
+                        phase=marker_phase,
+                        outcome=ended,
+                        notice=(
+                            None
+                            if ended is not None
+                            else cron_inflight.CutRunNotice(
+                                dispatched=claim.outcome_reset,
+                                silent=terminal.silent,
+                                channel=terminal.channel or "",
+                                channel_type=terminal.channel_type,
+                                target_id=terminal.target_id,
+                                session_key=terminal.session_key,
+                                created_by=terminal.created_by,
+                            )
+                        ),
+                    )
+                    outcome_written = ended is not None and written is True
+                except Exception:
+                    logger.debug("cut run's notice not written for %s", job.id, exc_info=True)
+            # Queued only once the marker that files this run is written: a tick that
+            # drained the removal first would delete the job, and its claim with it,
+            # before anything durable named the run. When that write did not land, the
+            # claim is the run's only record, so the merge holds the consume
+            # (``removal_held``) instead of deleting the job with it, and the drain
+            # (queued too, for a merge the store lock refuses) removes the job once
+            # the run's claim settles (``job_removal._run_unsettled``).
+            if consumed and rewrote_marker and not interrupted and not outcome_written:
+                terminal.removal_held = schedule_identity(terminal)
+                terminal.delivery_outcome = _owed_outcome(
+                    claim.marker_run,
+                    terminal,
+                    status,
+                    run_result or row_error,
+                    started_at,
+                    finished_at,
+                    int((finished_at - exec_started_at) * 1000),
+                )
+            if trigger == TRIGGER_DELIVERED and not delivered_run_owed(terminal):
+                # How the run came out, which its merge stores on its claim: a next start
+                # that finds the merge landed and no row files that row, or none for a
+                # quiet run (``delivery._settle_cut_deliveries``).
+                outcome = _owed_outcome(
+                    claim.marker_run,
+                    terminal,
+                    status,
+                    run_result or row_error,
+                    started_at,
+                    finished_at,
+                    int((finished_at - exec_started_at) * 1000),
+                )
+                terminal.delivery_row = (
+                    {"quiet": True}
+                    if quiet
+                    else {k: outcome[k] for k in _OUTCOME_KEYS if k in outcome}
+                    # A script's Skip(), which filtered History hides, as its own row says.
+                    | ({"idle": True} if terminal.idle_run and status == "success" else {})
+                )
+            if consumed:
+                self.defer_removal(terminal.id, terminal.schedule)
+        self._runs.release(job.id, claim)
+        try:
+            if self._push_refresh:
+                self._push_refresh("crons")
+        except Exception:
+            logger.debug("push_refresh failed on job end", exc_info=True)
+        forget_claim = False
+        merged = False
+        owed_row: OwedRow | None = None
+        row_record: CronRunRecord | None = None
+        if terminal is not None:
+            try:
+                # In a thread: _file_lock sleeps for up to _FILE_LOCK_TIMEOUT_SECS
+                # under contention, which would park the gateway loop. flock on
+                # separate fds also excludes in-process, and the self._jobs swap
+                # is atomic. CronStoreBusy is logged below; the next run re-persists.
+                await asyncio.to_thread(self._merge_job_result, terminal)
+                merged = True
+            except (CronStoreBusy, CronStoreMigrationError) as exc:
+                # Nothing merged (a busy store, or an old-location store that cannot
+                # move yet): an owed one-shot removal was deferred before the release.
+                logger.warning("Result merge for job '%s' skipped: %s", job.name, exc)
+            except Exception:
+                logger.exception("Failed to merge result for job '%s'", job.name)
             try:
                 record = CronRunRecord(
                     # The marker token: the clear above is best-effort, and a
@@ -409,13 +513,29 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                         else terminal.last_error_kind
                     ),
                     idle=terminal.idle_run and status == "success",
+                    one_shot=one_shot_decision(terminal) if trigger == TRIGGER_DELIVERED else "",
                 )
+                row_record = record
                 if not quiet:
                     claim.history_written = await self._history.append(record)
                     if self._push_refresh:
                         self._push_refresh("cron_history")
             except Exception:
                 logger.exception("Failed to record history for job '%s'", job.name)
+            # A delivered run's claim is settled once its own row is written, or it owes
+            # none (quiet, or history off). A row whose append failed is owed instead:
+            # the claim turns into it, so a later pass files it and the cap bounds it.
+            forget_claim = trigger == TRIGGER_DELIVERED and not delivered_run_owed(terminal)
+            if forget_claim and not (quiet or claim.history_written or not self._history.enabled):
+                owed_row = (
+                    status,
+                    row_error or run_result or "",
+                    started_at,
+                    finished_at,
+                    int((finished_at - exec_started_at) * 1000),
+                    # A script's Skip(), which filtered History hides, as its own row says.
+                    bool(terminal.idle_run and status == "success"),
+                )
             if interrupted:
                 # The service never retries a run it stopped, so the owner is
                 # told rather than left with only the history row. The stored
@@ -424,16 +544,72 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 # wrote during the run shows only there. A merge skipped on
                 # CronStoreBusy leaves the cache as of the last sync.
                 self._alert_interrupt(self.get_job(job.id) or job, row_error)
-        if interrupted:
+            elif trigger == TRIGGER_DELIVERED and delivered_run_owed(terminal):
+                # Nothing else retries a held delivered one-shot (the timer starts no
+                # due job under delivery): queue it again, as the timer retries it.
+                self.requeue_held_one_shot(self.get_job(job.id) or terminal, claim.marker_run)
+        # A consumed delivered one-shot whose row is owed and whose merge did delete its
+        # job (and claim) has only its marker left: the marker takes the run's outcome,
+        # so the next start files the row as it came out (not as interrupted), and each
+        # tick retries it meanwhile. A merge that did not land left the job, whose claim
+        # owes the row instead.
+        keep_marker = (
+            outcome_written
+            and owed_row is not None
+            and row_record is not None
+            and self.get_job(job.id) is None
+        )
+        if keep_marker and row_record is not None:
+            # Each tick and stop() file the row, then the marker goes. An outcome
+            # write that did not land kept the job instead (held, its claim the row).
+            self._owed_marker_rows[claim.marker_run] = (job.id, row_record)
+        if interrupted or (rewrote_marker and not keep_marker):
             # Cleared only now, after the row: a process that ends while a cut
             # run settles keeps the marker, so the next start files the run
             # (_file_cut_run), and one whose row landed is found by its token.
             await _clear_run_marker(self._dir, job.id, claim.marker_run)
+        if forget_claim:
+            # After a merge the store refused, the claim stays until the merge lands: a
+            # next start reads it as a run whose job still stands as before it.
+            await self.forget_delivered_claim(job.id, claim.marker_run, owed_row, merged=merged)
         # Re-arm last, after this run's outcome is settled: _next_wake_secs()
         # skipped this job while it was claimed, so the armed delay may be
         # stale by up to _TIMER_POLL_SECS. _arm_timer() guards a concurrent sweep.
         if self._running:
             self._arm_timer()
+
+
+#: The fields of a run's outcome its merge stores on its claim (``store``'s ``outcome``).
+_OUTCOME_KEYS = ("status", "note", "started_at", "finished_at", "duration_ms")
+
+
+def _owed_outcome(
+    run: str,
+    terminal: CronJob,
+    status: str,
+    note: str,
+    started_at: float,
+    finished_at: float,
+    duration_ms: int,
+) -> dict[str, object]:
+    """The ``delivery_claims`` entry a delivered run that ended owes: its row, as it came out."""
+    from kiro_crew.cron_service.service.delivery import OWED_NOTE_MAX_CHARS, _row_entry
+
+    occurrence = next(
+        (
+            float(c.get("occurrence") or 0.0)
+            for c in terminal.delivery_claims
+            if c.get("run") == run and "note" not in c
+        ),
+        terminal.last_delivered_occurrence,
+    )
+    entry = _row_entry(run, occurrence, note[:OWED_NOTE_MAX_CHARS], finished_at, status)
+    return {
+        **entry,
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "duration_ms": duration_ms,
+    }
 
 
 async def _clear_run_marker(base_dir: Path, job_id: str, run: str) -> None:

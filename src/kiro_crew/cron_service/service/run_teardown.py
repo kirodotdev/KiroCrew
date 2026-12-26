@@ -14,7 +14,7 @@ it on each call (``seams``).
 
 Instance fields written: ``_history``, ``_reaper_task``, ``_sessions``.
 
-Instance fields read: ``_held_run_records``, ``_held_run_records_guard``,
+Instance fields read: ``_delivery_queue``, ``_held_run_records``, ``_held_run_records_guard``,
 ``_held_settlements``, ``_jobs``, ``_push_refresh``, ``_runs``.
 """
 
@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import cron_script, platform_compat
 from kiro_crew.cron_history import CronRunRecord
-from kiro_crew.cron_service.claims import _RunClaim
+from kiro_crew.cron_service.claims import TRIGGER_DELIVERED, UNATTENDED_TRIGGERS, _RunClaim
 from kiro_crew.cron_service.execution import run_parks_one_shot
 from kiro_crew.cron_service.model import _JOB_TIMEOUT_SECS
 from kiro_crew.cron_service.service.run_kill import without_fenced_start
@@ -308,7 +308,7 @@ async def _force_reap(
                 await self._merge_terminal_state_with_retry(
                     job,
                     job_id,
-                    scheduled=taken.trigger == "scheduled",
+                    scheduled=taken.trigger in UNATTENDED_TRIGGERS,
                     last_status="error",
                     last_error=last_error,
                     last_run_ts=last_run_ts,
@@ -343,7 +343,22 @@ async def _force_reap(
                     summary=job.last_error or "",
                     error=job.last_error or "",
                 )
-                await self._history.append(record)
+                written = await self._history.append(record)
+                if reap_trigger == TRIGGER_DELIVERED:
+                    # No merge settles a reaped run's delivery claim; a row whose append
+                    # failed is owed instead, with the timeout it records.
+                    owed = (
+                        None
+                        if written or not self._history.enabled
+                        else (
+                            "timeout",
+                            record.error,
+                            record.started_at,
+                            record.finished_at,
+                            record.duration_ms,
+                        )
+                    )
+                    await self.forget_delivered_claim(job_id, taken.marker_run, owed)
                 if self._push_refresh:
                     self._push_refresh("cron_history")
             except Exception:
@@ -435,6 +450,22 @@ async def cancel(self: CronService, job_id: str, *, job_removed: bool = False) -
     # Flag the run this cancel took (_RunClaim.cancelled): the flag lives
     # on this run's claim, so only this run's finalizer can read it.
     claim.cancelled = True
+    if claim.trigger == TRIGGER_DELIVERED and claim.task is None:
+        # A delivery's reservation, taken ahead of its store write and not launched:
+        # nothing ran. The claim stays taken while the cancel decides the run with the
+        # reservation's owner, and is answered only once that is durable.
+        if job_removed:
+            # The removal took the job's claims with it, so there is no row to write and
+            # nothing to wait for: the owner starts nothing, whatever the store does now.
+            done: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+            done.set_result("none")
+            claim.cancel_outcome = done
+            self._runs.finish_taken(job_id)
+            return True
+        entry = self._delivery_queue.get(job_id)
+        replaces = entry.replaces if entry is not None and entry.run == claim.marker_run else ""
+        tokens = (claim.marker_run, replaces) if replaces else (claim.marker_run,)
+        return await self._cancel_reservation(job_id, claim, tokens)
     started_at = claim.claimed_at
     trigger = claim.trigger
     elapsed = seams.time.time() - started_at
@@ -544,7 +575,7 @@ async def cancel(self: CronService, job_id: str, *, job_removed: bool = False) -
                 park_failure = await self._merge_terminal_state_with_retry(
                     job,
                     job_id,
-                    scheduled=claim.trigger == "scheduled",
+                    scheduled=claim.trigger in UNATTENDED_TRIGGERS,
                     last_status="error",
                     last_error=last_error,
                     last_run_ts=last_run_ts,
@@ -637,7 +668,22 @@ async def cancel(self: CronService, job_id: str, *, job_removed: bool = False) -
                     summary=history_error,
                     error=history_error,
                 )
-                await self._history.append(record)
+                written = await self._history.append(record)
+                if trigger == TRIGGER_DELIVERED:
+                    # No merge settles a cancelled run's delivery claim; a row whose
+                    # append failed is owed instead, as the cancellation it records.
+                    owed = (
+                        None
+                        if written or not self._history.enabled
+                        else (
+                            "cancelled",
+                            history_error,
+                            record.started_at,
+                            record.finished_at,
+                            record.duration_ms,
+                        )
+                    )
+                    await self.forget_delivered_claim(job_id, claim.marker_run, owed)
                 if self._push_refresh:
                     self._push_refresh("cron_history")
             except Exception:
