@@ -324,6 +324,8 @@ async def test_the_profile_switch_turns_it_off(env):
     [
         "",
         "   ",
+        "\u200b",
+        " \u2060\ufeff ",
         "a" * (card_send.CARD_MAX_CHARS + 1),
         "a\u0007b",
         "a\x00b",
@@ -657,3 +659,13 @@ def test_a_credential_split_by_a_zero_width_space_is_still_redacted():
     out = card_send.card_turn_text(f"key {split} please")
     assert secret not in out and secret[8:] not in out
     assert out.startswith(card_send.CARD_TURN_PREFIX + "key ")
+
+
+def test_oversized_text_is_refused_before_it_is_sanitized(monkeypatch):
+    from kiro_crew import validation
+
+    def _boom(_text):
+        raise AssertionError("sanitized oversized text")
+
+    monkeypatch.setattr(validation, "strip_hidden_unicode", _boom)
+    assert card_send.valid_card_text("\u200d" * (card_send.CARD_MAX_CHARS + 1)) is False

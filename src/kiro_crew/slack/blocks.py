@@ -24,6 +24,24 @@ from kiro_crew.slack.format import LINK_DASHBOARD_ACTION
 _MAX_MSG_CHARS = 4000
 _MAX_MESSAGES = 5
 _SLACK_TEXT_LIMIT = 3000
+# Slack allows 50 blocks per message; the remove handler appends a context
+# note, so a list shows header + 48 rows, or header + 47 rows + "and N more".
+_MAX_LIST_ROWS = 47
+# Slack's cap on a plain_text_input initial_value.
+_MODAL_INPUT_MAX = 3000
+
+
+def _capped_rows(ids: list[str]) -> list[str]:
+    """Sorted rows to show: all through 48 (they fit with the note), else 47."""
+    rows = sorted(ids)
+    return rows if len(rows) <= _MAX_LIST_ROWS + 1 else rows[:_MAX_LIST_ROWS]
+
+
+def _more_row(hidden: int) -> dict:
+    return {
+        "type": "context",
+        "elements": [{"type": "mrkdwn", "text": f"_…and {hidden} more_"}],
+    }
 
 
 def _msg_elements(messages: list[dict]) -> list[dict]:
@@ -312,7 +330,7 @@ def allowlist_list_block(user_ids: list[str]) -> list[dict]:
             "text": {"type": "mrkdwn", "text": f"*Allowlist* ({len(user_ids)} users)"},
         },
     ]
-    for uid in sorted(user_ids):
+    for uid in _capped_rows(user_ids):
         blocks.append(
             {
                 "type": "section",
@@ -326,6 +344,8 @@ def allowlist_list_block(user_ids: list[str]) -> list[dict]:
                 },
             }
         )
+    if len(user_ids) > _MAX_LIST_ROWS + 1:
+        blocks.append(_more_row(len(user_ids) - _MAX_LIST_ROWS))
     return blocks
 
 
@@ -339,7 +359,7 @@ def channel_list_block(channel_ids: list[str]) -> list[dict]:
             "text": {"type": "mrkdwn", "text": f"*Tracked Channels* ({len(channel_ids)})"},
         },
     ]
-    for cid in sorted(channel_ids):
+    for cid in _capped_rows(channel_ids):
         blocks.append(
             {
                 "type": "section",
@@ -353,6 +373,8 @@ def channel_list_block(channel_ids: list[str]) -> list[dict]:
                 },
             }
         )
+    if len(channel_ids) > _MAX_LIST_ROWS + 1:
+        blocks.append(_more_row(len(channel_ids) - _MAX_LIST_ROWS))
     return blocks
 
 
@@ -634,7 +656,12 @@ def review_draft_blocks(draft_text: str, draft_key: str) -> list[dict]:
 
 
 def review_edit_modal(draft_text: str, draft_key: str) -> dict:
-    """Modal for editing a review-mode draft before posting."""
+    """Modal for editing a review-mode draft before posting.
+
+    Slack caps ``initial_value`` at 3000 characters, so a longer draft is cut and
+    the input says so: the edit posts what the input holds.
+    """
+    cut = len(draft_text) > _MODAL_INPUT_MAX
     return {
         "type": "modal",
         "callback_id": "mc_review_edit_submit",
@@ -647,11 +674,22 @@ def review_edit_modal(draft_text: str, draft_key: str) -> dict:
                 "type": "input",
                 "block_id": "mc_review_edit_block",
                 "label": {"type": "plain_text", "text": "Response"},
+                **(
+                    {
+                        "hint": {
+                            "type": "plain_text",
+                            "text": f"The draft is {len(draft_text)} characters long; only the "
+                            f"first {_MODAL_INPUT_MAX} are shown, and the rest is dropped on post.",
+                        }
+                    }
+                    if cut
+                    else {}
+                ),
                 "element": {
                     "type": "plain_text_input",
                     "action_id": "mc_review_edit_input",
                     "multiline": True,
-                    "initial_value": draft_text[:3000],
+                    "initial_value": draft_text[:_MODAL_INPUT_MAX],
                 },
             }
         ],
