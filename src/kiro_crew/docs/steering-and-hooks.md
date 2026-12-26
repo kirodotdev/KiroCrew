@@ -883,8 +883,10 @@ that links to a file elsewhere has that file sealed the same way; one with a sec
 link is still only logged. The folder `agent.kiro_hooks_dir`
 names, when Kiro Crew reads your hooks from there, is covered the same way, except
 that the links in it are not followed, so a file a hook there links to outside it
-stays writable, and a hook file there is not checked for a second hard link unless
-the folder is, or is reached from, `~/.kiro/hooks` or `KIRO_HOME/hooks`. The
+stays writable and is not checked for a second hard link. A hook file directly in the
+folder with a second hard link is handled as in `~/.kiro/hooks`; one in a subfolder of
+it is checked only when the folder is, or is reached from, `~/.kiro/hooks` or
+`KIRO_HOME/hooks`. The
 `agent.kiro_hooks_dir` setting is not used when its text contains a `..` path
 segment or cannot be encoded for filesystem lookup, when it names a file rather
 than a folder, or when it holds the agent scratch folder. Kiro Crew reads the default

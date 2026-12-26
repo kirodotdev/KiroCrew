@@ -124,6 +124,44 @@ def test_the_configured_hooks_directory_is_sealed_like_the_default(
         assert f'(deny file-write* (subpath "{configured}"))' in profile
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_hard_linked_hook_in_the_configured_folder_refuses_the_spawn(hooks_home: Path) -> None:
+    configured = hooks_home / "my" / "hooks"
+    configured.mkdir(parents=True)
+    hook = configured / "gate.sh"
+    hook.write_text("#!/bin/sh\n", encoding="utf-8")
+    _configure_hooks_dir("~/my/hooks")
+    request = SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE)
+    assert str(configured) in plan_confinement(request, sandbox._live_plan_host(request)).readonly
+    os.link(hook, hooks_home / "second-gate.sh")
+
+    with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised:
+        plan_confinement(request, sandbox._live_plan_host(request))
+
+    assert str(hook) in str(raised.value)
+    assert str(raised.value).endswith("Refusing the spawn.")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_link_in_the_configured_folder_is_not_followed_by_the_hard_link_check(
+    hooks_home: Path,
+) -> None:
+    configured = hooks_home / "my" / "hooks"
+    configured.mkdir(parents=True)
+    outside = hooks_home / "elsewhere" / "gate.sh"
+    outside.parent.mkdir()
+    outside.write_text("#!/bin/sh\n", encoding="utf-8")
+    os.link(outside, hooks_home / "second-gate.sh")
+    (configured / "gate.sh").symlink_to(outside)
+    _configure_hooks_dir("~/my/hooks")
+    request = SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE)
+
+    plan = plan_confinement(request, sandbox._live_plan_host(request))
+
+    assert str(configured) in plan.readonly
+    assert str(outside) not in plan.readonly
+
+
 @_POSIX_ONLY
 @pytest.mark.parametrize("form", ["folder", "link", "missing", "later-folder", "later-link"])
 def test_a_dotdot_setting_is_never_honoured(

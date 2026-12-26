@@ -322,6 +322,7 @@ def _linked_kiro_hook_files(
     *,
     broken_names: list[str] | None = None,
     refuse_hard_links: bool = False,
+    through_links: bool = True,
 ) -> tuple[list[str], list[str], list[str]]:
     """The names outside the hooks *folders* that a hook file in them reaches by a link.
 
@@ -386,6 +387,7 @@ def _linked_kiro_hook_files(
 
     Raises :class:`SandboxCeilingUnsealable` for such a hard-linked regular file on Linux
     when *refuse_hard_links* is true. A name that cannot be read is left to the readers.
+    With *through_links* false a link in a folder is not followed, sealed or checked.
     """
     # Call-time import, so the facade's census of this module's names is unchanged.
     from kiro_crew.project_mcp_files import _sealable
@@ -536,7 +538,7 @@ def _linked_kiro_hook_files(
             try:
                 info = os.lstat(path)
                 access_path = path
-                follow_links = stat.S_ISLNK(info.st_mode)
+                follow_links = through_links and stat.S_ISLNK(info.st_mode)
                 if follow_links:
                     text = os.readlink(path)
                     written = os.path.normpath(os.path.join(folder, text))
