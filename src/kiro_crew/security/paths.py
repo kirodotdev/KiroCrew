@@ -166,9 +166,9 @@ def _path_in_home_dirs(
                 if pre_resolved
                 else _candidate_forms(str(scratch_override))
             )
-            scratch_parents = {target.casefold() for target in scratch_targets}
+            scratch_parents = {_match_fold(target) for target in scratch_targets}
             for cand in candidates:
-                cand_cf = cand.casefold()
+                cand_cf = _match_fold(cand)
                 if (
                     os.path.basename(cand_cf) in (TREE_INDEX_FILENAME, OWNERS_FILENAME)
                     or cand_cf.endswith(".tmp")
@@ -194,7 +194,7 @@ def _path_in_home_dirs(
     # case-sensitive Linux too — matching the IGNORECASE bash-read matcher.
     # A target is the candidate or one of its ancestors: look those up rather than
     # scanning every target (:func:`_has_target_ancestor`).
-    return any(_has_target_ancestor(cand.casefold(), sensitive_targets) for cand in candidates)
+    return any(_has_target_ancestor(_match_fold(cand), sensitive_targets) for cand in candidates)
 
 
 def _raise_if_fenced(candidates: set[str], targets: set[str], *, parents: bool = False) -> None:
@@ -272,7 +272,7 @@ def _is_keystone_publish_artifact(
             raise
         return True  # fail closed: see _path_in_home_dirs
     for cand in candidates:
-        cand_cf = cand.casefold()
+        cand_cf = _match_fold(cand)
         # Suffixes are authored lowercase and the candidate is casefolded, so this is
         # the same case-insensitive comparison the rest of the gate makes -- on
         # macOS/Windows ``FOO.TMP`` and ``foo.tmp`` are the same file.
@@ -350,7 +350,7 @@ def _matches_gate_rows(
         token = _machine_token_targets(inline=pre_resolved)
     except PathResolutionStalled as exc:
         token, stalled = set(), stalled or exc
-    if token and any(cand.casefold() in token for cand in candidates):
+    if token and any(_match_fold(cand) in token for cand in candidates):
         return True
     # A canonical spelling is matched as itself, so a name with no artifact suffix is no
     # artifact, and skipping it spares the inline caller an anchor resolution.
@@ -630,12 +630,12 @@ def profile_folder_refusal(
         return _stall_refusal(exc, path_str)
     folds = (str, _fold_same_file_alias, _fold_unc_namespace)  # the spellings the targets carry
     under = tuple(
-        f"{fold(r).casefold().rstrip(os.sep)}{os.sep}" for r in contains_under for fold in folds
+        f"{_match_fold(fold(r)).rstrip(os.sep)}{os.sep}" for r in contains_under for fold in folds
     )
     held = {t for t in targets if t.startswith(under)} if under else targets
     ancestors = _target_ancestors(held) if contains else frozenset()
     matched = any(
-        _has_target_ancestor(c.casefold(), held) or c.casefold().rstrip(os.sep) in ancestors
+        _has_target_ancestor(_match_fold(c), held) or _match_fold(c).rstrip(os.sep) in ancestors
         for c in candidates
     )
     return f"Blocked: access to sensitive path: {path_str}" if matched else None
@@ -917,7 +917,7 @@ def path_contains_sensitive(
         # produce the same prefix (a bare `/` or `C:\` root rstrips to ""/"C:",
         # whose prefix form still matches everything under it — correct: every
         # sensitive path is inside the filesystem root).
-        cand_cf = cand.casefold().rstrip(os.sep)
+        cand_cf = _match_fold(cand).rstrip(os.sep)
         # In a profile of a fenced WSL users folder, also as its targets spell it there.
         spellings = [cand_cf, *(s for _, s in _wsl_fence_spellings(cand_cf, fences))]
         for targets in target_sets:
@@ -1418,6 +1418,7 @@ from .paths_targets import (  # noqa: E402
     _has_target_ancestor,
     _home_dir_targets,
     _machine_token_targets,
+    _match_fold,
     _resolve_expanded_inline,
     _resolve_root_anchors,
     _ResolvedRoots,
@@ -1587,7 +1588,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _rebuild_targets_bounded,
         _report_expiry_pin,
         _resolved_root_key,
-        _with_both_unicode_forms,
         caller_canonicalised,
     )
     from kiro_crew.security.paths_wsl_profiles import (  # noqa: F401

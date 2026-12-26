@@ -97,7 +97,8 @@ _caller_canonical: ContextVar[str | None] = ContextVar("_caller_canonical", defa
 _resolve_expanded_inline: ContextVar[bool] = ContextVar("_resolve_expanded_inline", default=True)
 
 #: macOS volumes (APFS, HFS+) open a name in either Unicode form, composed or decomposed,
-#: so a candidate is matched in both; ext4 and NTFS keep the two forms apart.
+#: so names are compared in one form there (:func:`_match_fold`); ext4 and NTFS keep
+#: the two forms apart.
 _NAMES_OPEN_IN_EITHER_UNICODE_FORM = _running_platform == "darwin"
 
 
@@ -203,18 +204,17 @@ def _spelling_forms(
     candidates.update([_fold_unc_namespace(form) for form in candidates])
     trims = [_trim_windows_name_ends(f, loopback=lb) for f in candidates for lb in (True, False)]
     candidates.update(trims)
-    return _with_both_unicode_forms(candidates)
+    return candidates
 
 
-def _with_both_unicode_forms(spellings: set[str]) -> set[str]:
-    """*spellings*, plus each non-ASCII one composed and decomposed where a name opens
-    in either form. The candidates and the targets both get them, so a name written in
-    a mix of forms meets its other spelling in the composed form."""
-    if _NAMES_OPEN_IN_EITHER_UNICODE_FORM:
-        wide = [s for s in spellings if not s.isascii()]
-        spellings.update(unicodedata.normalize("NFC", s) for s in wide)
-        spellings.update(unicodedata.normalize("NFD", s) for s in wide)
-    return spellings
+def _match_fold(path: str) -> str:
+    """*path* as a candidate and a protected row are compared: case-folded and, where a
+    name opens in either Unicode form, in one canonical form as well (Unicode's canonical
+    caseless match, NFD of the fold of NFD). Each side is folded from its own spelling:
+    folding an already folded name can order its combining marks differently."""
+    if _NAMES_OPEN_IN_EITHER_UNICODE_FORM and not path.isascii():
+        return unicodedata.normalize("NFD", unicodedata.normalize("NFD", path).casefold())
+    return path.casefold()
 
 
 class _BuiltTargets(set[str]):
@@ -440,7 +440,7 @@ def _anchor_targets(
     os_home = resolved.os_home
 
     def _anchor(root: str, d: str) -> str:
-        return _spelled_under(root, d).casefold()
+        return _match_fold(_spelled_under(root, d))
 
     def _anchor_both_separators(root: str, d: str) -> set[str]:
         """*d* under *root*, spelled with BOTH separators.
@@ -461,9 +461,9 @@ def _anchor_targets(
         """
         parts = _leaf_segments(d)
         return {
-            os.path.join(root, *parts).casefold(),
-            "/".join([root.rstrip("/\\"), *parts]).casefold(),
-            "\\".join([root.rstrip("/\\"), *parts]).casefold(),
+            _match_fold(os.path.join(root, *parts)),
+            _match_fold("/".join([root.rstrip("/\\"), *parts])),
+            _match_fold("\\".join([root.rstrip("/\\"), *parts])),
         }
 
     sensitive_targets: set[str] = {_anchor(home, d) for d in home_dirs}
@@ -507,7 +507,7 @@ def _anchor_targets(
     for p, real in profiles:
         for d in anchored:
             full, under = _spelled_under(p, d), _spelled_under(real, d)
-            sensitive_targets |= {full.casefold(), (resolve_target(under) or under).casefold()}
+            sensitive_targets |= {_match_fold(full), _match_fold(resolve_target(under) or under)}
     # Every other drive's, from the answer of its own listing job, and each fenced users folder.
     drive_targets, drive_differed = _wsl_drive_targets(drives, fenced, anchored)
     sensitive_targets |= drive_targets
@@ -530,12 +530,12 @@ def _anchor_targets(
                 if d == _prefix or d.startswith(_prefix + "/"):
                     leaf = d[len(_prefix) :].lstrip("/")
                     full = _spelled_under(kiro_home, leaf) if leaf else kiro_home
-                    sensitive_targets.add(full.casefold())
+                    sensitive_targets.add(_match_fold(full))
                     # Also add the resolved form in case the env value itself has
                     # symlinks (matches the home/home_real duality above).
                     full_real = resolve_target(full)
                     if full_real is not None:
-                        sensitive_targets.add(full_real.casefold())
+                        sensitive_targets.add(_match_fold(full_real))
                     break
     # Every entry is RESOLVED under the default home as well, not only anchored
     # lexically. ``home`` arrives already resolved and ``home_real`` covers a
@@ -553,7 +553,7 @@ def _anchor_targets(
     for d in home_dirs:
         full_real = resolve_target(_spelled_under(home, d))
         if full_real is not None:
-            sensitive_targets.add(full_real.casefold())
+            sensitive_targets.add(_match_fold(full_real))
     # Both kiro-cli leaves follow ``KIRO_HOME`` — kiro-cli's own home override,
     # honoured by ``kiro_agents_dir()`` and by the registry's own resolver. When it
     # is set, the specs the gateway execs live at ``<KIRO_HOME>/agents`` and the
@@ -588,10 +588,10 @@ def _anchor_targets(
                 continue
             _under = _leaf_segments(_cli_leaf)[1:]
             _over_full = os.path.join(kiro_home_override, *_under) if _under else kiro_home_override
-            sensitive_targets.add(_over_full.casefold())
+            sensitive_targets.add(_match_fold(_over_full))
             _over_real = resolve_target(_over_full)
             if _over_real is not None:
-                sensitive_targets.add(_over_real.casefold())
+                sensitive_targets.add(_match_fold(_over_real))
     # A leaf that follows a home override is re-anchored under each override that moves it, a
     # profile folder's under its configured and found roots only (resolved only on a home's drive)
     # and in their plain spellings; the default form stays. Guarded as the agents dir above.
@@ -614,10 +614,10 @@ def _anchor_targets(
                 _forms = [_full, resolve_target(_full) or _full]
             else:
                 continue
-            sensitive_targets.update(_form.casefold() for _form in _forms)
+            sensitive_targets.update(_match_fold(_form) for _form in _forms)
     for (_leaf, _env), _file in zip(_POLICY_FILE_ENVS, resolved.policy_files):
         if _file and _leaf in listed:  # already resolved, like every root
-            sensitive_targets.add(_file.casefold())
+            sensitive_targets.add(_match_fold(_file))
     # Did any path this build resolved come through a symlink? Read off the memo
     # this build already filled -- the six classes named on ``_BuiltTargets``, so
     # ``$HOME`` plus one entry per *home_dirs* entry off WSL with no home override
@@ -636,7 +636,7 @@ def _anchor_targets(
         and os.path.normcase(os.path.normpath(value)) != os.path.normcase(os.path.normpath(key))
         for key, value in resolved_paths.items()
     )
-    built = _BuiltTargets(_with_both_unicode_forms(sensitive_targets))
+    built = _BuiltTargets(sensitive_targets)
     built.resolution_differed = differed
     return built
 
@@ -1656,7 +1656,7 @@ def _machine_token_targets(*, inline: bool = False) -> set[str]:
 
     An absolute path, not a ``$HOME`` row: the host puts the file wherever it likes
     (``agent.kas_token_path``, ``agent_sdk/kas_machine.py``). Fenced as itself and as
-    its resolved form, casefolded as every target is; only the engine reads it, by
+    its resolved form, folded as every target is; only the engine reads it, by
     opening it itself, so no agent file tool needs it. *inline* is
     :func:`_home_dir_targets`'s flag of the same name. A resolution that stalls raises
     :class:`PathResolutionStalled`, which the gate refuses.
@@ -1667,4 +1667,4 @@ def _machine_token_targets(*, inline: bool = False) -> set[str]:
     if not path or not os.path.isabs(path):
         return set()
     resolved = os.path.realpath(path) if inline else _realpaths_or_none([path])[0]
-    return {p.casefold() for p in (os.path.normpath(path), resolved) if p}
+    return {_match_fold(p) for p in (os.path.normpath(path), resolved) if p}
