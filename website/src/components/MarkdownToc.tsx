@@ -383,7 +383,7 @@ const MarkdownOutlineRail = memo(function MarkdownOutlineRail({ containerRef }: 
           `focused` highlight via the focusable ticks behind it. */}
       <div
         ref={flyoutRef}
-        className={`${expanded ? 'pointer-events-auto opacity-100 translate-x-0' : 'opacity-0 translate-x-2'} absolute top-1/2 right-2 -translate-y-1/2 w-[230px] max-h-[80%] flex flex-col rounded-lg border border-border bg-bg-elevated shadow-xl transition-all duration-150`}
+        className={`${expanded ? 'pointer-events-auto opacity-100 translate-x-0' : 'opacity-0 translate-x-2'} absolute top-1/2 right-2 -translate-y-1/2 w-[min(230px,calc(100vw-16px))] max-h-[80%] flex flex-col rounded-lg border border-border bg-bg-elevated shadow-xl transition-all duration-150`}
         aria-hidden
       >
         {/* The fade sits on this inner scroller, not the flyout: a mask clips

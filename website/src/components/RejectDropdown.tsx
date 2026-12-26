@@ -71,7 +71,7 @@ export default function RejectDropdown({ disabled, className, takesReason = fals
           <ChevronDown size={10} className="shrink-0 opacity-70" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="end" className="min-w-[240px] max-w-[min(420px,calc(100vw-2rem))]">
+      <DropdownMenuContent side="top" align="end" className="min-w-[min(240px,calc(100vw-16px))] max-w-[min(420px,calc(100vw-2rem))]">
         {takesReason && (
           <div className="px-2 pt-1.5 pb-1">
             {/* Typed keys stay in the box: the menu's type-to-select would

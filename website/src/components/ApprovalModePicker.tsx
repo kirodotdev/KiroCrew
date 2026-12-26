@@ -397,7 +397,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
         side="top"
         align="start"
         collisionPadding={8}
-        className="w-[320px] max-w-[calc(100vw-1rem)]"
+        className="w-[min(320px,calc(100vw-16px))]"
         {...guideTrustRoot}
         onCloseAutoFocus={e => {
           // See `onPicked`. The flag is consumed here so a later cancel-close

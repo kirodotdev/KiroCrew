@@ -55,7 +55,7 @@ export function ComposerMoreMenu({
               menu's width and extra inset sit on this plain wrapper. With the
               content's own `p-1` and border, the menu is 260px wide with the
               same 8px inset as before. */}
-          <div className="w-[250px] p-1">
+          <div className="w-[min(250px,calc(100vw-26px))] p-1">
           {collapseMenuRow && (
             <DropdownMenuItem asChild>
               {collapseMenuRow}

@@ -292,8 +292,8 @@ export default function BusySendButton({
             event.stopPropagation()
             closeToTrigger()
           }}
-          className="fixed w-[250px] rounded-xl bg-bg-elevated border border-border shadow-xl p-1.5 animate-slide-up z-[60]"
-          style={{ left: Math.max(8, Math.min(menuRect.right - 250, window.innerWidth - 250 - 8)), bottom: window.innerHeight - menuRect.top + 8 }}
+          className="fixed w-[min(250px,calc(100vw-16px))] rounded-xl bg-bg-elevated border border-border shadow-xl p-1.5 animate-slide-up z-[60]"
+          style={{ left: Math.max(8, Math.min(menuRect.right - Math.min(250, window.innerWidth - 16), window.innerWidth - Math.min(250, window.innerWidth - 16) - 8)), bottom: window.innerHeight - menuRect.top + 8 }}
         >
           {BUSY_SEND_MODES.filter(({ mode: m }) => m !== 'auto' || autoAvailable).map(({ mode: m, icon }) => (
             <button

@@ -1003,7 +1003,8 @@ describe('WorkspacePicker', () => {
       const drop = (await pathInput()).closest('div.fixed') as HTMLElement
       expect(drop.style.top).toBe('128px')
       expect(drop.style.left).toBe('8px')
-      expect(drop.style.maxHeight).toBe('636px')
+      // Capped at the box's own 460px.
+      expect(drop.style.maxHeight).toBe('460px')
     })
 
     it('keeps the right-aligned offset when there is room', async () => {
@@ -1013,12 +1014,25 @@ describe('WorkspacePicker', () => {
       expect(drop.style.left).toBe('580px')
     })
 
-    it('floors the max height at 200px in a short viewport', async () => {
+    // A short viewport is a phone at Zoom Level 200% (about 420px tall).
+    it('stays inside a short viewport below the trigger when that side has more room', async () => {
       Object.defineProperty(window, 'innerHeight', { value: 300, configurable: true })
       anchor.getBoundingClientRect = () => rect(100, 200)
       renderPicker()
       const drop = (await pathInput()).closest('div.fixed') as HTMLElement
-      expect(drop.style.maxHeight).toBe('200px')
+      expect(drop.style.top).toBe('128px')
+      // 300 less the trigger's bottom (124), the 4px gap and an 8px margin.
+      expect(drop.style.maxHeight).toBe('164px')
+    })
+
+    it('opens above a trigger low on a short viewport', async () => {
+      Object.defineProperty(window, 'innerHeight', { value: 300, configurable: true })
+      anchor.getBoundingClientRect = () => rect(250, 200)
+      renderPicker()
+      const drop = (await pathInput()).closest('div.fixed') as HTMLElement
+      expect(drop.style.top).toBe('')
+      expect(drop.style.bottom).toBe('54px')
+      expect(drop.style.maxHeight).toBe('238px')
     })
   })
 

@@ -229,7 +229,7 @@ export function AttachMenu({ plus, onUploadFiles, uploading = false, openPicker,
           {plusOpen && plusRect && <OverlayPortal>
             <div
               ref={plusMenuRef}
-              className="fixed w-[260px] flex flex-col rounded-xl bg-bg-elevated border border-border shadow-xl overflow-hidden animate-slide-up z-[60]"
+              className="fixed w-[min(260px,calc(100vw-16px))] flex flex-col rounded-xl bg-bg-elevated border border-border shadow-xl overflow-hidden animate-slide-up z-[60]"
               style={{ left: Math.max(8, Math.min(plusRect.left, window.innerWidth - 260 - 8)), bottom: window.innerHeight - plusRect.top + 8, maxHeight: Math.max(0, plusRect.top - 16) }}
             >
               {/* The fade sits on this inner scroller, not on the box above: a
