@@ -1255,7 +1255,6 @@ def _mounting_the_facade(chat: Chat) -> Chat:
     """The chat's client was sent the facade under ``slack`` (a session-array harness),
     and the operator's config names nothing to confirm."""
     from kiro_crew.channel_host import bot_grant
-
     from kiro_crew.config.paths import data_home
 
     entry = bot_grant.facade_entry("slack-momo", "momo", str(data_home()))

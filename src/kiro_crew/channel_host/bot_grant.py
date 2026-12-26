@@ -115,7 +115,11 @@ def _entry_env(entry: dict[str, Any]) -> dict[str, Any]:
     if isinstance(env, dict):
         return env
     pairs = env if isinstance(env, list) else []
-    return {p.get("name"): p.get("value") for p in pairs if isinstance(p, dict)}
+    return {
+        str(p["name"]): p.get("value")
+        for p in pairs
+        if isinstance(p, dict) and isinstance(p.get("name"), str)
+    }
 
 
 def grant_facades(specs: list[ServerSpec], home: str) -> dict[str, dict[str, dict[str, Any]]]:

@@ -907,8 +907,9 @@ def launched_from(entry: Any) -> dict[str, Any] | None:
         return None
     if [doc.get("session"), doc.get("agent"), doc.get("server"), doc.get("version")] != ref:
         return None
-    launch_env = doc.get("env") if isinstance(doc.get("env"), dict) else {}
-    return {"command": doc.get("command"), "args": doc.get("args"), "env": {**env, **launch_env}}
+    launch_env = doc.get("env")
+    merged = {**env, **(launch_env if isinstance(launch_env, dict) else {})}
+    return {"command": doc.get("command"), "args": doc.get("args"), "env": merged}
 
 
 def batch_snapshot_names(custom_agents: Any) -> list[str]:

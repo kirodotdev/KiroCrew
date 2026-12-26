@@ -59,33 +59,14 @@ def mounted_facades(client: Any) -> dict[str, tuple[str, str]]:
     harness that hands none of these (pi's handoff) mounts none here, so its
     replies ask. Blocking (a launch snapshot is read).
     """
-    from kiro_crew.acp.kas_agents import active_registered_entry
-    from kiro_crew.acp.kas_env_launch import launched_from
+    from kiro_crew.agent_sdk.session_mounts import mounted_mcp_entries
     from kiro_crew.channel_host.bot_grant import facade_of
     from kiro_crew.config.paths import data_home
 
     home = str(data_home())
-    runtime = getattr(client, "_client", None)
-    named: list[tuple[Any, Any]] = []
-    for holder in (client, runtime):
-        for source in (
-            getattr(getattr(holder, "_handle", None), "_mcp_wire_servers", None),
-            getattr(holder, "_session_mcp_cache", None),
-        ):
-            for element in source if isinstance(source, list) else ():
-                named.append((element.get("name") if isinstance(element, dict) else None, element))
-    entries = getattr(client, "kas_registered_agents", None)
-    if isinstance(entries, list) and entries:
-        agent = getattr(client, "kas_projected_agent", "")
-        mode = getattr(client, "kas_active_mode_id", "")
-        entry = active_registered_entry(
-            entries, agent if isinstance(agent, str) else "", mode if isinstance(mode, str) else ""
-        )
-        servers = entry.get("mcpServers") if isinstance(entry, dict) else None
-        named.extend(servers.items() if isinstance(servers, dict) else ())
     out: dict[str, tuple[str, str]] = {}
-    for alias, raw in named:
-        if isinstance(alias, str) and (facade := facade_of(launched_from(raw) or raw, home)):
+    for alias, raw in mounted_mcp_entries(client):
+        if isinstance(alias, str) and (facade := facade_of(raw, home)):
             out[alias] = facade
     return out
 
