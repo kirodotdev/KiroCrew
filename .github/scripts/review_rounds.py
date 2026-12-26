@@ -35,6 +35,7 @@ Commands:
   prompt    the section this round adds to the review prompt
   carry     the review text of a round with nothing to read
   classify  apply the rules above to a finished review, in place
+  weigh     tell the adjudicator that it weighs a blocking rule from this review on
   record    the state line for the comment
   footer    the round and the non-blocking list, for the comment
   lens, candidates, models
@@ -85,6 +86,9 @@ MAX_ITEMS = 40
 FLAG_RE = re.compile(r"FLAG F\d+ (\S+) -- (.+)")
 # The last round in which an ordinary item can block.
 ROUND_LIMIT = 5
+# From this review on, a rule's ``blocking: true`` alone does not uphold a finding: the
+# adjudicator weighs it. What is left by then is often a narrower case of a fixed one.
+WEIGH_RULES_FROM = 3
 # A later push with more changed lines than this gets the first review's wide discovery:
 # what one pass misses in new code would count as reviewed from then on.
 WIDE_DELTA_LINES = 300
@@ -585,6 +589,15 @@ def cmd_prompt(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_weigh(args: argparse.Namespace) -> int:
+    """The line the adjudication contract reads, or nothing while the flag settles a finding."""
+    plan = json.loads(_read(os.path.join(args.out, "plan.json")))
+    review = review_number(plan["state"], plan["head"]) if plan["state"] else 1
+    if review >= WEIGH_RULES_FROM:
+        print(f"\nRULE FLAGS: WEIGH (review {review} of this pull request)")
+    return 0
+
+
 def cmd_carry(args: argparse.Namespace) -> int:
     plan = json.loads(_read(os.path.join(args.out, "plan.json")))
     if args.lane in VERDICT_LANES:
@@ -848,6 +861,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     plan.add_argument("--delta", default="", help="what the author changed since that review")
     plan.add_argument("--intent", default="")
     add("prompt", cmd_prompt, "out", "delta")
+    add("weigh", cmd_weigh, "out")
     add("carry", cmd_carry, "out", "head")
     lens = add("lens", cmd_lens, "out")
     lens.add_argument("--lens", type=int, choices=range(1, 5), required=True)
