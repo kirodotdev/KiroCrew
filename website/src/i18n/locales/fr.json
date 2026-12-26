@@ -19018,7 +19018,7 @@
         "feature_observe_mode": "Isolation du mode observation",
         "feature_observe_mode_description": "Dans les canaux partagés, n'enregistre que tes messages et ceux des personnes autorisées.",
         "feature_os_sandbox": "Bac à sable au niveau du système",
-        "feature_os_sandbox_description": "Sous Linux et macOS, cache tes identifiants Docker, GPG, gcloud et Azure aux programmes que les agents exécutent ; le niveau standard ne cache pas tes identifiants AWS, SSH, kube ni GitHub CLI, et le niveau strict les cache.",
+        "feature_os_sandbox_description": "Sous Linux et macOS, cache tes fichiers d’identifiants Docker, GPG, gcloud et Azure aux programmes que les agents exécutent ; le niveau standard ne cache pas tes fichiers d’identifiants AWS, SSH, kube ni GitHub CLI, et le niveau strict les cache.",
         "feature_sel_audit": "Journalisation d’audit SEL",
         "feature_sel_audit_description": "Tient un journal infalsifiable des événements de sécurité et masque les identifiants avant de transférer les événements.",
         "feature_sensitive_paths": "Blocage des chemins sensibles",
