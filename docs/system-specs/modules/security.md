@@ -3077,7 +3077,7 @@ Security properties:
   behind `_owner_only`) answers, per stored item, the places that would resolve
   it: an MCP server's `env` in an agent spec, a crewmate file the rewriter
   takes (`mate_overlays.list_mate_sources`), or the global
-  `~/.kiro/settings/mcp.json` (both read strictly: a spec or file that fails to
+  `~/.kiro/settings/mcp.json` (read as JSONC; a spec or file that fails to
   read marks the scan incomplete), a credential key of the data-home
   `.env`, a scheduled job's approved grant (`secret_env`, not a pending request),
   and the `agent.deepseek_env`, `agent.strands_env` and
