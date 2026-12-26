@@ -36,6 +36,7 @@ agent spec is rendered rather than owned, so both stay unmarked.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any, Final
 
 logger = logging.getLogger(__name__)
@@ -106,6 +107,27 @@ SOURCE_KEY = "x-kirocrew-app-source"
 # so a stamp planted by hand costs that entry alone; an entry the user wrote
 # carries none and is never removed.
 COPIED_KEY = "x-kirocrew-copied"
+
+# A SIXTH reserved key, on an entry in the MCP page's store: a change card added
+# this server, so the rebuild mounts it and never gives it the whole-server grant
+# a page add gets. The card shows the launch line, not an approval, so its calls
+# keep asking. Only ever withholds: a hand-planted stamp costs that server its
+# grant alone, and removing the server removes the stamp with it.
+MOUNT_ONLY_KEY = "x-kirocrew-mount-only"
+
+
+def mount_only_entry_names(*scopes: Mapping[str, Any]) -> frozenset[str]:
+    """The server names any of *scopes* lists with the :data:`MOUNT_ONLY_KEY` stamp.
+
+    Every scope counts: an unstamped copy of the entry in another file must not
+    hand back the grant the stamp withholds.
+    """
+    return frozenset(
+        name
+        for scope in scopes
+        for name, entry in scope.items()
+        if isinstance(entry, dict) and entry.get(MOUNT_ONLY_KEY) is True
+    )
 
 
 def is_withheld_mute(entry: Any) -> bool:

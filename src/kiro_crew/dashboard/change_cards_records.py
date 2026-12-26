@@ -18,6 +18,7 @@ import re
 from typing import Any
 
 from kiro_crew import change_card_catalog as catalog
+from kiro_crew.change_card_mcp_server import ACTION_ADD, legacy_add_apply
 
 CARD_TTL_SECONDS = 24 * 60 * 60
 FINISHED_RETAIN_SECONDS = 7 * 24 * 60 * 60
@@ -246,12 +247,20 @@ def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
     apply_plan = preview["apply"]
     if not _same(apply_plan, plan.get("apply")):
         # A crewmate.create card stored before goal records: the same card with
-        # the goal in description. Still unrun, it runs the current plan; once
-        # applied, its steps and evidence keep the shape they ran with.
-        if kind != catalog.KIND_CREWMATE_CREATE or not any(
+        # the goal in description. An mcp.server add card stored before the add
+        # passed mount_only: the same step without it. Still unrun, either runs
+        # the current plan; once applied, its steps and evidence keep the shape
+        # they ran with.
+        legacy_create = kind == catalog.KIND_CREWMATE_CREATE and any(
             _same(catalog.legacy_create_apply(params, first_greeting=g), plan.get("apply"))
             for g in (True, False)
-        ):
+        )
+        legacy_mcp_add = (
+            kind == catalog.KIND_MCP_SERVER
+            and params.get("action") == ACTION_ADD
+            and _same(legacy_add_apply(apply_plan), plan.get("apply"))
+        )
+        if not (legacy_create or legacy_mcp_add):
             return None
         if status == STATUS_APPLYING or status not in _PRE_APPLY_STATUSES:
             apply_plan = plan["apply"]

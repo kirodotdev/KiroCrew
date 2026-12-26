@@ -603,7 +603,10 @@ def entry_rows(before: dict[str, Any] | None, after: dict[str, Any] | None) -> l
         if removed:
             diff["remove"] = [_display(f"{k}{sep}{_plain(old[k])}") for k in sorted(removed)]
         rows.append(diff)
-    skip = {"command", "args", "url", "env", "headers"}
+    from kiro_crew.mcp_provenance import MOUNT_ONLY_KEY
+
+    # The mount-only stamp is the card's own bookkeeping, not a field anyone typed.
+    skip = {"command", "args", "url", "env", "headers", MOUNT_ONLY_KEY}
     for field in sorted((set(before or {}) | set(after or {})) - skip):
         old_v, new_v = (before or {}).get(field), (after or {}).get(field)
         if old_v == new_v:
@@ -706,7 +709,15 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
 
         after: dict[str, Any] | None = _clean_spec(p["entry"])
         rows = entry_rows(None, after)
-        apply = [step("POST", "/api/mcp/custom", {"servers": {name: p["entry"]}, "enable": True})]
+        # Mount-only: the card shows a launch line, not an approval, so the
+        # rebuild withholds the whole-server grant a page add gets.
+        apply = [
+            step(
+                "POST",
+                "/api/mcp/custom",
+                {"servers": {name: p["entry"]}, "enable": True, "mount_only": True},
+            )
+        ]
         if p.get(PARAM_TARGET) == TARGET_KIRO_CLI:
             # The MCP page's own toggle: copy the entry just stored into kiro-cli's file.
             rows.append(dict(KIRO_CLI_FILE_ROW))
@@ -761,6 +772,21 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
     out["title"] = _TITLES[action].format(name=name)
     out["changes"] = rows
     out["apply"] = apply
+
+
+def legacy_add_apply(apply: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*apply*, an add card's current plan, in the shape stored before ``mount_only``.
+
+    An ``mcp.server`` add card persisted before the add stamped its entry
+    mount-only carries the same ``POST /api/mcp/custom`` step without that key.
+    ``rebuild_record`` accepts exactly that shape so the card is not dropped.
+    """
+    legacy = copy.deepcopy(apply)
+    for s in legacy:
+        body = s.get("body")
+        if s.get("path") == "/api/mcp/custom" and isinstance(body, dict):
+            body.pop("mount_only", None)
+    return legacy
 
 
 def _build_project_preview(

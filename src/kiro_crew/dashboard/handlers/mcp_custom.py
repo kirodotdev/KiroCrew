@@ -35,7 +35,7 @@ from kiro_crew.dashboard.handlers.mcp import (
 )
 from kiro_crew.mcp_cleanup import mcp_entry_is_muted
 from kiro_crew.mcp_discovery import MCP_REDACTED_HEADER_VALUE, redact_mcp_headers
-from kiro_crew.mcp_provenance import MARKER_KEY
+from kiro_crew.mcp_provenance import MARKER_KEY, MOUNT_ONLY_KEY
 from kiro_crew.mcp_utils import (
     INTERNAL_CLIENT_ID_KEY,
     INTERNAL_SCOPES_KEY,
@@ -571,7 +571,10 @@ def _tell_running_sessions(request: web.Request, names: list[str]) -> None:
 async def api_mcp_custom_add(request: web.Request) -> web.Response:
     """POST /api/mcp/custom — add one or more user-authored MCP servers.
 
-    Body: ``{"servers": {name: spec, ...}, "enable": bool=false}``.
+    Body: ``{"servers": {name: spec, ...}, "enable": bool=false,
+    "mount_only": bool=false}``. ``mount_only`` is the change card's add: each entry
+    is stamped :data:`MOUNT_ONLY_KEY`, so the rebuild mounts it without the
+    whole-server grant a page add gets.
     Validates EVERY entry before writing ANY (no partial adds), and
     refuses to clobber existing servers (409 listing the conflicts).
     """
@@ -603,6 +606,11 @@ async def api_mcp_custom_add(request: web.Request) -> web.Response:
     enable = body.get("enable", False)
     if not isinstance(enable, bool):
         return web.json_response({"error": "'enable' must be a boolean"}, status=400)
+    mount_only = body.get("mount_only", False)
+    if not isinstance(mount_only, bool):
+        return web.json_response(
+            {"error": "'mount_only' must be a boolean", "code": "invalid_mount_only"}, status=400
+        )
 
     # Validate everything up front — one bad entry fails the whole batch
     # so a pasted block never half-applies.
@@ -680,6 +688,8 @@ async def api_mcp_custom_add(request: web.Request) -> web.Response:
             entry = dict(spec)
             if not enable:
                 entry["disabled"] = True
+            if mount_only:
+                entry[MOUNT_ONLY_KEY] = True
             entries[name] = entry
         # The secure store write applies an owner-only DACL to its temp file on
         # Windows — blocking filesystem work kept off the event loop.

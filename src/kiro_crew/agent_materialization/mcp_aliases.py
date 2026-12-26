@@ -20,7 +20,7 @@ from typing import Any
 from kiro_crew import agent as agent_mod
 from kiro_crew import user_json
 from kiro_crew.mcp_cleanup import mcp_entry_names_launch, purge_deleted_proxy_from_config
-from kiro_crew.mcp_provenance import COPIED_KEY, DERIVED_KEY, SOURCE_KEY
+from kiro_crew.mcp_provenance import COPIED_KEY, DERIVED_KEY, MOUNT_ONLY_KEY, SOURCE_KEY
 from kiro_crew.mcp_utils import mcp_server_alias
 
 
@@ -39,15 +39,23 @@ def _norm_mcp_spec(spec: Any) -> Any:
     some entries carry it, so comparing it would mint the same growing suffix.
     :data:`~kiro_crew.mcp_provenance.SOURCE_KEY` is excluded too: it records which
     app declared the entry, not how the server launches. So is
-    :data:`~kiro_crew.mcp_provenance.COPIED_KEY`, which records who copied the entry.
+    :data:`~kiro_crew.mcp_provenance.COPIED_KEY`, which records who copied the entry,
+    and :data:`~kiro_crew.mcp_provenance.MOUNT_ONLY_KEY`, which records that a change
+    card added it.
     """
     if not isinstance(spec, dict):
         return spec
     return {
         k: v
         for k, v in spec.items()
-        if k not in (DERIVED_KEY, SOURCE_KEY, COPIED_KEY) and not (k in ("env", "args") and not v)
+        if k not in (DERIVED_KEY, SOURCE_KEY, COPIED_KEY, MOUNT_ONLY_KEY)
+        and not (k in ("env", "args") and not v)
     }
+
+
+def _is_mount_only(spec: Any) -> bool:
+    """True when *spec* carries :data:`~kiro_crew.mcp_provenance.MOUNT_ONLY_KEY`."""
+    return isinstance(spec, dict) and spec.get(MOUNT_ONLY_KEY) is True
 
 
 def _is_copy(spec: Any) -> bool:
@@ -523,6 +531,9 @@ def _normalize_mcp_server_keys(
         # written only if every equal entry it reuses or merges away has it: one
         # without (the user's, or an older build's) leaves the survivor theirs.
         copied = _is_copy(raw) and all(_is_copy(servers[k]) for k in equal)
+        # The mount-only stamp only ever withholds, so one stamped entry among
+        # those merged leaves the survivor stamped.
+        mount_only = _is_mount_only(raw) or any(_is_mount_only(servers[k]) for k in equal)
         if alias is None:
             # Genuinely distinct spec (or nothing here yet): take the canonical
             # alias if free, else the lowest free numeric suffix (never drop a
@@ -550,6 +561,8 @@ def _normalize_mcp_server_keys(
                 if target == dup:
                     mounted_aliases[source] = alias
         placed = {**spec, COPIED_KEY: True} if copied else spec
+        if mount_only:
+            placed = {**placed, MOUNT_ONLY_KEY: True}
         servers[alias] = placed if stamp is None else {**placed, SOURCE_KEY: stamp}
 
         agent_mod.logger.info("Normalized MCP server key %r -> %r (kiro-safe)", old_key, alias)
