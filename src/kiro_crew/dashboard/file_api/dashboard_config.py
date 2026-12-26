@@ -765,7 +765,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             async with mode_scope._all_chats_lock(request.app["state"]):
                 # A teammate's recheck, asked under the move's own lock: a save refused
                 # here drops nothing.
-                fence = (
+                fence: dict[str, Any] = (
                     {"still": lambda: not _teammate_ended(), "undo": move_undo}
                     if default_writer
                     else {}
