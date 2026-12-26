@@ -112,9 +112,9 @@ def test_matcher_verdicts_are_unchanged(w):
 
 
 def test_drive_less_entry_warning_is_unchanged(monkeypatch, caplog):
-    from kiro_crew.platform.governance_parts import archetypes
+    from kiro_crew.platform import governance
 
-    monkeypatch.setattr(archetypes, "_WINDOWS_PATHS", True)
+    monkeypatch.setattr(governance, "_WINDOWS_PATHS", True)
     caplog.set_level(logging.WARNING, logger=_LOGGER)
     _load("/data/**")
     drive = [
