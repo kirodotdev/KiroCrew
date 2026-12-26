@@ -501,7 +501,8 @@ def test_an_internal_mcp_command_starts_its_server(
 def test_a_builtin_app_mcp_command_runs_that_apps_server(
     booted: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    name = cli._BUILTIN_NAMES[0]
+    name = "sample_app"  # no shipped app registers code in this process
+    monkeypatch.setattr(cli, "_BUILTIN_NAMES", [name])
     calls: list[Call] = []
     monkeypatch.setattr(cli, "_builtin_mcp_server_available", lambda candidate: True)
     commands = importlib.import_module("kiro_crew.cli_commands")

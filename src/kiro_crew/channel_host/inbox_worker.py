@@ -13,11 +13,12 @@ import functools
 import json
 import logging
 import sqlite3
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 from kiro_crew.portable_events.api import Fault, Port
-from kiro_crew.portable_events.worker import Message, NotNow, dispatch_one
+from kiro_crew.portable_events.worker import Message, NotNow, Receiver, dispatch_one
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,8 @@ logger = logging.getLogger(__name__)
 GOVERNED_AS = "crew-inbox"
 IDLE_SECS = 2.0
 RETRY_MAX_SECS = 30.0
+#: Why a message waits for a chat with no open tab.
+NOT_OPEN = "the session is not open"
 _LOCAL = {"session", "address", "path", "account"}
 _REMOTE = {"session", "address", "url", "token"}
 
@@ -96,48 +99,77 @@ def _grant_holds(orch: Any, slot: Any) -> bool:
 
 
 async def _receive(
-    orch: Any, name: str, session_key: str, audited: dict[str, Any], message: Message
+    orch: Any,
+    name: str,
+    session_key: str,
+    audited: dict[str, Any],
+    message: Message,
+    *,
+    own_text: str | None = None,
+    signed: bool = False,
+    crew: bool = False,
+    tab: str = "",
+    is_for: Callable[[Any], bool] | None = None,
 ) -> NotNow | None:
     """Start a turn with *message* in *session_key*, or say why it must wait.
 
-    *audited* keeps this inbox's last audited policy answer between messages.
+    *audited* keeps this inbox's last audited policy answer between messages. *own_text*
+    is the line of a wake; with *signed* the chat set it itself, so no outside server's
+    policy is asked.
+    *crew* starts its turn as the chat's own background turn, else it is untrusted. *tab*
+    is the one tab that may take it, whatever its session is, while *is_for* says yes to it.
     """
     from kiro_crew import crew_pause
     from kiro_crew.channel_host.auto_boot import _slot_binding, _slot_bound_as, mcp_server_permitted
-    from kiro_crew.channel_host.deliver import _resolve_slot, deliver_to_session
+    from kiro_crew.channel_host.deliver import _resolve_slot, _resolve_tab, deliver_to_session
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     # Off the loop: an over-long event is redacted whole.
-    text = await asyncio.to_thread(_message_text, name, message)
+    text = (
+        own_text if own_text is not None else await asyncio.to_thread(_message_text, name, message)
+    )
     try:
         state = orch.dashboard_state
-        slot = await _resolve_slot(state, session_key) if state is not None else None
+        slot = None
+        if state is not None:
+            slot = await (_resolve_tab(state, tab) if tab else _resolve_slot(state, session_key))
         if slot is None or slot.is_closing:
-            return NotNow("the session is not open")
+            return NotNow(NOT_OPEN)
+        if is_for is not None and not is_for(slot):
+            return NotNow(NOT_OPEN)  # The name belongs to another chat now.
+        if tab:
+            session_key = effective_session_key(slot)
         # The chat's agent and app as they are now: a key can be used again by a chat
         # with another agent. *admit* asks the slot that takes the text, with no wait
         # before the turn starts, whether it still is what the ceiling judged.
         binding = _slot_binding(slot)
-        permitted = functools.partial(
-            mcp_server_permitted, session_key, binding[0], GOVERNED_AS, app=binding[3]
-        )
-        allowed = await asyncio.to_thread(permitted)
-        asked = (binding[0], binding[3])
-        if audited.get("answer") != (*asked, allowed):
-            # Audited when it is new or changes, and the audited answer is acted on.
-            allowed = await asyncio.to_thread(functools.partial(permitted, audit=True))
-            audited["answer"] = (*asked, allowed)
-        if not allowed:
-            return NotNow("the policy does not permit it for this session's agent")
+        if not signed:
+            permitted = functools.partial(
+                mcp_server_permitted, session_key, binding[0], GOVERNED_AS, app=binding[3]
+            )
+            allowed = await asyncio.to_thread(permitted)
+            asked = (binding[0], binding[3])
+            if audited.get("answer") != (*asked, allowed):
+                # Audited when it is new or changes, and the audited answer is acted on.
+                allowed = await asyncio.to_thread(functools.partial(permitted, audit=True))
+                audited["answer"] = (*asked, allowed)
+            if not allowed:
+                return NotNow("the policy does not permit it for this session's agent")
         if await deliver_to_session(
             lambda: orch.dashboard_state,
             session_key,
             text,
             admit=lambda taker: (
                 _slot_bound_as(taker, session_key, binding)
+                and (is_for is None or is_for(taker))
                 and _turns_admitted(state)
-                and not _grant_holds(orch, taker)
+                # A turn of the crew's own follows the grant, so it need not wait for its end.
+                and (crew or not _grant_holds(orch, taker))
             ),
             delivery_id=message.delivery_id,
+            trusted=crew,
+            crew=crew,
+            tab=tab,
         ):
             return None
     except (OSError, sqlite3.Error) as exc:
@@ -151,17 +183,43 @@ async def _receive(
         return NotNow("the session is paused")
     if slot.running:
         return NotNow("the session runs a turn")
-    if _grant_holds(orch, slot):
+    if not crew and _grant_holds(orch, slot):
         return NotNow("Trust or YOLO is on in this session while Kiro Workflows can run")
     return NotNow("the session cannot start a turn yet")
 
 
 async def _serve(orch: Any, name: str, entry: dict[str, Any]) -> None:
     """Deliver one inbox for as long as the gateway runs."""
+    session_key = entry["session"]
+
+    async def idle(_port: Port) -> bool:
+        await asyncio.sleep(IDLE_SECS)
+        return True
+
+    await pump(
+        orch,
+        name,
+        session_key,
+        entry["address"],
+        functools.partial(_open, entry),
+        functools.partial(_receive, orch, name, session_key, {}),
+        idle,
+    )
+
+
+async def pump(
+    orch: Any,
+    name: str,
+    session_key: str,
+    address: str,
+    open_port: Callable[[], Port],
+    receive: Receiver,
+    idle: Callable[[Port], Awaitable[bool]],
+) -> None:
+    """Hand the rows of *address* to *receive*, one by one. With none left, *idle* waits
+    for the next look, or answers False to end this."""
     from kiro_crew.channel_host.boot import running_turn
 
-    session_key = entry["session"]
-    receive = functools.partial(_receive, orch, name, session_key, {})
     port: Port | None = None
     said = ""
     delay = 1.0
@@ -171,8 +229,10 @@ async def _serve(orch: Any, name: str, entry: dict[str, Any]) -> None:
             # Read before the claim, so it is the turn that may refuse the message.
             turn = running_turn(orch, session_key)
             if port is None:
-                port = await asyncio.to_thread(_open, entry)
-            left = await dispatch_one(port, entry["address"], receive)
+                port = await asyncio.to_thread(open_port)
+            left = await dispatch_one(port, address, receive)
+            if left is None and not await idle(port):
+                return
         except Exception as exc:  # noqa: BLE001 - one inbox must not stop another
             problem = exc.code if isinstance(exc, Fault) else type(exc).__name__
             # Opened again: the secret or the file may have been put right.
@@ -180,11 +240,8 @@ async def _serve(orch: Any, name: str, entry: dict[str, Any]) -> None:
         if problem != said:
             said = problem
             logger.warning("inbox %s: %s", name, problem or "works again")
-        if left:
+        if left is not False:
             delay = 1.0
-        elif left is None:
-            delay = 1.0
-            await asyncio.sleep(IDLE_SECS)
         else:
             if turn is not None and not problem:
                 # Tried again as soon as that turn ends; waiting never cancels it.

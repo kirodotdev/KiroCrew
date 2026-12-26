@@ -57,17 +57,18 @@ if TYPE_CHECKING:
         deepseek_policy_alias,
         edit_target_candidates,
         engine_path_refusal,
+        governed_command,
         is_edit_call,
         is_read_only_bash,
         is_sensitive_bash_command,
         is_unverifiable_path_refusal,
+        judged_shell_commands,
         logger,
         mcp_deny_refs,
         mcp_identity_ref,
         opening_process_refusal,
         policy_alias_split,
         policy_aliases,
-        raw_shell_commands,
         read_only_builtin_paths_proven,
         security,
         sensitive_path_refusal,
@@ -209,12 +210,11 @@ class GateFacts:
         call that names its MCP server is left out: its ``command``-named arguments
         are not shell text, and it is governed by ``@server/tool`` rules. A harness
         that names no server for its MCP calls (opencode, dsh, pi, and claude-agent-acp
-        for a server Crew did not place) cannot be told apart here, so such a call's
-        ``command`` argument is checked too.
+        for a server Crew did not place) is not told apart: its ``command`` is checked too.
         """
 
         return self._once(  # type: ignore[no-any-return]
-            "raw_shell_commands", lambda: raw_shell_commands(self.call)
+            "raw_shell_commands", lambda: judged_shell_commands(self.call)
         )
 
     def snapshot(self) -> None:
@@ -1035,7 +1035,7 @@ def _tier_governance(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
     # A shell call's title may not carry its command (KAS titles it "Run Command"),
     # so it is judged under ``commands`` on its recovered command alone. The first
     # tier has already refused a shell call whose command could not be recovered.
-    shell_command = call.command if call.is_shell and call.command else ""
+    identity, shell_command, stated = governed_command(call, identity)
     gov_reason = _governance_denial(
         facts.ctx,
         call.title,
@@ -1049,7 +1049,7 @@ def _tier_governance(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
         mcp_identity_trusted=call.identity_trusted,
         extra_titles=identity,
         alias_groups=alias_groups,
-        deny_aliases=deny_aliases,
+        deny_aliases=(*deny_aliases, *stated),
         spawn_target=call.spawn_target,
         subagent_tool=call.subagent_tool,
         own_scopes=own_scopes,

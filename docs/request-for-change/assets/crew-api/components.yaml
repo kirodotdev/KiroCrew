@@ -314,7 +314,7 @@ components:
         model:
           type: string
           description: 'For a delegated credential: the template id of the app''s capability bundle, <client_id>/<bundle.agent.id>,
-            or a bot id in the grant''s bots. The owner may also pass a template name. Anything else gets 404 model_not_found.'
+            or a bot id in the grant''s bots. The owner may also pass a template name. Anything else gets 404 model_not_found. Accepted amendment, 2026-12-22: a remote owner credential may pass any Bot or template name, as the owner may.'
         input:
           oneOf:
           - type: string
@@ -534,6 +534,8 @@ components:
         JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps;
         a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its
         `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused.
+        Accepted amendment, 2026-12-22 - a remote owner credential (RFC, "Remote owner credential") gets the
+        live output of its own turns as the owner does.
       properties:
         type:
           const: mcp_call
@@ -730,7 +732,7 @@ components:
       - name
       description: 'The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn''s
         output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not
-        given yet.'
+        given yet. Accepted amendment, 2026-12-22: a remote owner credential gets `name` and `arguments` as the owner does.'
       properties:
         type:
           const: mcp_approval_request
@@ -5678,7 +5680,8 @@ components:
                   param: null
                   request_id: req_01JBXQ4K7Y2M
     OwnerUnauthorized:
-      description: '401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.'
+      description: '401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+        Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.'
       headers:
         X-Request-Id:
           $ref: '#/components/headers/X-Request-Id'
@@ -5711,7 +5714,8 @@ components:
                   request_id: req_01JBXQ4K7Y2M
     OwnerForbidden:
       description: '403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard
-        session that is not the owner''s all get this on the Owner tier; /v1 does not hide routes behind 404.'
+        session that is not the owner''s all get this on the Owner tier; /v1 does not hide routes behind 404.
+        Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.'
       headers:
         X-Request-Id:
           $ref: '#/components/headers/X-Request-Id'

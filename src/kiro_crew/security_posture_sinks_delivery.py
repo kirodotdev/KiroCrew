@@ -772,19 +772,6 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "through this pass.",
     ),
     (
-        "AWS Control error responses",
-        "apps/builtins/aws_control/backend/routes.py",
-        "Error text returned by the aws-control builtin's HTTP surface. The app "
-        "shells out to the AWS CLI (via the deploy engine chokepoint), and a "
-        "failed call's stderr can quote back a `credential_process` command "
-        "line, an SSO URL, a role ARN, or an endpoint override carrying inline "
-        "credentials. Every outbound error string (the `aws_call_failed` "
-        "bodies, the bill card's `fetchError`, backup's `remoteError`, and the "
-        "library `not_pushable` message) funnels through one `_safe_error` "
-        "chokepoint that applies the deploy handlers' credential "
-        "chain (inside URLs too) before the text reaches the dashboard.",
-    ),
-    (
         "Job runtime error responses",
         "apps/job_routes.py",
         "Error text returned by the shared `_jobs/*` HTTP surface that every app's "
@@ -966,5 +953,11 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "session passes the URL and credential redactors whoever sent it, since a Bot "
         "can post with its own key past the facade's scrub, before it is folded and "
         "indented into the turn.",
+    ),
+    (
+        "Schedules a chat sets for itself",
+        "scheduling/chat_wakes.py",
+        "The text of a `schedule` call passes the URL and credential redactors before it is "
+        "signed and stored, since the inbox may be a service on another machine.",
     ),
 )

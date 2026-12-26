@@ -3829,9 +3829,12 @@ transcript and the conversation's backend record (`cleanup_session`) are deleted
 a `remove` that raises keeps all three. One `_consolidate` pass keeps that session
 for all of its member calls (the extraction, then the kind labels or the lesson
 quotes; `begin_member_consolidation_pass`): each later call on the same store
-starts on a fresh conversation of the same runtime (`new_conversation`), and the
-pass's `finally` retires it once. A call on another store, a failed call, or a
-provider without `new_conversation` retires its own runtime as before. Acquisition timing includes startup and semaphore acquisition;
+starts by emptying the conversation the call before it left (`new_conversation`),
+so the pass's last call opens no conversation it never uses, and the pass's
+`finally` retires the runtime once. A call on another store, or one that fails
+before its turn, retires its own runtime as before. When the conversation cannot be
+emptied (a provider without `new_conversation`, or one that fails), the next call
+retires that runtime before it starts its own. Acquisition timing includes startup and semaphore acquisition;
 it is not a measurement of queue wait alone.
 
 **Row counts off the loop.** `maybe_consolidate(key)` runs on the event loop

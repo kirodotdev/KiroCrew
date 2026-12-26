@@ -11573,7 +11573,9 @@ or editing the member's template does not reinterpret an existing registration.
 Malformed identity refuses instead of falling back to Global. A webhook connection
 (`webhook_connection`) needs no registration: it sends into the chat that made it,
 which still has its whole conversation. Existing ordinary
-Global hooks retain their behavior, and webhook token, signature, owner/app and
+Global hooks retain their behavior (a caller that names no session may register one
+only on a gateway with no `owner_remote` grant on record, see
+[dashboard token auth](dashboard-token-auth.md)), and webhook token, signature, owner/app and
 governance checks remain independent of memory routing.
 
 ### Hook runtime owners (`hooks.py` and `hook_runtime/`)

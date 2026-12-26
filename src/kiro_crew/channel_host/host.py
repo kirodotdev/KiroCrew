@@ -875,6 +875,7 @@ class ChannelHost:
             take,
             proof=lambda: (server.start, server.secret),
             turn=lambda: self.turn(session_key) if self.turn is not None else None,
+            push=server.spec.push_events,
         )
 
     def _cursor_store(self, server: str) -> CursorStore:

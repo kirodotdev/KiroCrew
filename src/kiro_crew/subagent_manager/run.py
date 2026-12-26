@@ -159,7 +159,7 @@ class _ApprovalPrompt:
             info,
             approval_id=approval_id,
             tool=ask.event.tool_name or "",
-            reason=ask.event.title or "",
+            reason=ask.shown.title or "",
         )
         # Its span, under the child's own open turn (tracing/steps.py).
         trace = trace_steps.approval_opened(

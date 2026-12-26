@@ -211,36 +211,36 @@ class _GateMixin(ManagerComponent):
         # A Dashboard card's turn starts no sub-agent. Its words are a page's, and a child
         # would take the approval path of its own (the gateway's sub-agent approver reads
         # the parent thread's trust), a queued start could read a later turn's policy, and
-        # its completion would run as a new turn nobody marked as a card's. Refusing here
-        # closes all three, and the refusal costs the card reply one delegation.
-        #
+        # its completion would run as a new turn nobody marked as a card's.
         # Decided BEFORE the batch accounting, and answered as a NON-batch rejection (no
         # ``batch_id``): a batch member's rejection is announced to the gateway, whose wave
-        # digest starts a turn on the parent that nobody marked as a card's. The caller
-        # still gets the error synchronously in the returned info, one per task.
-        #
-        # Only on the FIRST entry: a row a typed turn queued earlier and the pump drains
-        # later (``_from_queue``), or one ``spawn_async`` already accepted, was admitted
-        # before the card turn and is not failed by it.
+        # digest starts a turn on the parent that nobody marked as a card's.
+        # Only on the FIRST entry: a row queued earlier (``_from_queue``), or one ``spawn_async``
+        # already accepted, was admitted before the card turn and is not failed by it.
+        from kiro_crew import remote_turn
         from kiro_crew.dashboard import card_send
 
+        _outcome = "rejected_card_origin_turn"
+        _error = "spawn refused: a turn started by a Dashboard card cannot start a sub-agent"
+        if _remote_refusal := remote_turn.tool_refusal("spawn_run", parent_session_key):
+            _outcome = "rejected_remote_credential_turn"
+            _error = _remote_refusal
         if (
             parent_session_key
             and not _from_queue
             and _claimed is None
             and not _store_accepted
             and _memory_reading is None
-            # ``_card_turn``: the caller saw a card turn when its request arrived
-            # (card_send.card_turn_seen), so a Stop during the handler's awaits does
-            # not let the request through unmarked.
-            and (_card_turn or card_send.card_turn_running(parent_session_key))
+            # ``_card_turn``: seen when the request arrived (card_send.card_turn_seen), so a
+            # Stop during the handler's awaits does not let the request through unmarked.
+            and (_remote_refusal or _card_turn or card_send.card_turn_running(parent_session_key))
         ):
             try:
                 sel().log_tool_invocation(
                     session_key=parent_session_key,
                     source="subagent",
                     tool_name="spawn_run",
-                    outcome="rejected_card_origin_turn",
+                    outcome=_outcome,
                     metadata={"agent": agent},
                 )
             except Exception:
@@ -252,7 +252,7 @@ class _GateMixin(ManagerComponent):
                     agent=agent,
                     parent_session_key=parent_session_key,
                     done=True,
-                    error="spawn refused: a turn started by a Dashboard card cannot start a sub-agent",
+                    error=_error,
                 )
             )
 

@@ -270,9 +270,11 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     _TooManyClimbs,
     engine_path_refusal,
     event_is_spawn_run,
+    governed_command,
     hook_gate_kwargs,
     identity_grant_covers_child,
     is_fetch_url_text,
+    judged_shell_commands,
     mcp_deny_refs,
     mcp_identity_ref,
     names_subagent_tool,
@@ -1229,9 +1231,10 @@ _AUDIT_ONLY_READ_IDS: dict[str, str] = {
     # Audited on the observation a caller acts on rather than per poll -- the
     # reader holds a short cache -- for the same reason as the mint entry below.
     "kiro_prerequisite.identity_fingerprint": ".local/share/kiro-cli/data.sqlite3",
-    # Same store, read read-only by
-    # ``kiro_crew.apps.builtins.aws_control.backend.backup._export_cli_conversations``
-    # to copy ONLY the terminal conversation allowlist (its chat tables) into
+    # Same store, read read-only by releases 0.1.2 to 0.1.8 of the AWS Control app
+    # (``backend/backup_parts/conversations.py`` in its repository; a host that adopted
+    # one keeps it until its owner updates the app, and later releases ask the gateway
+    # for the copy instead, the entry below). They copy ONLY the terminal conversation allowlist (its chat tables) into
     # the off-host sessions archive. No token row is read and no credential value
     # leaves the function -- the export writes a fresh database of the allowlisted
     # tables alone -- but the file holds live bearer tokens whatever this reader

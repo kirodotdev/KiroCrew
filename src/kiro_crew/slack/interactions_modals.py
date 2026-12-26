@@ -400,7 +400,10 @@ async def _handle_shortcut_submission(payload: dict) -> None:
             error="unauthorized user",
         )
         return
-    if not _orch or not _orch.slack:
+    # A reconnect clears the attribute, then publishes a new client: after a wait, use
+    # the new one once it is there, else the one we have.
+    slack = _orch.slack if _orch else None
+    if not _orch or not slack:
         return
 
     view = payload.get("view", {})
@@ -455,7 +458,7 @@ async def _handle_shortcut_submission(payload: dict) -> None:
 
     # Open/reuse DM with the submitting user
     try:
-        dm_channel = await _orch.slack.open_dm(user_id)
+        dm_channel = await slack.open_dm(user_id)
     except Exception:
         logger.exception("Failed to open DM for shortcut submission")
         sel().log_api_access(
@@ -482,7 +485,8 @@ async def _handle_shortcut_submission(payload: dict) -> None:
         return
 
     # Post the forwarded message as a visible user message in DM
-    new_ts = await _orch.slack.post_message(dm_channel, combined)
+    slack = _orch.slack or slack
+    new_ts = await slack.post_message(dm_channel, combined)
     if not new_ts:
         logger.warning("Failed to post shortcut message to DM")
         sel().log_api_access(
@@ -514,10 +518,11 @@ async def _handle_shortcut_submission(payload: dict) -> None:
     )
 
     # The new thread's router task while it runs, so a message typed into it is answered.
+    slack = _orch.slack or slack
     _start_interaction_turn(
         _orch,
         handle_message(
-            _orch.slack,
+            slack,
             _orch.sessions,  # type: ignore[arg-type]
             dm_channel,
             combined,

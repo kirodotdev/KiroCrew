@@ -436,6 +436,8 @@ async def _stop_services_and_sessions(
         from kiro_crew.channel_host.inbox_worker import stop_inboxes
 
         await stop_inboxes(self)
+    if wakes := getattr(self, "_wakes", None):
+        await wakes.stop()
 
     # Stop the pooled MCP gateway broker + its backends. gatewayd is
     # spawned with start_new_session (and no PR_SET_PDEATHSIG), so it and its

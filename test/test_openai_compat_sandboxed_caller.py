@@ -4,7 +4,7 @@ The real ``api_completions`` runs behind the real ``slot_ownership_middleware``;
 stand-in auth middleware sets what ``token_auth`` would (``internal_auth``,
 ``peer_verified``, ``app``) and the kernel placement is patched at its one read,
 ``token_auth_sessionless._caller_on_host``. The on-host no-app internal caller is the
-aws-control container front's shape: it relays a customer's turn and keeps user origin.
+crew container front's shape: it relays a customer's turn and keeps user origin.
 """
 
 from __future__ import annotations
@@ -208,7 +208,7 @@ async def test_sandboxed_caller_naming_no_session_is_refused_in_openai_shape(tmp
 @pytest.mark.asyncio
 @pytest.mark.parametrize("headers", [{}, {"X-Session-Key": "dashboard:s1"}])
 async def test_on_host_internal_caller_keeps_user_origin(tmp_path, headers):
-    # The aws-control front: X-Internal-Secret, no app token, on the host.
+    # The crew container front: X-Internal-Secret, no app token, on the host.
     state = _make_state(tmp_path)
     _seed(state)
     with _placed(True):

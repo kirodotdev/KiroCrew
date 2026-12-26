@@ -13,6 +13,7 @@ from kiro_crew.dashboard.chat_utils import (
     slack_mirror_is_paused,
 )
 from kiro_crew.dashboard.deny_override import (
+    as_it_came,
     deny_key_note_label,
     deny_override_enabled,
     hold_exact_key,
@@ -532,6 +533,8 @@ async def _on_permission_prompt(
     # A job's wake turn in a Bot's chat asks nobody: its card is born declined, so it
     # is not mirrored, relayed or waited on, and the decline is named below.
     _wake_unasked = _bg_tasks.wake_asks_nobody(turn, slot)
+    # Before the check below: it reads a file, and a message can join the turn meanwhile.
+    await deferred_approvals.drop_lapsed_answer(slot, _defer_key)
     if _defer_key and not deferred_approvals.outlives_wait(slot, turn, event, _defer_key):
         # Another's message joined the turn while the card was prepared: the yes kept for
         # the call stays for a turn of its opener's, and this card keeps the plain window.
@@ -1218,9 +1221,10 @@ async def _on_permission_prompt(
         _hold_yes(turn, event, _defer_key, permission_row, fut, _late_answer, bool(_by_session))
     if outcome == "approved":
         try:
+            _sent = as_it_came(event)
             validated_tool = _validate_tool_name(
-                event.title,
-                is_shell=event.is_shell,
+                _sent.title,
+                is_shell=_sent.is_shell,
                 canonical_name=event.tool_name,
             )
         except ValueError as e:
@@ -1244,7 +1248,7 @@ async def _on_permission_prompt(
         if not turn._pre_tool_hooks_fired:
             _parsed_input = hook_tool_input(
                 event.raw_tool_params,
-                event.tool_input,
+                _sent.tool_input,
                 mcp_server=event.mcp_server_name,
                 tool_identity=event.tool_name,
             )
@@ -1307,9 +1311,12 @@ async def _on_permission_prompt(
             # running `gh` at all. Same reason the trusted-pattern tier
             # in _on_permission_request tests it.
             #
+            # Nor for a codex read a rule turned into its command (``as_it_came``): that
+            # command came with the request alone, which no durable grant rests on.
+            #
             # Not for a late answer: the agent went on while the card was open, so
             # the file behind the name can be another one than the person saw.
-            if event.is_shell and cmd and not _granted_by and _late_answer is None:
+            if _sent.is_shell and cmd and not _granted_by and _late_answer is None:
                 await asyncio.to_thread(
                     pin_human_approval,
                     cmd,

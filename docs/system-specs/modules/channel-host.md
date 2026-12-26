@@ -282,7 +282,24 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   `<data home>/channel-host/builtin` (`boot.BUILTIN_DIRNAME`), and its facade passes
   `connect --builtin` to read its key file there, so a `channel_servers.servers`
   entry named `bot-messaging` shares nothing with it.
-- **Events.** `events_poll` keeps the Slack tool's shape; its events follow
+- **Events.** The server speaks the SEP-3415 Events extension itself
+  (`kirocrew_channel_kit/events.py`, served from `events.py`), with no `events_poll`
+  tool: `server/discover` advertises `io.modelcontextprotocol/events` to a bot's
+  events key only, and `events/*` from any other key (the model's action key, a UI
+  key, none) is refused `Forbidden` (-32024), so a harness with its own MCP events
+  and the auto events shim, which reach the server through the facade's action key,
+  never subscribe. `events/list` offers `message.received`, `message.posted`,
+  `reaction.added` and `member.changed`, each with `delivery: ["poll", "push"]`, an
+  `inputSchema` that takes no arguments and a flat-string `payloadSchema`; no
+  `message.stop` (there is no Stop button). An unknown name is `NotFound` (-32023),
+  a bad cursor or arguments `InvalidParams`, and `Mcp-Name` must equal
+  `params.name` on `events/poll` and `events/stream` (`HeaderMismatch`, HTTP 400).
+  The ack is the cursor a poll or a stream opens with, one floor per bot and event
+  name (`message.received` keeps the bot's own row); a stream ends itself after one
+  page (50 events), after 20 s, or when the server is told to stop, so the next
+  open acks what the host stored. `truncated` is true when the start moved past
+  the cursor sent (the stored floor, or `maxAgeMs`); `null` is "from now", and the
+  host opens with `"0"` the first time, so what waits arrives. Its events follow
   SEP-3415 (`{eventId, name, timestamp, data}`) as `message.posted`,
   `reaction.added` and `member.changed`, each with the message's whole text
   (at most `common.MAX_TEXT`; only the host polls events). The host scrubs that
@@ -290,14 +307,14 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   turn, so no cut splits a credential from the label the scrub finds it by; a
   message cut short reaches the Bot's turn with the host's
   note to read the rest with `read_history` and `before` one past its id (`bot_messaging.truncated_note`), which reaches it however many messages came since; `read_history` pages back with `before`, and the overflow notice names the first message it stands for. A Bot set to hear mentions only gets a `message.posted` only when it names
-  `@bot`. A poll for `message.received`, which the shim sends, gets every kind
+  `@bot`. A subscription to `message.received`, the shim's, gets every kind
   under that name with `data.kind` telling them apart.
 - **Switches.** Kiro bot messaging has one Feature Preview, `bot_messaging`
   (`dashboard.feature_previews.bot_messaging`, on by default through
   `FEATURE_PREVIEW_DEFAULT_ON`; the owner's saved `false` turns it off), and it is the only
   switch it needs: it has no `FEATURE_PREVIEW_REQUIRES` row, so neither
-  `mcp_events` nor `slack_v2` is needed. Its own host polls its server's events
-  (`events_poll`), so the events it needs start with it; `mcp_events` (the auto
+  `mcp_events` nor `slack_v2` is needed. Its own host streams its server's events
+  (`events/stream`), so the events it needs start with it; `mcp_events` (the auto
   events shim for kit servers) and the `slack_v2` servers stay off until they are
   set up. `bot_messaging.preview_on` is `edition_locks.preview_on`. There is no
   `bot_messaging` setting. It is read at gateway start: `start_channel_host` calls
@@ -704,7 +721,7 @@ keeps both directions under the `CHANNEL_FILE_MAX_BYTES` cap (20 MB by default):
   (created `O_EXCL|O_NOFOLLOW`, path kept inside it), and reads a relative upload
   path from it, so a received file can be sent back through the gate.
 
-`events_poll` is marked `_meta["io.kirocrew/audience"] = "harness"` and is
+On the Slack servers, `events_poll` is marked `_meta["io.kirocrew/audience"] = "harness"` and is
 listed and callable only with the bot's events key, which the host holds and the
 bot never sees. A `tools/call` naming an argument the tool does not declare is
 refused with the list of arguments it takes; the SDK would otherwise drop the
@@ -805,8 +822,17 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   where it may post, and like the rest of the entry it is read at start. On a
   server several entries share, each conversation goes to one bot instead
   (`ServerSpec.takes`; see One connection per chat app below).
-- **Shim.** `channel_host/shim.py`, one per (server, bot), long-polls
-  `events_poll` (`{name, cursor, timeoutMs}` in, `{events, cursor, hasMore,
+- **Shim.** `channel_host/shim.py`, one per (server, bot). For a server whose
+  `ServerSpec.push_events` is set (Bot messaging; set by name, never probed) it
+  opens `events/stream` for `message.received` on the `MODERN_PROTOCOL` era
+  (`mcp_http.McpHttpClient.stream`, with `Mcp-Method` and `Mcp-Name`) and takes
+  each pushed event as it comes; a heartbeat's cursor is saved only after every
+  event before it was taken, a held event closes the stream so no later frame is
+  read, and any end of a stream (its final result, none, or a drop) leads to a new
+  open from the saved cursor. Only Kiro Crew's own servers are supported: the two
+  Slack servers keep the tool path below until they move to the extension, and the
+  last of those changes deletes it and every `events_poll` left. On the tool path it
+  long-polls `events_poll` (`{name, cursor, timeoutMs}` in, `{events, cursor, hasMore,
   nextPollMs}` out, the SEP-3415 `events/poll` shape) with a 20 s wait. It stores
   the bot's cursor in `<data home>/channel-host/cursors/<server>.json` only after
   the session took the event, and drops a re-delivered `eventId`. A gateway
@@ -974,7 +1000,9 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   `channel_name` and `user_name` follow, when the server sent them, after
   the ids: `[slack:C1 #general thread:<id>] [msg <id>] W1 (Bolin Chen): <text>`, a
   conversation id starting with `D` shown as `@<person>`). A name is text its owner
-  can change, so it goes through `display_name`: NFKC-folded, control, format and
+  can change, so it goes through `display_name`: NFKC-folded, a credential in it
+  redacted (whatever the display setting, since no reader could find it without its
+  marks), control, format and
   separator characters and the frame's own marks (`[]()<>:#@` and backtick) removed,
   spaces collapsed, cut to 64 characters, so it can neither close the header nor
   pass for another sender. Names are for memory and addressing; the sender list and
@@ -1333,6 +1361,77 @@ message can still run twice when:
 opens every minor of its own major, so a later minor may only add tables and nullable
 columns, and an older build keeps working on the file after a rollback. Another major,
 or another program's file, is refused untouched.
+
+## Schedules a chat sets for itself (`channel_servers.wakes`)
+
+A chat's agent schedules a wake-up of its own chat: at the time, its text comes back in
+that chat as a background turn, with everything the chat knows. Off by default: with
+`channel_servers.wakes` empty the gateway imports nothing of it and the tools are not
+listed. Else it names one inbox store, `{path, account}` or `{url, token}` as an inbox entry
+does, and takes effect after a restart. Design: issue #59689; this part is #59751. Adapted
+from the draft #59436 (`wake_me`), whose conversation, rights, reader and closed-chat rules
+it keeps; the time lives in cron instead of the inbox store.
+
+- **Tools.** `schedule` (`text`, and one of `at` or `in_seconds` for once, or `cron` with
+  `timezone` for a time of day that repeats; `to` may only be `self`), `list` and `cancel` (by
+  id), on `kirocrew-core` in the `automation` domain (`mcp_tools/automation.py`). The tool sends
+  one copy of its arguments; the route checks the running turn's open call against that copy,
+  all of it and nothing more (the reserved `__` keys aside), and acts on the same one. Each calls `POST /api/automation`
+  (`dashboard/handlers/automation.py`) for the attested calling session, only during a turn
+  of an open chat. The chat is never an argument. A chat has at most 20 schedules of 2,000
+  characters each; a time once is 15 seconds to 365 days ahead. Credentials and links that
+  carry data out are redacted from the text before it is signed and stored.
+- **When.** `scheduling/chat_wakes.py` runs a second cron engine (`CronService`) on a store of
+  its own, `<data home>/channel-host/scheduling-store/`. Today's `<data home>/cron-store/crons.json` and
+  its jobs are not read or written, an older build never opens the new store, and its jobs are
+  not on the Schedules page, in `cron_list` or on a Bot's Usage card. A job keeps its chat's
+  inbox name in `target_session_key` and its signed grant in `header`.
+- **Fire.** At each fire the job sends one event to the chat's inbox and waits, inside the
+  run's own claim and deadline, until the chat took it and the turn it started ended. So the
+  engine keeps its rules: no overlap with the job's previous run, Stop, the time limit, a
+  one-shot parked after its run. A chat that does not take it within the deadline (less 30 s)
+  makes the run `run_skipped`, which keeps the previous outcome; the event stays and still
+  comes, and the next fire of that job waits for it instead of sending a second. Once the chat
+  took it, the next fire sends its own occurrence again. A send the store did not take after
+  two tries is a fire that never started, so a one-shot stays due and is tried again; a
+  reader still looks, as the store may have taken it. A schedule runs on its minute
+  (`strict_schedule`, no jitter), and its inbox is made before it is confirmed, so a full or
+  unreachable store refuses it at once.
+- **Once.** The event id is `sch_<job>_<occurrence>`: the one-shot's time or the cron
+  minute. Its body is a pure function of that occurrence, so a send
+  again after a crash is the same delivery (a `conflict` is logged and taken as stored). The
+  chat's row carries the event id of every signed `kiro.*` event, so a store that hands it over
+  again, also after its own 14-day window, starts no second turn. Other senders keep the
+  delivery id, as above.
+- **Into the chat.** Each conversation (`Conversation`: the tab, its transcript and when that
+  began) has an inbox, read by one task while something in it waits; after a start `backlog`
+  says which. It comes after the running turn, never steered, and only to its conversation.
+  While the tab is closed it waits, with one bell note, and is dropped once another
+  conversation has the transcript's name, or a day after its time when the transcript is gone.
+
+**Rights.** When a turn sets a schedule, the gateway signs a grant for it
+(`wake_rights.sign_grant`): the inbox, the job's name, its text and time rule, and whether
+that turn itself followed the chat's mode (`setter_follows`, and the running turn has the
+call open, `agent_sdk/open_calls.py`, as #59436 does). At each fire `grant_follows` reads it
+back from the job, and the event is signed with no more than that (`signed_event`).
+
+| When the event comes | Its turn |
+|---|---|
+| signed for this conversation, the answer yes, and its whole text the setter's own (`own`, no `payload`): a schedule's text, or a resource wake's URI and instruction fixed at subscribe time | as any other background turn of the chat, by `deny_override.turn_opens_in_chat_mode`, in the mode the chat has then (`runs_in_chat_mode`) |
+| signed, but the answer no, or text a server or sender wrote (`own` not set, or a `payload`) | untrusted |
+| not signed, changed, or from another conversation | untrusted, and only when the policy permits `@crew-inbox` |
+
+**Signed events of other types.** The receiver takes any signed `kiro.*` event the same way
+(its id names its turn, no outside-inbox policy is asked). Only one whose whole signed text is
+the setter's own (`own`, no `payload`) runs in the chat's mode (`wake_rights.runs_in_chat_mode`);
+any other runs untrusted. In this change only schedules send.
+
+Known limits: a fire that waits when the gateway stops is filed `cancelled` by the engine,
+though its event still comes once after the start. Only this computer's cron engine is the
+clock.
+
+Tests: `test/test_schedule_wakes.py`, and on a real gateway with a restart before the time
+`test/e2e/test_schedule_wakes_gateway.py`.
 
 ## Tool approvals
 
