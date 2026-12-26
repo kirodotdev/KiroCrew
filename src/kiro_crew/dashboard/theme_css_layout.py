@@ -99,7 +99,8 @@ def _css_bad_token(text: str) -> str | None:
     recovers at a different point than a quote- or paren-counting scan, so text
     these checks read as hidden is applied. Neither occurs in working CSS, so a
     sheet holding one is refused whole. So is a function name spelled with escapes
-    that decodes to ``image-set``: the walker matches the literal name only.
+    that decodes to ``image-set`` or ``url`` (the walkers match the literal name
+    only), and an escape outside a string that decodes to a quote or a brace.
     Expects comment-stripped text.
     """
     i, n = 0, len(text)
@@ -146,13 +147,18 @@ def _css_bad_token(text: str) -> str | None:
         m = _CSS_IDENT_RUN_RE.match(text, i)
         if m:
             raw = m.group(0)
-            if (
-                m.end() < n
-                and text[m.end()] == "("
-                and "\\" in raw
-                and _decode_css_escapes(raw).lower().endswith("image-set")
-            ):
-                return "image-set() written with CSS escapes"
+            if "\\" in raw:
+                name = _decode_css_escapes(raw)
+                calls = m.end() < n and text[m.end()] == "("
+                if calls and name.lower().endswith("image-set"):
+                    return "image-set() written with CSS escapes"
+                # The browser decodes the name first, so `\75rl(` is a url token;
+                # and an escaped quote or brace is plain text to it, while the
+                # block scanners read it as a string or rule boundary.
+                if calls and name.lower() == "url":
+                    return "url() written with CSS escapes"
+                if any(ch in name for ch in "\"'{}"):
+                    return "a quote or brace written with CSS escapes"
             i = m.end()
             continue
         i += 1

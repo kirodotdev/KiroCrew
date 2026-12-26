@@ -659,7 +659,16 @@ function _badToken(text: string): boolean {
     const m = _IDENT_RUN_RE.exec(text)
     if (m && m[0].length) {
       const end = i + m[0].length
-      if (text[end] === '(' && m[0].includes('\\') && _decodeCssEscapes(m[0]).toLowerCase().endsWith('image-set')) return true
+      if (m[0].includes('\\')) {
+        const name = _decodeCssEscapes(m[0])
+        const calls = text[end] === '('
+        if (calls && name.toLowerCase().endsWith('image-set')) return true
+        // The browser decodes the name first, so `\75rl(` is a url token; and an
+        // escaped quote or brace is plain text to it, while the block scanners
+        // read it as a string or rule boundary. Mirrors `_css_bad_token`.
+        if (calls && name.toLowerCase() === 'url') return true
+        if (/["'{}]/.test(name)) return true
+      }
       i = end
       continue
     }
@@ -920,7 +929,7 @@ export function scopeOverridesCss(css: string): {
   if (_badToken(src)) {
     // Fail closed: the install check refuses such a sheet; one that reached the
     // store another way applies nothing rather than something misread.
-    return { css: '', kept: 0, dropped: 1, droppedRules: ['overrides.css (unterminated string, malformed url() or escaped image-set name)'] }
+    return { css: '', kept: 0, dropped: 1, droppedRules: ['overrides.css (unterminated string, malformed url(), or an escaped image-set/url name, quote or brace)'] }
   }
   let kept = 0
   let dropped = 0

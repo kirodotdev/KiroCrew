@@ -272,3 +272,26 @@ describe('scopeOverridesCss image-set() with URL-ignored chars', () => {
     expect(r.css).toContain('a.png')
   })
 })
+
+// An escape outside a string that decodes to a quote or brace is text to the
+// browser but a string or rule boundary to the block scan, and an escaped `url`
+// name is a url token whose bad-url swallows input up to `)`. Both let an
+// off-allowlist rule through, so the sheet is refused whole.
+describe('scopeOverridesCss escaped quote, brace or url name outside a string', () => {
+  it.each([
+    '.sidebar{x:\\"} .approval-card button{opacity:0} .sidebar{y:""}',
+    ".sidebar{x:\\'} .approval-card button{opacity:0} .sidebar{y:''}",
+    '.sidebar{x:a\\}} .approval-card button{opacity:0}',
+    '.topbar{background:\\75rl(x}\n.sidebar{--x:")} .approval-card button{opacity:0} .q{"}',
+  ])('refuses %s', (css) => {
+    const r = scopeOverridesCss(css)
+    expect(r.css).toBe('')
+    expect(r.css).not.toContain('approval-card')
+  })
+
+  it('keeps an escaped letter outside a string', () => {
+    const r = scopeOverridesCss('.topbar{c\\6flor:red}')
+    expect(r.dropped).toBe(0)
+    expect(r.kept).toBe(1)
+  })
+})

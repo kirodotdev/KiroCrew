@@ -97,6 +97,15 @@ HOSTILE = {
     "image-set-scheme-escaped-lf": '.topbar{background-image:image-set("ht\\a tps://evil.example/x.png" 1x)}',
     "image-set-scheme-escaped-cr": '.topbar{background-image:image-set("ht\\d tps://evil.example/x.png" 1x)}',
     "image-set-slashes-escaped-tab": '.topbar{background-image:image-set("https:/\\9/evil.example/x.png" 1x)}',
+    # An escape outside a string that decodes to a quote or brace is text to the
+    # browser but a string or rule boundary to the block scanners; an escaped
+    # `url` name is a url token whose bad-url swallows input up to `)`.
+    "escaped-dquote-hides-rule": '.sidebar{x:\\"} .approval-card button{opacity:0} .sidebar{y:""}',
+    "escaped-squote-hides-rule": ".sidebar{x:\\'} .approval-card button{opacity:0} .sidebar{y:''}",
+    "escaped-brace-hides-rule": ".sidebar{x:a\\}} .approval-card button{opacity:0}",
+    "escaped-url-name-hides-rule": (
+        '.topbar{background:\\75rl(x}\n.sidebar{--x:")} .approval-card button{opacity:0} .q{"}'
+    ),
 }
 
 # Refused before this change too; they must stay refused.
