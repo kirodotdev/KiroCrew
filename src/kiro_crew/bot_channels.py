@@ -232,8 +232,12 @@ def parse_request(
     create, or a given list, without a channel id :func:`relay_listens` takes.
     ``allow_conversations`` left out reads as ``None`` (keep the stored list); an
     empty list is every conversation. ``owner_id`` left out reads as ``None`` too
-    (keep the stored one); an empty string clears it. Raises :class:`ChannelRequestError` naming
-    the field, never echoing a value.
+    (keep the stored one); an empty string clears it. ``allow_senders`` left out on an
+    edit reads as ``None`` (keep the stored list), and ``add_senders`` are ids appended
+    to, and ``remove_senders`` ids taken from, the list the save finds under the config
+    lock (:func:`build_entry`), so a save made from an older read never puts back a
+    sender removed since. Raises
+    :class:`ChannelRequestError` naming the field, never echoing a value.
     """
     ct = channel_type(kind)
     raw_tokens = body.get("tokens", {})
@@ -262,8 +266,16 @@ def parse_request(
     if unknown:
         raise ChannelRequestError("invalid_tokens", "tokens has a field this channel does not take")
     senders = body.get("allow_senders")
-    if not isinstance(senders, list) or not (senders or ct.senders_optional):
+    if senders is None and not creating and "allow_senders" not in body:
+        pass  # an edit that keeps the stored list
+    elif not isinstance(senders, list) or not (senders or ct.senders_optional):
         raise ChannelRequestError("missing_allow_senders", "allow_senders needs at least one id")
+    added = body.get("add_senders", [])
+    removed = body.get("remove_senders", [])
+    if not isinstance(added, list) or not isinstance(removed, list):
+        raise ChannelRequestError(
+            "invalid_allow_senders", "add_senders and remove_senders must be lists"
+        )
     # Only a missing key is "left out": a null is refused like any other non-list.
     conversations = body.get("allow_conversations")
     if not ct.conversations and conversations:
@@ -281,7 +293,13 @@ def parse_request(
         ):
             raise ChannelRequestError("invalid_owner_id", "owner_id must be a member id")
         owner_id = owner_id.strip()
-    allow_senders = _ids(senders, ct.user_id, "allow_senders", MAX_ALLOW_SENDERS, EVERYONE)
+    allow_senders = (
+        None
+        if senders is None
+        else _ids(senders, ct.user_id, "allow_senders", MAX_ALLOW_SENDERS, EVERYONE)
+    )
+    add_senders = _ids(added, ct.user_id, "allow_senders", MAX_ALLOW_SENDERS, EVERYONE)
+    remove_senders = _ids(removed, ct.user_id, "allow_senders", MAX_ALLOW_SENDERS, EVERYONE)
     allow_conversations = (
         None
         if conversations is None
@@ -297,6 +315,8 @@ def parse_request(
         "tokens": tokens,
         "owner_id": owner_id,
         "allow_senders": allow_senders,
+        "add_senders": add_senders,
+        "remove_senders": remove_senders,
         "allow_conversations": allow_conversations,
     }
 
@@ -350,7 +370,8 @@ def build_entry(
     found = importlib.util.find_spec(ct.module)
     if found is not None and found.origin:
         env["PYTHONPATH"] = str(Path(found.origin).parent.parent)
-    grant: dict[str, Any] = {"bot": bot, "allow_senders": list(request["allow_senders"])}
+    grant: dict[str, Any] = {"bot": bot}
+    senders = request.get("allow_senders")
     conversations = request.get("allow_conversations")
     owner_id = request.get("owner_id")
     stored: dict[str, Any] = {}
@@ -368,8 +389,20 @@ def build_entry(
             and raw_bots[slug].get("bot") == bot
         ):
             stored = raw_bots[slug]
-        elif conversations is None:
+        elif conversations is None or senders is None:
             raise ChannelRequestError("invalid_entry", "the channel entry did not validate")
+    if senders is None:
+        kept = stored.get("allow_senders")
+        if not isinstance(kept, list):
+            raise ChannelRequestError("invalid_entry", "the channel entry did not validate")
+        senders = kept
+    # Changed against the list as it is now, so a removal saved meanwhile stays removed
+    # and an addition saved meanwhile stays added.
+    gone = set(request.get("remove_senders") or ())
+    kept_senders = [s for s in senders if s not in gone]
+    grant["allow_senders"] = kept_senders + [
+        s for s in request.get("add_senders") or () if s not in kept_senders
+    ]
     if conversations is None:
         if "allow_conversations" in stored:
             grant["allow_conversations"] = stored["allow_conversations"]
@@ -579,6 +612,9 @@ def connections_for(
             stopped = str(status.get("state") or "")
             if ct is not None and kind == "wecom":
                 row["refused_senders"] = _refused(status, ct.user_id, row["allow_senders"])
+            if held_why == "same_bot_twice":
+                # The Bot whose entry runs on this bot id, for the row's words.
+                row["held_by"] = _wecom_bot_holder(servers, env, name)
             row["taken_over"] = stopped == "taken_over"
             row["credentials_rejected"] = stopped == "credentials_rejected"
             row["unreachable"] = stopped == "unreachable"
@@ -598,6 +634,19 @@ def connections_for(
     return out
 
 
+def _wecom_bot_holder(servers: dict[str, Any], env: dict[str, Any], skip: str) -> str:
+    """The Bot of another entry in *servers* that signs in as the WeCom bot id *env*
+    names, "" for none. Blocking (a ``secret://`` id is read from the vault)."""
+    from kiro_crew.channel_host.app_previews import entry_bot_id, wecom_bot_user
+
+    other = wecom_bot_user(servers, entry_bot_id({str(k): str(v) for k, v in env.items()}), skip)
+    bots = (servers.get(other) or {}).get("bots") if other else None
+    for grant in (bots or {}).values() if isinstance(bots, dict) else ():
+        if isinstance(grant, dict) and isinstance(grant.get("bot"), str):
+            return str(grant["bot"])
+    return ""
+
+
 def _status(folder: Path) -> dict[str, Any]:
     """The ``status.json`` of the server in *folder* (``kirocrew_channel_wecom``), {} when
     none. Its ``state`` is why it stopped talking to its chat app: ``taken_over``,
@@ -614,13 +663,24 @@ def _status(folder: Path) -> dict[str, Any]:
 REFUSED_SHOWN = 5
 
 
-def _refused(status: dict[str, Any], user_id: re.Pattern[str], listed: list[str]) -> list[str]:
-    """The refused sender ids *status* names that are still not *listed*, each one an
-    id of the chat app's shape: the file is the server's, so it is checked again."""
+def _refused(
+    status: dict[str, Any], user_id: re.Pattern[str], listed: list[str]
+) -> list[dict[str, Any]]:
+    """The refused senders *status* names that are still not *listed*, as ``{"id", "at"}``
+    (epoch seconds), each id of the chat app's shape: the file is the server's, so it is
+    checked again."""
     raw = status.get("refused_senders")
-    ids = raw if isinstance(raw, list) else []
-    good = [i for i in ids if isinstance(i, str) and user_id.fullmatch(i) and i not in listed]
-    return list(dict.fromkeys(good))[-REFUSED_SHOWN:]
+    out: dict[str, float] = {}
+    for item in raw if isinstance(raw, list) else []:
+        sender = item.get("id") if isinstance(item, dict) else None
+        at = item.get("at") if isinstance(item, dict) else None
+        if not isinstance(sender, str) or not user_id.fullmatch(sender) or sender in listed:
+            continue
+        if isinstance(at, bool) or not isinstance(at, (int, float)):
+            continue
+        out.pop(sender, None)
+        out[sender] = float(at)
+    return [{"id": i, "at": at} for i, at in list(out.items())[-REFUSED_SHOWN:]]
 
 
 def _safe_server(kind: str, slug: str) -> str:

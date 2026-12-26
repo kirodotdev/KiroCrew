@@ -117,7 +117,7 @@ export function saveErrorText(e: unknown, t: TFn, name: string, form?: ChannelFo
     return t('pages.membersPage.bot_channels_no_tools', { name, harness: refusedHarness(e) })
   }
   if (code === 'relay_needs_channel') return t('pages.membersPage.bot_channels_err_relay_channel')
-  if (code === 'same_bot_twice') return t('pages.membersPage.bot_channels_status_same_bot_twice')
+  if (code === 'same_bot_twice') return t('pages.membersPage.bot_channels_status_same_bot_twice', { name: sharedClaim(e).bot })
   // Saved, but the running host did not take it: a retry cannot help, a restart does.
   if (code === 'not_applied') return t('pages.membersPage.bot_channels_restart_caption')
   if (code.endsWith('bot_token')) return t('pages.membersPage.bot_channels_err_bot_token')
@@ -170,8 +170,10 @@ function statusLine(c: BotChannelConnection, slackRelay: boolean, t: TFn, live: 
   if (c.denied) return t('pages.membersPage.bot_channels_status_denied')
   // WeCom keeps one connection per AI bot: the built-in's, or another that took it.
   if (c.held === 'builtin_same_bot') return t('pages.membersPage.bot_channels_status_builtin_same_bot')
-  if (c.held === 'same_bot_twice') return t('pages.membersPage.bot_channels_status_same_bot_twice')
-  if (c.held === 'preview_off') return t('pages.membersPage.bot_channels_status_preview_off')
+  if (c.held === 'same_bot_twice') return t('pages.membersPage.bot_channels_status_same_bot_twice', { name: c.held_by ?? '' })
+  if (c.held === 'preview_off') {
+    return t('pages.membersPage.bot_channels_status_preview_off', { place: t('pages.settings.developerPanel.feature_previews') })
+  }
   if (c.taken_over) return t('pages.membersPage.bot_channels_status_taken_over')
   if (c.credentials_rejected) return t('pages.membersPage.bot_channels_status_credentials_rejected')
   if (c.unreachable) return t('pages.membersPage.bot_channels_status_unreachable')
@@ -345,7 +347,9 @@ export default function BotChannelsSection({ slug, member, name, onChooseHarness
         </RowGroup>
         {/* A restart is what a waiting row needs, and what a WeCom row held for the
             built-in's bot needs once the built-in is turned off. */}
-        {((waiting && !live) || connections.some((c) => c.held === 'builtin_same_bot')) && <BotChannelsRestart />}
+        {/* Also a stopped WeCom row while no host applies saves (over the Slack relay,
+            say): its own restart button is not offered then, and a restart is what it needs. */}
+        {((waiting && !live) || connections.some((c) => c.held === 'builtin_same_bot' || (!live && c.taken_over))) && <BotChannelsRestart />}
         {restartable.map((c) => (
           <BotChannelRestartConnection
             key={c.server}
@@ -585,12 +589,28 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
   const savedIds = new Set((connection?.allow_conversations ?? []).map((id) => id.trim()).filter(Boolean))
   const conversationsChanged = conversations !== savedConversations
     && (conversationIds.size !== savedIds.size || [...conversationIds].some((id) => !savedIds.has(id)))
+  // The senders the same way: an edit that keeps the set sends no list, so a sender
+  // removed from another tab since this dialog opened is not put back.
+  const senderSet = new Set(ids(senders))
+  const savedSenders = new Set((connection?.allow_senders ?? []).map((id) => id.trim()).filter(Boolean))
+  const sendersChanged = senderSet.size !== savedSenders.size || [...senderSet].some((id) => !savedSenders.has(id))
+  // An edit sends what the person changed, as ids added and removed, never a full copy:
+  // the gateway applies it to the list as it is now, so an old dialog cannot bring back
+  // a sender removed elsewhere.
+  const senderEdit = creating
+    ? { allow_senders: ids(senders) }
+    : sendersChanged
+      ? {
+          add_senders: [...senderSet].filter((id) => !savedSenders.has(id)),
+          remove_senders: [...savedSenders].filter((id) => !senderSet.has(id)),
+        }
+      : {}
   const submit = () => save.mutate({
     member,
     create: creating,
     // Only the fields the form shows: over the relay none, even if typed before a switch.
     tokens: Object.fromEntries(tokenForms.map((f) => [f.id, tokens[f.id] ?? '']).filter(([, v]) => v.trim())),
-    allow_senders: ids(senders),
+    ...senderEdit,
     ...(ownerSent ? { owner_id: ownerId.trim() } : {}),
     // An edit that leaves the set of ids unchanged sends no list, so the stored
     // one is kept: a list saved from another tab since this dialog opened survives.

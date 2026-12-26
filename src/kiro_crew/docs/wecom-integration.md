@@ -168,7 +168,7 @@ Preview, each Bot can have its own AI bot instead, for one-to-one chats. It is o
 by default, and the built-in channel above does not change.
 
 1. Turn on **Settings → Developer → Feature previews → MCP events**, then **Give
-   each bot its own WeCom AI bot and full WeCom tools**, and restart.
+   each Bot its own WeCom Bot ID and full WeCom tools**, and restart.
 2. Make a new AI bot in the WeCom admin console (**安全与管理 → 管理工具 →
    智能机器人**), turn on **API 模式** with **长连接**, and copy its **Bot ID** and
    **Secret**. Use a bot that neither the built-in channel nor another Bot uses:
@@ -178,7 +178,7 @@ by default, and the built-in channel above does not change.
    Paste the Bot ID and Secret, and the WeCom user IDs it listens to. The values go
    to Settings → Secrets, never into `config.json`. Don't know your ID? Leave the
    list empty and save: the Bot then hears nobody. Send the bot a message, and the
-   row shows "Not on the list: <ID>" with an **Add** button.
+   row shows "Not on the list: <ID>, <how long ago>" with an **Add** button.
 
 How it behaves:
 

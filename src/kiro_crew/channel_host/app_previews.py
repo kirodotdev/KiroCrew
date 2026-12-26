@@ -43,7 +43,7 @@ def previews_on(root: Any, host_preview: str) -> frozenset[str]:
     return frozenset(n for n in names if preview_gate(n, root, logger))
 
 
-def _bot_id(env: dict[str, str]) -> str:
+def entry_bot_id(env: dict[str, str]) -> str:
     """The WeCom bot id an entry signs in as; a ``secret://`` reference is read. Blocking."""
     value = env.get("WECOM_BOT_ID", "")
     if not value.startswith("secret://"):
@@ -71,7 +71,7 @@ def wecom_bot_user(servers: Mapping[str, Any], bot_id: str, skip: str) -> str:
         if (
             isinstance(env, dict)
             and bot_id
-            and _bot_id({str(k): str(v) for k, v in env.items()}) == bot_id
+            and entry_bot_id({str(k): str(v) for k, v in env.items()}) == bot_id
         ):
             return str(name)
     return ""
@@ -98,10 +98,10 @@ def held_back(
     taken: dict[str, str] = {}
     owners: dict[str, str] = {}
     for name, ran in sorted((running or {}).items()):
-        ran_id = _bot_id(ran.env) if ran.policy_member == "wecom" else ""
+        ran_id = entry_bot_id(ran.env) if ran.policy_member == "wecom" else ""
         if ran_id:
             owners.setdefault(ran_id, name)
-    ids = {s.name: _bot_id(s.env) if s.policy_member == "wecom" else "" for s in specs}
+    ids = {s.name: entry_bot_id(s.env) if s.policy_member == "wecom" else "" for s in specs}
     for spec in sorted(specs, key=lambda s: (owners.get(ids[s.name]) != s.name, s.name)):
         member = spec.policy_member
         bot_id = ids[spec.name]

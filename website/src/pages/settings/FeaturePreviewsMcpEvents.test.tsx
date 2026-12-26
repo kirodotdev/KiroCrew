@@ -17,7 +17,7 @@ import { SETTINGS_REGISTRY } from '../../components/commandPalette/settingsRegis
 import { PREVIEW_BOT_MESSAGING, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing } from '../../utils/previewFlags'
 
 const SLACK = 'Give each bot its own Slack app and full Slack tools'
-const WECOM = 'Give each bot its own WeCom AI bot and full WeCom tools'
+const WECOM = 'Give each Bot its own WeCom Bot ID and full WeCom tools'
 const BOT_MESSAGING = 'Bot messaging'
 const BASE = 'MCP events'
 

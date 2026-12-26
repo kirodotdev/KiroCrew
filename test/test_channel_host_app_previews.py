@@ -216,6 +216,8 @@ def test_the_save_asks_under_the_config_lock_against_the_entries_as_they_are() -
     with pytest.raises(bot_channels.ChannelRequestError) as refused:
         mutate({"channel_servers": {"servers": {"wecom-other": taken}}})
     assert refused.value.code == app_previews.SAME_BOT_TWICE
+    # It names the Bot that has the bot id, for the dialog's words.
+    assert refused.value.detail == {"refused_bot": "Momo"}
 
 
 def test_a_slack_entry_never_reads_a_wecom_status_left_under_its_name(tmp_path: Path) -> None:
@@ -260,8 +262,9 @@ def test_the_bots_page_names_the_senders_a_running_wecom_server_refused(tmp_path
     folder.mkdir(parents=True)
     # The file is the server's: only ids of WeCom's shape, not listed, at most five.
     ids = ["a1", "alice", "not an id", 7, "x" * 65, "a1", "b2", "c3", "d4", "e5", "f6"]
+    rows = [{"id": i, "at": 100.0 + n} for n, i in enumerate(ids)] + [{"id": "g7"}, "h8"]
     (folder / "status.json").write_text(
-        json.dumps({"state": "", "refused_senders": ids}), encoding="utf-8"
+        json.dumps({"state": "", "refused_senders": rows}), encoding="utf-8"
     )
     [row] = bot_channels.connections_for({"wecom-momo": raw}, "Momo", "momo", tmp_path, applied)
     # Not running: an earlier run's file says nothing.
@@ -272,5 +275,55 @@ def test_the_bots_page_names_the_senders_a_running_wecom_server_refused(tmp_path
     [row] = bot_channels.connections_for(
         {"wecom-momo": raw}, "Momo", "momo", tmp_path, applied, listening=lambda name: True
     )
-    assert row["refused_senders"] == ["b2", "c3", "d4", "e5", "f6"]
+    assert [(r["id"], r["at"]) for r in row["refused_senders"]] == [
+        ("b2", 106.0),
+        ("c3", 107.0),
+        ("d4", 108.0),
+        ("e5", 109.0),
+        ("f6", 110.0),
+    ]
     assert row["credentials_rejected"] is False and row["taken_over"] is False
+
+
+def test_an_edit_adds_and_removes_against_the_list_as_it_is_now() -> None:
+    # A list saved from another tab since the dialog opened: bob was removed there,
+    # dave added. The edit names only what this dialog changed.
+    current = _entry("wecom", WECOM_BOT_ID="secret://x", WECOM_BOT_SECRET="secret://y")
+    current["bots"]["momo"]["allow_senders"] = ["alice", "dave"]
+    edit = bot_channels.parse_request(
+        "wecom",
+        {"tokens": {}, "add_senders": ["carol"], "remove_senders": ["alice"]},
+        creating=False,
+    )
+    entry = bot_channels.build_entry(
+        "wecom", "momo", "Momo", edit, now=1.0, rev="r2", current=current
+    )
+    assert entry["bots"]["momo"]["allow_senders"] == ["dave", "carol"]
+    # An edit that changes no sender keeps the stored list as it is.
+    keep = bot_channels.parse_request("wecom", {"tokens": {}}, creating=False)
+    entry = bot_channels.build_entry(
+        "wecom", "momo", "Momo", keep, now=1.0, rev="r3", current=current
+    )
+    assert entry["bots"]["momo"]["allow_senders"] == ["alice", "dave"]
+    # A create still names its whole list.
+    with pytest.raises(bot_channels.ChannelRequestError):
+        bot_channels.parse_request(
+            "wecom", {"tokens": {"bot_id": "b", "secret": "s"}}, creating=True
+        )
+
+
+def test_a_row_held_for_a_bot_id_in_use_names_the_bot_that_has_it(tmp_path: Path) -> None:
+    mine = _entry("wecom", WECOM_BOT_ID="aib-1", WECOM_BOT_SECRET="secret://s")
+    theirs = _entry("wecom", WECOM_BOT_ID="aib-1", WECOM_BOT_SECRET="secret://s")
+    theirs["bots"] = {"kiki": {"bot": "Kiki", "allow_senders": ["bob"]}}
+    servers = {"wecom-momo": mine, "wecom-kiki": theirs}
+    applied = {name: entry_fingerprint(raw) for name, raw in servers.items()}
+    [row] = bot_channels.connections_for(
+        servers,
+        "Momo",
+        "momo",
+        tmp_path,
+        applied,
+        held={"wecom-momo": app_previews.SAME_BOT_TWICE},
+    )
+    assert row["held"] == app_previews.SAME_BOT_TWICE and row["held_by"] == "Kiki"

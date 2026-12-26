@@ -11882,8 +11882,7 @@
         "ask_kiro_crew_mac_app": "Mac desktop app only",
         "ask_kiro_crew_mac_app_on": "On in the Mac desktop app",
         "ask_kiro_crew_setup": "Open Computer Use",
-        "wecom_v2": "Give each bot its own WeCom AI bot and full WeCom tools",
-        "wecom_v2_desc": "WeCom under Messaging Channels is one AI bot all bots share; this gives each bot its own."
+        "wecom_v2": "Give each Bot its own WeCom Bot ID and full WeCom tools"
       },
       "kasBundleCard": {
         "installed": "Built-in engine {{version}}",
@@ -12190,18 +12189,18 @@
       "bot_channels_wecom": "WeCom",
       "bot_channels_wecom_bot_id": "Bot ID",
       "bot_channels_wecom_secret": "Secret",
-      "bot_channels_wecom_bot_id_where": "In the WeCom admin console, go to Security and Management > Management Tools > AI Bot, open the bot, turn on API mode with a long connection, and copy its Bot ID.",
+      "bot_channels_wecom_bot_id_where": "In the WeCom admin console, open 安全与管理 > 管理工具 > 智能机器人, pick yours, turn on API mode with a long connection, and copy its Bot ID.",
       "bot_channels_wecom_secret_where": "On the same page, copy the Secret. You can reset it there.",
-      "bot_channels_wecom_senders_hint": "WeCom user IDs, separated by commas. Don't know the ID? Leave this empty, save, then send the bot a message. The ID shows up here.",
+      "bot_channels_wecom_senders_hint": "WeCom user IDs, separated by commas. Don't know the ID? Leave this empty, save, then message this Bot in WeCom. The ID shows up here.",
       "bot_channels_wecom_err_ids": "A WeCom ID has only letters, digits and . _ @ -.",
-      "bot_channels_status_builtin_same_bot": "Not connected: the built-in WeCom (Settings > Messaging Channels) uses this WeCom AI bot. Give this Bot another WeCom AI bot, or turn the built-in WeCom off there, then restart.",
-      "bot_channels_status_preview_off": "Not connected: turn on this chat app's Feature preview and restart.",
-      "bot_channels_status_taken_over": "Stopped: another program took this WeCom AI bot over, such as the built-in WeCom or another {{productName}} on the same bot. Stop it, then restart this connection.",
+      "bot_channels_status_builtin_same_bot": "Not connected: WeCom in Settings > Messaging Channels already uses this Bot ID. Enter another Bot ID, or turn that WeCom off, then restart.",
+      "bot_channels_status_preview_off": "Not connected: turn on this chat app in {{place}}.",
+      "bot_channels_status_taken_over": "Disconnected: another program is using this Bot ID. Stop it there, then restart.",
       "bot_channels_status_credentials_rejected": "Not connected: WeCom refused this Bot ID or Secret. Open it, fix both, then save.",
-      "bot_channels_status_same_bot_twice": "Not connected: another Bot's WeCom connection uses this WeCom AI bot. Give each Bot its own WeCom AI bot.",
+      "bot_channels_status_same_bot_twice": "Not connected: {{name}} already uses this Bot ID. Enter another Bot ID here.",
       "bot_channels_status_unreachable": "Can't reach WeCom. Trying again.",
-      "bot_channels_wecom_hears_nobody": "Connected, but it hears nobody yet. Send the bot a message: your ID shows up here.",
-      "bot_channels_wecom_refused": "Not on the list: {{id}}",
+      "bot_channels_wecom_hears_nobody": "Connected, but it hears nobody yet. Message this Bot in WeCom: your ID shows up here.",
+      "bot_channels_wecom_refused": "Not on the list: {{id}}, {{ago}}",
       "bot_channels_wecom_add": "Add"
     },
     "telemetryPanel": {

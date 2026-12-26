@@ -13168,8 +13168,7 @@
         "ask_kiro_crew_mac_app": "Mac デスクトップアプリのみ",
         "ask_kiro_crew_mac_app_on": "Mac デスクトップアプリでオン",
         "ask_kiro_crew_setup": "コンピューター使用を開く",
-        "wecom_v2": "各ボットに専用の WeCom AI ボットとすべての WeCom ツールを与える",
-        "wecom_v2_desc": "メッセージングチャネルの WeCom は全ボット共通の AI ボット 1 つです。ここでは各ボットに専用のものを与えます。"
+        "wecom_v2": "各 Bot に専用の WeCom Bot ID とすべての WeCom ツールを与える"
       },
       "kasBundleCard": {
         "installed": "内蔵エンジン {{version}}",
@@ -21149,18 +21148,18 @@
       "bot_channels_wecom": "WeCom",
       "bot_channels_wecom_bot_id": "Bot ID",
       "bot_channels_wecom_secret": "Secret",
-      "bot_channels_wecom_bot_id_where": "WeCom 管理コンソールで「安全与管理 > 管理工具 > 智能机器人」を開き、ボットを選んで「API 模式」の「长连接」をオンにし、Bot ID をコピーします。",
+      "bot_channels_wecom_bot_id_where": "WeCom 管理コンソールで「安全与管理 > 管理工具 > 智能机器人」を開き、自分のものを選んで「API 模式」の「长连接」をオンにし、Bot ID をコピーします。",
       "bot_channels_wecom_secret_where": "同じページで Secret をコピーします。そこでリセットもできます。",
-      "bot_channels_wecom_senders_hint": "WeCom のユーザー ID をカンマ区切りで入力します。ID がわからない場合は、空のまま保存し、ボットにメッセージを送ってください。ID がここに表示されます。",
+      "bot_channels_wecom_senders_hint": "WeCom のユーザー ID をカンマ区切りで入力します。ID がわからない場合は、空のまま保存し、WeCom でこの Bot にメッセージを送ってください。ID がここに表示されます。",
       "bot_channels_wecom_err_ids": "WeCom ID に使えるのは英字、数字と . _ @ - だけです。",
-      "bot_channels_status_builtin_same_bot": "未接続：組み込みの WeCom（設定 > メッセージングチャネル）がこの WeCom AI ボットを使っています。この Bot に別の WeCom AI ボットを与えるか、そこで組み込みの WeCom をオフにしてから再起動してください。",
-      "bot_channels_status_preview_off": "未接続：このチャットアプリの機能プレビューをオンにして再起動してください。",
-      "bot_channels_status_taken_over": "停止中：別のプログラムがこの WeCom AI ボットを引き継ぎました。たとえば組み込みの WeCom や、同じボットを使う別の {{productName}} です。それを止めてから、この接続を再起動してください。",
+      "bot_channels_status_builtin_same_bot": "未接続：設定 > メッセージングチャネルの WeCom がすでにこの Bot ID を使っています。別の Bot ID を入力するか、その WeCom をオフにしてから再起動してください。",
+      "bot_channels_status_preview_off": "未接続：{{place}} でこのチャットアプリをオンにしてください。",
+      "bot_channels_status_taken_over": "切断：別のプログラムがこの Bot ID を使っています。そちらで止めてから再起動してください。",
       "bot_channels_status_credentials_rejected": "未接続：WeCom がこの Bot ID または Secret を拒否しました。開いて両方を直し、保存してください。",
-      "bot_channels_status_same_bot_twice": "未接続：別の Bot の WeCom 接続がこの WeCom AI ボットを使っています。Bot ごとに専用の WeCom AI ボットを与えてください。",
+      "bot_channels_status_same_bot_twice": "未接続：{{name}} がすでにこの Bot ID を使っています。ここで別の Bot ID を入力してください。",
       "bot_channels_status_unreachable": "WeCom に接続できません。再試行しています。",
-      "bot_channels_wecom_hears_nobody": "接続済みですが、まだ誰の声も聞きません。ボットにメッセージを送ると、あなたの ID がここに表示されます。",
-      "bot_channels_wecom_refused": "リストにない ID：{{id}}",
+      "bot_channels_wecom_hears_nobody": "接続済みですが、まだ誰の声も聞きません。WeCom でこの Bot にメッセージを送ると、あなたの ID がここに表示されます。",
+      "bot_channels_wecom_refused": "リストにない ID：{{id}}、{{ago}}",
       "bot_channels_wecom_add": "追加"
     },
     "tasksCapacityCard": {

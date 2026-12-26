@@ -75,6 +75,8 @@ STATUS_FILE = "status.json"
 #: The most refused senders ``status.json`` names, newest last, so an owner who
 #: does not know their WeCom id finds it on the Bots page after one message.
 REFUSED_SHOWN = 5
+#: How stale the newest refused sender's time may get before a repeat writes it again.
+REFUSED_REWRITE_S = 60.0
 #: A WeCom user id, as ``kiro_crew.bot_channels`` takes it; anything else is never
 #: written for the page.
 _USER_ID = re.compile(r"^[A-Za-z0-9_.@-]{1,64}$")
@@ -139,8 +141,11 @@ def _highest_id(state_dir: Path, skip: Path | None = None) -> int:
     return best
 
 
-def _write_status(state_dir: Path | None, state: str, refused: list[str] | None = None) -> None:
-    """Write *state* and the *refused* sender ids (ids only, never a message's text)."""
+def _write_status(
+    state_dir: Path | None, state: str, refused: list[dict[str, Any]] | None = None
+) -> None:
+    """Write *state* and the *refused* senders, each ``{"id", "at"}`` (an id and when it
+    last wrote, never a message's text)."""
     if state_dir is None:
         return
     path = state_dir / STATUS_FILE
@@ -396,8 +401,8 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
 
     #: The state status.json holds now, and the pending "cannot reach" mark.
     shown = {"state": ""}
-    #: The last refused senders status.json names, oldest first.
-    refused: list[str] = []
+    #: The last refused senders status.json names, oldest first: ``{"id", "at"}``.
+    refused: list[dict[str, Any]] = []
     unreachable_mark: list[asyncio.TimerHandle] = []
 
     def show(state: str) -> None:
@@ -409,12 +414,15 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
 
     def show_refused(user: str) -> None:
         """Name *user* on the Bots page: the one way an owner learns their own id."""
-        if not _USER_ID.fullmatch(user) or refused[-1:] == [user]:
+        if not _USER_ID.fullmatch(user):
+            return
+        now = time.time()
+        last = refused[-1] if refused else None
+        if last is not None and last["id"] == user and now - last["at"] < REFUSED_REWRITE_S:
             return
         # The newest last: a repeat moves up, so the person who just wrote stays.
-        if user in refused:
-            refused.remove(user)
-        refused.append(user)
+        refused[:] = [r for r in refused if r["id"] != user]
+        refused.append({"id": user, "at": now})
         del refused[:-REFUSED_SHOWN]
         _write_status(state_dir, shown["state"], refused)
 

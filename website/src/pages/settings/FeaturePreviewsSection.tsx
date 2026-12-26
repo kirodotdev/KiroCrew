@@ -637,14 +637,13 @@ export function FeaturePreviewsSection() {
             {restartRow === 'slack' && slackV2RestartUnanswered && <ErrorNotice variant="inline" askAgent message={i18nT('pages.developer.featurePreviewsTab.slack_v2_restart_unanswered')} testId="slack-v2-restart-unanswered" />}
           </div>
         )}
-        {/* WeCom v2 (`wecom_v2`): each Bot's own WeCom AI bot as a channel server,
+        {/* WeCom v2 (`wecom_v2`): each Bot's own WeCom Bot ID as a channel server,
             read once at gateway start (`channel_host/app_previews.py`), in force only
             while MCP events is on. Set up on a Bot's Profile card > Channels. */}
         {!previewsOff && (
           <SettingsToggle
             /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
             label={i18nT('pages.developer.featurePreviewsTab.wecom_v2')}
-            hint={i18nT('pages.developer.featurePreviewsTab.wecom_v2_desc')}
             descriptionBadge={wecomV2NeedsRestart ? restartBadge : undefined}
             checked={wecomV2}
             disabled={wecomV2Missing.length > 0}

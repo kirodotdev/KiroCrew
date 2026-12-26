@@ -13168,8 +13168,7 @@
         "ask_kiro_crew_mac_app": "Mac 데스크톱 앱 전용",
         "ask_kiro_crew_mac_app_on": "Mac 데스크톱 앱에서 켜짐",
         "ask_kiro_crew_setup": "컴퓨터 사용 열기",
-        "wecom_v2": "봇마다 자체 WeCom AI 봇과 모든 WeCom 도구 제공",
-        "wecom_v2_desc": "메시징 채널의 WeCom은 모든 봇이 함께 쓰는 AI 봇 하나입니다. 여기서는 봇마다 자체 AI 봇을 줍니다."
+        "wecom_v2": "각 Bot에 전용 WeCom Bot ID와 모든 WeCom 도구 제공"
       },
       "kasBundleCard": {
         "installed": "내장 엔진 {{version}}",
@@ -21149,18 +21148,18 @@
       "bot_channels_wecom": "WeCom",
       "bot_channels_wecom_bot_id": "Bot ID",
       "bot_channels_wecom_secret": "Secret",
-      "bot_channels_wecom_bot_id_where": "WeCom 관리 콘솔에서 보안 및 관리 > 관리 도구 > AI 봇으로 가서 봇을 열고 API 모드의 긴 연결을 켠 다음 Bot ID를 복사하세요.",
+      "bot_channels_wecom_bot_id_where": "WeCom 관리 콘솔에서 '安全与管理 > 管理工具 > 智能机器人'을 열고, 내 것을 골라 'API 模式'의 '长连接'을 켠 다음 Bot ID를 복사하세요.",
       "bot_channels_wecom_secret_where": "같은 페이지에서 Secret을 복사하세요. 거기서 재설정할 수도 있습니다.",
-      "bot_channels_wecom_senders_hint": "WeCom 사용자 ID를 쉼표로 구분해 입력하세요. ID를 모르면 비워 두고 저장한 다음 봇에게 메시지를 보내세요. ID가 여기에 표시됩니다.",
+      "bot_channels_wecom_senders_hint": "WeCom 사용자 ID를 쉼표로 구분해 입력하세요. ID를 모르면 비워 두고 저장한 다음 WeCom에서 이 Bot에게 메시지를 보내세요. ID가 여기에 표시됩니다.",
       "bot_channels_wecom_err_ids": "WeCom ID에는 영문자, 숫자와 . _ @ -만 쓸 수 있습니다.",
-      "bot_channels_status_builtin_same_bot": "연결 안 됨: 내장 WeCom(설정 > 메시징 채널)이 이 WeCom AI 봇을 쓰고 있습니다. 이 Bot에 다른 WeCom AI 봇을 주거나, 거기서 내장 WeCom을 끈 다음 다시 시작하세요.",
-      "bot_channels_status_preview_off": "연결 안 됨: 이 채팅 앱의 기능 미리 보기를 켜고 다시 시작하세요.",
-      "bot_channels_status_taken_over": "중지됨: 다른 프로그램이 이 WeCom AI 봇을 가져갔습니다. 예를 들어 내장 WeCom이나 같은 봇을 쓰는 다른 {{productName}}입니다. 그것을 멈춘 다음 이 연결을 다시 시작하세요.",
+      "bot_channels_status_builtin_same_bot": "연결 안 됨: 설정 > 메시징 채널의 WeCom이 이미 이 Bot ID를 사용합니다. 다른 Bot ID를 입력하거나 그 WeCom을 끈 다음 다시 시작하세요.",
+      "bot_channels_status_preview_off": "연결 안 됨: {{place}}에서 이 채팅 앱을 켜세요.",
+      "bot_channels_status_taken_over": "연결 끊김: 다른 프로그램이 이 Bot ID를 사용 중입니다. 거기서 멈춘 다음 다시 시작하세요.",
       "bot_channels_status_credentials_rejected": "연결 안 됨: WeCom이 이 Bot ID 또는 Secret을 거부했습니다. 열어서 둘 다 고친 뒤 저장하세요.",
-      "bot_channels_status_same_bot_twice": "연결 안 됨: 다른 Bot의 WeCom 연결이 이 WeCom AI 봇을 쓰고 있습니다. Bot마다 자체 WeCom AI 봇을 주세요.",
+      "bot_channels_status_same_bot_twice": "연결 안 됨: {{name}}이(가) 이미 이 Bot ID를 사용합니다. 여기서 다른 Bot ID를 입력하세요.",
       "bot_channels_status_unreachable": "WeCom에 연결할 수 없습니다. 다시 시도하는 중입니다.",
-      "bot_channels_wecom_hears_nobody": "연결됨. 아직 아무의 말도 듣지 않습니다. 봇에게 메시지를 보내면 내 ID가 여기에 표시됩니다.",
-      "bot_channels_wecom_refused": "목록에 없음: {{id}}",
+      "bot_channels_wecom_hears_nobody": "연결됨. 아직 아무의 말도 듣지 않습니다. WeCom에서 이 Bot에게 메시지를 보내면 내 ID가 여기에 표시됩니다.",
+      "bot_channels_wecom_refused": "목록에 없음: {{id}}, {{ago}}",
       "bot_channels_wecom_add": "추가"
     },
     "tasksCapacityCard": {

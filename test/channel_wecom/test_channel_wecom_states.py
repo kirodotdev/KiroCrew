@@ -147,7 +147,7 @@ class Run:
         return str(self._status().get("state", ""))
 
     def refused(self) -> list[str]:
-        return list(self._status().get("refused_senders", []))
+        return [r["id"] for r in self._status().get("refused_senders", [])]
 
     def _status(self) -> dict[str, Any]:
         try:
@@ -412,6 +412,8 @@ async def refused_shown(run: Run) -> None:
     # Ids only: no message text reaches the file, and the state is still "connected".
     raw = (run.state / wecom_server.STATUS_FILE).read_text(encoding="utf-8")
     assert "secret words" not in raw and run.status() == ""
+    # Each beside when it last wrote, for the row's "5 minutes ago".
+    assert all(isinstance(r["at"], float) for r in json.loads(raw)["refused_senders"])
     await run.fake.callback(text_body("m1", "mine"))
     [(_, _, text)] = await run.delivered()
     assert text == "mine"

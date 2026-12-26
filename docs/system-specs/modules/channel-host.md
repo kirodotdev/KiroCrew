@@ -47,13 +47,17 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   user id only when the company's super admin created the AI bot, otherwise a
   coded one, so the server logs each sender it drops once (`dropped_sender`, with
   the id), capped at 200, and keeps the last `REFUSED_SHOWN` (5) distinct ones of
-  WeCom's id shape in `status.json` (`refused_senders`, ids only, never a
-  message's text; a repeat moves to the newest; a chat the conversation policy
+  WeCom's id shape in `status.json` (`refused_senders`, each `{"id", "at"}`: an id and
+  when it last wrote, never a message's text; shortcut: a restart of the server
+  forgets them, upgrade if owners lose the one they need; a repeat moves to the newest; a chat the conversation policy
   excludes is never kept). `upload_file` asks `Posting.may_write` again before the
   upload and before the file is posted; shortcut: the built-in client sends the
   chunks of an upload already started, upgrade when it takes a per-chunk check. The Bots page row reads them for the entry the host applied
   while its server runs, checks each id's shape again, leaves out any now listed,
-  and offers **Add**, the page's own save with the id appended. A WeCom Bot may be
+  and offers **Add**, a save that names only that id (`add_senders`, appended to the
+  list under the config lock). Every edit names the ids it adds and removes
+  (`add_senders`, `remove_senders`), never a full list, so a dialog opened before
+  another tab's save cannot bring back a sender removed there. A WeCom Bot may be
   saved with an empty list (`ChannelType.senders_optional`): it hears nobody and
   its row says so, which is how an owner who does not know their id finds it.
   Slack still needs at least one id.

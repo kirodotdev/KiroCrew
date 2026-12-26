@@ -94,9 +94,11 @@ export interface BotChannelConnection {
   credentials_rejected?: boolean
   /** WeCom: the server has failed to reach WeCom for about a minute and keeps trying. */
   unreachable?: boolean
-  /** WeCom: the last sender ids (at most 5) its server refused and the list still
-   *  lacks, so an owner finds their own id after one message. */
-  refused_senders?: string[]
+  /** WeCom: the last senders (at most 5) its server refused and the list still lacks,
+   *  each with when it last wrote (epoch seconds), so an owner finds their own id. */
+  refused_senders?: { id: string; at: number }[]
+  /** On a `same_bot_twice` hold: the name of the Bot that already uses this Bot ID. */
+  held_by?: string
   /** The other Bots on this chat app's one connection; absent when the Bot has its own. */
   shared_with?: string[]
   /** On a shared connection: the Bot that takes direct messages, '' when none does. */
@@ -150,7 +152,12 @@ export interface BotChannelSave {
   member: string
   create: boolean
   tokens: Record<string, string>
-  allow_senders: string[]
+  /** Left out on an edit, the stored list is kept. */
+  allow_senders?: string[]
+  /** Ids the gateway appends to the stored list under its config lock. */
+  add_senders?: string[]
+  /** Ids the gateway takes out of the stored list under its config lock. */
+  remove_senders?: string[]
   /** Empty is every conversation; left out keeps the stored list. */
   allow_conversations?: string[]
   /** The owner's own member id on the chat app; empty clears it, left out keeps it. */

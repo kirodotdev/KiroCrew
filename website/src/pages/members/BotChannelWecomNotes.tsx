@@ -5,6 +5,7 @@ import { api } from '../../api/client'
 import type { BotChannelConnection, BotChannelsRead } from '../../api/client/agents'
 import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import { timeAgo } from '../../utils/timeAgo'
 import { CHANNEL_FORMS, botChannelsQueryKey, saveErrorText } from './BotChannelsSection'
 
 /** What a WeCom row needs under its status line: the ids its server last refused,
@@ -20,19 +21,16 @@ export default function BotChannelWecomNotes({ slug, member, name, connection }:
   const { t } = useTranslation()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  // The page's own save: tokens and the conversation list left out keep the stored ones.
-  // The list is read again first, so a sender another tab removed is not put back.
+  // The page's own save, naming only the id to add: the gateway appends it to the list
+  // as it is under its config lock, so a sender another tab removed is not put back.
+  // Tokens and the conversation list left out keep the stored ones.
   const add = useMutation({
-    mutationFn: async (id: string) => {
-      const now = await api.botChannels(slug, member)
-      const current = now.connections.find((c) => c.entry === connection.entry) ?? connection
-      return api.saveBotChannel(slug, connection.channel_type, {
-        member,
-        create: false,
-        tokens: {},
-        allow_senders: [...current.allow_senders.filter((s) => s !== id), id],
-      })
-    },
+    mutationFn: (id: string) => api.saveBotChannel(slug, connection.channel_type, {
+      member,
+      create: false,
+      tokens: {},
+      add_senders: [id],
+    }),
     onSuccess: (data: BotChannelsRead) => queryClient.setQueryData(botChannelsQueryKey(slug, member), data),
   })
   const refused = connection.refused_senders ?? []
@@ -50,9 +48,10 @@ export default function BotChannelWecomNotes({ slug, member, name, connection }:
           {t('pages.settings.developerPanel.feature_previews')}
         </Btn>
       )}
-      {refused.map((id) => (
+      {refused.map(({ id, at }) => (
         <div key={id} className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="bot-channel-wecom-refused">
-          <span className="text-muted break-all">{t('pages.membersPage.bot_channels_wecom_refused', { id })}</span>
+          {/* When it last wrote, so the owner can tell their own message from another's. */}
+          <span className="text-muted break-all">{t('pages.membersPage.bot_channels_wecom_refused', { id, ago: timeAgo(at * 1000) })}</span>
           <Btn
             type="button"
             className="px-2 py-0.5 text-[12px]"

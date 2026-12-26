@@ -96,6 +96,12 @@ def _slack_relay(cfg: KiroCrewConfig) -> bool:
     return getattr(getattr(cfg, "slack", None), "transport", "") == SLACK_TRANSPORT_RELAY
 
 
+def _bot_label(cfg: Any, bot: str) -> str:
+    """The name the Bots page shows for Bot *bot*: its display name, else its name."""
+    agent = (getattr(cfg, "agents", None) or {}).get(bot)
+    return str(getattr(agent, "display_name", "") or bot)
+
+
 def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
     from kiro_crew.channel_host.boot import (
         STATE_DIRNAME,
@@ -124,6 +130,8 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
     for row in connections:
         if row["channel_type"] == "slack":
             row["senders"] = bot_sender_views(row["allow_senders"], row.get("owner_id") or "")
+        if row.get("held_by"):
+            row["held_by"] = _bot_label(cfg, row["held_by"])
     return {
         "preview": any(_preview_on(cfg, kind) for kind in bot_channels.CHANNEL_TYPES),
         # Whether a host runs: a save and a connection restart apply at once then.
@@ -259,10 +267,21 @@ def _mutate_entry(
             if wecom_bot_id:
                 from kiro_crew.channel_host.app_previews import SAME_BOT_TWICE, wecom_bot_user
 
-                if wecom_bot_user(servers, wecom_bot_id, server):
-                    # One WeCom AI bot, one Bot.
+                if holder := wecom_bot_user(servers, wecom_bot_id, server):
+                    # One WeCom bot id, one Bot: the refusal names the Bot that has it.
+                    grants = (servers.get(holder) or {}).get("bots") or {}
+                    other = next(
+                        (
+                            str(g["bot"])
+                            for g in grants.values()
+                            if isinstance(g, dict) and g.get("bot")
+                        ),
+                        "",
+                    )
                     raise bot_channels.ChannelRequestError(
-                        SAME_BOT_TWICE, "another Bot's WeCom connection uses this WeCom AI bot"
+                        SAME_BOT_TWICE,
+                        "another Bot's WeCom connection uses this Bot ID",
+                        {"refused_bot": _bot_label(cfg, other) if other else ""},
                     )
             # Asked under the config lock, against the other Bots' entries as they
             # are now. The host asks again at its start: this is only the early word.
@@ -326,7 +345,9 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
     """PUT /api/members/{slug}/channels/{kind} — add or edit one connection.
 
     Body ``{"member", "create": bool, "tokens": {<id>: <value>},
-    "allow_senders": [<user id>, ...], "owner_id": <member id or "">}``. With
+    "allow_senders": [<user id>, ...], "add_senders": [<user id>, ...],
+    "owner_id": <member id or "">}``; ``allow_senders`` left out on an edit keeps the
+    stored list, and ``add_senders`` are appended to it under the config lock. With
     ``slack.transport: relay`` a Slack save needs no token and at least one channel
     id (:func:`kiro_crew.bot_channels.parse_request`). The typed tokens go to the vault under
     this save's own names first, then the entry to ``config.json`` with

@@ -2048,11 +2048,10 @@
       "guidable": true
     },
     {
-      "id": "developer.give-each-bot-its-own-wecom-ai-bot-and-full-wecom-tools",
-      "label": "Give each bot its own WeCom AI bot and full WeCom tools",
+      "id": "developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools",
+      "label": "Give each Bot its own WeCom Bot ID and full WeCom tools",
       "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.give-each-bot-its-own-wecom-ai-bot-and-full-wecom-tools",
-      "hint": "WeCom under Messaging Channels is one AI bot all bots share; this gives each bot its own.",
+      "route": "/settings/developer/feature-previews?highlight=developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools",
       "guidable": true
     },
     {
