@@ -122,6 +122,14 @@ def _takes_kept_bot_id(
     return {n: kept[bot_id(s)] for n, s in wanted.items() if n in names and bot_id(s) in kept}
 
 
+def _builtin_wecom_on(orch: Any, bot_id: str) -> str:
+    """``"the built-in WeCom channel"`` while it is enabled on WeCom *bot_id*, else ``""``."""
+    builtin = str(getattr(orch, "_wecom_bot_id", "") or "")
+    if getattr(orch, "_wecom_enabled", False) and builtin and builtin == bot_id:
+        return "the built-in WeCom channel"
+    return ""
+
+
 def running_turn(orch: Any, session_key: str) -> asyncio.Future[Any] | None:
     """The turn *session_key*'s chat runs now, or None: no dashboard, no open
     chat, or one that runs none. Its end is when a held message is tried again;
@@ -841,6 +849,7 @@ async def _start_channel_host(
         bot_permitted,
         stop,
         turn=lambda session_key: running_turn(orch, session_key),
+        bot_id_outside=lambda bot_id: _builtin_wecom_on(orch, bot_id),
         **host_kwargs,
     )
     hosts.append(host)

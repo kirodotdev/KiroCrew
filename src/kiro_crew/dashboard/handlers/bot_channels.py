@@ -260,11 +260,12 @@ def _mutate_entry(
         if not isinstance(servers, dict):
             servers = {}
         old = bot_channels.own_entry(servers, kind, slug)
-        if seen and seen != old:
-            # Read from a connection another save has replaced since (a new Bot ID):
-            # never applied to the one there now.
+        if not creating and (not seen or seen != old):
+            # An edit or remove names the connection it was read from: one another save
+            # replaced since (a new Bot ID), or a request naming none, is never applied
+            # to the one there now.
             raise bot_channels.ChannelRequestError(
-                "not_found", "this connection changed since it was opened"
+                "not_found", "this connection changed since it was opened; reload the page"
             )
         server = (
             bot_channels.entry_name(kind, slug, wecom_bot_id)
@@ -466,7 +467,7 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
             cfg,
             creating=creating,
             wecom_bot_id=typed_bot_id,
-            seen="" if creating else _seen_entry(body.get("entry")),
+            seen=_seen_entry(body.get("entry")),
         )
     )
     if failed is not None:

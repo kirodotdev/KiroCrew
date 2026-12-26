@@ -119,11 +119,15 @@ class Inbox:
         acked = {b: int(c) for b, c in (st.get("acked") or {}).items()}
         events = list(st.get("pending") or [])
         fetched = int(st.get("fetched", 0))
-        # Every queued event names its cursor and its record, or the file is not read:
+        # Every queued event names its cursor, id and record, or the file is not read:
         # a poll would fail on it later, past any hold the caller keeps.
         for event in events:
-            if not isinstance(event, dict) or not isinstance(event.get("data"), dict):
-                raise ValueError("a queued event without its record")
+            if (
+                not isinstance(event, dict)
+                or not isinstance(event.get("data"), dict)
+                or not isinstance(event.get("eventId"), str)
+            ):
+                raise ValueError("a queued event without its record or id")
             try:
                 int(event["cursor"])
             except (KeyError, TypeError, ValueError):

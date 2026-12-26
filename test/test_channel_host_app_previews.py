@@ -235,6 +235,47 @@ def test_a_start_or_respawn_on_a_bot_id_another_server_started_on_is_refused(
     channel.servers.remove(a)
     channel._stopping.append(a)
     assert channel.bot_id_holder("wecom-b", "aib-1") == "wecom-a"
+    # The built-in WeCom channel on that id holds it too, at every start.
+    builtin = host.ChannelHost(
+        [spec("wecom-b")],
+        tmp_path,
+        None,
+        dict,
+        bot_id_outside=lambda bot_id: "the built-in WeCom channel" if bot_id == "aib-1" else "",
+    )
+    with pytest.raises(OSError, match="the built-in WeCom channel runs on the same"):
+        asyncio.run(builtin.servers[0]._start())
+
+
+def test_a_bot_id_is_free_again_once_its_child_is_gone_or_never_ran(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from kiro_crew.channel_host import host
+    from kiro_crew.channel_host.settings import BotSpec, ServerSpec
+
+    spec = ServerSpec(
+        "wecom-a", (), {"WECOM_BOT_ID": "aib-1"}, "default", (BotSpec("a", "", ()),), "wecom"
+    )
+    server = host.ServerProcess(spec, tmp_path, dict)
+    seen: list[str] = []
+
+    async def start(self: Any) -> Any:
+        # Resolved and reserved, then the launch fails.
+        self.signed_in_as = "aib-1"
+        raise OSError("spawn failed")
+
+    async def stop(self: Any, delay: float) -> None:
+        seen.append(self.signed_in_as)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(host.ServerProcess, "_start", start)
+    monkeypatch.setattr(host.ServerProcess, "_pause", stop)
+    monkeypatch.setattr(host.ServerProcess, "_drop_key_files", lambda self: None)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(server.run())
+    assert seen == [""] and server.signed_in_as == ""
 
 
 def test_a_save_names_the_entry_that_already_uses_a_wecom_bot_id() -> None:
@@ -487,6 +528,8 @@ def test_another_bot_id_is_another_entry_and_coming_back_finds_the_old_one() -> 
     from kiro_crew.dashboard.handlers.bot_channels import _mutate_entry
 
     def save(data: dict[str, Any], bot_id: str, creating: bool) -> dict[str, Any]:
+        servers = (data.get("channel_servers") or {}).get("servers") or {}
+
         def build(current: object) -> dict[str, Any]:
             raw = _entry("wecom", WECOM_BOT_ID=f"secret://{bot_id}")
             if isinstance(current, dict):
@@ -494,7 +537,13 @@ def test_another_bot_id_is_another_entry_and_coming_back_finds_the_old_one() -> 
             return raw
 
         mutate = _mutate_entry(
-            "wecom", "momo", build, KiroCrewConfig(), creating=creating, wecom_bot_id=bot_id
+            "wecom",
+            "momo",
+            build,
+            KiroCrewConfig(),
+            creating=creating,
+            wecom_bot_id=bot_id,
+            seen=bot_channels.own_entry(servers, "wecom", "momo"),
         )
         return mutate(data)
 
@@ -513,7 +562,7 @@ def test_another_bot_id_is_another_entry_and_coming_back_finds_the_old_one() -> 
     data = save(data, "aib-x", creating=False)
     assert list(data["channel_servers"]["servers"]) == [x]
     # Removing finds the entry whatever its Bot ID.
-    gone = _mutate_entry("wecom", "momo", None, KiroCrewConfig(), creating=False)(data)
+    gone = _mutate_entry("wecom", "momo", None, KiroCrewConfig(), creating=False, seen=x)(data)
     assert gone["channel_servers"]["servers"] == {}
     # Slack keeps one name per Bot.
     assert bot_channels.entry_name("slack", "momo") == "slack-momo"

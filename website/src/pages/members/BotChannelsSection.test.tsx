@@ -172,11 +172,13 @@ describe('BotChannelsSection', () => {
     it('says a Bot ID changed outside the page needs it entered again', async () => {
       setPreviewFlag(PREVIEW_WECOM_V2, true)
       vi.mocked(api.botChannels).mockResolvedValue({
-        preview: true, channel_types: ['wecom'], live: true, connections: [{ ...WECOM, bot_id_changed: true }],
+        preview: true, channel_types: ['wecom'], live: true, connections: [{ ...WECOM, bot_id_changed: true, refused_senders: [{ id: 'lisi', at: PINNED_NOW }] }],
       })
       renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
       expect((await screen.findByTestId('bot-channel-wecom')).textContent).toContain(
         i18nT('pages.membersPage.bot_channels_status_bot_id_changed'))
+      // They wrote to the Bot ID it had before: nothing to add here.
+      expect(screen.queryByTestId('bot-channel-wecom-refused')).toBeNull()
     })
 
     it('asks for a restart, not the preview, once the preview a row was held for is on', async () => {

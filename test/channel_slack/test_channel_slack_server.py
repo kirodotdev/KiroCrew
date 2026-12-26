@@ -1799,7 +1799,7 @@ def test_an_error_that_is_not_slack_s_ends_the_pass_and_its_rest_is_read_later(
 
 
 def test_a_restored_pending_message_is_passed_to_on_event(tmp_path: Path) -> None:
-    event = {"cursor": "1", "data": {"message_id": "m1", "conversation_id": "C1"}}
+    event = {"cursor": "1", "eventId": "e1", "data": {"message_id": "m1", "conversation_id": "C1"}}
     (tmp_path / "inbox.json").write_text(
         json.dumps({"acked": {}, "pending": [event], "fetched": 1}), encoding="utf-8"
     )

@@ -37,7 +37,8 @@ export default function BotChannelWecomNotes({ slug, member, name, connection, p
     }),
     onSuccess: (data: BotChannelsRead) => queryClient.setQueryData(botChannelsQueryKey(slug, member), data),
   })
-  const refused = connection.refused_senders ?? []
+  // Refused by the Bot ID the connection had before it changed: not this one's to add.
+  const refused = connection.bot_id_changed ? [] : connection.refused_senders ?? []
   const previewOff = connection.held === 'preview_off' && !previewOnNow
   if (!refused.length && !previewOff) return null
   return (

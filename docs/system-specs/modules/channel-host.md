@@ -115,7 +115,7 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
 - **Takeover.** WeCom keeps one connection per bot; a new one gets the bot and the
   old one is told `disconnected_event`. The client then stops for good and the
   server writes `status.json` (`{"state": "taken_over"}`) in its state folder; the
-  Bots page row says so and offers its restart button. A start clears it, then reads `connecting` until WeCom answers the first subscribe (the row says "Connecting to WeCom."). Before it signs in, the server reads its saved inbox (`Inbox(defer_load=True)`, `Inbox.load`): one that exists and cannot be read, or holds a queued event without its cursor or record, holds the start (`inbox_unreadable`, the inbox held so nothing is shown, acked or written over, `Inbox.ack` does nothing while held) and is read again every `INBOX_RETRY_S` (5 s); a missing file is no inbox. A start writes `connecting` (never "Connected" before WeCom answers) and keeps the refused senders an earlier run wrote, less any listed now; while that file cannot be read it is never written over, and each write tries the read again first (`STATUS_RETRY_S`). A state folder that holds another Bot ID's inbox (`inbox-<other hash>.json`) means the entry's Bot ID was changed in place, in `config.json` or in the vault: the host's cursor and queue for that name count the old Bot ID's messages, so the server never signs in and writes `bot_id_changed` ("Enter the Bot ID here again, or give a hand-written entry a new name"); the page's own save makes a new entry. The file is always written whole (`atomic_write`: a fresh temp renamed over it, the rename retried), never deleted: on Windows a delete or a rename fails while the Bots page reads it, and a failed write is tried again after `STATUS_RETRY_S` (1 s), so the page never keeps a state the server left. Nothing
+  Bots page row says so and offers its restart button. A start clears it, then reads `connecting` until WeCom answers the first subscribe (the row says "Connecting to WeCom."). Before it signs in, the server reads its saved inbox (`Inbox(defer_load=True)`, `Inbox.load`): one that exists and cannot be read, or holds a queued event without its cursor, id or record, holds the start (`inbox_unreadable`, the inbox held so nothing is shown, acked or written over, `Inbox.ack` does nothing while held) and is read again every `INBOX_RETRY_S` (5 s); a missing file is no inbox. A start writes `connecting` (never "Connected" before WeCom answers) and keeps the refused senders an earlier run wrote, less any listed now; while that file cannot be read it is never written over, and each write tries the read again first (`STATUS_RETRY_S`). The state folder is bound to its Bot ID at the first start (`account.json`, `{"bot_id_tag": ...}`, written before anything is kept). A folder bound to another Bot ID, or holding another Bot ID's inbox (`inbox-<other hash>.json`), means the entry's Bot ID was changed in place, in `config.json` or in the vault: the host's cursor and queue for that name count the old Bot ID's messages, so the server never signs in and writes `bot_id_changed` ("Enter the Bot ID here again, or give a hand-written entry a new name"); the page's own save makes a new entry. That row lists no refused senders: they wrote to the old Bot ID. The file is always written whole (`atomic_write`: a fresh temp renamed over it, the rename retried), never deleted: on Windows a delete or a rename fails while the Bots page reads it, and a failed write is tried again after `STATUS_RETRY_S` (1 s), so the page never keeps a state the server left. Nothing
   reconnects in a loop. A Bot ID or Secret WeCom refuses writes
   `credentials_rejected` the same way, so the row does not read "Connected". A
   reconnect that keeps failing for `UNREACHABLE_AFTER_S` (60 s) writes
@@ -156,13 +156,17 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   of an earlier Bot ID stays on disk, as a removed entry's does; a sweep of folders
   no entry names would end that. A Bot ID changed under one name (a hand edit, or a
   vault edit) is refused by the server (`bot_id_changed`, above): give it a new name.
-  An edit, **Add** or remove names the entry it was read from; under the lock it must
-  still be this Bot's own (by grant), and a name the save would write that another
-  entry holds, hand-written or another Bot's, is refused (`not_managed`, `exists`).
+  Every edit, **Add** and remove names the entry it was read from (`entry`); under the
+  lock it must still be this Bot's own (by grant), so one naming no entry or another is
+  refused 409 `not_found` ("reload the page"). A name a create or a new Bot ID would
+  write that another entry holds, hand-written or another Bot's, is refused
+  (`not_managed`, `exists`).
 - **A started Bot ID is reserved.** Each WeCom server records the Bot ID its start
-  resolved (`ServerProcess.signed_in_as`), and keeps it until the host drops the
-  server and reaps it (`ChannelHost._stopping`). A start or respawn on a Bot ID
-  another server holds is refused (`ChannelHost.bot_id_holder`), and the holds
+  resolved (`ServerProcess.signed_in_as`) while that child runs: it is cleared when the
+  child exits, is reaped, or never launched, and a removed server keeps it until reaped
+  (`ChannelHost._stopping`). A start or respawn on a Bot ID another server's child
+  holds, or the built-in WeCom channel runs on while enabled (`bot_id_outside`,
+  `boot._builtin_wecom_on`), is refused (`ChannelHost.bot_id_holder`), and the holds
   (`held_back(started=...)`, `boot._takes_kept_bot_id`) read the recorded Bot ID of a
   running server and of an unchanged entry it runs, never the vault again: a vault
   edit never makes a Bot ID in use look free.

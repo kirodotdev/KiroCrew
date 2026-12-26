@@ -72,6 +72,9 @@ _UNHEARD_LOG_MAX = 200
 #: The state-folder file the Bots page reads: why the connection stopped, and the
 #: last senders it refused.
 STATUS_FILE = "status.json"
+#: Which Bot ID the state folder belongs to (``{"bot_id_tag": ...}``), written at the
+#: first start, before any message or refused sender is kept.
+ACCOUNT_FILE = "account.json"
 #: The most refused senders ``status.json`` names, newest last, so an owner who
 #: does not know their WeCom id finds it on the Bots page after one message.
 REFUSED_SHOWN = 5
@@ -307,11 +310,8 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     # host's cursor are that bot id's own. The inbox file is named by the bot id too, so
     # a hand-written entry that changes its bot id never hands one bot's messages to
     # another (``bot_channels.bot_id_tag``, the same hash).
-    inbox_file = (
-        state_dir / f"inbox-{hashlib.sha256(bot_id.encode('utf-8')).hexdigest()[:8]}.json"
-        if state_dir
-        else None
-    )
+    bot_id_tag = hashlib.sha256(bot_id.encode("utf-8")).hexdigest()[:8]
+    inbox_file = state_dir / f"inbox-{bot_id_tag}.json" if state_dir else None
     # This process's own memory, never the disk: an allowed sender's files are
     # fetched into it as each message arrives (WeCom's link lives about 5 minutes).
     store = media_store.MemoryStore(file_max)
@@ -334,15 +334,34 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         defer_load=True,
     )
 
+    def bind_account(folder: Path) -> None:
+        """Hold the start when *folder* belongs to another Bot ID (its account file, or
+        another Bot ID's inbox): the host's cursor and queue for this entry count that
+        Bot ID's messages, so this one's first ones would read as taken. A folder that
+        names none is bound to this Bot ID first."""
+        from kiro_crew.atomic_write import atomic_write
+
+        path = folder / ACCOUNT_FILE
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))["bot_id_tag"]
+        except FileNotFoundError:
+            saved = None
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise InboxUnreadable("account") from exc
+        other_inbox = any(p.name != f"inbox-{bot_id_tag}.json" for p in folder.glob("inbox-*.json"))
+        if other_inbox or (saved is not None and saved != bot_id_tag):
+            raise BotIdChanged(folder.name)
+        if saved is None:
+            try:
+                atomic_write(path, json.dumps({"bot_id_tag": bot_id_tag}))
+            except OSError as exc:
+                raise InboxUnreadable("account") from exc
+
     def read_inbox() -> None:
         """Read the saved inbox and number from above it. Raises :class:`InboxUnreadable`
         while it cannot be read (``start_when_ready``); nothing is shown or acked before."""
-        if inbox_file is not None and any(
-            p.name != inbox_file.name for p in inbox_file.parent.glob("inbox-*.json")
-        ):
-            # Another Bot ID's inbox: the host's cursor for this entry counts that
-            # Bot ID's messages, so this one's first ones would read as taken.
-            raise BotIdChanged(inbox_file.parent.name)
+        if state_dir is not None:
+            bind_account(state_dir)
         try:
             if inbox_file is not None and inbox_file.exists():
                 # A saved inbox always holds its highest id: without one it is not

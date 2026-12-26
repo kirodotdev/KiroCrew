@@ -843,18 +843,28 @@ class TestRoute:
                 assert "trust_holds_messages" not in got
                 edit = await client.put(
                     f"/api/members/{MOMO}/channels/slack",
-                    json={"member": MOMO, **_request(tokens={}, allow_senders=[OWNER, "U0ABC"])},
+                    json={
+                        "member": MOMO,
+                        "entry": "slack-momo",
+                        **_request(tokens={}, allow_senders=[OWNER, "U0ABC"]),
+                    },
                 )
                 assert edit.status == 200
                 assert _Vault.store == first_names
                 rotate = await client.put(
                     f"/api/members/{MOMO}/channels/slack",
-                    json={"member": MOMO, **_request(tokens={"bot_token": "xoxb-new"})},
+                    json={
+                        "member": MOMO,
+                        "entry": "slack-momo",
+                        **_request(tokens={"bot_token": "xoxb-new"}),
+                    },
                 )
                 assert rotate.status == 200
                 # The new token is stored under a new name beside the old one.
                 assert sorted(_Vault.store.values()) == sorted([BOT_TOKEN, "xoxb-new", APP_TOKEN])
-                gone = await client.delete(f"/api/members/{MOMO}/channels/slack?member={MOMO}")
+                gone = await client.delete(
+                    f"/api/members/{MOMO}/channels/slack?member={MOMO}&entry=slack-momo"
+                )
                 assert gone.status == 200
                 assert (await gone.json())["connections"] == []
         # No token is deleted: a running server or a hand-written entry may still
@@ -887,6 +897,9 @@ class TestRoute:
                     f"/api/members/{MOMO}/channels/slack?member={MOMO}&entry=slack-gone"
                 )
                 assert gone.status == 409 and (await gone.json())["code"] == "not_found"
+                # One naming no connection (a tab from before this rule) is refused too.
+                bare = await client.delete(f"/api/members/{MOMO}/channels/slack?member={MOMO}")
+                assert bare.status == 409 and (await bare.json())["code"] == "not_found"
                 # Neither reached the connection there now, nor kept the stale token.
                 assert config_path().read_text() == before and _Vault.store == stored
                 fresh = await client.delete(
@@ -935,11 +948,15 @@ class TestRoute:
         config_path().write_text(json.dumps({"channel_servers": {"servers": {"slack-momo": hand}}}))
         with _Patched():
             async with TestClient(TestServer(_app())) as client:
-                resp = await client.delete(f"/api/members/{MOMO}/channels/slack?member={MOMO}")
-                assert resp.status == 409 and (await resp.json())["code"] == "not_managed"
-                put = await client.put(
-                    f"/api/members/{MOMO}/channels/slack", json={"member": MOMO, **_request()}
+                # Never this Bot's own entry: an edit or remove of it finds none.
+                url = f"/api/members/{MOMO}/channels/slack"
+                resp = await client.delete(f"{url}?member={MOMO}&entry=slack-momo")
+                assert resp.status == 409 and (await resp.json())["code"] == "not_found"
+                edit = await client.put(
+                    url, json={"member": MOMO, "entry": "slack-momo", **_request()}
                 )
+                assert edit.status == 409 and (await edit.json())["code"] == "not_found"
+                put = await client.put(url, json={"member": MOMO, "create": True, **_request()})
                 assert put.status == 409 and (await put.json())["code"] == "not_managed"
                 assert _Vault.store == {}
         stored = json.loads(config_path().read_text())["channel_servers"]["servers"]
@@ -961,16 +978,15 @@ class TestRoute:
         )
         with _Patched():
             async with TestClient(TestServer(_app())) as client:
-                gone = await client.delete(f"/api/members/{MOMO}/channels/slack?member={MOMO}")
+                url = f"/api/members/{MOMO}/channels/slack"
+                gone = await client.delete(f"{url}?member={MOMO}&entry=slack-momo")
                 edit = await client.put(
-                    f"/api/members/{MOMO}/channels/slack", json={"member": MOMO, **_request()}
+                    url, json={"member": MOMO, "entry": "slack-momo", **_request()}
                 )
-                add = await client.put(
-                    f"/api/members/{MOMO}/channels/slack",
-                    json={"member": MOMO, "create": True, **_request()},
-                )
-                for resp in (gone, edit, add):
-                    assert resp.status == 409 and (await resp.json())["code"] == "exists"
+                add = await client.put(url, json={"member": MOMO, "create": True, **_request()})
+                for resp in (gone, edit):
+                    assert resp.status == 409 and (await resp.json())["code"] == "not_found"
+                assert add.status == 409 and (await add.json())["code"] == "exists"
         stored = json.loads(config_path().read_text())["channel_servers"]["servers"]
         assert stored == {"slack-momo": other} and _Vault.store == {}
 
@@ -1047,7 +1063,7 @@ class TestRoute:
                 assert body["slack_transport"] == "relay"
                 [row] = body["connections"]
                 assert row["valid"] is True and row["has_bot_token"] is False
-                edit = await client.put(url, json={**base, "create": False})
+                edit = await client.put(url, json={**base, "create": False, "entry": "slack-momo"})
                 assert edit.status == 200
         assert _Vault.store == {}
         stored = json.loads(config_path().read_text())["channel_servers"]["servers"]
@@ -1110,7 +1126,9 @@ class TestRoute:
                 assert (await restart.json())["connections"][0]["restart_needed"] is False
                 other = await client.post(url, json={"member": MOMO, "server": "slack-scout"})
                 assert other.status == 404
-                gone = await client.delete(f"/api/members/{MOMO}/channels/slack?member={MOMO}")
+                gone = await client.delete(
+                    f"/api/members/{MOMO}/channels/slack?member={MOMO}&entry=slack-momo"
+                )
                 assert gone.ok
         assert applied == [(), ("slack-momo",), ("slack-momo",), ()]
 
@@ -1134,7 +1152,7 @@ class TestRoute:
                 if method == "put":
                     resp = await client.put(url, json=add)
                 else:
-                    resp = await client.delete(f"{url}?member={MOMO}")
+                    resp = await client.delete(f"{url}?member={MOMO}&entry=slack-momo")
                 assert resp.status == 500 and (await resp.json())["code"] == "not_applied"
                 # The write stands: the read shows what is saved, not what runs.
                 read = await client.get(f"/api/members/{MOMO}/channels?member={MOMO}")

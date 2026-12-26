@@ -232,8 +232,9 @@ def test_a_long_message_id_gives_a_file_handle_that_downloads(tmp_path: Path) ->
     [
         "{not json",
         json.dumps({"acked": {"momo": 50}, "pending": []}),
-        # A queued event without its record: a poll would fail on it past the hold.
+        # A queued event without its record or id: a poll would fail on it past the hold.
         json.dumps({"fetched": 50, "pending": [{"cursor": "7"}]}),
+        json.dumps({"fetched": 50, "pending": [{"cursor": "7", "data": {}}]}),
         json.dumps({"fetched": 50, "pending": [{"data": {"message_id": "m0"}}]}),
     ],
 )
@@ -319,7 +320,10 @@ def test_the_refused_ids_outlive_a_restart_less_any_listed_now(tmp_path: Path) -
     assert raw["refused_senders"] == [{"id": "bob", "at": 10.0}]
 
 
-def test_a_bot_id_changed_in_place_is_refused_and_signs_in_to_nothing(tmp_path: Path) -> None:
+@pytest.mark.parametrize("wrote", [True, False])
+def test_a_bot_id_changed_in_place_is_refused_and_signs_in_to_nothing(
+    wrote: bool, tmp_path: Path
+) -> None:
     # One entry name, two bot ids: the host's cursor for the name counts the first
     # one's messages, so the second never starts there and the row says why.
     state = tmp_path / "servers" / "wecom-hand"
@@ -338,7 +342,13 @@ def test_a_bot_id_changed_in_place_is_refused_and_signs_in_to_nothing(tmp_path: 
         try:
             first = wecom_server.create_server(_env(state, fake.url))
             async with first.settings.lifespan(first):
-                await _one_dm(fake, first, "m1")
+                if wrote:
+                    await _one_dm(fake, first, "m1")
+                else:
+                    # Nobody it hears wrote, so no inbox was saved: the folder is
+                    # bound to its Bot ID all the same.
+                    with anyio.fail_after(default_timeout()):
+                        await fake.subscribed.wait()
             signed_in = fake.subscribes
             other = wecom_server.create_server(_env(state, fake.url, bot_id="aib-2"))
             async with other.settings.lifespan(other):

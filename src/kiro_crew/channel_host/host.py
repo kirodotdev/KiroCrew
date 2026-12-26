@@ -215,8 +215,9 @@ class ServerProcess:
         #: ``(this server, WeCom Bot ID)`` -> another server that started on that id,
         #: or ``""`` (``ChannelHost.bot_id_holder``).
         self.bot_id_holder = bot_id_holder
-        #: The WeCom Bot ID this server's last start was given, as resolved then: it is
-        #: this server's until the host drops it, whatever its reference reads now.
+        #: The WeCom Bot ID this server's running child was started on, as resolved
+        #: then: it is this server's until that child is gone (or never launched),
+        #: whatever its reference reads now. ``""`` while no child runs.
         self.signed_in_as = ""
         #: ``CHANNEL_*`` values the gateway sets for this server beside the host's own
         #: (the relay door's address and key, ``channel_host.slack_relay``).
@@ -692,6 +693,8 @@ class ServerProcess:
                 try:
                     self.proc = await self._start()
                 except Exception as exc:  # noqa: BLE001
+                    # No child runs on the id this start resolved.
+                    self.signed_in_as = ""
                     logger.warning(
                         "channel host: server %r failed to start: %r", self.spec.name, exc
                     )
@@ -708,6 +711,7 @@ class ServerProcess:
                         # once and it respawns. Its key files go with it, so a next
                         # start that never listens does not read as connected.
                         await self._reap(self.proc)
+                        self.signed_in_as = ""
                         try:
                             await asyncio.to_thread(self._drop_key_files)
                         except OSError as exc:
@@ -727,6 +731,8 @@ class ServerProcess:
                         await asyncio.shield(self._reap(self.proc))  # no second writer
                     self.ready.clear()
                     self._retire()
+                    # Its child is gone: the id is free until the next start resolves it.
+                    self.signed_in_as = ""
                     logger.warning(
                         "channel host: server %r exited (%s); restarting", self.spec.name, code
                     )
@@ -739,6 +745,7 @@ class ServerProcess:
             try:
                 if self.proc is not None:
                     await asyncio.shield(self._reap(self.proc))
+                self.signed_in_as = ""
             finally:
                 await asyncio.shield(asyncio.to_thread(self._drop_key_files))
 
@@ -757,6 +764,7 @@ class ChannelHost:
         pre_route: Callable[[str, dict[str, Any]], Awaitable[bool | str]] | None = None,
         turn: Callable[[str], asyncio.Future[Any] | None] | None = None,
         host_env: dict[str, dict[str, str]] | None = None,
+        bot_id_outside: Callable[[str], str] | None = None,
     ):
         """*routed* names the servers whose events are routed per session, each with its routes.
 
@@ -769,6 +777,9 @@ class ChannelHost:
         again when that turn ends.
 
         *host_env* is ``{server name: CHANNEL_* values}`` set for that server too.
+
+        *bot_id_outside(bot_id)* names what outside the host signs in on WeCom *bot_id*
+        now (the built-in WeCom channel), ``""`` for nothing: no server starts on it.
         """
         self.state_root = state_root
         self.deliver = deliver
@@ -787,6 +798,7 @@ class ChannelHost:
         )
         #: Servers removed but not yet reaped: their Bot ID stays theirs till then.
         self._stopping: list[ServerProcess] = []
+        self._bot_id_outside = bot_id_outside
         self.servers = [self._server(s) for s in specs]
         #: ``{(server, bot): its shim's ``taking`` lock}``, held while it delivers a page.
         self._taking: dict[tuple[str, str], asyncio.Lock] = {}
@@ -825,8 +837,10 @@ class ChannelHost:
         return next((s for s in self.servers if s.spec.name == name), None)
 
     def bot_id_holder(self, name: str, bot_id: str) -> str:
-        """The server other than *name* that started on WeCom *bot_id* and is not
-        reaped yet, or ``""``."""
+        """What signs in on WeCom *bot_id* now besides server *name*: another server
+        whose child runs on it, or what *bot_id_outside* names; ``""`` for nothing."""
+        if bot_id and self._bot_id_outside is not None and (held := self._bot_id_outside(bot_id)):
+            return held
         return next(
             (
                 s.spec.name
