@@ -283,7 +283,13 @@ _EXPECTED_GATE_CALL_SITES: dict[str, int] = {
     # loop -- ``folder_hold`` and the ``project_config_held`` / ``project_config_consented``
     # launcher checks are reached through ``asyncio.to_thread`` -- so the inline anchor
     # resolution never blocks the loop; the no-reparse open then refuses a raced leaf link.
-    "kiro_crew/agent_sdk/project_config_gate.py": 1,
+    # ``project_config_gate._walk_tree``: every directory the project-config walk visits,
+    # before ``os.scandir``, is screened with the ``os.path.realpath`` computed on the
+    # line above (so a linked directory aimed at a protected target is never listed).
+    # The walk is reached only through ``_config_paths`` (``_scan`` / ``folder_hold`` /
+    # ``project_config_requires_consent_to_spawn``) from the same off-loop callers above,
+    # so the inline anchor resolution runs on a worker thread, never the event loop.
+    "kiro_crew/agent_sdk/project_config_gate.py": 2,
 }
 
 # path relative to ``src`` -> number of ``pre_resolved=True`` containment claims.
