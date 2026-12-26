@@ -289,8 +289,9 @@ export default function BotChannelsSection({ slug, member, name, onChooseHarness
   // A denied row keeps its button: the denial is the host's last read, and a
   // restart reads the policy again (409 while it still denies). A row that
   // needs tokens has none: the host does not start it, so no restart connects it.
+  // A WeCom row whose Bot ID changed in place never starts: a restart cannot help it.
   const restartable = live
-    ? connections.filter((c) => c.valid && !c.refused && !c.held && !needsTokens(c, slackRelay))
+    ? connections.filter((c) => c.valid && !c.refused && !c.held && !c.bot_id_changed && !needsTokens(c, slackRelay))
     : []
   return (
     <section className="flex flex-col gap-1.5" data-testid="bot-channels">

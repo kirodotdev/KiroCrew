@@ -190,6 +190,8 @@ describe('BotChannelsSection', () => {
         i18nT('pages.membersPage.bot_channels_status_bot_id_changed'))
       // They wrote to the Bot ID it had before: nothing to add here.
       expect(screen.queryByTestId('bot-channel-wecom-refused')).toBeNull()
+      // It never starts, so no restart is offered.
+      expect(screen.queryByTestId('bot-channel-restart-wecom')).toBeNull()
     })
 
     it('asks for a restart, not the preview, once the preview a row was held for is on', async () => {

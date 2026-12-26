@@ -188,6 +188,7 @@ for (const theme of ['dark', 'light']) {
   const changed = page.getByTestId('bot-channel-wecom')
   await changed.waitFor()
   check(`${theme} bot id changed: says so`, /Bot ID was changed outside this page/.test(await changed.textContent()))
+  check(`${theme} bot id changed: offers no restart`, (await page.getByTestId('bot-channel-restart-wecom').count()) === 0)
   await shot(page, `16-bot-id-changed-${theme}`)
   await page.close()
 
