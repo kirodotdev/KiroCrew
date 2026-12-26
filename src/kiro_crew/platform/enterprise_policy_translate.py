@@ -100,7 +100,6 @@ from kiro_crew.platform.governance import _ORDINAL_SCALES, MODE_ALLOW, MODE_DENY
 from kiro_crew.platform.governance_parts.baseline import BASELINE_CONTROLS
 from kiro_crew.platform.governance_parts.catalog import SCOPE_CATALOG
 from kiro_crew.platform.governance_parts.matching import _MATCHERS, _expand, _path_allowed
-from kiro_crew.trust_patterns import lookalike_safe_fold
 
 logger = logging.getLogger(__name__)
 
@@ -582,16 +581,7 @@ def _folds(row: Managed) -> bool:
 
 
 def _key(pattern: str, row: Managed = _DEFAULT_ROW) -> str:
-    """*pattern* folded as the row's allow matcher folds it, so two entries merge only
-    when that matcher cannot tell them apart: hosts fold wide, names keep a character
-    that would fold to ASCII (``lookalike_safe_fold``)."""
-    if not _folds(row):
-        return pattern
-    return (
-        pattern.strip().casefold()
-        if row.matcher == "host"
-        else lookalike_safe_fold(pattern.strip(), str.casefold)
-    )
+    return pattern.strip().casefold() if _folds(row) else pattern
 
 
 def _is_glob(pattern: str, row: Managed = _DEFAULT_ROW) -> bool:
@@ -773,7 +763,7 @@ def _without_denied(
 ) -> List[str]:
     for entry in denied:
         # Removing the equal entry is not enough: what is left may still admit it.
-        allowed = [p for p in allowed if not _deny_meets(p, entry, row)]
+        allowed = [p for p in allowed if _key(p, row) != _key(entry, row)]
         globs = [p for p in allowed if _is_glob(p, row) and _may_meet(p, entry, row)]
         if any(_matches(entry, p, row) for p in globs):
             raise Unrepresentable(f"{capability}: deny {entry!r} inside an allowed glob")
@@ -784,19 +774,6 @@ def _without_denied(
             if globs:
                 raise Unrepresentable(f"{capability}: deny {entry!r} beside an allowed glob")
     return allowed
-
-
-def _deny_meets(allowed: str, denied: str, row: Managed) -> bool:
-    """Whether the deny matcher refuses literal *allowed* as *denied* reads it.
-
-    A deny folds wider than an allow (``matching._DENY_MATCHERS``): the wide
-    ``casefold``, and a host without its trailing dots. Subtraction reads the deny
-    side, so an allowed look-alike of a denied name is never kept.
-    """
-    if not _folds(row):
-        return allowed == denied
-    a, d = allowed.strip().casefold(), denied.strip().casefold()
-    return a == d or (row.matcher == "host" and a.rstrip(".") == d)
 
 
 def _sorted_unique(patterns: List[str], row: Managed) -> List[str]:

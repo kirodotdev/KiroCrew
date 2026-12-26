@@ -97,7 +97,7 @@ can reorder strictness or redefine matching):
 - `_ORDINAL_SCALES`: `approval = yolo < auto < interactive`;
   `sandbox = off < standard < cc < strict` (verified against `sandbox_tiers.py`);
   `command_chains = whole < each`.
-- `_MATCHERS` — exactly **seven**: `identifier` (ASCII case-insensitive), `command`
+- `_MATCHERS` — exactly **seven**: `identifier` (case-insensitive), `command`
   (case-sensitive `fnmatchcase`), `path`, `host`, `mcp` (a `@server` grant covers
   `@server/tool`), `origin` (a `scheme://host[:port]` origin in browser form, used by
   `dashboard_origins`) and `ip` (an IP literal compared in canonical form, used by
@@ -106,7 +106,6 @@ can reorder strictness or redefine matching):
   which under `boot.fail_closed` aborts governance boot — so this list is
   load-bearing, not descriptive. Extend it only through
   `register_matcher`/`register_scope`, which validate the name.
-  On the allow side the `identifier` and `mcp` matchers, and an MCP grant key (`canonical_non_shell_trust_key`), keep a non-ASCII character that would fold to ASCII as written and fold every other one as before (`trust_patterns.lookalike_safe_fold`; `Ü` still matches `ü`). A plain Unicode fold would make a look-alike the same name: KELVIN SIGN lowers to `k` and `ß` casefolds to `ss`, so a tool spelled with one would reach the allow or grant of another. A deny keeps the wide `casefold` (`_match_denied_identifier`, `_match_denied_mcp` in `_DENY_MATCHERS`), so a look-alike of a denied name is still denied. Enterprise-policy translation keys entries with the same fold as the allow matcher (`_key`), so it never merges two entries the matcher keeps apart. Only a name holding such a character changes: its grant or allow no longer reaches the ASCII spelling, and that tool asks once again.
   The `path` matcher normalizes **only the queried item** (`_norm_item`: expand
   `~`/`$VAR` → `os.path.abspath`, which anchors a relative path to the host CWD
   and collapses `.`/`..`) and matches it against the operator's pattern **expanded
