@@ -15517,12 +15517,17 @@ launched; the transport is in `cloud/` ([cloud](cloud.md), "Pods on an app's hos
   that is not removed, `{}` otherwise (on Lightsail: `lightsail_instance`, `region`,
   `managed_node`, `delete_by_hand`). Each key is one the lanes in this repository fill; a key
   only a downstream lane would fill is not added. No call reads these to decide anything. The pods an app started are
-  `LaunchJob.app_pods`, written under the launch lock through `LaunchJobStore.update`; every
-  verb but `up` refuses another name (`unknown_pod`). A new name an `up` added goes back
+  `LaunchJob.app_pods`, written under the launch lock through `LaunchJobStore.update` and
+  synced to disk; every verb but `up` refuses another name (`unknown_pod`). An `up` holds a
+  new name in memory while its bundle is built, counted against the limit, and puts it on
+  the record only right before it sends `start` (`_record`), so a gateway that stops during
+  the build leaves no name for a job the host never got. A `down` the host refuses
+  `not_this_apps_pod` (another host record's pod of that name) gives the name back and
+  leaves that pod. A new name an `up` added goes back
   only when nothing can run under it: that `up` failed before it sent `start`, or the host
   answered `start` with one of `host_pods_sdk._NOTHING_STARTED`. After a lost answer, a
   bundle that did not arrive or any other failure the name stays, so `down` and a detach
-  reach a pod that may have started. On a lane with forwards, `status`, `logs` and `pod_api` send their arguments and read their answer over a forward (`_answer`, the host job's `answer`), never in a script or its output the lane may keep; on a lane with no forwards a `pod_api` path with a query is refused `pod_send_unsupported`. Calls into a host's lane, and an `up`'s local bundle build (`host_pod_bundle.build`), run on a pool of their own (`MAX_HOST_POD_WORKERS`, 4, threads `kc-host-pods`), so a host that stops answering or a slow checkout never holds the gateway's shared pool. A token handout or a read's `answer` and the forward exchange that collects from it run on one worker call (`_listen_then_take`), so the listener's 90 seconds never run out while the second half waits behind other calls. Every forward `pod_open` opened is closed by one pre-exec stop (`app-host-pod-forwards`, `close_every_forward`) when the gateway restarts in place or ends in `os._exit`, as well as at `atexit`. Every `remove_host` pass on a host that may still run (the app's `remove`
+  reach a pod that may have started. On a lane with forwards, `status`, `logs` and `pod_api` send their arguments and read their answer over a forward (`_answer`, the host job's `answer`), never in a script or its output the lane may keep; on a lane with no forwards a `pod_api` path with a query is refused `pod_send_unsupported`. Calls into a host's lane, and an `up`'s local bundle build (`host_pod_bundle.build`), run on a pool of their own (`MAX_HOST_POD_WORKERS`, 4, threads `kc-host-pods`), so a host that stops answering or a slow checkout never holds the gateway's shared pool. A token handout or a read's `answer` and the forward exchange that collects from it run on one worker call (`_listen_then_take`), so the listener's 90 seconds never run out while the second half waits behind other calls. Every forward `pod_open` opened is tracked from the moment it opens until its kill returns, and closed by one pre-exec stop (`app-host-pod-forwards`, `close_every_forward`, every close at once) when the gateway restarts in place or ends in `os._exit`, by a blocking force-exit stop of the same name (`pre_exec_stops.register_force_exit_stop`) when a second signal forces the exit, as well as at `atexit`. Every `remove_host` pass on a host that may still run (the app's `remove`
   and each sweep retry) closes the host's forwards before its teardown, and the pass that
   records the host removed empties `app_pods`. A failed launch that left nothing, which an
   app can still read for a day, is `host_not_ready` to every pod call, counts against no
@@ -15542,38 +15547,61 @@ launched; the transport is in `cloud/` ([cloud](cloud.md), "Pods on an app's hos
 * *Opening.* `pod_open(job_id, name, *, request)` applies `pods_sdk.host_owner_refusal`
   (the rule `ctx.pods.mint_token` applies: `no_request`, `app_token`, `not_owner`), then
   refuses `pod_open_not_local` unless the browser is on the gateway machine
-  (`host_pods_sdk.browser_here`: `dashboard.origin.is_direct_local_request`, or a request on
-  the dashboard's own unix socket with no forwarding header; the link is the
-  gateway's loopback, so from another computer it would hand the token to that computer's
-  own port; a relay set up on the gateway itself reads as local), then opens a
+  (`host_pods_sdk.browser_here`: `dashboard.origin.is_direct_local_request` whose `Host`
+  names the port the connection arrived on, `origin.names_its_own_port`, or a request on
+  the dashboard's own unix socket with no forwarding header; the link is the gateway's
+  loopback, so a browser on another computer would open it on its own; a relay from
+  another computer delivers the browser's own port, as `cloud connect`'s 5599 does, and
+  one that keeps the port number reads as local), then asks the host's
+  `url` verb, which the pod CLI answers under `--expect-checkout` only while the pod holds
+  both `127.0.0.1` and `[::1]` on its port (`pod.link.browser_origin`; the host's end of
+  the forward reaches whichever family answers there), then opens a
   forward to the pod's port on the host behind a link relay that listens at the pod's own
   port on `127.0.0.1` and `[::1]` here for the forward's life
   (`host_pod_transport.open_browser_forward`, `host_pod_link_relay.LinkRelay`; a port
   either family has taken here, or a listener that fails on a host that has IPv6, refuses
   the open). The relay passes a connection on to the lane's forward, on a free
   `127.0.0.1` port, only when its first request head carries exactly one `Host` and it is
-  this link's name, and closes any other before a byte of it goes upstream: a pod of one
+  this link's name (on port 80 also without `:80`, as a browser sends it), and closes any
+  other before a byte of it goes upstream: a pod of one
   name has the same port on every host, so a tab still open on another host's link, with
-  that host's pod cookie, reaches no pod through it. `pod_open` then
+  that host's pod cookie, reaches no pod through it. Before the relay is made, one
+  `GET /api/version` naming the tagged link goes through the forward
+  (`host_pod_link_relay.admitted_name`): a pod of a commit that predates tagged links
+  answers `403 Host header not allowed`, and is opened at its untagged name instead.
+  `pod_open` then
   takes the pod's token over a second,
   short forward from the host's handout (started with the SHA-256 of a one-time secret, so
   no script or output holds the token), and returns the URL for that
-  response only, at the pod's own browser origin tagged with the host's job id
+  response only (`BrowserForward.link_url`). The URL carries a one-time hand-over target
+  (`?kc_open=<random>`, `LinkRelay.hand_over`), never the token: the relay answers a `GET`
+  of it with a `303` to `/?token=…` on the same link, so the token leaves this machine's
+  relay only, and a browser on another computer whose link reached that computer's own
+  loopback sent it nothing of use. The URL is at the pod's own browser origin tagged with the host's job id
   (`dashboard.urls.pod_link_origin(port, job_id)`,
   `http://kc-pod-<port>-<job_id>.localhost:<port>`), never the dashboard's host, so the
   browser sends the pod no dashboard cookie, the pod's cookies stay in a jar of its own,
   and a pod of the same name (and so the same port) on another host gets another jar. A
   pod gateway admits every tag of its own link on its own port, on the `Host` and `Origin`
-  checks (`urls.untagged_pod_link_origin`): each tag is a `*.localhost` name on that same
-  port, so whatever serves one serves them all. The dashboard's own page reads only the
+  checks (`urls.served_pod_link_tag`, port 80 also with no port written): each tag is a
+  `*.localhost` name on that same port, so whatever serves one serves them all. Only the
+  link the pod serves counts, so a gateway that is not a pod admits no tag, even of a pod
+  link an operator added to its origins. The dashboard's own page reads only the
   untagged name as a pod served from this computer
   (`website/src/lib/loopbackHost.ts` `isUntaggedPodLinkHost`; `isPodLinkHost` reads both):
   a page on a tagged link is a forward from another host, so it takes the device sign-in
   and offers no app web origin (`remote-front-door`), since neither a loopback sign-in
   callback nor an app origin framed here reaches that host. Forwards live on
   `DashboardState.app_host_pod_forwards`, at most `MAX_FORWARDS_PER_APP` (4) an app, and
-  close after `FORWARD_SECS` (2 hours), on `pod_close`, on `down`, on `hosts_sdk.remove_host`
-  (the lifetime sweep included) and at exit.
+  close after `FORWARD_SECS` (2 hours), on `pod_close`, on `down`, on an `up` whose start
+  answer is lost or that rebuilds the pod, when the app is turned off or removed
+  (`teardown.notify_app_disabled`, `close_app_forwards`), on `hosts_sdk.remove_host`
+  (the lifetime sweep included, and a pass that only asks a launch or a sign-in restart
+  to stop) and at exit. An open still running when one of those closes its pod publishes
+  nothing (`_Opening.stopped`), and nothing is kept per host once the close returns. A
+  forward whose session ended frees its slot and is never handed out; a reopen of a pod
+  whose forward still carries the owner's tab keeps that forward and only takes a new
+  token, so a reopen that fails leaves the tab working.
 * *Audited.* One row per call: `hosts.pod.up`, `.status`, `.restart`, `.down`, `.logs`,
   `hosts.pod.api`, `hosts.pod.open`, `hosts.pod.close`, naming the job, the pod and the
   commit's first 12 digits, never a token.

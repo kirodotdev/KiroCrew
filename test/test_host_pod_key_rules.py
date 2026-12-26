@@ -867,7 +867,7 @@ def test_an_already_running_pod_reports_its_own_delivery_not_the_hosts_key(
     """Pod A booted signed out; pod B's delivery later saved the key on the host."""
     monkeypatch.setattr(host_job, "prepare", lambda: None)
     monkeypatch.setattr(host_job, "unit_active", lambda name: False)
-    monkeypatch.setattr(host_job, "already_running", lambda name, commit: {"status": "up"})
+    monkeypatch.setattr(host_job.job_up, "serving", lambda j, name: ({"status": "up"}, "a" * 40))
     monkeypatch.setattr(job_key, "has_key", lambda crew: True)
     args = ["pa", "a" * 40, "github", "0", "0", "-", hps.REPO_URL, "-", "main", "-"]
     host_job.write_state("pa", phase="up", key_state=job_key.NOT_DELIVERED)
@@ -972,7 +972,9 @@ def test_a_pod_that_booted_signed_out_is_not_signed_in_by_another_pods_key(
     monkeypatch.setattr(host_job, "prepare", lambda: None)
     monkeypatch.setattr(host_job, "unit_active", lambda name: False)
     monkeypatch.setattr(
-        host_job, "already_running", lambda name, commit: {"status": "up", "sign_in": boots[name]}
+        host_job.job_up,
+        "serving",
+        lambda j, name: ({"status": "up", "sign_in": boots[name]}, "a" * 40),
     )
     monkeypatch.setattr(job_key, "has_key", lambda crew: True)
     carry = hpk.Carry(True, hpk.KEY_PENDING, hpk.KEY_PENDING_NOTE)

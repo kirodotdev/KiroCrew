@@ -673,8 +673,11 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
         # session's log, trace spans, the member event log -- would die with the
         # process: drained as the graceful exit drains them, each bounded so a
         # wedged disk delays this exit, never holds it. Never raises.
-        from kiro_crew.pre_exec_stops import drain_queued_writes_blocking
+        from kiro_crew.pre_exec_stops import drain_queued_writes_blocking, run_force_exit_stops
 
+        # The children the pre-exec stops would end (a pod's browser forward) outlive
+        # an os._exit too: each owner's blocking stop ends them.
+        run_force_exit_stops()
         drain_queued_writes_blocking()
         # Again, for whatever the gateway audited while the sweep and those
         # drains ran (the graceful teardown is still going on the

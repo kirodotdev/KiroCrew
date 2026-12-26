@@ -1548,7 +1548,19 @@ def _url(cfg: PodConfig, args: argparse.Namespace) -> None:
         document = read_json.url(name, rt.derive_port(cfg, name))
         if getattr(args, "expect_checkout", None) is not None:
             # Read under the same lock: whether the pod the pin was judged for is up.
-            document = {**document, "status": "up" if read_json.running(cfg, name) else "down"}
+            up = read_json.running(cfg, name)
+            if up:
+                # A host job opens a browser forward to this port, and the forward reaches
+                # whichever loopback family answers there: the pod must hold both, as a
+                # local pod's link requires (``pod.link.browser_origin``).
+                from kiro_crew.pod.link import browser_origin
+
+                try:
+                    browser_origin(cfg, name, document["port"])
+                except rt.PodError as exc:
+                    _audit("pod.url", "failure", f"name={name}", error="link not held")
+                    _die(str(exc))
+            document = {**document, "status": "up" if up else "down"}
     print(json.dumps(document) if getattr(args, "json", False) else document["base_url"])
 
 
@@ -1642,7 +1654,8 @@ def _api_call(cfg: PodConfig, args: argparse.Namespace) -> None:
     error = ""
     try:
         name = rt.validate_name(name)
-        normalized = rt.api_path(args.path)
+        path = sys.stdin.readline().strip() if getattr(args, "path_stdin", False) else args.path
+        normalized = rt.api_path(path)
         status, raw = rt.pod_api(
             cfg,
             name,
@@ -1660,7 +1673,10 @@ def _api_call(cfg: PodConfig, args: argparse.Namespace) -> None:
     except Exception as exc:
         body = f"pod api failed ({type(exc).__name__})"
         error = type(exc).__name__
-    resources = f"name={name} method={method} path={normalized} status={status}"
+    # The row names the path without its query, as the gateway's rows do: a search's
+    # words are the pod's own text.
+    recorded = normalized.split("?", 1)[0]
+    resources = f"name={name} method={method} path={recorded} status={status}"
     if method not in rt.API_READ_METHODS:
         resources += " write=1"
     _audit("pod.api", "allowed" if ok else "failure", resources, error=error)

@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 from fake_pod_lane import FakeLaneEngine, FakeLaneTransport
+from host_pod_port_helpers import direct_browser_forward
 from test_host_pod_fake_lane import POD, _phase, _run, _state, world  # noqa: F401
 
 from kiro_crew.apps import host_pods_status_cache as cache
@@ -116,9 +117,7 @@ def test_one_up_one_hour_of_status_and_one_open(world, tmp_path, monkeypatch) ->
 
     # Both ends are on this one machine, where the pod already holds its own port, so
     # the browser forward takes a free one here (``test_app_host_pods_sdk`` pins the port).
-    monkeypatch.setattr(
-        tr, "open_browser_forward", lambda lane, port, _host: tr.open_forward(lane, port)
-    )
+    monkeypatch.setattr(tr, "open_browser_forward", direct_browser_forward)
     before = transport.counts()
     opened = _run(sdk.pod_open(jid, POD, request={"owner": True}))
     # The link's name resolves to loopback in a browser; here it is read on 127.0.0.1.

@@ -42,10 +42,31 @@ RECEIVER_PORTS = (47100, 47999)
 HANDOUT_PORTS = (48100, 48999)
 #: Seconds :func:`fetch_token` keeps trying to take the token.
 FETCH_TOKEN_SECS = 60.0
+#: How long a proven token connection waits for its reply: past the host's own bound on
+#: the mint (``host_pod_job.TOKEN_MINT_SECS``; a test pins it).
+TOKEN_REPLY_SECS = 90.0
 #: The most output of a script core reads; an answer past it has no result line.
 OUTPUT_KEPT = 24000
 #: Seconds core waits for a lane's ``run`` past the timeout it gave it.
 RUN_GRACE_SECS = 15.0
+#: The attribute :func:`owned_by` sets on a transport: the host record its scripts run for.
+OWNER_ATTR = "kchp_owner"
+
+
+def owned_by(transport: Any, owner: str) -> Any:
+    """*transport*, its scripts named for host record *owner* (``host_pod_job.check_owner``).
+
+    Two records on one account of one host (two gateways, two apps) share its pod names;
+    the host refuses one record a pod another started. A transport that takes no attribute
+    is returned as it is: its scripts name no record, and the host then checks none.
+    """
+    try:
+        setattr(transport, OWNER_ATTR, owner)
+    except (AttributeError, TypeError):
+        pass
+    return transport
+
+
 #: Seconds core waits for a lane's ``forward`` (or a forward's ``close``) past its ready time.
 FORWARD_GRACE_SECS = 5.0
 #: The audit row's error for a lane call that did not return in core's time.
@@ -144,7 +165,14 @@ def run_verb(
     and whatever else the lane raises.
     """
     files = getattr(transport, "job_files", host_pod_scripts.JOB_FILES)
-    text = host_pod_scripts.script(verb, *args, stdin=stdin, files=files)
+    text = host_pod_scripts.script(
+        verb,
+        *args,
+        stdin=stdin,
+        files=files,
+        owner=str(getattr(transport, OWNER_ATTR, "") or ""),
+        sent=int(time.time() * 1000),
+    )
     try:
         result = bounded(
             lambda: transport.run(text, timeout_secs=total_wait),
@@ -209,13 +237,20 @@ class BrowserForward:
     ``127.0.0.1`` and ``[::1]``, since the browser link's name
     (``dashboard.urls.pod_link_origin``) reaches both loopback families, and passes on to
     the lane's forward, on a free ``127.0.0.1`` port, only the connections whose request
-    names that link.
+    names that link. *host* is that name, as the pod admits it
+    (``host_pod_link_relay.admitted_name``).
     """
 
-    def __init__(self, forward: PodForward, relay: Any, local_port: int) -> None:
+    def __init__(self, forward: PodForward, relay: Any, local_port: int, host: str) -> None:
         self.forward = forward
         self.relay = relay
         self.local_port = local_port
+        self.host = host
+
+    def link_url(self, token: str) -> str:
+        """The URL a browser opens the pod at: a hand-over target the relay redirects to
+        the pod's sign-in with *token* (``LinkRelay.hand_over``), never the token itself."""
+        return f"http://{self.host}{self.relay.hand_over(f'/?token={token}')}"
 
     def alive(self) -> bool:
         return not self.relay.closed and self.forward.alive()
@@ -266,7 +301,9 @@ def open_browser_forward(
     (``pod_link_origin``) on its own port alone. ``127.0.0.1:<port>`` and ``[::1]:<port>``
     must be free here; a link relay listens on both for the forward's life
     (:class:`BrowserForward`) and passes on only the connections whose request's ``Host``
-    is *host*, so a tab still open on another host's link reaches no pod through it.
+    is *host*, so a tab still open on another host's link reaches no pod through it. A pod
+    too old to serve a tagged *host* is opened at its untagged name instead
+    (``host_pod_link_relay.admitted_name``).
     """
     from kiro_crew.cloud import host_pod_link_relay as relay
 
@@ -282,7 +319,16 @@ def open_browser_forward(
         for sock in listeners:
             sock.close()
         raise
-    held = BrowserForward(forward, relay.LinkRelay(listeners, upstream_port, host), remote_port)
+    try:
+        host = relay.admitted_name(upstream_port, host)
+        held = BrowserForward(
+            forward, relay.LinkRelay(listeners, upstream_port, host), remote_port, host
+        )
+    except BaseException:
+        for sock in listeners:
+            sock.close()
+        close_forward(forward)
+        raise
     return held, remote_port
 
 
@@ -400,13 +446,25 @@ def _raw_line(sock: socket.socket, limit: int) -> bytes:
     return got.split(b"\n", 1)[0] if b"\n" in got else b""
 
 
+def _refusal(line: str) -> Optional[HostPodError]:
+    """The host's ``{"ok": false, "code": ...}`` reply on a proven connection, else ``None``."""
+    try:
+        value = json.loads(line) if line.startswith("{") else None
+    except ValueError:
+        return None
+    if not isinstance(value, dict) or value.get("ok") is not False:
+        return None
+    return HostPodError(str(value.get("code") or "host_failed"))
+
+
 def fetch_token(transport: PodTransport, remote_port: int, secret: str) -> str:
     """Take the pod token the host's handout (``host_pod_job.serve``) holds. Blocking.
 
     The handout was started with the SHA-256 of *secret* alone, so the script that
     started it holds no secret. *secret* and the token cross the forward. A connection that
     sends anything else gets nothing, and the handout mints the token only for the one
-    that proves it.
+    that proves it. A mint the host refused comes back as its code on that connection, and
+    raises :class:`HostPodError` at once instead of being tried again.
     """
     forward, local_port = open_forward(transport, remote_port)
     try:
@@ -417,10 +475,13 @@ def fetch_token(transport: PodTransport, remote_port: int, secret: str) -> str:
             try:
                 with socket.create_connection((LOOPBACK, local_port), timeout=30) as sock:
                     sock.sendall(secret.encode("ascii") + b"\n")
-                    sock.settimeout(ACK_SECS)
+                    sock.settimeout(TOKEN_REPLY_SECS)
                     token = _line(sock, 8192)
                     if _TOKEN_RE.match(token):
                         return token
+                    refused = _refusal(token)
+                    if refused is not None:
+                        raise refused
             except OSError:
                 pass
             time.sleep(1.0)
@@ -449,6 +510,7 @@ __all__ = [
     "free_loopback_port",
     "open_browser_forward",
     "open_forward",
+    "owned_by",
     "parse_result",
     "run_verb",
     "send_bundle",

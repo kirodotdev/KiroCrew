@@ -106,6 +106,17 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Commands:
     return commands
 
 
+def _job_worktree(tree: Path) -> Path:
+    """*tree* as a worktree of the job's own clone leaves it: its ``.git`` file names that
+    clone's ``.git/worktrees/<name>`` (``job_env.worktree_clone``)."""
+    clone = Path(job_mod.job_env.clone_dir(job_mod.ROOT, PUBLIC_URL))
+    gitdir = clone / ".git" / "worktrees" / tree.name
+    gitdir.mkdir(parents=True, exist_ok=True)
+    tree.mkdir(parents=True, exist_ok=True)
+    (tree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    return tree
+
+
 # ── F1: lingering decides, not a bus ──
 
 
@@ -145,7 +156,9 @@ def test_lingering_that_cannot_be_turned_on_is_a_named_failure(host, enable) -> 
     with pytest.raises(job_mod.JobError) as caught:
         job_mod.user_bus()
     assert caught.value.code == "no_linger"
-    assert "sudo loginctl enable-linger ec2-user" in caught.value.detail
+    # The detail is a script's output: the command to run, never the login or sudo's text.
+    assert "sudo loginctl enable-linger USER" in caught.value.detail
+    assert "ec2-user" not in caught.value.detail and "is required" not in caught.value.detail
 
 
 def test_start_never_starts_the_unit_without_lingering(host) -> None:
@@ -249,6 +262,7 @@ def test_a_phase_past_its_deadline_is_stopped_and_failed(host) -> None:
     job_mod.write_state(POD, phase="provisioning")
     state = job_mod.read_state(POD)
     state["phase_at"] = time.time() - job_mod.PHASE_SECS["provisioning"] - 5
+    state["phase_mono"] = time.monotonic() - job_mod.PHASE_SECS["provisioning"] - 5
     job_mod.write_json(os.path.join(job_mod.pod_dir(POD), "state.json"), state)
     _unit(host, "active")
     seen = job_mod.status(POD)
@@ -426,8 +440,7 @@ def test_the_answer_line_fits_what_a_run_command_keeps(capsys) -> None:
 @pytest.mark.parametrize("outcome", ["stopped", "reclaimed"])
 def test_down_resets_both_units_and_removes_the_worktree_and_state(host, outcome) -> None:
     job_mod.write_state(POD, phase="up")
-    tree = Path(job_mod.ROOT) / "wt" / POD
-    tree.mkdir(parents=True)
+    tree = _job_worktree(Path(job_mod.ROOT) / "wt" / POD)
     host.on((job_mod.pod_bin(POD), "pod", "down"), (0, json.dumps({"outcome": outcome}), ""))
     assert job_mod.down(POD)["outcome"] == outcome
     for each in (job_mod.unit(POD), job_mod.token_unit(POD)):
@@ -618,7 +631,7 @@ def test_a_partial_clone_of_another_remote_is_refused_with_the_command(partial) 
     shown = hosts_sdk._redacted(caught.value.detail)
     assert "<secret>" not in shown
     command = shown.split("then try again: ", 1)[1]
-    assert command.startswith(f"git -C {work} rev-list ") and command.endswith(" --stdin origin")
+    assert command.startswith("for r in origin; do ") and f"git -C {work} rev-list " in command
     done = subprocess.run(
         ["bash", "-c", "set -o pipefail; " + command],
         capture_output=True,
@@ -920,11 +933,16 @@ def test_a_thin_or_present_bundle_carries_no_fill(unpublished) -> None:
         {"remote": "a b"},
         {"checkout": "relative/path"},
         {"checkout": "/tmp/a\nb"},
+        {"remotes": ["p", "o"]},
+        {"remotes": ["o", "-oops"]},
+        {"remotes": []},
+        {"remotes": "o"},
     ],
 )
 def test_one_bad_part_drops_the_whole_fill(bad) -> None:
     good = {"checkout": "/w", "head": "a" * 40, "boundary": ["b" * 40, "c" * 64], "remote": "o"}
-    assert hb.checked_fill(good) == good
+    assert hb.checked_fill(good) == {**good, "remotes": ["o"]}
+    assert hb.checked_fill({**good, "remotes": ["o", "p"]})["remotes"] == ["o", "p"]
     assert hb.checked_fill({**good, **bad}) is None
 
 
@@ -967,7 +985,7 @@ def test_a_commit_the_host_already_holds_needs_no_bundle(unpublished) -> None:
 def test_a_rollback_to_an_ancestor_a_bundle_carried_fetches_nothing(tmp_path, monkeypatch) -> None:
     """Two unpublished commits came in one bundle; a rebuild onto the first is local."""
     monkeypatch.setattr(job_mod, "ROOT", str(tmp_path / "hostroot"))
-    repo = tmp_path / "hostroot" / "repo"
+    repo = Path(job_mod.job_env.clone_dir(job_mod.ROOT, PUBLIC_URL))
     repo.mkdir(parents=True)
     _git(repo, "init", "-q", "-b", "main")
     for name in ("a", "b"):
@@ -1000,7 +1018,7 @@ def test_start_refuses_bases_the_host_does_not_keep(tmp_path, monkeypatch) -> No
     # machine running the test.
     monkeypatch.setattr(job_mod, "prepare", lambda: None)
     monkeypatch.setattr(job_mod, "unit_active", lambda _n: False)
-    repo = tmp_path / "hostroot" / "repo"
+    repo = Path(job_mod.job_env.clone_dir(job_mod.ROOT, PUBLIC_URL))
     repo.mkdir(parents=True)
     _git(repo, "init", "-q", "-b", "main")
     (repo / "a.txt").write_text("a\n", encoding="utf-8")
@@ -1008,17 +1026,18 @@ def test_start_refuses_bases_the_host_does_not_keep(tmp_path, monkeypatch) -> No
     _git(repo, "commit", "-q", "-m", "a")
     kept = _git(repo, "rev-parse", "HEAD")
     git = shutil.which("git") or "git"
-    assert job_mod.claimed_missing(kept) == ([kept], [])
+    assert job_mod.claimed_missing(kept, PUBLIC_URL) == ([kept], [])
     job_mod.keep(git, str(repo), kept)
-    assert job_mod.claimed_missing(f"{kept},{'e' * 40}") == (["e" * 40], [])
-    assert job_mod.claimed_missing("-") == ([], []) and job_mod.mode_present(git, str(repo), kept)
+    assert job_mod.claimed_missing(f"{kept},{'e' * 40}", PUBLIC_URL) == (["e" * 40], [])
+    assert job_mod.claimed_missing("-", PUBLIC_URL) == ([], [])
+    assert job_mod.mode_present(git, str(repo), kept)
     with pytest.raises(job_mod.JobError) as caught:
         job_mod.start(
             [POD, "a" * 40, "bundle", "47123", "10", "b" * 64, PUBLIC_URL, "e" * 40, "main", "-"]
         )
     assert caught.value.code == "bases_gone" and caught.value.detail == "e" * 40
     with pytest.raises(job_mod.JobError):
-        job_mod.claimed_missing("not-a-commit")
+        job_mod.claimed_missing("not-a-commit", PUBLIC_URL)
 
 
 # ── filling the versions a thin bundle needs ──
@@ -1112,7 +1131,7 @@ def test_a_deleted_file_needs_no_earlier_version(many_missing, tmp_path) -> None
     head = _commit(work, base, {"f0.txt": "only this file stays, changed\n"}, tmp_path, "rm")
     missing = hb.missing_bases(str(work), [base], head, time.monotonic() + 60)
     assert [b.path for b in missing] == ["f0.txt"]
-    listing = hb.fill_command(str(work), [base], head, "origin").rsplit(" | ", 1)[0]
+    listing = hb._fill_listing(str(work), [base], head)
     done = subprocess.run(
         ["bash", "-c", "set -o pipefail; " + listing],
         capture_output=True,
@@ -1161,8 +1180,8 @@ def test_fetch_bases_fetches_from_the_checked_upstream_never_a_promisors_url(
     m = many_missing
     real_upstream = hb.upstream
 
-    def _upstream(checkout: str, deadline: float) -> Any:
-        up = real_upstream(checkout, deadline)
+    def _upstream(checkout: str, deadline: float, **kwargs: Any) -> Any:
+        up = real_upstream(checkout, deadline, **kwargs)
         # After the upstream was checked, the promisor's URL reads as a git option.
         monkeypatch.setattr(hb, "_remote_urls", lambda *_a: {"origin": "--upload-pack=true"})
         return up
@@ -1220,6 +1239,7 @@ def test_a_key_wait_just_past_its_deadline_is_left_to_the_workers_cleanup(host) 
     job_mod.write_state(POD, phase="key_wait")
     state = job_mod.read_state(POD)
     state["phase_at"] = time.time() - job_mod.PHASE_SECS["key_wait"] - 5
+    state["phase_mono"] = time.monotonic() - job_mod.PHASE_SECS["key_wait"] - 5
     job_mod.write_json(os.path.join(job_mod.pod_dir(POD), "state.json"), state)
     _unit(host, "active")
     assert job_mod.status(POD)["phase"] == "key_wait"
@@ -1314,7 +1334,7 @@ def test_a_kept_commit_still_points_origin_at_this_ups_upstream(tmp_path, monkey
     import subprocess
 
     monkeypatch.setattr(job_mod, "ROOT", str(tmp_path / "hostroot"))
-    (tmp_path / "hostroot" / "repo" / ".git").mkdir(parents=True)
+    (Path(job_mod.job_env.clone_dir(job_mod.ROOT, PUBLIC_URL)) / ".git").mkdir(parents=True)
     ran: list = []
     monkeypatch.setattr(
         job_mod,
@@ -1324,7 +1344,7 @@ def test_a_kept_commit_still_points_origin_at_this_ups_upstream(tmp_path, monkey
     monkeypatch.setattr(job_mod, "must", lambda argv, *_a, **_k: ran.append(argv[3:]) or "")
     monkeypatch.setattr(job_mod, "mode_present", lambda *_a: True)
     job_mod.fetch(PUBLIC_URL, "a" * 40, "", time.monotonic() + 60, "main", POD)
-    assert ["remote", "set-url", "origin", PUBLIC_URL] in ran
+    assert ["config", "--replace-all", "remote.origin.url", PUBLIC_URL] in ran
 
 
 def test_a_repeated_up_prints_no_checkout_path_or_sign_in_detail(
@@ -1346,7 +1366,7 @@ def test_a_repeated_up_prints_no_checkout_path_or_sign_in_detail(
         "sign_in_problem": "expired at /home/someone",
         "build": "x",
     }
-    monkeypatch.setattr(job_mod, "already_running", lambda n, c: dict(pod))
+    monkeypatch.setattr(job_mod.job_up, "serving", lambda j, n: (dict(pod), "a" * 40))
     monkeypatch.setattr(job_mod, "unit_active", lambda _n: False)
     args = [POD, "a" * 40, "github", "0", "0", "-", PUBLIC_URL, "-", "main", "-"]
     answer = job_mod.start(args)
@@ -1364,11 +1384,11 @@ def test_the_shown_fetch_command_keeps_a_path_with_a_space_whole(tmp_path) -> No
 
     checkout = tmp_path / "My Projects" / "repo"
     checkout.mkdir(parents=True)
-    refused = hb._missing_refusal(str(checkout), "a" * 12, ["b" * 40], ["my remote"])
+    refused = hb._missing_refusal(str(checkout), ("a" * 12,), (), ["b" * 40], ["my remote"])
     command = str(refused).split("then try again: ", 1)[1]
     words = shlex.split(command)
-    assert words[:4] == ["git", "-C", os.path.realpath(checkout), "rev-list"]
-    assert words[-2:] == ["--stdin", "my remote"]
+    assert words[:4] == ["for", "r", "in", "my remote;"]
+    assert os.path.realpath(checkout) in words
 
 
 #: Where the owner's own pod of the same name is pinned: never under the job's ROOT.
@@ -1663,7 +1683,7 @@ def test_a_down_waits_for_a_start_that_has_launched_nothing_yet(host, monkeypatc
     probing, waiting, go = threading.Event(), threading.Event(), threading.Event()
     order: list[str] = []
     monkeypatch.setattr(job_mod, "prepare", lambda: None)
-    monkeypatch.setattr(job_mod, "kept", lambda _c: [])
+    monkeypatch.setattr(job_mod, "kept", lambda *_a: [])
     monkeypatch.setattr(job_mod, "bootstrap_python", lambda: "/usr/bin/python3")
     monkeypatch.setattr(job_mod, "launch", lambda *_a: order.append("launched"))
     monkeypatch.setattr(job_mod, "stop_job", lambda *_a, **_k: order.append("stopped"))
@@ -1688,6 +1708,19 @@ def test_a_down_waits_for_a_start_that_has_launched_nothing_yet(host, monkeypatc
     for each in (start, down):
         each.join(FALLBACK_TIMEOUT_SECS)
     assert order[0] == "launched" and "stopped" in order and out["outcome"] == "stopped"
+
+
+def test_a_refused_start_of_a_new_name_leaves_no_lock_file(host) -> None:
+    """A ``start`` refused before it wrote anything of the pod leaves nothing for a clean."""
+    lock = Path(job_mod.ROOT) / (job_mod.LOCK_LEAF % POD)
+    args = [POD, "a" * 40, "github", "0", "0", "-", PUBLIC_URL, "-", "main", "-", "nokey"]
+    with pytest.raises(job_mod.JobError) as refused:
+        job_mod.start(args)
+    assert refused.value.code == "invalid_argument" and not lock.exists()
+    job_mod.write_state(POD, phase="up", commit="a" * 40)
+    with pytest.raises(job_mod.JobError):
+        job_mod.start(args)
+    assert lock.exists(), "a name the host has keeps its lock until its down"
 
 
 def test_a_down_leaves_no_lock_file_and_a_waiting_verb_locks_the_new_one(host) -> None:
@@ -1752,7 +1785,9 @@ def test_a_handout_mints_no_token_for_another_checkouts_pod(tmp_path, monkeypatc
     with socket.create_connection(("127.0.0.1", port)) as conn:
         conn.sendall(secret.encode() + b"\n")
         conn.settimeout(5)
-        assert conn.recv(100) == b""
+        # The refusal by its code alone, and no token.
+        reply = json.loads(conn.recv(200))
+    assert reply == {"ok": False, "code": job_mod.NOT_OWN_POD, "detail": ""}
     thread.join(FALLBACK_TIMEOUT_SECS)
     assert out["error"] == job_mod.NOT_OWN_POD
 
@@ -1788,8 +1823,8 @@ def test_a_checkout_that_switches_branch_during_the_build_still_ships_its_commit
     work, public, head = partial
     real = hb.upstream
 
-    def _switch_then(checkout: str, deadline: float) -> Any:
-        up = real(checkout, deadline)
+    def _switch_then(checkout: str, deadline: float, **kwargs: Any) -> Any:
+        up = real(checkout, deadline, **kwargs)
         # Another branch is checked out after the build checked ``HEAD`` is *head*.
         tip = _git(work, "rev-parse", "origin/pr", lazy=False)
         tree = _git(work, "rev-parse", f"{tip}^{{tree}}", lazy=False)

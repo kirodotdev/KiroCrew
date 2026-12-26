@@ -207,10 +207,12 @@ def _audit(job: Any, operation: str, outcome: str, resources: str, error: str = 
 def _transport(job: Any) -> Any:
     """*job*'s lane transport to the attached host."""
     from kiro_crew.cloud import attach_engine
+    from kiro_crew.cloud import host_pod_transport as tr
 
-    return attach_engine.engine_for_job(job).pod_transport(
+    lane = attach_engine.engine_for_job(job).pod_transport(
         instance_id="", tag="", profile=job.profile, region=""
     )
+    return tr.owned_by(lane, job.id)
 
 
 async def _fresh(state: Any, job_id: str) -> Any:

@@ -475,6 +475,79 @@ def _drain(
         pass
 
 
+#: The most of a run's stderr that is kept, in bytes; the rest is read and dropped.
+RUN_STDERR_BYTES = 64 * 1024
+
+
+def _keep(stream: Any, cap: int, kept: bytearray, ended: Optional[threading.Event] = None) -> None:
+    """Read *stream* to its end, keeping its first *cap* bytes in *kept*. With *ended*, stop
+    at the first byte past *cap*, and set *ended* then or at the end."""
+    seen = 0
+    try:
+        for chunk in iter(lambda: stream.read1(65536), b""):
+            kept += chunk[: max(0, cap - seen)]
+            seen += len(chunk)
+            if ended is not None and seen > cap:
+                break
+    except (OSError, ValueError):
+        pass
+    finally:
+        if ended is not None:
+            ended.set()
+
+
+def _feed(stream: Any, data: bytes) -> None:
+    try:
+        stream.write(data)
+    except (OSError, ValueError):
+        pass  # the run ended first: its answer says how
+    finally:
+        try:
+            stream.close()
+        except (OSError, ValueError):
+            pass
+
+
+def _collect(proc: Any, data: bytes, timeout_secs: float) -> tuple[bytes, bytes, bool]:
+    """``(stdout, stderr, timed_out)`` of *proc* fed *data*, each read with a bound.
+
+    Core reads only the first :data:`~kiro_crew.cloud.host_pod_transport.OUTPUT_KEPT`
+    characters of a run's output, so a run that prints more is ended there, with enough
+    kept for core to see that its answer is too long to read.
+    """
+    from kiro_crew.cloud.host_pod_transport import OUTPUT_KEPT
+
+    # Four bytes for each character: whatever the encoding, the kept bytes hold at least
+    # OUTPUT_KEPT characters once the run printed more than that.
+    cap = 4 * OUTPUT_KEPT
+    out, err, ended = bytearray(), bytearray(), threading.Event()
+    workers = [
+        threading.Thread(target=_feed, args=(proc.stdin, data), daemon=True),
+        threading.Thread(target=_keep, args=(proc.stdout, cap, out, ended), daemon=True),
+        threading.Thread(target=_keep, args=(proc.stderr, RUN_STDERR_BYTES, err), daemon=True),
+    ]
+    for worker in workers:
+        worker.start()
+    deadline = time.monotonic() + timeout_secs
+    try:
+        if not ended.wait(timeout_secs):
+            raise subprocess.TimeoutExpired(proc.args, timeout_secs)
+        if len(out) >= cap:
+            kill_popen_tree(proc)
+        proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        for worker in workers:
+            worker.join(max(0.0, deadline - time.monotonic()))
+        if any(worker.is_alive() for worker in workers):
+            raise subprocess.TimeoutExpired(proc.args, timeout_secs)
+    except subprocess.TimeoutExpired:
+        kill_popen_tree(proc)
+        proc.wait()
+        for worker in workers:
+            worker.join()
+        return bytes(out), b"", True
+    return bytes(out), bytes(err), False
+
+
 class SshPodTransport:
     """``run`` and ``forward`` over ssh to one destination."""
 
@@ -518,11 +591,8 @@ class SshPodTransport:
             shared=bool(control),
         )
         data = (self.SCRIPT_PREFIX + script).encode("utf-8")
-        try:
-            out, err = proc.communicate(data, timeout=max(1.0, timeout_secs))
-        except subprocess.TimeoutExpired:
-            kill_popen_tree(proc)
-            out, err = proc.communicate()
+        out, err, timed_out = _collect(proc, data, max(1.0, timeout_secs))
+        if timed_out:
             return PodRunResult(-1, out.decode("utf-8", "replace"), "", timed_out=True)
         stdout = out.decode("utf-8", "replace")
         stderr = err.decode("utf-8", "replace")

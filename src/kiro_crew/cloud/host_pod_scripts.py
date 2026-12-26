@@ -13,9 +13,11 @@ argument.
 
 A lane may keep a script where others can read it (the built-in lane does, in the
 account's command history), so a script carries no secret anything the lane keeps can
-read: the job's source, a pod name, a commit id, a port, a size, a SHA-256 (of a bundle, or of the
-one-time secret that ``handout`` checks), the upstream URL and branch, an API path or a line
-count. No verb prints a secret or the pod's own text either: the lane may keep the output
+read: the job's source, a pod name, a commit id, a port, a size, a SHA-256 (of a bundle, of the
+one-time secret that ``handout`` checks, or of an upstream's URL), the public repository's URL,
+a branch, an API path or a line count. Any other upstream's URL, which may itself grant access
+(a secret gist), crosses the bundle's forward, named in the script by its SHA-256 alone
+(:func:`upstream_ref`). No verb prints a secret or the pod's own text either: the lane may keep the output
 the same way, so the pod's token and the answer of a read that holds the pod's text
 (``answer``) cross a port forward only. One verb reads a line on its standard input:
 ``key`` takes the pods' Kiro API key sealed to a receive key whose private half only the
@@ -48,6 +50,9 @@ CLAIMS = re.compile(r"(?:-|[0-9a-f]{40}(?:,[0-9a-f]{40}){0,7})\Z")
 #: The upstream a host fetches from, and its default branch (``host_pod_upstream``).
 REPO = host_pod_upstream.UPSTREAM_RE
 BRANCH = host_pod_upstream.BRANCH_RE
+#: ``start``'s upstream: the public repository's URL, or the SHA-256 of another's
+#: (:func:`upstream_ref`), whose URL then comes first on the receiver's stream.
+UPSTREAM = re.compile(r"(?:sha256:[0-9a-f]{64}\Z)|(?:" + REPO.pattern + ")")
 METHOD = re.compile(r"(?:GET|HEAD)\Z")
 #: ``start``'s last argument: the up waits for the pods' key (``host_pod_job_key``), or not.
 KEY_FLAG = re.compile(r"(?:key|-)\Z")
@@ -58,9 +63,13 @@ PACK = re.compile(r"[A-Za-z0-9_-]{1,16384}\Z")
 API_PATH = re.compile(r"/api[A-Za-z0-9/_.~%?&=+,:-]{0,1000}\Z")
 #: An ``answer``'s read; its arguments cross the forward, never the script.
 ASKED = re.compile(r"(?:status|logs|api)\Z")
+#: The host record a script names (``launch_job`` ids).
+OWNER = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+#: ``start``'s refusal on an attached host whose host pods folder is gone (:func:`script`).
+FOLDER_GONE = "host_folder_gone"
 
 VERBS: dict[str, tuple[re.Pattern[str], ...]] = {
-    "start": (NAME, COMMIT, MODE, NUMBER, NUMBER, SHA, REPO, CLAIMS, BRANCH, CLAIMS, KEY_FLAG),
+    "start": (NAME, COMMIT, MODE, NUMBER, NUMBER, SHA, UPSTREAM, CLAIMS, BRANCH, CLAIMS, KEY_FLAG),
     "status": (NAME,),
     "restart": (NAME,),
     "down": (NAME,),
@@ -129,6 +138,13 @@ CLEAN_SCRIPT = (
 )
 
 
+def upstream_ref(url: str) -> str:
+    """What ``start`` names upstream *url* by: :data:`REPO_URL` itself, else its SHA-256."""
+    if url == REPO_URL:
+        return url
+    return "sha256:" + hashlib.sha256(url.encode("ascii")).hexdigest()
+
+
 class ScriptRefused(ValueError):
     """A verb or an argument that is not one; nothing was built."""
 
@@ -138,6 +154,7 @@ class ScriptRefused(ValueError):
 JOB_FILES = (
     "host_pod_job_env.py",
     "host_pod_job_probe.py",
+    "host_pod_job_stop.py",
     "host_pod_job_token.py",
     "host_pod_job_up.py",
     "host_pod_job.py",
@@ -178,13 +195,20 @@ def script(
     *args: str,
     stdin: str = "",
     files: tuple[str, ...] = JOB_FILES,
+    owner: str = "",
+    sent: int = 0,
 ) -> str:
     """The Run Command script that runs *verb* with *args* on the host.
 
     *stdin* is the one line a verb of :data:`STDIN_VERBS` reads (and must have): it is
     written into the script as a quoted heredoc, the job's standard input, never an
     argument. *files* is :data:`JOB_FILES`, or :data:`ATTACHED_JOB_FILES` for the attach
-    lane, the only one whose job has :data:`KEY_VERBS`.
+    lane, the only one whose job has :data:`KEY_VERBS`. *owner* names the host record the
+    script runs for and *sent* is when the gateway built it, in milliseconds of its clock
+    (``host_pod_job.check_owner`` and ``fence``); either may be left out. On an attached
+    host a ``start`` refuses ``host_folder_gone`` when the host pods folder, which that
+    record's preflight made, is gone: a clean of a detach took it, and this script was
+    late.
     """
     if files not in (JOB_FILES, ATTACHED_JOB_FILES):
         raise ScriptRefused("the job's files are not one of core's sets")
@@ -200,6 +224,17 @@ def script(
             raise ScriptRefused(f"an argument of {verb} is not one")
     if (verb in STDIN_VERBS) != bool(stdin) or (stdin and not PACK.match(stdin)):
         raise ScriptRefused(f"the standard input of {verb} is not one")
+    if (owner and not OWNER.match(owner)) or not isinstance(sent, int) or sent < 0:
+        raise ScriptRefused("the record or the time a script names is not one")
+    named = "".join(
+        f"export {key}={value}\n"
+        for key, value in (("KCHP_OWNER", owner), ("KCHP_SENT", str(sent) if sent else ""))
+        if value
+    )
+    gone = ""
+    if verb == "start" and files == ATTACHED_JOB_FILES:
+        refused = RESULT_MARK + json.dumps({"ok": False, "code": FOLDER_GONE, "detail": ""})
+        gone = f'if [ ! -d "$D" ]; then echo {shlex.quote(refused)}; exit 1; fi\n'
     feed = f" <<'{_STDIN_END}'\n{stdin}\n{_STDIN_END}" if stdin else ""
     digest, packed = _job(files)
     writes = [f' && echo {data} | $B64D | gunzip > "$T/{name}"' for name, data in packed]
@@ -221,12 +256,14 @@ def script(
         f'  printf {shlex.quote(no_tools)} "$kchp_miss"\n'
         f"  exit {NO_TOOLS_EXIT}\n"
         "fi\n"
+        + named
+        + 'D="$HOME/kirocrew-host-pods"\n'
+        + gone
         + host_python.find_python(host_python.default_launchers(), minimum=JOB_PYTHON)
         + 'if [ -z "$KCHO_PY" ]; then\n'
         f"  echo {shlex.quote(no_python)}\n"
         f"  exit {host_python.NO_PYTHON_EXIT}\n"
         "fi\n"
-        'D="$HOME/kirocrew-host-pods"\n'
         'mkdir -p "$D"\n'
         f'K="$D/job-{digest}"\n'
         'J="$K/host_pod_job.py"\n'
@@ -261,4 +298,5 @@ __all__ = [
     "ScriptRefused",
     "job_digest",
     "script",
+    "upstream_ref",
 ]
