@@ -378,6 +378,8 @@ async def api_session_crew_log(request: web.Request) -> web.Response:
         payload = await asyncio.to_thread(_read_page, unit_id, start, end)
     except CrewLogError as exc:
         return _crew_log_refusal(exc)
+    except OSError as exc:
+        return _crew_log_read_failed(exc)
     # The page read builds its payload around the unit it opened, so answering
     # with that would hand a slot-addressed caller back an ACP id it never sent --
     # both a broken comparison and an internal identity on the wire. Same rule as
@@ -445,6 +447,8 @@ async def api_session_crew_log_projection(request: web.Request) -> web.Response:
             result = await asyncio.to_thread(projections.read_projection, unit_id, name)
     except CrewLogError as exc:
         return _crew_log_refusal(exc)
+    except OSError as exc:
+        return _crew_log_read_failed(exc)
     # ``session_id`` is what the CALLER asked about, not the unit the fold read:
     # a client polling by slot key compares this against the id it sent, and
     # answering with the resolved ACP id would both break that comparison and put
@@ -502,6 +506,8 @@ async def api_session_crew_log_projections(request: web.Request) -> web.Response
         warm = await asyncio.to_thread(projections.fold_session_warm, unit_id)
     except CrewLogError as exc:
         return _crew_log_refusal(exc)
+    except OSError as exc:
+        return _crew_log_read_failed(exc)
     folded = {name: warm.projection(name).to_dict() for name in projections.PROJECTION_NAMES}
     # ``session_id`` names what the CALLER asked about, the same rule the two older
     # reads follow: a client polling by slot key compares this against the id it
@@ -626,6 +632,20 @@ def _crew_log_refusal(exc: "CrewLogError") -> web.Response:
     return web.json_response({"error": exc.message, "code": code}, status=422)
 
 
+def _crew_log_read_failed(exc: OSError) -> web.Response:
+    """A segment the reader could not open, such as one another process holds
+    open without read sharing on Windows: 503, because the same read can succeed
+    once that handle closes. The message names no path."""
+    logger.warning("crew log read could not open the log: %s", exc, exc_info=True)
+    return web.json_response(
+        {
+            "error": "the crew log could not be read right now; try again",
+            "code": "crew_log_read_failed",
+        },
+        status=503,
+    )
+
+
 # --------------------------------------------------------------------------- #
 # The agent's door: unit-keyed reads the kirocrew-crew-log MCP server proxies
 # --------------------------------------------------------------------------- #
@@ -672,6 +692,8 @@ async def _offload_then_recheck(
         payload = await asyncio.to_thread(work)
     except CrewLogError as exc:
         return _crew_log_refusal(exc)
+    except OSError as exc:
+        return _crew_log_read_failed(exc)
     stale = await _stale_grant_refusal(request, operation, unit=unit, listing=listing)
     if stale is not None:
         return stale
