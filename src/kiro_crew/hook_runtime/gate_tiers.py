@@ -867,6 +867,7 @@ def _tier_deny_rules(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
                 reason_notes=denied_notes,
                 segments=True,
                 waived=waived,
+                posix_shell_only=posix_shell_only,
             )
             if reason:
                 return ToolHookResult.deny(reason)
