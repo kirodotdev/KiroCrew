@@ -1551,6 +1551,9 @@ chat is archived. A delete and private replacement therefore cannot change the
 chat between its header check and companion export. Each file is opened with
 its ancestors pinned and checked for containment, regular-file type and a single
 link; the header and archived transcript bytes come from the same descriptor.
+A chat with a sandbox floor (`chat_sandbox_floor`, or a record that cannot be looked
+for) is withheld as well, with its name and the reason in the gateway log: the archive
+carries no floor, so an import would start that chat at the gateway's looser tier.
 The manifest records `session_count` and `sessions_withheld`. A bell note an
 `incognito` or `temporary` chat published, or one that names such a chat, is
 marked `restricted` when delivered, and the archive's `notifications.jsonl` leaves

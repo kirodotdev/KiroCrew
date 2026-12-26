@@ -76,6 +76,9 @@ class _Log:
                 return {"app": app}
         return {}
 
+    def delete_in_flight(self, key: str) -> bool:
+        return False
+
 
 class _State:
     def __init__(self, *slots: _Slot, owners: dict[str, str] | None = None) -> None:

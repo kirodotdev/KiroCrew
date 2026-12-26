@@ -294,6 +294,10 @@ async def _remove_slot_for_history_key(
                 key,
                 ", ".join(released),
             )
+    from kiro_crew.chat_sandbox_floor import retire_floor
+
+    await retire_floor(state, key)
+
     # A deleted conversation keeps no MCP resource subscription (RFC §4.7); a key a
     # live slot or runtime still owns keeps them, as its cron jobs are kept above.
     # Bounded and fail-soft: the row is already gone. Call-time: keeps the gateway

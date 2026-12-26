@@ -39,6 +39,13 @@ ends, which removes pi's session file and pi-acp's map entry, or the session fro
 goose's own session store. Persistent sessions keep their records.
 
 The ordinary host sandbox and backend capability checks apply independently.
+`sandbox_mode` remains the requested spawn tier. The read-only `sandbox_level` on the
+ACP client, runtime and providers reports the live launch's recorded tier, or `""`
+when absent, ended or unmeasured. `LLMProvider` declares the capability with the
+safe empty default (H14). A shared session reads its runtime's record. Live
+chat-floor comparisons normalize it through `chat_sandbox_floor.applied_tier`;
+a lower request with an unknown or insufficient applied tier is refused, never
+restarted for a chat floor. A sufficient request keeps the operator's unwrapped-exec opt-in.
 Member memory requires no extra OS filesystem view, HMAC capability or platform
 isolation admission. See [the memory contract](memory-skills-hooks.md).
 
@@ -278,7 +285,9 @@ hides those logins from local agents, the proxy lends none
 `KiroCrewConfig.load()`, with the governance floor applied, read per request; an unreadable tier counts as strict, and so does a
 load that `KiroCrewConfig.load()` marked degraded -- an unparseable
 `config.json` or `config.local.json`, or a degraded `agent` section -- because
-that load stands field defaults in rather than raising). Under `strict` the
+that load stands field defaults in rather than raising). The channel also withholds
+logins when its session's live chat floor is `strict`, including a sub-agent's inherited
+floor, checked without IO whenever the stored lending policy is called. Under `strict` the
 guest routes nothing here (the published list is empty); a request that still
 arrives, from a list published before the tier changed, is read upstream
 anonymously, a private read's 401 reaching git as a 403 naming the strict tier,

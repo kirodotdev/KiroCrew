@@ -6684,6 +6684,19 @@ Decision + lifecycle:
   no longer on that runtime (its next turn replaced it), is shut down before any turn
   and `_create_shared_session()` runs once more, which opens it on the companion
   runtime or the parent's new one.
+  At start, saved parent/root chat floors are restored and the child snapshots its
+  parent's floor (`inherit_floor`); there is no live parent chain. After shared
+  session creation and the bounded MCP wait, `refuse_below_floor` checks the
+  returned client's runtime against the parent's floor. A lower requested mode
+  with an unknown or insufficient applied tier raises `ChatBelowSandboxFloor`,
+  saying to open a new chat and naming the required level. Only that returned session is
+  closed; the host is not killed, replaced or retried. A governance-clamped
+  sufficient runtime passes, as does a sufficient request with an unmeasured or
+  `off` applied tier under the operator's opt-in. Dedicated starts pass through
+  the allocator's same refusal gate. New companions request `session_tier` while
+  preserving the ordinary environment and MCP copying. Run finalization forgets
+  only unowned child cache entries, including a finished sub-agent parent's
+  temporary snapshot; chat records remain. Continuations inherit again at start.
   `SubagentInfo._session_sharing` / `_shared_provider`
   record the shared path. That provider is outside the session registry, and
   the run's turn goes on after its parent's has ended, so when no registered

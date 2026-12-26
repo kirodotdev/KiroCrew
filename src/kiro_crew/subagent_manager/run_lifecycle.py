@@ -17,10 +17,11 @@ they read unqualified are that module's, imported here for typing only; this mod
 no other.
 
 The manager fields this module uses. Writes: ``_completion_keep``,
-``_completion_keep_chars``, ``_process_handles``, ``_published_depths``, ``_report_tasks``,
-``_running_count``, ``_run_task_owners``, ``_tasks``, ``_teardown_gates``. Reads: ``_admission``,
-``_await_report``, ``_claim_finalize``, ``_default_timeout``, ``_default_turn_limit``,
-``_drain_queue``, ``_effective_turn_limit``, ``_fire_event``, ``_on_event``, ``_record_cost``,
+``_completion_keep_chars``, ``_process_handles``, ``_published_depths``,
+``_report_tasks``, ``_running_count``, ``_run_task_owners``, ``_tasks``,
+``_teardown_gates``. Reads: ``_admission``, ``_agents``, ``_await_report``,
+``_claim_finalize``, ``_default_timeout``, ``_default_turn_limit``, ``_drain_queue``,
+``_effective_turn_limit``, ``_fire_event``, ``_on_event``, ``_record_cost``,
 ``_release_slot``, ``_retain_process_handles``, ``_run_inner``,
 ``_schedule_cancel_recovery``, ``_sessions``, ``_sessions_under``, ``_shutting_down``,
 ``_sigkill_sessions``, ``_spawn_terminal_report``, ``_taskq_dependency_coordinator``,
@@ -906,6 +907,23 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             if not info.reaped:
                 await self._manager._teardown_run_session(info, session_key)
         finally:
+            # The floor the run inherited goes with its session, and so does the one its
+            # start noted for a sub-agent parent (``turn_session._start_session``), unless
+            # another run is on that conversation or was spawned by it. Every later start
+            # inherits again. A chat's own floor is never retired here.
+            try:
+                from kiro_crew.chat_sandbox_floor import forget_floor
+
+                live = list(self._manager._sessions.session_keys())
+                for run in self._manager._agents.values():
+                    if run is not info and not run.done:
+                        live.append(run.conversation_key or f"subagent:{run.id}")
+                        live.append(run.parent_session_key or "")
+                for held in (session_key, info.parent_session_key or ""):
+                    if held.startswith("subagent:"):
+                        forget_floor(held, live_keys=live)
+            except Exception:
+                logger.debug("sandbox floor retire failed for %s", info.id, exc_info=True)
             # Guard 2 of 3 — SLOT accounting on its own one-shot token, so
             # the count is released exactly once whichever terminal path
             # arrives first (and is NOT skipped just because the reaper set

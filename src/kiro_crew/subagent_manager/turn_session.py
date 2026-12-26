@@ -42,6 +42,12 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
+from kiro_crew.chat_sandbox_floor import (
+    ChatBelowSandboxFloor,
+    inherit_floor,
+    refuse_below_floor,
+    restore_saved_floor,
+)
 from kiro_crew.tool_permission import Evidence, Hit, ParentPolicyAuto
 
 from .pid_record import pid_incarnation
@@ -684,6 +690,11 @@ async def _start_session(
 ) -> tuple[Any, bool, bool, bool, bool]:
     """``acquire_session``'s start, shared or dedicated, with the same arguments and result."""
     _sa = _facade()
+    root_key = getattr(info, "root_session_key", "") or ""
+    for chat_key in (info.parent_session_key or "", root_key):
+        await restore_saved_floor(chat_key)
+    inherit_floor(info.parent_session_key or "", root_key)
+    inherit_floor(session_key, info.parent_session_key)
     # Each arm judges the backend it is about to start on before the session is
     # asked for; ``run_turn`` judges the session that came back once more.
     from kiro_crew import subagent_backend_guards as guards
@@ -850,6 +861,13 @@ async def _start_session(
         # dead server would cost every spawn the whole bound.
         parent = _parent_provider(self._manager, info.parent_session_key)
         await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS, seen_by=parent)
+    if use_session_sharing:
+        try:
+            for floored in (session_key, info.parent_session_key):
+                refuse_below_floor(getattr(client, "_runtime", None), floored)
+        except ChatBelowSandboxFloor:
+            await client.shutdown()
+            raise
     return client, is_new, _resumed, is_cc, use_session_sharing
 
 

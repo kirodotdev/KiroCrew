@@ -1168,6 +1168,7 @@ class TestSlotlessDeletionPreservesOverride:
         mgr.set_autocompact_pct(key, 55.0)
         state = MagicMock(spec=DashboardState)
         state._slots = {}
+        state.conversation_log = None
         state.sessions = mgr
 
         await _remove_slot_for_history_key(state, key)

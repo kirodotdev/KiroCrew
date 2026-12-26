@@ -53,7 +53,7 @@ async def _leave_a_refused_scratch_cwd(
     def hidden_inside_refused() -> bool:
         inside = Path(os.path.realpath(cwd)).is_relative_to(os.path.realpath(refused))
         return inside and _stored_cwd_is_hidden_scratch(
-            cwd, None, request.scratch_label, request.backend
+            cwd, None, request.identity.session_key, request.backend
         )
 
     if not await scratch_hop(hidden_inside_refused):

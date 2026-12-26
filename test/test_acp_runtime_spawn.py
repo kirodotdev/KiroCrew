@@ -359,6 +359,8 @@ async def test_runtime_spawn_passes_installed_path_through_exact_wrappers(
         "strip_python_env": True,
         "is_kiro_cli": True,
         "forward_ssh_auth_sock_out": [sys.platform != "win32"],
+        # Where the wrap reports the tier it built; this stand-in reports none.
+        "applied_tier_out": [],
         **({} if sys.platform == "win32" else {"forward_ssh_auth_sock": True}),
         # The session folder, whose project MCP files the wrap seals.
         "project_folder": str(runtime._work_dir),

@@ -471,6 +471,9 @@ def _write_sessions(
     *order* is the stem order to attempt, most-recent-first (the pre-pass's plan);
     ``None`` discovers and sorts the candidates here.
     """
+    # Imported here so the facade does not serve the name.
+    from kiro_crew.chat_sandbox_floor import has_floor
+
     stems = order if order is not None else _session_candidates(mc_real)
 
     manifest_base = _session_manifest_base(manifest, len(stems))
@@ -496,6 +499,11 @@ def _write_sessions(
                 # reaches it, and a restricted transcript (and its companions) must
                 # never travel.
                 if _transcript_header_verdict(_read_first_line_fd(transcript_fd)) is not None:
+                    withheld += 1
+                    continue
+                if has_floor(stem):
+                    # No archive carries a floor: imported, the chat would start looser.
+                    logger.warning("Export: left out chat %r, its sandbox floor stays here", stem)
                     withheld += 1
                     continue
                 members = 1
@@ -587,6 +595,8 @@ def _plan_sessions(
     member is sized by its logical page total (committed WAL included), the same
     bytes its backup writes, so the estimate does not undercount an active store.
     """
+    from kiro_crew.chat_sandbox_floor import has_floor
+
     candidates = _session_candidates(mc_real)
 
     manifest_base = _session_manifest_base(manifest, len(candidates))
@@ -602,7 +612,9 @@ def _plan_sessions(
             with _open_contained_file(mc_real, rel) as transcript_fd:
                 if transcript_fd is None:
                     continue
-                if _transcript_header_verdict(_read_first_line_fd(transcript_fd)) is not None:
+                if _transcript_header_verdict(
+                    _read_first_line_fd(transcript_fd)
+                ) is not None or has_floor(stem):
                     continue  # the writer counts the authoritative withheld total
                 members = 1
                 manifest_need = _manifest_entry_size(f"{prefix}/{rel.as_posix()}")

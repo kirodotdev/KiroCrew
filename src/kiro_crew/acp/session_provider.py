@@ -549,6 +549,8 @@ class AcpSessionProvider(LLMProvider):
     agent_turn_pending = _sp_agent_turns.agent_turn_pending
     stream_unsolicited = _sp_agent_turns.stream_unsolicited
 
+    sandbox_level: Any = property(lambda self: self._runtime.sandbox_level)  # see AcpRuntime's
+
     @property
     def sandbox_mode(self) -> str | None:
         """Spawn tier of this session's runtime (H14); a task step's tenant reports its run's."""

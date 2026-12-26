@@ -15947,7 +15947,115 @@ its writers' rule an App Kit contract: a deliberate pick bumps it, a pick the pi
 back puts it back (`chat_api/slot_model.py`), the runtime's respelling of a pin leaves it,
 and the gateway's own model write stamps `_model_runtime_pick_gen` with the generation it
 produced. A writer added later keeps that rule;
-`test/test_app_chat_slot_status_model_pick.py` pins the status's reading of it. `set_title` stores the
+`test/test_app_chat_slot_status_model_pick.py` pins the status's reading of it.
+Level 118 lets an app set a chat's sandbox floor **once, at creation**, before
+publishing its slot (`chat_sandbox_floor`). `open(sandbox=...)` accepts `auto`,
+`standard`, `cc`, `strict` or `off`, ordered by governance's sandbox scale
+(`off < standard < cc < strict`, `auto` read as `standard`). Unknown requests raise
+`SandboxFloorRefused(code="unknown_sandbox")`. A new chat cannot request less than
+the gateway (`sandbox_looser_than_gateway`). An omitted floor (`None`) preserves
+ordinary open behavior; `off` adds no record; an empty name is unknown.
+
+A live slot, saved app metadata **even without messages**, or a saved floor makes
+this an existing chat. Its saved floor must already cover the request; otherwise
+`SandboxFloorRefused(code="sandbox_floor_fixed")` changes no record, cache or slot.
+No record means no floor. Legacy keys never create records. No HTTP route takes a
+floor, and the SDK cannot change an established floor. A saved transcript whose
+metadata cannot be read is an existing chat too. It names no owner, so `open` refuses
+it to every app where the chat has a floor (`_own_saved_meta`).
+
+Records live in `vouched-executions/<sha256>.floor.json`, separate from execution
+vouches. The digest names the canonical session-key stem without its letter case,
+and the payload the stem it was made for: on macOS and Windows two spellings name
+one transcript, so both are held to one record, on every volume. `open` refuses the
+other spelling, and a floor for a key a live slot (`live_case_alias_reason`) or a
+saved transcript has in another letter case. This existing
+directory is hidden from sandboxes and refused by agent file tools. `save_floor`
+creates an absent record with an atomic write, synced with its directory, or checks
+an existing record without overwriting it. A process lock is enough: `GatewayLock`
+refuses a second gateway on the same data home. Missing records add no floor; unreadable, malformed,
+wrong-key or unknown-tier records refuse open and start. One function, `present`, asks whether a
+record or a transcript is there: only "not found" means no, and any other error (a folder that
+may not be searched, a file or a dangling link in the folder's place) keeps the chat closed or
+the record kept. Transcript edits,
+compaction and vouch withdrawal leave floors intact. An open that asks for no
+floor on a live slot reads no record and takes no lock: it answers as before level 118.
+
+SDK opens of one chat serialize disk judgment and slot publication (`open_lock`),
+and a start reads the chat's floor, and a delete retires it, under the same lock,
+one for every letter case. A creating open
+writes off-loop without publishing its cache, then
+checks that no slot, process or saved owner changed and no delete window is open.
+If another creator won, it undoes only its new record and retries ownership and
+fixed-floor judgment. A failed birth never removes a prior record. Concurrent
+floored opens therefore produce one birth and one fixed-floor check. Requested
+opens drain the transaction before delivering cancellation. Cache publication and
+mint do not yield.
+
+**A chat with a floor takes no link.** A turn on a linked session runs in that
+session's process, which the chat's record does not cover, so `link_refused` answers
+for both sides: the chat whose slot would be linked and the chat the link names. It
+asks only whether the record is there, so a damaged record counts. Where it cannot tell
+it raises, so the reopen fails with the chat closed and its link kept. Two doors ask it,
+in a worker thread; the reopen then refuses (`resume_conflict`) when the line names
+another link than the judged one. Reopening from history (`restore_inputs.reopened_link`) drops the link the transcript's
+line names, logs and audits it (`_refuse_foreign_link`) and opens the chat on its own
+session. A finished workflow whose chat is closed gets no `workflow-<run>` tab, which
+would be linked to that chat; the result stays on the run record
+(`workflow_inject._origin_takes_no_link`). The other doors cannot meet a floored chat:
+a restart takes only a link that names the chat's own transcript
+(`own_linked_session_key`), channel, cron and task-review tabs carry gateway names an
+app cannot take, and `open` sets none.
+
+A whole-install export leaves a chat with a floor out ([history](history.md)): the
+archive carries no floor, and an import sets none.
+
+Every start reads the chat's record off-loop (`restore_saved_floor`), a companion
+process its parent chat's. Sub-agents snapshot their parent's floor at start, with no
+live parent chain. Finished runs drop only unowned child cache entries. A later start
+restores and inherits again.
+
+The provider factory applies `session_tier` after the harness floor, and a floored
+key bypasses the warm pool. `refuse_below_floor(runtime, session_key)` is the single
+live-process decision: refuse only when the floor exceeds the **requested**
+`sandbox_mode` and the normalized recorded `sandbox_level` is unknown or lower.
+A governance-clamped sufficient process passes. A sufficient requested mode with
+an empty or `off` applied tier still honors the operator's unwrapped-exec opt-in.
+The exception is `ChatBelowSandboxFloor(code="chat_below_sandbox_floor")`: “Open a new
+chat to send this. This one needs the strict sandbox.” It never restarts, evicts or retries the process. Allocation
+return gates release the turn permit and leave the process registered; a refused
+shared child closes only its own newly returned session. Such a process exists only
+when it was already starting while `open` created the chat, or hosts sub-agents from
+before; it never got a message of the chat, so no steer, compaction or model switch
+needs a check of its own. A start whose record cannot be read is refused too, so no turn
+is there to steer either. That refusal is a plain `UnknownMemoryStore` naming the record: the
+next read may succeed, so its row keeps the unsent message for Resume.
+
+The dashboard appends the typed diagnostic without recording a runtime failure or
+triggering recovery. The row keeps that sentence and its code; its notice is the existing
+`session_stuck`, so a dashboard shows “Session stuck — please start a new chat.” in the
+reader's language, without the level. A turn an app started with
+`chat_slots.send` ends the same way: its task finishes and the row carries the code. The chat
+channels show the same sentence. They can because the exception is an `UnknownMemoryStore`,
+the start refusal they already show as worded and never charge to the session.
+
+History-route deletion retires unowned floors off-loop under that lock, through
+cancellation too. The record stays while the chat it names has a transcript, asked by
+the record's own spelling: where a volume ignores letter case the delete of either
+spelling took that file. A damaged record names no chat and stays while any letter case
+has one. Live slots and processes retain their floors; an unlink failure or a folder that
+cannot be read is logged and leaves the record. Closing and archiving retain floors. A new unfloored birth clears an
+absent record's stale cache before mint. Other delete paths can retain a stricter
+record. Peer chats, cron jobs, tasks and workflows do not inherit this floor.
+
+`sandbox_level` reports only the live launch's wrap output: a Crew profile's
+normalized tier, `off` for an explicit off exit, or empty before launch, after
+exit, for an unsupported provider, delegation, nested passthrough, no backend or
+a native Windows credential-mask launch. Status performs no IO or config reads.
+An app requiring actual confinement checks this value; a floor is a request,
+not proof that the host applied it. The value describes the process running at that
+moment: one started later, where the operator allows unsandboxed runs, is read again. Changing config cannot relabel a process.
+`set_title` stores the
 title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredacted, and
 withholds it when redaction fails; a stored title marks the slot `_dirty`, since the
 periodic flush saves only a dirty slot and the title lives on the metadata line.

@@ -31,7 +31,7 @@ def _stored_cwd_is_hidden_scratch(
     that starts unsandboxed hides nothing, so its cwd is kept too: its tier is
     ``agent.sandbox`` after the governance floor, raised to the ``agent.harness_sandbox``
     floor of the backend the provider factory selects for *session_key* and
-    *backend_override*.
+    *backend_override*, then to the chat's floor.
     Native Windows applies no scratch-root mask at all: a Kiro spawn is delegated to
     Kiro's own sandbox and Crew has no Windows sandbox backend, so the cwd is kept there.
     On every platform a cwd that is not a directory (the scratch sweep removed or
@@ -40,6 +40,7 @@ def _stored_cwd_is_hidden_scratch(
     from kiro_crew import platform_compat
     from kiro_crew.agent_scratch import scratch_root
     from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
+    from kiro_crew.chat_sandbox_floor import session_tier
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.crewmate_harness import crewmate_backend_pin
     from kiro_crew.members import select_provider_backend
@@ -67,7 +68,10 @@ def _stored_cwd_is_hidden_scratch(
                 ),
                 required_pick=None,
             )
-            if harness_sandbox_mode(backend, mode, cfg.agent.harness_sandbox) == "off":
+            mode = session_tier(
+                harness_sandbox_mode(backend, mode, cfg.agent.harness_sandbox), session_key
+            )
+            if mode == "off":
                 return False
     except Exception:
         # An unreadable config or backend counts as masked: the session then starts

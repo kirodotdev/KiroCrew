@@ -282,6 +282,10 @@ def _make_request(state, body, *, raw: str | None = None, gz: bytes | None = Non
     )
 
 
+class _StubState(SimpleNamespace):
+    """Weakly referenceable, as ``DashboardState`` is; a bare ``SimpleNamespace`` is not."""
+
+
 def _stub_state(st, monkeypatch, save=None):
     # A REAL _ChatSlot, not a hand-rolled fake: the fold routes import through
     # the shared materialiser, which sets ~20 slot attributes and re-runs the
@@ -306,7 +310,7 @@ def _stub_state(st, monkeypatch, save=None):
 
     monkeypatch.setattr(st, "save_slot_off_loop", save or _save)
     monkeypatch.setattr(st, "_sync_dashboard_slots", lambda _s: None)
-    state = SimpleNamespace(
+    state = _StubState(
         _slots={},
         # Mirrors DashboardState's construction accounting: a slot retracted
         # while it is built is absent from _slots but still counts against every

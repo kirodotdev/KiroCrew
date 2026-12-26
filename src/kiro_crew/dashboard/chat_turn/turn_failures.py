@@ -17,6 +17,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_capabilities import CapabilityError
+from kiro_crew.chat_sandbox_floor import ChatBelowSandboxFloor
 from kiro_crew.dashboard.chat_delivery import attachment_meta
 from kiro_crew.dashboard.chat_utils import (
     ERROR_KIND_META_KEY,
@@ -892,6 +893,19 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
     state = turn.state
     _memory_preparation_admitted = turn._memory_preparation_admitted
     session_key = turn.session_key
+    if isinstance(exc, ChatBelowSandboxFloor):
+        logger.warning("Dashboard chat refused in slot %s: %s", slot.key, exc)
+        _crew_log_error = type(exc).__name__
+        turn._crew_log_error = _crew_log_error
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        # The row's text names the tier; the dashboard shows this translated notice instead.
+        # shortcut: it does not name the tier; a notice of its own would.
+        _refusal_meta = gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SESSION_STUCK)
+        _refusal_meta["code"] = exc.code
+        slot.append("error", redact(str(exc)), "msg msg-err", meta=_refusal_meta)
+        # A fixed floor cannot be repaired by retrying or resetting this process.
+        return
     if _is_pre_spawn_refusal(exc):
         # An expected refusal before any agent process ran: the reason is
         # the whole story, and a traceback would read as a crash.

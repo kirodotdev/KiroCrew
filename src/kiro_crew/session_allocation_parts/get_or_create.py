@@ -56,6 +56,12 @@ from kiro_crew.aws_project_profiles import (
     bound_profile_env,
     configured_project_profiles,
 )
+from kiro_crew.chat_sandbox_floor import (
+    ChatBelowSandboxFloor,
+    floor_for,
+    refuse_below_floor,
+    restore_saved_floor,
+)
 from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
 from kiro_crew.mcp_gateway.claim import await_rekey_handoff
@@ -510,6 +516,11 @@ async def get_or_create(
         # session on this key (a replay), the release it will make is for THIS
         # permit and must not be swallowed as the old one's.
         self._owner.adopt_turn(reserved_key)
+        try:
+            refuse_below_floor(result[0], reserved_key)
+        except ChatBelowSandboxFloor:
+            self.release(reserved_key)
+            raise
         return result
 
 
@@ -582,6 +593,7 @@ async def _get_or_create_impl(
     scratch_parent = str(extra_factory_kwargs.pop("scratch_parent", "") or "")
     from kiro_crew.execution_context import read_session_execution
 
+    await restore_saved_floor(key)
     execution = await asyncio.to_thread(read_session_execution, key)
     member_context = execution is not None and execution.member_id is not None
     memory_mode = execution.memory_mode if execution is not None else "persistent"
@@ -1006,6 +1018,8 @@ async def _get_or_create_impl(
     elif app_launch_agent:
         # A pooled child was spawned as the pool's agent, never as this copy.
         pool_decision = "bypass_app_launch"
+    elif floor_for(key):
+        pool_decision = "bypass_sandbox_floor"
     elif memory_mode != "persistent" or extra_factory_kwargs.get("include_memory") is False:
         # A pooled child's session/new went out without what such a session
         # sends: on claude, the switch that keeps Claude Code's auto-memory out.
