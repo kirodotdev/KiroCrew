@@ -349,7 +349,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Fallback model",
-      "help": "Model tried when the active model's transient-retry budget is exhausted (throttle/capacity). Default 'auto' defers to the backend's availability-aware routing; a concrete model id (as advertised by the provider, e.g. 'claude-opus-4.8') is tried first with 'auto' as the final fallthrough; empty ('') disables fallback entirely (fail loudly, pre-feature behavior). A fallback swap is announced in chat, sticks until the primary recovers, and the serving model is recorded in every turn's stats — never silent.",
+      "help": "Model tried when the active model's transient-retry budget is exhausted (throttle/capacity). Default 'auto' defers to the backend's availability-aware routing; a concrete model id (as advertised by the provider, e.g. 'claude-opus-4.8') is tried first with 'auto' as the final fallthrough, except that a chat whose own model is that model stays on it and never moves to 'auto'; empty ('') disables fallback entirely (fail loudly, pre-feature behavior). A fallback swap is announced in chat, sticks until the primary recovers, and the serving model is recorded in every turn's stats — never silent.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": "auto"
@@ -2185,7 +2185,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Tool Approval Timeout (secs)",
-      "help": "How long a chat turn waits for a human to answer a tool-approval prompt before declining it and telling the user to resend. Kept well below the chat-turn ceiling on purpose: a window at or above it can never fire, so an unattended turn burns the whole ceiling and is then misreported as a turn timeout. Clamped to 30s..7200s, and additionally to 60s below the turn ceiling at load time.",
+      "help": "How long a chat turn waits for a human to answer a tool-approval prompt before declining it and telling the user to resend. In your own chat the card then stays open instead, and the agent goes on: after 30s while this holds its default, else after this long. Kept well below the chat-turn ceiling on purpose: a window at or above it can never fire, so an unattended turn burns the whole ceiling and is then misreported as a turn timeout. Clamped to 30s..7200s, and additionally to 60s below the turn ceiling at load time.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 600
@@ -2619,6 +2619,7 @@
         "empty_response_auto_continue": true,
         "empty_response_max_continues": 1,
         "autocompact_pct": 70.0,
+        "background_compaction": true,
         "context_cap": true,
         "worker_context_cap": false,
         "idle_compaction": false,
@@ -2739,6 +2740,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 70.0
+    },
+    {
+      "path": "session.background_compaction",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Background Compaction",
+      "help": "On a Kiro Agent dashboard chat (not a scheduled job's chat) whose Auto-Compact Threshold is 50% or more and whose model window is 400K tokens or more, write the summary in the background while the chat keeps working, starting 10 points below the lower of the threshold and 80%, and move the chat to a new session seeded with it between two turns, instead of stopping a turn to compact. Other chats keep the usual compaction. Read at each turn, so a change needs no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "session.context_cap",
@@ -3419,6 +3434,7 @@
         "writes_enabled": true,
         "lesson_extraction_enabled": true,
         "repeated_failures_notice": false,
+        "show_lesson_sweep_notice": false,
         "kind_routing": "enforce",
         "pref_kind_routing": "off",
         "extraction_instructions": "",
@@ -4084,6 +4100,20 @@
       "tags": [],
       "label": "Weekly Repeated-Failures Note",
       "help": "On: at most once a week, when an agent tool failure kept coming back during the last seven days, the bell gets one note that links to the Repeated failures card on the Memory page. Off by default; nothing is written to memory either way.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "memory.show_lesson_sweep_notice",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Show Removed-Lesson Notice in Chat",
+      "help": "On: when a new lesson makes the agent remove an older one that contradicts it, the chat that saved the new lesson shows a line naming both. Off by default; the agent is still told either way.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -5885,7 +5915,8 @@
       "defaultValue": {
         "servers": {},
         "auto_event_subscriptions": {},
-        "auto_event_sessions": []
+        "auto_event_sessions": [],
+        "inboxes": {}
       }
     },
     {
@@ -5972,6 +6003,35 @@
       "label": "*",
       "help": "",
       "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
+      "path": "channel_servers.inboxes",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": true,
+      "tags": [],
+      "label": "Inboxes",
+      "help": "Inbox name -> {session, address, path, account} for a local file, or {session, address, url, token} for an inbox service. session is the session key each message starts an untrusted turn in; address is what python -m kiro_crew.portable_events create printed; token is a secret://NAME reference to a Settings -> Secrets entry, never a value. Empty (the default) runs nothing. A bad entry is skipped with a warning. Takes effect after a restart.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {},
+      "requiresRestart": true
+    },
+    {
+      "path": "channel_servers.inboxes.*",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": true,
       "enumValues": null,
       "defaultValue": null
     },
@@ -8288,6 +8348,7 @@
       "defaultValue": {
         "max_live_per_app": 2,
         "lifetime_hours": 4,
+        "max_attached_per_app": 3,
         "sizes": [
           "light",
           "light-x86"
@@ -8321,6 +8382,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 4
+    },
+    {
+      "path": "app_hosts.max_attached_per_app",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Attached machines per app",
+      "help": "The most machines you already have, reached over SSH, that you may attach for one app. They cost nothing here and have no lifetime, so they do not count against Hosts per app. 0 stops attaching. Default 3; loads clamped to [0, 20].",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 3
     },
     {
       "path": "app_hosts.sizes",
@@ -9041,7 +9116,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Max processes",
-      "help": "Per-scope TASK budget: the cgroup TasksMax on Linux, which counts TASKS (threads), and the Job object ActiveProcessLimit on Windows. 0 is rejected by systemd, so 0 or unset means the module default. It sets no POSIX rlimit; the per-user process cap is the separate max_user_processes.",
+      "help": "Per-scope TASK budget: the cgroup TasksMax on Linux, which counts TASKS (threads), and the Job object ActiveProcessLimit on Windows. 0 is rejected by systemd, so 0 or unset means the module default. It sets no POSIX rlimit; the per-user process cap is the separate max_user_processes. Accepted up to 4294967295 (the Windows field's width); a larger value uses the module default.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null,
@@ -9071,7 +9146,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Max memory (MB)",
-      "help": "Per-scope RESIDENT memory ceiling: the cgroup MemoryMax on Linux and the Job object JobMemoryLimit on Windows. 0 is rejected by systemd, so 0 or unset means the host-proportional module default. It sets no POSIX rlimit; the virtual address-space cap is the separate max_address_space_mb.",
+      "help": "Per-scope memory ceiling. On Linux it is the cgroup MemoryMax, which counts resident memory. On Windows it is the Job object JobMemoryLimit, which counts COMMITTED memory, so an allocation is refused once commitments pass the limit even when little of it is in RAM. 0 is rejected by systemd, so 0 or unset means the host-proportional module default. It sets no POSIX rlimit; the virtual address-space cap is the separate max_address_space_mb. Accepted up to 17592186044415 (2^44 - 1, the Windows field's width in MB); a larger value uses the module default.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null,
@@ -12153,6 +12228,7 @@
         "crewmate_threads": false,
         "crewmates_in_agent_picker": false,
         "feature_previews": {
+          "bot_messaging": true,
           "installed_app_crew_api": true
         },
         "qr_session_until_restart": true,
@@ -12219,6 +12295,7 @@
         "language": "",
         "recent_tint_count": 0,
         "warm_task_brief_away_minutes": 30,
+        "smart_notification": false,
         "show_unread_dot": true,
         "expand_linked_items": false,
         "command_bar_enabled": true,
@@ -12719,10 +12796,11 @@
       "sensitive": false,
       "tags": [],
       "label": "Feature previews",
-      "help": "Which unreleased dashboard features are turned on under Settings > Developer > Feature previews, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off, except installed_app_crew_api, which reads as on until it is set false. Takes effect on the next dashboard read; no restart.",
+      "help": "Which unreleased dashboard features are turned on under Settings > Developer > Feature previews, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off, except bot_messaging and installed_app_crew_api, which read as on until set false. The dashboard reads a change on its next read; a preview the gateway reads at start (bot_messaging, slack_v2, mcp_events, channel_servers) starts or stops only after a gateway restart.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
+        "bot_messaging": true,
         "installed_app_crew_api": true
       }
     },
@@ -12783,20 +12861,6 @@
       "defaultValue": false
     },
     {
-      "path": "dashboard.feature_previews.background_compaction",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: background_compaction",
-      "help": "Turn on the 'background_compaction' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
       "path": "dashboard.feature_previews.bot_chat_app_tools",
       "kind": "core",
       "type": "boolean",
@@ -12822,7 +12886,7 @@
       "help": "Turn on the 'bot_messaging' feature preview.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": false
+      "defaultValue": true
     },
     {
       "path": "dashboard.feature_previews.bridge_approvals",
@@ -12932,6 +12996,20 @@
       "tags": [],
       "label": "Feature preview: explore",
       "help": "Turn on the 'explore' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.first_run_cards",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: first_run_cards",
+      "help": "Turn on the 'first_run_cards' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -13077,20 +13155,6 @@
       "defaultValue": false
     },
     {
-      "path": "dashboard.feature_previews.webhooks",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: webhooks",
-      "help": "Turn on the 'webhooks' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
       "path": "dashboard.feature_previews.widgets",
       "kind": "core",
       "type": "boolean",
@@ -13228,7 +13292,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Refresh Auto Titles",
-      "help": "Re-examine a session's auto-generated title as the conversation goes on, on the schedule set by title_refresh_every_turns. Off keeps the first auto title: the only refresh left is the one after the first turn for a title that began as a bare link, a ticket key or the truncated first message. Takes effect on the next turn; no restart.",
+      "help": "Re-examine a session's auto-generated title as the conversation goes on, on the schedule set by title_refresh_every_turns. Off keeps the first auto title: the only refresh left is one for a title that began as a bare link, a ticket key or the truncated first message. It comes after the first turn, or after a later one when the model found no topic in the first. Takes effect on the next turn; no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
@@ -13340,7 +13404,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Loop-stall Hard-exit Budget (secs)",
-      "help": "Seconds the gateway's event loop may go silent before it dumps all thread stacks and exits. Leave unset for the automatic default: 25 seconds for desktop/foreground launches and 90 seconds for a managed systemd/launchd service. An explicit value overrides both. Raise it on a host that does heavy subprocess work (long builds, test suites, many child reaps), which can wedge the loop briefly without being genuinely dead. Clamped to 10s..300s. The desktop app waits up to about five minutes before it restarts a silent gateway (about one minute on a Windows source install).",
+      "help": "Seconds the gateway's event loop may go silent before it dumps all thread stacks and exits. Leave unset for the automatic default: 25 seconds for desktop/foreground launches and 90 seconds for a managed systemd/launchd service, a pod, or a gateway whose own supervisor sets KIROCREW_SUPERVISED=1. An explicit value overrides the automatic choice. Raise it on a host that does heavy subprocess work (long builds, test suites, many child reaps), which can wedge the loop briefly without being genuinely dead. Clamped to 10s..300s. The desktop app waits up to about five minutes before it restarts a silent gateway (about one minute on a Windows source install).",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null,
@@ -14174,6 +14238,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 30
+    },
+    {
+      "path": "dashboard.smart_notification",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Smart notification",
+      "help": "When it is on, notifications that need nothing from you are no longer shown, make no sound, banner or push and are not forwarded to a chat app; the bell lists what waits on you and you answer it there. They are still stored, so turning it off shows them again. Read at each delivery; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "dashboard.show_unread_dot",

@@ -361,6 +361,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # is the load path's own tuple, so a method added there is writable here
     # without a second list to keep in step.
     "session.compaction_method": {"type": "enum", "values": list(COMPACTION_METHODS)},
+    # The Settings > Chat > Advanced switch beside the threshold. Read at each turn.
+    "session.background_compaction": {"type": "bool"},
     # Opt-in, because each idle compaction is a model call the user pays for.
     # The live config watcher applies a change: turning it off ends every
     # pending idle timer, so no restart is needed.
@@ -480,6 +482,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # the system notification, the top-bar pill). Settings → About writes it; a
     # required update is shown either way.
     "dashboard.update_reminders": {"type": "bool"},
+    "dashboard.smart_notification": {"type": "bool"},
     # Default shell for the built-in terminal panel (Settings → Display →
     # Terminal). "" = unset, use $SHELL / the platform default. The executable
     # check lives as an off-loop special case in the PATCH handler (a PATH
@@ -669,6 +672,9 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # Memory → Repeated failures: the opt-in weekly bell note
     # (dashboard/repeated_failures_notice.py). Default OFF in MemoryConfig.
     "memory.repeated_failures_notice": {"type": "bool"},
+    # Settings -> Memory: the chat line naming a contradiction-sweep removal
+    # (handlers/cron_lesson_supersede.py). Default OFF in MemoryConfig.
+    "memory.show_lesson_sweep_notice": {"type": "bool"},
     # Pinned memory (``pinned_memory.py``): curated so a setting.change card can
     # turn it on or off, as the Settings -> Memory switch already can (the
     # Advanced row links to that switch). ``resettable`` keeps the reset it had as

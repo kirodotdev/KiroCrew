@@ -345,6 +345,11 @@ METHOD_SESSION_CLOSE = "session/close"
 #: unlinking pi's session file and dropping the id from its own session map
 #: (pi-acp 0.0.34), so it is how a disposable pi session's record goes.
 METHOD_SESSION_DELETE = "session/delete"
+#: The standard ACP title verb (unstable), advertised as ``sessionCapabilities.title``.
+#: A REQUEST with ``{"sessionId": ..., "title": ...}``, answered ``{"title": ...}``.
+#: claude-agent-acp (0.115.0) takes it as the client's own name for the session, which
+#: no title it generates replaces (``client_claude_session_name``).
+METHOD_SESSION_SET_TITLE = "session/set_title"
 METHOD_COMPACTION_STATUS = "_kiro.dev/compaction/status"
 METHOD_CLEAR_STATUS = "_kiro.dev/clear/status"
 METHOD_AGENT_SWITCHED = "_kiro.dev/agent/switched"
@@ -1066,6 +1071,12 @@ class AcpEvent:
     raw_params_trusted: bool = False
     shell_classified: bool = False
     tool_call_id_reused: bool = False  # args contradict the id's cached ones: refused
+    #: A codex permission request's own ``{command, cwd}`` for a command Codex parsed
+    #: as one read/search, when its tool_call frame carried none. A CANDIDATE only:
+    #: it earns no trust here; for a child's request alone the session handle
+    #: rebuilds the event as that child's unknown command with this text and cwd
+    #: (``acp.codex_child_reads``). Never read by any gate.
+    codex_read_command: dict[str, str] | None = None
     #: spawn_target: the agent a KAS sub-agent spawn will start, read from the
     #: engine-written ``_meta.kiro.consent.resource`` of a consent-classified
     #: request (``_dispatch.kas_consent_tool``). Empty on every other event. The

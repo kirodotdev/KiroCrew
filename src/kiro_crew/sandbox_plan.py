@@ -230,11 +230,11 @@ class PlanHost:
     #: app's ``app.json``.
     kiro_agents_targets: tuple[str, ...] = ()
     #: The project MCP files of :attr:`SandboxRequest.project_folder`, the files and
-    #: folders a hook link reaches outside the hooks folder and the policy files the
-    #: governance variables name, sealed read-only. Names in the person's own folders,
-    #: so unlike the other seals they never refuse a writable exception, window or
-    #: carve-out that holds the folder: the seal is applied after those and lands on
-    #: top of them.
+    #: folders a hook link reaches outside the hooks folder, the configured
+    #: ``agent.kiro_hooks_dir`` folder and the policy files the governance variables
+    #: name, sealed read-only. Names in the person's own folders, so unlike the other
+    #: seals they never refuse a writable exception, window or carve-out that holds
+    #: the folder: the seal is applied after those and lands on top of them.
     project_mcp_targets: tuple[str, ...] = ()
     #: Namespace-only candidates for sealing a broken hook link's first absent name.
     #: Each pair is ``(absent_name, holding_folder)``. The namespace plan decides the
@@ -249,7 +249,8 @@ class PlanHost:
     #: Emitted only, never checked against an exception, window or carve-out, for the
     #: same reason as the targets: the person's project folder must stay writable.
     project_ancestor_guards: tuple[str, ...] = ()
-    #: The resolved Bot-move ledger (a moved Bot's held limits), sealed read-only.
+    #: The resolved Bot records that gate an approval (the Bot-move ledger and the
+    #: revoked-approvals record), sealed read-only.
     mate_ledger_targets: tuple[str, ...] = ()
     #: The running gateway's packaged install tree (both spellings), sealed read-only.
     #: Empty for an editable or from-source checkout.
@@ -1105,20 +1106,24 @@ def operator_readonly_layer(
     # agent can write the exception's own name, so it can swap the directory for a link
     # to a read-only sibling, and the next plan would then re-open that sibling. Only
     # the part BELOW the entry is judged, so an entry under a symlinked root (``/tmp``
-    # on macOS) still accepts the exceptions inside it.
+    # on macOS) still accepts the exceptions inside it. Pick the deepest entry holding
+    # it, through either spelling, so an entry named through a link still judges an
+    # exception named by its real path.
     linked: list[Refusal] = []
     for raw, probe in list(probes.items()):
-        holder = next(
+        holder, spelled = max(
             (
-                entry
+                (entry, spelling)
                 for entry in accepted
-                if path_within(probe.lexical, entry.lexical) and entry.lexical != probe.lexical
+                for spelling in dict.fromkeys((entry.lexical, entry.canonical))
+                if path_within(probe.lexical, spelling) and spelling != probe.lexical
             ),
-            None,
+            key=lambda pair: len(pair[1]),
+            default=(None, ""),
         )
         if holder is None:
             continue
-        below = os.path.relpath(probe.lexical, holder.lexical)
+        below = os.path.relpath(probe.lexical, spelled)
         if os.path.normpath(os.path.join(holder.canonical, below)) != probe.canonical:
             del probes[raw]
             linked.append(
@@ -1373,7 +1378,7 @@ def _namespace_plan(
     readonly.extend(path for path in host.relocated_crew_readonly if path not in kept)
     # Same relocation hole for the kiro agents tree (fork governance's specs).
     readonly.extend(path for path in host.kiro_agents_targets if path not in kept)
-    # The Bot-move ledger: the held limits the gateway's approval gates read.
+    # The Bot records the gateway's approval gates read: held limits, revoked approvals.
     readonly.extend(path for path in host.mate_ledger_targets if path not in kept)
     # The gateway's own packaged install tree: what it executes on its next start. Not
     # liftable by ``extra_visible_dirs`` (that list lifts masks, never seals), and the

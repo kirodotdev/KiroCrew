@@ -9,10 +9,6 @@
  * the page's hook order: the Sessions tab's driving list (its committed order
  * and fold) and the Schedules draft's retention flags.
  *
- * CAPTURED: Settings > Developer > Feature Previews shows a screenshot of the
- * Crewmates page in its "See what it looks like" dialog. A visible change here
- * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
- *
  * The `MembersPage` facade calls each hook here at the point its code sits in
  * the page's hook order, which `MembersPage.owners.test.tsx` pins: React runs
  * a component's effects in registration order, so moving one is a behaviour
@@ -709,12 +705,13 @@ interface MembersPageSidePanelProps {
   active: MemberRosterRow
   activeSlug: string
   activeMemberName: string
+  appStartSlot: string
 }
 
 /** The side panel, docked beside the thread or as an overlay, with the open reply thread over its tabs. */
 export function MembersPageSidePanel({
   layout, profileCard, drawers, rosterView, thread, sidePanel, profileFlight, navigation, activeName, active,
-  activeSlug, activeMemberName,
+  activeSlug, activeMemberName, appStartSlot,
 }: MembersPageSidePanelProps) {
   const { t } = useTranslation()
   // Files is the mate's own directory here, which its profile card already
@@ -903,6 +900,7 @@ export function MembersPageSidePanel({
     // its last good key through a refusal, and that key now belongs to
     // another session, whose remembered size a drag here must not take.
     persistSlot: confirmedSlot,
+    appStartSlot,
     // The width, though, is the page's own, whatever thread the bot is on: a
     // wake or a check-in starts a new thread, and a drag in a Sessions chat
     // must not resize this panel.

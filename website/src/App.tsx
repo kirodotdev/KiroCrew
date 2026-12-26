@@ -102,7 +102,7 @@ import { i18nT } from './i18n/t'
 import { KIRO_SIGN_IN_PATH } from './pages/developer/kiroSignInLink'
 import { useLanguageGeneration } from './i18n/useLanguageGeneration'
 import { isAppNavId } from './appNotificationBadges'
-import { lazyPage, ConnectionsRedirect, McpRedirect, TasksRedirect, ChatRedirect, OrchestratedRedirect, TerminalRoute, ShareTargetRedirect } from './shell/routes'
+import { lazyPage, ConnectionsRedirect, McpRedirect, TasksRedirect, ChatRedirect, OnboardingRoute, OrchestratedRedirect, TerminalRoute, ShareTargetRedirect } from './shell/routes'
 import { NAV_ITEMS } from './shell/nav/navItems'
 import { RailHeaderGlyph } from './shell/nav/railChrome'
 import { AdaptiveMobileRail } from './shell/nav/adaptiveMobileRail'
@@ -267,6 +267,8 @@ const MainRoutes = memo(function MainRoutes() {
       {/* A guide link opened as an address (`guide/GoLinkPage.tsx`). */}
       <Route path="/go/:kind/:id" element={<Suspense fallback={null}><GoLinkPage /></Suspense>} />
       <Route path="/terminal" element={<TerminalRoute />} />
+      {/* The address form of the `/onboarding` slash command. */}
+      <Route path="/onboarding" element={<OnboardingRoute />} />
       <Route path="/:builtinApp/*" element={<BuiltinAppRoute />} />
       <Route path="*" element={<ChatRedirect />} />
     </Routes>
@@ -820,7 +822,7 @@ export default function App() {
           {/* Inert does not reach what main portals out (the guide pill, a
               link preview, a page's Modal): take those off screen with it. */}
           <OffScreenOverlayScope offScreen={contentCovered || relayActive !== null}>
-          <ConnectionBanner covered={contentCovered} />
+          <ConnectionBanner covered={contentCovered || relayActive !== null} />
           <MigrationCheck />
           {/* Route-independent, unlike MigrationCheck: "you crashed" is true of
               the app, not of the page, and the launch after a crash rarely lands

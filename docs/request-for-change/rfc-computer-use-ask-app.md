@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Ask {{productName}}, a voice desktop agent in its own Mac app
 
-**Status:** Draft. Acceptance requested from a maintainer: no maintainer has accepted this RFC as a whole. The owner decisions below are the maintainer's, restated on #54695. Built and on `main`: Part A, the Ask app and its Settings row (Phase 1), in #54957, with the Ask app's Quit ending the panel's listening in #56322; Part B, the permissions card and the guide (Phase 2), in #54855; and D.5 to D.8, the hands-free session (the voice half of Phase 3), in #54861. Not built: D.2 (provider prewarm), D.3's stable partials, D.4 (early planning), D.10 (a duplex voice provider), Part C, and Part E apart from `voice.addressed`'s Model too slow row. #54861 took out, back to `main`'s behaviour, the provider prewarm and its warm at summon, the shared threshold module (E.5) and declared speeds for edition decision models (E.2); each can come back in its own pull request. For the built parts this RFC keeps the design intent and the reasons, and each section points to the spec that owns the shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.md) ("The desktop agent (macOS)", "The hands-free voice session", "The permissions card and the guide"), [`decisions.md` section 18](../system-specs/modules/decisions.md#18-the-desktop-agents-addressee-check-voiceaddressed) and [`stt-streaming.md`](../system-specs/modules/stt-streaming.md) ("The model-free endpoint"). Current state describes `main` before those pull requests, read at d59b8ba8e5, dcb669c3bf and 261733827d; the pointers were checked at e029a1d964. The one-contact rule is read from `computer-use.md` on `main` after #54882. The status moves to `partial` when a maintainer records acceptance here. This RFC amends the accepted [Computer Use desktop agent RFC](rfc-computer-use-desktop-agent.md), "the desktop RFC" from here on. Section G lists each amendment.
+**Status:** Draft. Acceptance requested from a maintainer: no maintainer has accepted this RFC as a whole. The owner decisions below are the maintainer's, restated on #54695. Built and on `main`: Part A, the Ask app and its Settings row (Phase 1), in #54957, with the Ask app's Quit ending the panel's listening in #56322; Part B, the permissions card and the guide (Phase 2), in #54855; and D.5 to D.8, the hands-free session (the voice half of Phase 3), in #54861. D.10, the place for a duplex voice provider, is built with no provider in it. Part C is built as C.0 changes it: the agent draws in an ordinary turn. Not built: D.2 (provider prewarm), D.3's stable partials, D.4 (early planning), Part C's Show, Note and Guide moves, and Part E apart from `voice.addressed`'s Model too slow row. #54861 took out, back to `main`'s behaviour, the provider prewarm and its warm at summon, the shared threshold module (E.5) and declared speeds for edition decision models (E.2); each can come back in its own pull request. For the built parts this RFC keeps the design intent and the reasons, and each section points to the spec that owns the shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.md) ("The desktop agent (macOS)", "The hands-free voice session", "The permissions card and the guide"), [`decisions.md` section 18](../system-specs/modules/decisions.md#18-the-desktop-agents-addressee-check-voiceaddressed) and [`stt-streaming.md`](../system-specs/modules/stt-streaming.md) ("The model-free endpoint"). Current state describes `main` before those pull requests, read at d59b8ba8e5, dcb669c3bf and 261733827d; the pointers were checked at e029a1d964. The one-contact rule is read from `computer-use.md` on `main` after #54882. The status moves to `partial` when a maintainer records acceptance here. This RFC amends the accepted [Computer Use desktop agent RFC](rfc-computer-use-desktop-agent.md), "the desktop RFC" from here on. Section G lists each amendment.
 
 **Changed since, not signed off:** on 2026-12-22 the owner decided that no build ships the Ask app (Part A) for now, because an install or an update must not bring a second app that the person was not told about. The panel opens from the shortcut and the menu bar item. The source stays in the repository.
 
@@ -26,14 +26,14 @@ There are six parts:
 
 - **A. The Ask app.** A small native app nested in `KiroCrew.app`. It never captures, never sends input, never asks macOS for a permission and never starts the gateway. It hands off to the running desktop app through one payload-free link. All grants stay with Kiro Crew.
 - **B. Permissions.** One card lists Accessibility and Screen Recording, with an Allow button on each row. A prompt appears only after that click. A small guide then sits under System Settings' list. It holds a tile of the app that the person can drag into the list. It closes when the grant is given or when System Settings closes. We never click, type or toggle anything in System Settings.
-- **C. Writing on the screen.** A click-through drawing layer owned by the gateway. Rings and arrows are pinned above the target window, and short notes sit on a full-display layer. New **Show** and **Note** moves in the desktop agent's own closed move set draw them. No LLM-facing tool is added.
+- **C. Writing on the screen.** A click-through drawing layer owned by the gateway, over every app. The desktop agent's own chat writes and draws on it in an ordinary turn, with two tools of its own (C.0).
 - **D. Voice.** Hands-free, full-duplex voice across the whole computer, through the speech provider seam (the providers an edition registers and the built-in ones). The panel keeps listening while it speaks, and the person can talk over a reply to stop it. Each utterance that ends is first judged as meant for the agent or not, so people talking to each other get no answer and no action. This RFC also adds an optional provider prewarm, a stable-partial signal computed in core, early planning while the person speaks, and spoken replies streamed one sentence at a time.
 - **E. Decision model fast path.** Realtime from the desktop RFC (its Phase 2), with four additions: edition decision models declare their speed, the decision model is warmed at summon, Auto sends long asks to Plan early, and the browser and desktop loops share one set of thresholds.
 - **H. The person's sessions.** The desktop agent reports on the person's sessions, finds one from a loose description and opens it in the main window. The panel does not change.
 
 What this RFC does not add or change:
 
-- no 12th tool, no new MCP server, and no change to the 11 `computer_*` tools. No new LLM-facing tool, with one exception (Part H). The desktop agent's own chat gets three read-and-open tools: `sessions_overview`, `sessions_find` and `open_in_app`. They are not a 12th `computer_*` tool and not an MCP server. Every other chat refuses them, and they add no listener;
+- no 12th tool, no new MCP server, and no change to the 11 `computer_*` tools. No new LLM-facing tool, with two exceptions, both for the desktop agent's own chat alone. Part H gives it three read-and-open tools: `sessions_overview`, `sessions_find` and `open_in_app`. Part C gives it `screen_draw` and `screen_clear`. They are not a 12th `computer_*` tool and not an MCP server. Every other chat refuses them, and they add no listener;
 - no `computer_use.*` scope, capability row or approval ordinal;
 - no prompt except from the person's click on a step;
 - no read or write of the TCC database, and no input event sent to System Settings;
@@ -46,6 +46,8 @@ The repository owner decided these points. This RFC designs within them.
 Decided by the owner on 2026-12-22, not signed off on this page yet: Ask {{productName}} is not finished, so it is a feature preview (`ask_kiro_crew`), off by default, that the person turns on in Settings, Developer, Feature Previews. While it is off, no way in shows, no new run starts, and the `kirocrew://ask` link opens that switch. No build ships the Ask app (above), so with the preview on the ways in are the shortcut and the menu bar item. Every other section describes the design with the preview on.
 
 Decided by the owner on 2026-12-23, not signed off on this page yet: Ask {{productName}} leaves a place for a real duplex voice backend that is built elsewhere. {{productName}} builds the interface and no backend, and the agent stays the one that thinks and acts. D.10 holds the contract. This changes three earlier lines of this RFC: D.9's first choice, a Non-goal and a rejected alternative.
+
+Decided by the owner on 2026-12-25, not signed off on this page yet: "the Orb says it can not draw on the screen; I want it to write and draw on the whole screen". The agent draws in an ordinary turn, for D3, when the person asks it to write, draw, mark or point, or asks where something is or how to find it on the screen. This changes Part C, whose only way to draw was a move of a loop that is not built, and one Non-goal. C.0 holds the change.
 
 | # | Decision |
 |---|---|
@@ -137,7 +139,7 @@ Decided by the owner on 2026-12-23, not signed off on this page yet: Ask {{produ
 
 - A second Electron app, a second Chromium, or a second microphone grant.
 - Moving the panel into the Ask app's own process (Alternatives, A-4c).
-- A model-facing drawing tool, free-form shapes, colors or images chosen by the model, or drawing parsed out of agent replies.
+- A drawing tool for any chat but the desktop agent's own, a free colour, font or image, a filled shape, or drawing parsed out of agent replies. (Until 2026-12-25 this line refused every model-facing drawing tool. The owner asked for one, and the desktop chat could only say that it cannot draw.)
 - Driving, reading the accessibility tree of, or sending input to System Settings during setup. Toggling a privacy switch for the person.
 - Changing what an ordinary chat or a Plan turn may do. The recorded "What no longer refuses" behaviour (`computer-use.md`) stands.
 - Listening while no voice session is open, or a wake word detected on the device. A voice session opens only from the person's click or shortcut.
@@ -327,6 +329,22 @@ Product copy is minimal (D8): short imperative labels and no explanatory paragra
   - Why it survives: the owner asked for both rows (D6). Allow only follows a click, the row never blocks the Ask app, and the screenshot switch stays the control for what leaves the Mac. Other chats and the Run check also use Screen Recording.
 
 ### C. Writing on the screen
+
+#### C.0 What is built, and how it differs from C.1 to C.10
+
+The agent draws in an ordinary turn, when the person asks it to write, draw, mark or point, or asks where something is or how to find it on the screen, and for no other answer. It has two tools of the desktop agent's own chat, offered and refused as Part H's are: `screen_draw` and `screen_clear`. [`computer-use.md`, "Writing and drawing on the screen"](../system-specs/modules/computer-use.md#writing-and-drawing-on-the-screen) owns the behaviour. Where this table and a later section differ, the table holds. C.2 and the Show and Note moves stay a design for the loop, which would draw through the same layer.
+
+| Section | Designed | Built, and why |
+|---|---|---|
+| C.1 | A ring and a caption from a move of the loop. No tool | A closed list of kinds (text, line, arrow, circle, box, path, ring), colours, widths and sizes, named by the model. The loop does not exist, and the owner asked the agent itself to draw |
+| C.3 | One window above the target | One window per display, at a level over application windows and under the panel, menus, notifications and macOS's own alerts, so those cover a drawing without a rule |
+| C.4 | Marks ordered above the target window | Marks of a window share the display's layer, so they go when that window moves, hides or is covered there, and when the person scrolls, clicks or types anywhere. An element is read again first, and refused when it is not surely the same |
+| C.5 | One line of 80 characters on a pill | Three lines of 80, with an edge and no pill: nothing is ever filled. Each text, and each call's strokes, carry the ghost |
+| C.6 | One drawing, 6 s, gone with the turn | A call adds, and sets one end for all that is shown: 15 s by default and 5 minutes at most. The agent's next action clears it, so it draws last. A turn that ends as it should leaves it, since the reply that says "look here" ends the turn |
+| C.8 | Reads and draws on System Settings | Strokes only. No text over it, and nothing at all while a password field has the focus (macOS says that secure keyboard entry is on) or a macOS security or permission window is open |
+| C.9 | Notes at a screen edge that fade under the pointer | Text where the agent puts it. The process reads no pointer; clicks go through |
+| - | Not said | No approval card for the two tools in this chat, in any mode but one that runs only proven reads. Decided on 2026-12-25. The bounds make it safe, not consent: clicks go through, the ghost, timed clearing, no text over System Settings |
+| C.10 | No model-facing drawing tool, since the Computer Use row would expose a 12th tool | The tools are no `computer_*` tools and that row does not expose them. The policy of one chat gives them, and the 11 stay frozen |
 
 #### C.1 What is drawn and who decides
 
@@ -547,7 +565,7 @@ The shipped behaviour: the same section, **Who an utterance is for.** and **What
 
 #### D.10 A place for a duplex voice provider
 
-A duplex backend hears the person and speaks in one session. This part is the contract such a backend can build against. Nothing here is built, and core ships no such provider. Without one, or when one fails, voice runs as D.1 to D.8 say.
+A duplex backend hears the person and speaks in one session. This part is the contract such a backend can build against. Core has the place and ships no such provider, so nobody sees a change until an edition registers one. Core reads the providers once, at boot. Without one, or when one fails, voice runs as D.1 to D.8 say.
 
 **What stays ours.** The agent writes every word that is spoken. Core decides who an utterance is for (D.8), redacts text before it is spoken, and stops a reply (D.7). The provider gets the microphone's audio and the text to speak. It gets no tool that acts, no screen and no chat history.
 
@@ -563,6 +581,7 @@ class DuplexSession(Protocol):
     async def send_audio(self, pcm16_16k: bytes) -> bool: ...     # mono; False once it takes no more
     async def say(self, say_id: str, text: str) -> None: ...      # one sentence, already redacted
     async def interrupt(self) -> None: ...                        # stop all speech asked for so far
+    async def end_audio(self) -> None: ...                        # the microphone ended: last transcripts, then the end
     def events(self) -> AsyncIterator[DuplexEvent]: ...
     async def close(self) -> None: ...                            # safe to call twice
 ```
@@ -572,26 +591,30 @@ class DuplexSession(Protocol):
 | `Transcript` | `text`, `final` | What the person said, in their words, never a model's summary of it |
 | `UtteranceEnd` | none | The person's turn ended. Only from a provider with `ends_utterances` |
 | `Speech` | `say_id`, `text`, `pcm16`, `sample_rate` | Audio for one `say`. `text` is what is about to be heard, set on its first piece and empty on the rest |
-| `SpeechEnd` | `say_id`, `reason` | `done`, or `interrupted` when the backend stopped it because the person spoke |
-| `Ended` | `code`, `message` | The session is over. `code` is a short fixed word; `message` holds no transcript |
+| `SpeechEnd` | `say_id`, `reason` | `done`, or `interrupted` when the backend stopped it by itself |
+| `Ended` | `code`, `message` | The session is over. `code` is `done`, or a short fixed word for a failure; `message` holds no transcript |
 
 An edition registers providers in `SpeechProviderRegistry` through an optional `duplex_providers()`, on the terms of the other two: only added, never replacing a built-in name, and never loaded from config. The names follow the live model seam proposed in [#58051](https://github.com/kirodotdev/KiroCrew/pull/58051) (`send_audio`, `events`, `Transcript`, `Speech`, `Ended`), so one adapter can serve both. That proposal lets its model act; this contract does not.
 
 **Two rules keep the agent the one that thinks.**
 1. **Core plays only speech it asked for.** A `Speech` with no `say_id`, an unknown one or a stopped one is dropped.
-2. **The words must be the agent's.** Core compares `text` with the sentence it sent, word by word and without a regex. When they differ, that audio does not play, and the sentence goes to the text-to-speech provider.
+2. **The words must be the agent's.** Core compares `text` with the sentence it sent, character by character and without a regex. Only white space, the form of quotes, a missing full stop or exclamation mark at the end, and a whole number that stands alone written as English words may differ. A sentence with more than words, whole numbers and sentence punctuation is never given to the backend and goes to text-to-speech at once. When they differ, or no audio comes in 1.5 s, that audio does not play, and the sentence goes to the text-to-speech provider.
 
 One contract then serves both kinds of backend. One kind reads text aloud. The other is a speech-to-speech model that answers by itself. Its adapter may give the model one tool that passes the person's request on, and return the agent's words as that tool's result, with the instruction to read them as written. The tool stays inside the adapter: core sees a `Transcript`, sends `say`, and applies the two rules. What such a model says by itself ("let me check", an answer of its own, a shorter version of the reply) is not played. The chat always shows the agent's own text.
 
 **One turn.** (1) The person opens a voice session. Core checks the caller and the person's choice, calls `start()`, and sends audio. (2) `Transcript` events fill the caption. (3) The utterance ends. (4) Core judges who it is for. (5) Words for the agent become the person's send, as in D.8. (6) Each sentence of the reply is redacted and goes to `say`. (7) `Speech` plays, and `SpeechEnd` closes the sentence. For words not meant for the agent, core stops at step 4 and sends no `say`.
 
-**A barge-in.** (1) Core's barge-in (D.7), or `SpeechEnd` with `interrupted`, says that the person speaks over the reply. (2) Core stops playback, marks every open `say_id` as stopped and calls `interrupt()`. (3) Late audio for those ids is dropped. (4) Listening never stops.
+**A barge-in.** (1) Core's barge-in (D.7) says that the person speaks over the reply. `SpeechEnd` with `interrupted` ends its own sentence alone: a backend may take the reply's echo for the person, and core's echo rule decides. (2) Core stops playback, marks every open `say_id` as stopped and calls `interrupt()`. (3) Late audio for those ids is dropped. (4) Listening never stops.
 
-**An error.** (1) `start()` gives a reason, `Ended` arrives, the connection drops, or a `say` gets no audio in time. (2) Core closes the session and does not use the provider again in this voice session. (3) The next words go to the speech-to-text provider. (4) Sentences not yet heard go to the text-to-speech provider. (5) One status line says so. Words cut off are kept for a press, as in D.6.
+**An error.** (1) `start()` gives a reason, `Ended` arrives, the connection drops, or audio stops inside a sentence. (2) Core closes the session, and the listening ends: the microphone is released, sound not sent is dropped, and the words in the field stay as a draft. Nothing listens in its place, since a second recognizer would need every permission check again in the middle of a capture. (3) An error says so. When the person starts listening again, the speech-to-text provider listens, until the choice changes or the page is loaded again. (4) Sentences not yet heard go to the text-to-speech provider; one heard in part is not read again. (5) After a changed choice the next start uses what is chosen.
 
-**The provider's own work.** Its login, transport, retries and session limit stay behind the interface. When its backend limits a session, it renews without an event, at a moment when nobody speaks. It keeps no audio and no text after `close()`, and its description says what the backend keeps.
+**A normal stop.** (1) The page ends the microphone. (2) Core calls `end_audio()`. (3) The provider sends the last `Transcript` events and ends `events()`; core waits 3 seconds at most. (4) Core calls `close()`.
 
-**The person's choice.** Only the owner picks a duplex provider, by name, in Settings. The choice is kept in a record that the agent cannot write, not in `config.json`: whoever writes it decides who hears the microphone. The notice beside it says: "While a voice session is open, {{provider}} hears the microphone, also while a reply plays and when other people speak." No session is open unless the person opened one (D.6).
+**The provider's own work.** Its login, transport, retries and session limit stay behind the interface. When its backend limits a session, it renews without an event, at a moment when nobody speaks. It keeps no audio and no text after `close()`, and its description, one plain sentence of at most 200 characters, says where the sound goes and what the backend keeps. Settings shows it before the owner picks the provider, and one without it is not registered. An optional `learn_more_url`, https only, is linked beside it.
+
+**The person's choice.** Only the owner picks a duplex provider, by name, in Settings. The choice is kept in a record that the agent cannot write, not in `config.json`: whoever writes it decides who hears the microphone. The line beside its button says that turning it on does not start listening, and that during a conversation with the panel it hears everything the microphone picks up, other people included, and speaks in place of the voice settings. The provider's own sentence stands under it. No session is open unless the person opened one (D.6). A conversation keeps the provider it opened with. A conversation has one recognizer from its start to its end. Without Computer Use, the preview or voice input it ends.
+
+The shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.md), **A duplex voice provider.**
 
 **The route.** One WebSocket on the gateway's existing listener, for the owner's own dashboard session on the Mac, with the origin check of `/api/ws/stt` and the gate of the desktop agent's other routes: no app token, no internal secret, and only while the `ask_kiro_crew` preview is on. `/api/ws/stt` alone would not do, because it also serves apps. Audio and transcripts are never stored or logged.
 
@@ -612,9 +635,9 @@ Plan turns stay routed by `model.route`.
 
 #### E.2 Declared speed for edition models
 
-- `DecisionModelEntry` gains optional `latency_ms: Optional[int] = None` and `max_in_flight: int = 1`. An entry that leaves `latency_ms` out is read as 1000 ms (`UNDECLARED_LATENCY_MS`).
-- `validate_registry` bounds a declared value: `latency_ms` from 1 to the entry's `timeout_ms` (at most `MAX_TIMEOUT_MS` 5000), and `max_in_flight` from 1 to 8. `entry_speed` is the one reading, and `decisions.provider` builds the entry's spec from it.
-- Defaults equal today's values, so no existing entry changes.
+- Built. `DecisionModelEntry` has optional `latency_ms: int | None = None` and `max_in_flight: int | None = None`. An entry that leaves them out is read as 1000 ms and one request.
+- `validate_registry` bounds a declared value: `latency_ms` from 1 to the entry's `timeout_ms` (at most `MAX_TIMEOUT_MS` 5000), and `max_in_flight` from 1 to 8. `decisions.provider.entry_spec` carries both to the entry's spec.
+- An omitted value is never checked and equals today's, so no existing entry changes and none can fail to boot.
 - Realtime and `voice.addressed` qualify on `gate.capabilities().latency_ms <= REALTIME_LATENCY_MS` (500), read from declared values, never from a provider's name.
 - While the selected decision model does not qualify, Settings' Decisions card shows the point as "Model too slow", in the warning colour, and not as the active one. Consent is unchanged.
 - A local preset counts only when its measured median is at most 500 ms.
@@ -652,15 +675,15 @@ The yes, no and pick thresholds, the risk stop, the addressee thresholds and the
 
 ### F. Modules, routes and settings
 
-The parts not built yet (C, D.2 to D.4, and E) add and change these modules. The built parts' files are listed in [`computer-use.md`, "Files"](../system-specs/modules/computer-use.md#files) and [`desktop-app.md`, "The nested Ask app (`Contents/Applications/`)"](../build/desktop-app.md#the-nested-ask-app-contentsapplications).
+The parts not built yet (C.2, D.2 to D.4, and E) add and change these modules. The built parts' files are listed in [`computer-use.md`, "Files"](../system-specs/modules/computer-use.md#files) and [`desktop-app.md`, "The nested Ask app (`Contents/Applications/`)"](../build/desktop-app.md#the-nested-ask-app-contentsapplications).
 
 | Side | New | Changed |
 |---|---|---|
-| Gateway | `computer_use/annotation_proc.py`, `computer_use/annotation.py`, `computer_use/desktop_agent/{planner,moves,loop,decide,records}.py`, `stt/stability.py`, the shared threshold module `decision_thresholds.py` | `overlay.py` (`own_windows`), `point_guard_macos.py`, `overlay_proc.py` (clamp), `decision_models.py`, `decisions/{consent,gate,provider}.py`, `platform/interfaces_runtime.py`, `speech_providers.py`, `core_stt_status.py`, `handlers/computer_use_desktop_agent.py` |
+| Gateway | `computer_use/desktop_agent/{planner,moves,loop,decide,records}.py`, `stt/stability.py`, the shared threshold module `decision_thresholds.py` | `overlay.py` (`own_windows`), `point_guard_macos.py`, `overlay_proc.py` (clamp), `decision_models.py`, `decisions/{consent,gate,provider}.py`, `platform/interfaces_runtime.py`, `speech_providers.py`, `core_stt_status.py`, `handlers/computer_use_desktop_agent.py` |
 | Website | none | the panel's step feed (C.5), the Decisions card (E.2) |
 
 - **Routes:** the parts not built add none. The built parts' routes are owner only, sit on the existing listener, and refuse app tokens and the shim credential; [`route-access.md`, "Picking an action name"](../system-specs/modules/route-access.md#picking-an-action-name) labels them.
-- **Settings:** none added beyond the feature preview's switch and the strict `desktop_text` consent scope of E.1, which the Decisions card's switch records. No other config key and no electron-store key. D.10 will add one owner-only record for the duplex provider the person picked.
+- **Settings:** none added beyond the feature preview's switch and the strict `desktop_text` consent scope of E.1, which the Decisions card's switch records. No other config key and no electron-store key. D.10 adds one owner-only record for the duplex provider the person picked, and its row on the setup card, drawn only when an edition registers one.
 - **Line caps:** `agent.py` is untouched, because no MCP server is added. A phase that grows a file toward the line cap splits it first.
 
 ### G. Amendments to the desktop RFC
@@ -793,7 +816,7 @@ The owner asked that a report is spoken or written in the chat, not shown in a n
 
 **Phase 2: permissions (B).** Done in #54855; the proof is in its description.
 
-**Phase 3: voice (D.2, D.5 to D.8, with E.2 and E.3).** D.5 to D.8 are done in #54861; D.2, E.2 and E.3 are not built. Exit criteria:
+**Phase 3: voice (D.2, D.5 to D.8, with E.2 and E.3).** D.5 to D.8 are done in #54861; E.2 is built; D.2 and E.3 are not. Exit criteria:
 1. Over 10 summons, the median time to the first partial on a registered provider is lower with prewarm.
 2. Criteria 2 to 10 (spoken replies, full duplex, the addressee check and the hands-free session) were met in #54861; the proof is in its description.
 
@@ -916,9 +939,9 @@ The owner asked that a report is spoken or written in the chat, not shown in a n
 13. Does any provider report speakers? If one does, add an optional speaker hint on partials and feed it to `voice.addressed`.
 14. Which act threshold keeps wrong acts at zero on the Phase 3 script while taking most requests without the name? Measure on the script and on 50 labeled utterances.
 
-15. Can a speech-to-speech model read the agent's sentences as written often enough to be used (D.10)? Measure how many sentences rule 2 sends to the text-to-speech provider. If it is many, only a backend that reads text aloud fits.
+15. Can a speech-to-speech model read the agent's sentences as written often enough to be used (D.10)? **Answered: yes.** In 420 turns over 60 replies, Amazon Nova 2 Sonic wrote every reply word for word, and Amazon Nova 2.5 Sonic never changed one it read, but it spelled out numbers and paths in 27% of its turns and stayed silent on Chinese, which is why rule 2 reads plain sentences alone; 29% of these turns, on a set that leans to numbers and paths, go to text-to-speech.
 16. How long after the last word does a backend with `ends_utterances` end the turn, and is that slower than core's silence endpoint? If it is, use core's.
-17. Does a backend that stops by itself also stop for the room, or for the reply's own echo (D.7)? If it does, its `interrupted` cannot be trusted as a barge-in.
+17. Does a backend that stops by itself also stop for the reply's own echo (D.7)? **Answered: yes.** Amazon Nova 2.5 Sonic did with the reply back in the microphone, so `interrupted` ends one sentence and only core stops a reply.
 18. Which languages does a duplex backend hear and speak? A voice session in any other language must keep today's providers.
 
 ## Spec and doc updates (same commits as the code)

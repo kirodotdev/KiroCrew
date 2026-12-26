@@ -42,9 +42,9 @@ def _whole_file_reads(monkeypatch) -> list[int]:
     calls: list[int] = []
     real = history_projection._split_transcript_bytes
 
-    def spy(data):
+    def spy(data, *args):
         calls.append(len(data))
-        return real(data)
+        return real(data, *args)
 
     monkeypatch.setattr(history_projection, "_split_transcript_bytes", spy)
     return calls
@@ -158,14 +158,15 @@ def test_a_lone_carriage_return_at_a_chunk_boundary_takes_the_whole_file_path(lo
     assert not list(path.parent.glob("*.tmp"))
 
 
-def test_a_row_that_is_not_utf8_still_refuses_the_write(log):
+def test_a_row_that_is_not_utf8_is_carried_through_byte_for_byte(log):
     path = _transcript(log, [b'{"role": "user"}\n', b"\xff\xfe broken\n"])
-    before = path.read_bytes()
+    rows_before = path.read_bytes().split(b"\n", 1)[1]
 
-    with pytest.raises(UnicodeDecodeError):
-        log.update_metadata_if(KEY, {"title": "t4"}, lambda m: True)
+    assert log.update_metadata_if(KEY, {"title": "t4"}, lambda m: True)
 
-    assert path.read_bytes() == before
+    head, rows_after = path.read_bytes().split(b"\n", 1)
+    assert json.loads(head)["title"] == "t4"
+    assert rows_after == rows_before
     assert not list(path.parent.glob("*.tmp"))
 
 

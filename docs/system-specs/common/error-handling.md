@@ -122,7 +122,6 @@ instead of the row simply disappearing.
 | Process spawn | Backend-specific executable resolver, including trusted-path checks where required; clear error if missing |
 | Sandbox refusal → task run (`kirocrew run`, a dashboard plan) | `task_planner.decompose` lets `SandboxCeilingUnsealable` and `SandboxUnavailableError` through. A run (`run()`, a replan in `run()`, `execute_plan` or `retry_from_task`) reads it as an empty plan through `run_reporting.decompose_recording_refusal`, so `run.error`, its notices and every record built from them carry the text an empty plan always gave; the refusal's own text is stored nowhere. Only two live readers show it: `kirocrew run`'s stderr line (`run_reporting.live_error`, a context value of the task that awaited the run) and the plan route's answer to the machine owner (`PlanSandboxRefused.refusal`, through `host_sandbox_refusal.plan_error_text`); anyone else gets `Could not generate a plan. Try rephrasing.`. The stack trace is logged at DEBUG only |
 | A host that does not answer (`kirocrew kas login`, the KAS engine manifest fetch, `kirocrew update` (its release feed and the manifest and wheel fetch), `kirocrew memory forget`, the policy fetch, a pinned download) | The message names what it was reaching and leads with the cause in plain words. `asset_downloader.network_failure_cause` reads it from the exception types and errno (urllib's `URLError.reason`, aiohttp's `os_error`), never their text: `connection refused`, `the host name could not be resolved`, `timed out`, `the connection was reset`, `the connection was closed`, `the host is unreachable` or `the network is unreachable` (the last four from a socket error's errno, which on Windows is the Winsock number the `errno` names hold there). Any other failure keeps the library's own text, which is then the only clue there is, and so does an aiohttp exception with no `host` (a connect timeout names its host only in its text). A site that already had its own rule keeps it: the policy fetch passes that other text through its sanitizer, `kirocrew update` shows its manifest and wheel failure redacted (`wheel_apply.shown_failure_text`), `kirocrew memory forget` answers a refused or missing dashboard socket at the credential mint with its own sentence pointing at the dashboard Memory page, and a pinned download (`download_to`) reports only the exception's type, because the text can carry a credentialed url; when that failure is not one of the causes above, it also logs one WARNING naming the label, the step (`install rename` of a verified file, such as a Windows hold outlasting the retry or a directory at the name, or `transfer`, such as a refused body read), the `errno`, `winerror` and exception type, and the redacted url, with no exception text |
-| Auto-Improvement git step (`auto_improvement/backend/clone_setup.py`) | A failed clone, branch list, checkout or fetch reports git's last 2 stderr lines after dropping blank lines and git's access-rights advisory (`Please make sure you have the correct access rights` / `and the repository exists.`), redacted and then bounded (500 characters for the clone, so a checkout fatal that names a long tracked path fits). When the first `fatal:` line sits outside those last 2 lines, it is reported alone instead: a failed checkout ends on git's recovery hint, not on its cause. The advisory follows every transport or auth fatal, so keeping it reports a repository problem in place of the `Permission denied (publickey).` line above it. |
 | App Store install clone, pinned fetch and pull (`apps/registry_pipeline/checkout.py`) | A credential-free (catalog or `index`-tier registry) fetch of an ssh remote whose output holds ssh's own `ssh: Could not resolve hostname` line returns `git_clone_failed_strict_ssh_route` with a fixed sentence: the fetch ran in the strict sandbox, which hides `~/.ssh`, so neither `~/.ssh/config` nor the ssh-agent applied, and a host reachable only through an ssh config route is installed from the operator's own clone with `kirocrew app install <dir>`. A row from a hand-added registry that is not granted yet and not build-pinned adds one fixed sentence naming Settings > Security > Registry trust: the grant lets later installs from that registry clone with the operator's git and ssh setup and run their install scripts (`registry_pipeline/install.py` picks it through `sources._registry_grantable`; a catalog row cannot be granted). It carries no proxy hint, because ssh never reads `HTTPS_PROXY`; an owner-credentialed clone and an HTTPS remote keep the network hint. A clone the git host refused read access to (its `do not have sufficient permissions` line, on a line git or ssh printed, never a `remote:` line) returns `git_clone_failed` with the fixed sentence `Git clone failed: this account has no read access to the repository.`, from the marker behind the registry index fetch's `no_access` cause. |
 | asyncio loop callback | A Windows Proactor reset repeated by its `connection_lost` close callback is warning-only; task-level connection resets and other exceptions remain ERRORs with crash breadcrumbs |
 
@@ -168,6 +167,18 @@ installed navigator's own ask. Both reads are the same
 keeps the draft dirty until the page unmounts, so a second ask was a second live
 confirm — one whose "keep my draft" cancelled a hand-off the first ask had
 already accepted. An ungated caller still asks through the navigator.
+
+A notice that renders a caught request error passes
+`report={reportForError(error)}`: the transport pins each failure's report to its
+rejection (`attachReport`), and `findReport`'s message match is only the fallback
+for a rejection nothing pinned. A proxy answers every request it gives up on with
+one body, so a message match names whichever request failed last. The crew
+switcher's list-failure notice and Settings' remote crews list notice both pin.
+
+A proxy timeout (HTTP 504 or 524) whose body carries no JSON `error`/`detail`/
+`message` field reads "The gateway took too long to answer (HTTP <status>)"
+(`friendlyErrText`); the proxy's own text stays on `ApiError.body` and in the
+report's `detail`. A gateway JSON message on such a status still wins.
 
 A failed run is a hand-off source too, not only a failed request. An
 expanded `failure` or `timeout` row in a scheduled job's history (`LogEntry`)
@@ -799,8 +810,11 @@ each surface does what it did before.
    `usage_limit_cron_hold.usage_limit_wait` / `usage_limit_held_run`), and the board row carries
    `usage_limit_held_until`, so the Schedule list shows the wait in muted text
    instead of the red Failed badge and the rail does not flag it. The run's tab gets
-   one row naming the reset; the bell rings once per window (two resets within a
-   minute are one window), not once per job, and never for a silent job. A command
+   one row naming the reset, in the job's own zone as its run stamp and
+   schedule label are; a job that follows the host reads the host's clock. The
+   bell rings once per window (two resets within a minute are one window), not
+   once per job, and never for a silent job; it names the reset in the zone of the
+   job it rings for. A command
    or script job and a one-shot (`at`, `delete_after_run`) are not held: a
    one-shot never runs again after a failed run, so it keeps its failure alert.
 4. **Background passes wait.** Every surface that sees the limit records the

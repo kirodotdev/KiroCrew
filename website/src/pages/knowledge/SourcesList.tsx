@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState, useRef, useEffect } from 'react'
 import { flushSync } from 'react-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -224,9 +225,10 @@ function StalenessIndicator({ lastSynced }: { lastSynced?: string }) {
   )
 }
 
-function FolderConfirmDialog({ fileCount, uri, onConfirm, onCancel, isPending }: {
-  fileCount: number; uri: string; onConfirm: () => void; onCancel: () => void; isPending: boolean
+function FolderConfirmDialog({ fileCount, uri, onConfirm, onCancel, starting, cancelling }: {
+  fileCount: number; uri: string; onConfirm: () => void; onCancel: () => void; starting: boolean; cancelling: boolean
 }) {
+  const isPending = starting || cancelling
   const isLarge = fileCount > 100
   return (
     <div className="border border-border rounded-lg p-4 bg-bg-elevated space-y-2">
@@ -245,13 +247,16 @@ function FolderConfirmDialog({ fileCount, uri, onConfirm, onCancel, isPending }:
           : i18nT('pages.knowledge.sourcesList.this_folder_will_be_watched_continuously_new_fil')}
       </div>
       <div className="flex gap-2 justify-end pt-1">
-        <button onClick={onCancel} className="px-3 py-1.5 text-xs border border-border rounded-md text-text">{i18nT('pages.knowledge.sourcesList.cancel')}</button>
-        {/* `aria-disabled` plus the guard, NOT `disabled`, which leaves the tab
-            order and drops a keyboard user's focus while the request runs. */}
+        {/* Each answer is sent once: a second Cancel would ask for a source that
+            is gone. `aria-disabled` plus the guard, NOT `disabled`, which leaves
+            the tab order and drops a keyboard user's focus while the request runs. */}
+        <button type="button" onClick={() => { if (!isPending) onCancel() }}
+          aria-disabled={isPending || undefined} aria-busy={cancelling || undefined}
+          className="px-3 py-1.5 text-xs border border-border rounded-md text-text aria-disabled:opacity-50 aria-disabled:cursor-default">{i18nT('pages.knowledge.sourcesList.cancel')}</button>
         <button type="button" onClick={() => { if (!isPending) onConfirm() }}
-          aria-disabled={isPending || undefined} aria-busy={isPending || undefined}
+          aria-disabled={isPending || undefined} aria-busy={starting || undefined}
           className="px-3 py-1.5 text-xs bg-accent text-accent-fg rounded-md aria-disabled:opacity-50 aria-disabled:cursor-default">
-          {isPending ? i18nT('pages.knowledge.sourcesList.starting') : fileCount === 0 ? i18nT('pages.knowledge.sourcesList.watch_anyway') : i18nT('pages.knowledge.sourcesList.start_scanning')}
+          {starting ? i18nT('pages.knowledge.sourcesList.starting') : fileCount === 0 ? i18nT('pages.knowledge.sourcesList.watch_anyway') : i18nT('pages.knowledge.sourcesList.start_scanning')}
         </button>
       </div>
     </div>
@@ -801,6 +806,8 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
     commitTypedProfile(profile)
   }
 
+  // A source still waiting for its first scan holds nothing, so a teammate may take it back.
+  const deleteHeld = useOwnerOnlyAction('library.delete')
   const { confirm, confirmDialog, confirmOpen } = useConfirm()
   const handleDelete = async (source: Source) => {
     if (confirmOpen || (deleteMutation.isPending && deleteMutation.variables === source.id)) return
@@ -1199,11 +1206,11 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
           uri={pendingConfirm.uri}
           onConfirm={() => confirmMutation.mutate(pendingConfirm.id)}
           onCancel={() => {
-            // Delete the pending source
-            deleteMutation.mutate(pendingConfirm.id)
-            setPendingConfirm(null)
+            // The dialog closes once the pending source is gone.
+            deleteMutation.mutate(pendingConfirm.id, { onSuccess: () => setPendingConfirm(null) })
           }}
-          isPending={confirmMutation.isPending}
+          starting={confirmMutation.isPending}
+          cancelling={deleteMutation.isPending}
         />
       )}
 
@@ -1400,11 +1407,13 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
                     : <><RefreshCw size={12} /> {i18nT('pages.knowledge.sourcesList.sync')}</>}
                 </button>
               )}
-              <button aria-label={i18nT('pages.knowledge.sourcesList.remove_source')} onClick={() => { void handleDelete(s) }}
-                disabled={isDeleting}
-                className="px-2 py-1 text-[11px] border border-border rounded hover:bg-bg-elevated text-danger/70 hover:text-danger disabled:opacity-50 flex items-center gap-0.5">
-                {isDeleting ? <RefreshCw size={12} className="animate-spin" /> : <X size={12} />}
-              </button>
+              {(!deleteHeld || (isPending && !s.item_count)) && (
+                <button aria-label={i18nT('pages.knowledge.sourcesList.remove_source')} onClick={() => { void handleDelete(s) }}
+                  disabled={isDeleting}
+                  className="px-2 py-1 text-[11px] border border-border rounded hover:bg-bg-elevated text-danger/70 hover:text-danger disabled:opacity-50 flex items-center gap-0.5">
+                  {isDeleting ? <RefreshCw size={12} className="animate-spin" /> : <X size={12} />}
+                </button>
+              )}
               </div>
             </div>
             {/* No hand-off: while the add form is open, navigating to the chat

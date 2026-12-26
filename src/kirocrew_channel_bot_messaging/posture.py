@@ -6,7 +6,7 @@ one JSON line per conversation a bot names: whether the policy's
 ``channels.posture.<member>.allowed_channel_ids`` lets this chat use it. No answer,
 a dead gate or anything but ``ok: true`` refuses: the gate fails closed.
 
-The Slack server's gate (``kirocrew_channel_slack.posture``) less the account half:
+The Slack server's gate (``kirocrew_channel_kit.posture``) less the account half:
 bot messaging signs in to no account. A copy, not an import, since each channel
 server package stands alone.
 """

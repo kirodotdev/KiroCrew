@@ -28,7 +28,8 @@ it fixes the parts an app must not choose:
   return is model output the app's own code reads, and the model can repeat a
   secret it read, so the whole reply runs through the credential redactor first
   (:func:`kiro_crew.apps.app_redaction.redacted_for_app`), whatever the owner's
-  redaction setting.
+  redaction setting. The error a failed turn raises is a clean copy, masked the same way
+  (:func:`kiro_crew.apps.app_redaction.masks_errors`).
 * **Admission.** Every turn is admitted as Crew automation
   (``OperationKind.BACKGROUND``); a refusal raises ``TurnRefused`` and the work
   never runs. A one-shot made ``on_behalf_of`` a request is charged to the person
@@ -108,7 +109,7 @@ if TYPE_CHECKING:
     from kiro_crew.apps.agent_turn_pool import AgentTurnPool
     from kiro_crew.apps.agent_turn_limits import TaskControls
 
-from kiro_crew.apps.app_redaction import redacted_for_app_off_loop
+from kiro_crew.apps.app_redaction import masks_errors, redacted_for_app_off_loop
 
 logger = logging.getLogger(__name__)
 
@@ -314,6 +315,37 @@ async def _turn_backend(sessions: Any, key: str) -> str | None:
     from kiro_crew.apps.agent_launch import app_agent_turn_backend
 
     return await app_agent_turn_backend(sessions, key)
+
+
+async def _start_on_auto(provider: Any, key: str) -> None:
+    """Move a Bot turn's KAS session that started on a concrete model onto its Auto pin.
+
+    A start sends nothing for ``auto`` (``acp_effective_model`` reads it as nothing
+    pinned), so a KAS start inherits kiro-cli's ``chat.defaultModel``; a hand-off's slot
+    moves it back before its first prompt (``model_fallback._reassert_explicit_auto``).
+    Here too, only when the ids that judge the pick list ``auto`` (``session_lists_auto``).
+    Best effort: a failed switch leaves the turn on the model it has.
+    """
+    from kiro_crew.agent_sdk.capabilities import capabilities_of
+    from kiro_crew.agent_sdk.kas_model_catalog import session_lists_auto
+    from kiro_crew.llm_helpers import provider_raw_model
+    from kiro_crew.platform import redact_log_via_context
+
+    if not capabilities_of(provider).model_auto_switches_in_place:
+        return
+    client = getattr(provider, "client", None)
+    running = provider_raw_model(client)
+    if not running or running == "auto" or not session_lists_auto(client):
+        return
+    try:
+        await provider.set_model("auto")
+    except Exception as exc:  # noqa: BLE001 - the turn runs on the model it has
+        logger.warning(
+            "Bot turn %s is pinned to auto but stays on %s: %s",
+            key,
+            running,
+            redact_log_via_context(str(exc)),
+        )
 
 
 def _launch_plan(
@@ -636,6 +668,7 @@ class AgentTurnSDK:
 
         return AgentTurnPool(self, max_concurrent)
 
+    @masks_errors
     async def run(
         self,
         key: str,
@@ -809,6 +842,8 @@ class AgentTurnSDK:
         verify_open: Callable[[Any], Awaitable[None]],
         timeout_secs: float | None,
         cancel_ack_secs: float,
+        model: str = "",
+        reasoning_effort: str = "",
     ) -> tuple[str, Any]:
         """The turn ``ctx.members.run`` runs for one of this app's own Bots; the reply and
         the ``TurnUsage`` the engine reported for it, read before the session ends.
@@ -819,7 +854,8 @@ class AgentTurnSDK:
         *agent* is the agent the Bot's work runs on (its worker), asked of the spawn
         ceiling under this app like any turn's agent but not held to the own-agent rule,
         since the app does not choose it. *cwd* is the folder the session works in (the
-        Bot's own workspace). *before_open* is awaited once the ceiling
+        Bot's own workspace). *model* and *reasoning_effort* are what the session starts
+        on (the Bot's worker pair), ``""`` the default. *before_open* is awaited once the ceiling
         permits it and before the session is acquired (the Bot's execution is bound
         there); *verify_open* is awaited with the session manager once the session is
         held, and a refusal there releases it. Each call has a session of its own: whatever
@@ -837,7 +873,13 @@ class AgentTurnSDK:
         await before_open()
         try:
             provider, _is_new, _resumed = await sessions.get_or_create(
-                key, agent=asked, crew_agent="", owning_app=self._app, cwd=cwd
+                key,
+                agent=asked,
+                crew_agent="",
+                owning_app=self._app,
+                cwd=cwd,
+                model=model or None,
+                reasoning_effort_override=reasoning_effort or None,
             )
         except BaseException:
             await self._end(sessions, key, release=False)
@@ -847,6 +889,8 @@ class AgentTurnSDK:
             if running != asked:
                 raise self._refuse(running, "the session does not run the Bot's worker")
             await verify_open(sessions)
+            if model == "auto":
+                await _start_on_auto(provider, key)
         except BaseException:
             await self._end(sessions, key)
             raise
@@ -1030,6 +1074,7 @@ class AgentTurnSDK:
             # The next turn starts a new session, which is judged again then.
             _own_agent_by_session.pop(key, None)
 
+    @masks_errors
     async def run_oneshot(
         self, prompt: str, *, label: str = "oneshot", on_behalf_of: Any = None
     ) -> str:

@@ -1428,10 +1428,13 @@ def record_report(slug: str, member: str, *, kind: str, artifact: str, title: st
         raise GoalError("invalid_report_kind", "a report is weekly or monthly")
 
     def fn(rec: dict[str, Any]) -> None:
-        rec["reports"] = [
-            *rec["reports"],
-            {"kind": kind, "slug": artifact, "title": title[:REPORT_TITLE_MAX_CHARS], "at": _now()},
-        ][-MAX_REPORTS:]
+        # Kept after every earlier pointer: the reports list sorts by ``at`` and pages after
+        # a slug, so one stamped at or before a slug a client holds would never be listed.
+        at = max((float(r["at"]) for r in rec["reports"]), default=0.0)
+        pointer: dict[str, Any] = {"kind": kind, "slug": artifact}
+        pointer["title"] = title[:REPORT_TITLE_MAX_CHARS]
+        pointer["at"] = max(_now(), at + 1e-6)
+        rec["reports"] = [*rec["reports"], pointer][-MAX_REPORTS:]
 
     _mutate(slug, member, fn)
 

@@ -664,6 +664,15 @@ class MemoryConfig:
             "written to memory either way.",
         ),
     )
+    show_lesson_sweep_notice: bool = field(
+        default=False,
+        metadata=_meta(
+            "Show Removed-Lesson Notice in Chat",
+            "On: when a new lesson makes the agent remove an older one that contradicts "
+            "it, the chat that saved the new lesson shows a line naming both. Off by "
+            "default; the agent is still told either way.",
+        ),
+    )
     kind_routing: str = field(
         default="enforce",
         metadata=_meta(

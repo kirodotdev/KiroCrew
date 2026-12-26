@@ -310,7 +310,7 @@ _STORE_SIGNATURES = {
     "_matches_allowlist": "(self, key: 'str') -> 'bool'",
     "_matches_tags": "(mem: 'dict', tag_filter: 'list[str]') -> 'bool'",
     "_parse_preference": "(text: 'str') -> 'tuple[str, str] | None'",
-    "_rank_from_scoring_set": "(self, scoring: '_EpisodicScoringSet', q: 'list[float]', limit: 'int', mmr: 'bool', tag_filter: 'list[str] | None', relevance_filter: 'bool', now: 'datetime', *, instructed: 'bool' = False) -> 'list[dict]'",
+    "_rank_from_scoring_set": "(self, scoring: '_EpisodicScoringSet', q: 'list[float]', limit: 'int', mmr: 'bool', tag_filter: 'list[str] | None', relevance_filter: 'bool', now: 'datetime', *, instructed: 'bool' = False, above_cosine: 'float | None' = None) -> 'list[dict]'",
     "_rank_lessons": "(self, entries: 'list[tuple[dict, str]]', query_text: 'str', *, recall_query: '_RecallQuery | None' = None) -> 'list[tuple[dict, str]]'",
     "_read_editable_history_for_day": "(self, day: 'str') -> 'str'",
     "_read_meta": "(self, key: 'str') -> 'str | None'",
@@ -330,7 +330,7 @@ _STORE_SIGNATURES = {
     "_semantic_candidates_v2": "(self, query_text: 'str', *, recall_query: '_RecallQuery | None' = None) -> 'list[dict]'",
     "_semantic_scoring_set": "(self) -> '_SemanticScoringSet | None'",
     "_sqlite_data_version": "(self) -> 'int | None'",
-    "_sqlite_vector_search": "(self, query_embedding: 'list[float]', query_text: 'str', limit: 'int', mmr: 'bool' = True, tag_filter: 'list[str] | None' = None, relevance_filter: 'bool' = False) -> 'list[dict]'",
+    "_sqlite_vector_search": "(self, query_embedding: 'list[float]', query_text: 'str', limit: 'int', mmr: 'bool' = True, tag_filter: 'list[str] | None' = None, relevance_filter: 'bool' = False, *, above_cosine: 'float | None' = None) -> 'list[dict]'",
     "_stamp_crew_lineage": "(self, named_store: 'str | None') -> 'None'",
     "_stamp_facets": "(self, item_id: 'str', facets: \"'memory_schema.MemoryFacets | None'\") -> 'None'",
     "_stored_similarity_scorer": "(query_emb: 'list[float] | None') -> 'Callable[[dict], float]'",
@@ -410,7 +410,7 @@ _STORE_SIGNATURES = {
     "rotate_events": "(self, max_rows: 'int' = 10000) -> 'int'",
     "save_faiss_index": "(self) -> 'None'",
     "score_consolidation_rows": "(self, rows: 'list[dict]', texts: 'list[str]', query_text: 'str', *, deadline: 'float | None' = None) -> 'list[float] | None'",
-    "search_episodic": "(self, query_embedding: 'list[float] | None' = None, query_text: 'str' = '', limit: 'int' = 8, mmr: 'bool' = True, tag_filter: 'list[str] | None' = None, relevance_filter: 'bool' = False, *, recall_query: '_RecallQuery | None' = None, conversation_id: 'str' = '', session_affinity: 'float' = 0.0, recency_boost: 'float' = 0.0) -> 'list[dict]'",
+    "search_episodic": "(self, query_embedding: 'list[float] | None' = None, query_text: 'str' = '', limit: 'int' = 8, mmr: 'bool' = True, tag_filter: 'list[str] | None' = None, relevance_filter: 'bool' = False, *, recall_query: '_RecallQuery | None' = None, conversation_id: 'str' = '', session_affinity: 'float' = 0.0, recency_boost: 'float' = 0.0, above_cosine: 'float | None' = None) -> 'list[dict]'",
     "search_memory": "(self, query: 'str', *, limit: 'int' = 5) -> 'list[dict]'",
     "search_semantic": "(self, prefix: 'str') -> 'list[dict]'",
     "seed_item_if_absent": "(self, item: 'Mapping[str, object]', *, source_store: 'str', source_id: 'str', kind: 'str', metadata: 'Mapping[str, str] | None' = None, copy_job: 'str | None' = None, on_receipt: \"'Callable[[str, str, str], None] | None'\" = None, after_commit: \"'list[Callable[[], None]] | None'\" = None) -> 'dict'",
@@ -1260,7 +1260,11 @@ class TestSeamsReachTheRuntime:
     def test_the_monotonic_clock_is_read_through_the_facade(self, store, monkeypatch) -> None:
         slept: list[float] = []
         monkeypatch.setattr(
-            vm, "time", SimpleNamespace(monotonic=lambda: 5000.0, sleep=slept.append)
+            vm,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: 5000.0, perf_counter=lambda: 5000.0, sleep=slept.append
+            ),
         )
         monkeypatch.setattr(vm, "bulk_pace_delay", lambda elapsed: 0.25)
         assert store._embed_bulk_row("pacing the sweep", pace=True) == _embed("pacing the sweep")

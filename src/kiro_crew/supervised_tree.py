@@ -74,8 +74,9 @@ STOP_GRACE_SECS = 2.0
 _RUNNING_PROGRAM = "/proc/self/exe"
 
 #: The file names of a Linux dynamic loader: ``ld-linux-x86-64.so.2``,
-#: ``ld-linux-aarch64.so.1``, ``ld-musl-x86_64.so.1``, ``ld-2.26.so``, ``ld.so``.
-_LOADER_NAME = re.compile(r"ld(?:[-.][\w.-]*)?\.so(?:\.\d+)*")
+#: ``ld-linux-aarch64.so.1``, ``ld-musl-x86_64.so.1``, ``ld-2.26.so``, ``ld.so``, and
+#: ``ld64.so.2`` / ``ld64.so.1`` (ppc64, s390x).
+_LOADER_NAME = re.compile(r"ld(?:[-.][\w.-]*|64)?\.so(?:\.\d+)*")
 
 
 #: The glibc dynamic loader's options (``ld.so --help``) that can stand between the

@@ -195,6 +195,16 @@ class TestStripMarkdown:
         assert "HdqTcvCH1v" not in out
         assert "GWJxfSeofSAs0K5PALDsaw" not in out
 
+    def test_an_editions_own_pattern_is_redacted_after_the_strip(self, monkeypatch) -> None:
+        monkeypatch.setattr(
+            "kiro_crew.voice_reply.redact_via_context",
+            lambda t: t.replace("ACME-1", "[masked]").replace("Project Cedar", "[masked]"),
+        )
+        assert strip_markdown("Use ACME**-1** now.") == "Use [masked] now."
+        # Words that only the last steps join with one space, too.
+        assert strip_markdown("Use ACME-1 for Project_Cedar.") == "Use [masked] for [masked]."
+        assert strip_markdown("Use Project  Cedar now.") == "Use [masked] now."
+
     def test_contiguous_credential_still_redacted_after_strip(self) -> None:
         # Idempotence: a credential the pre-strip scan would catch is also
         # caught by the post-strip pass when strip_markdown is used alone

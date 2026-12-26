@@ -25,7 +25,14 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from kiro_crew import __version__, code_fingerprint, platform_compat, release_channel
-from kiro_crew.cloud import aws, ec2_failure, github_tag_probe, release_dashboard, sizes
+from kiro_crew.cloud import (
+    aws,
+    ec2_block_public_access,
+    ec2_failure,
+    github_tag_probe,
+    release_dashboard,
+    sizes,
+)
 from kiro_crew.deploy import profiles as profiles_mod
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.validation import FieldSpec, ValidationError, validate_field
@@ -474,6 +481,9 @@ def discover_network(
 
     ``skip_zones`` leaves out subnets in those AZs: ``deploy`` passes the zones
     EC2 already said have no capacity for the size.
+
+    An internet-gateway subnet whose traffic VPC Block Public Access drops is never
+    picked; with no NAT subnet left that is a refusal (``ec2_block_public_access``).
     """
     vpcs = aws.checked_json(
         ["ec2", "describe-vpcs", "--filters", "Name=isDefault,Values=true"],
@@ -552,6 +562,12 @@ def discover_network(
         return _picked(nat[0]["SubnetId"], "nat")
     igw = [s for s in candidates if egress.get(s["SubnetId"]) == "igw"]
     if igw:
+        mode, blocked = ec2_block_public_access.blocked_subnets(igw)
+        igw = [s for s in igw if s["SubnetId"] not in blocked]
+        if not igw:
+            raise ec2_block_public_access.refusal(
+                region, mode, f"the internet-gateway subnets of VPC {vpc_id} this launch can use"
+            )
         # Prefer one that also auto-assigns a public IP, but the template's
         # conditional AssociatePublicIpAddress makes any IGW subnet workable.
         igw.sort(key=lambda s: not s.get("MapPublicIpOnLaunch"))
@@ -634,6 +650,10 @@ def resolve_explicit_subnet(
             "then retry.",
             action="ec2:DescribeRouteTables",
         )
+    if egress[subnet_id] == "igw":
+        mode, blocked = ec2_block_public_access.blocked_subnets([subnet])
+        if blocked:
+            raise ec2_block_public_access.refusal(region, mode, f"subnet {subnet_id}")
     return vpc_id, subnet_id, egress[subnet_id]
 
 
@@ -1183,9 +1203,8 @@ def deploy(
         source_bucket = source_key = ""
         if ship_source:
             try:
-                source_bucket, source_key = source_mod.upload_source(
-                    tag, profile, region, **({"new_only": True} if create_only else {})
-                )
+                once: dict[str, Any] = {"new_only": True} if create_only else {}
+                source_bucket, source_key = source_mod.upload_source(tag, profile, region, **once)
             except source_mod.SourceKeyTaken as exc:
                 raise TagInUse(tag) from exc
     except Exception as exc:
@@ -1460,11 +1479,7 @@ def find_stack(
             return None
         missing = aws.map_missing_action(err)
         lead = f"could not query stack {stack_name(tag)}"
-        summary = (
-            f"{lead}: grant `{missing}` (see `kirocrew cloud iam-policy`) and retry"
-            if missing
-            else ""
-        )
+        summary = f"{lead}: {aws.grant_remedy(missing, err)}" if missing else ""
         cause = err.strip()[:300]
         raise aws.AWSError(
             f"{summary} — {cause}" if summary else f"{lead}: {cause}",
@@ -1633,6 +1648,7 @@ def describe(
         return {"tag": tag, "exists": False}
 
     outs = _outputs(stack)
+    params = {p["ParameterKey"]: p.get("ParameterValue", "") for p in stack.get("Parameters") or []}
     instance_id = outs.get("InstanceId", "")
     result: dict[str, Any] = {
         "tag": tag,
@@ -1643,6 +1659,9 @@ def describe(
         "instance_id": instance_id,
         "public_dns": outs.get("PublicDnsName", ""),
         "region": outs.get("Region", region),
+        # Shared with other crews and outside the stack, so deleting it keeps both.
+        "boundary_policy": params.get("PermissionsBoundaryArn", "").rsplit("/", 1)[-1],
+        "source_bucket": params.get("SourceBucket", ""),
     }
     if instance_id:
         result["instance_state"] = _instance_state(instance_id, profile, region)

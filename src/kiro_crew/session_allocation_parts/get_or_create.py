@@ -74,6 +74,7 @@ from kiro_crew.runtime_ownership import (
 from kiro_crew.session_allocation_parts import memory_policy as _memory_policy
 from kiro_crew.session_allocation_parts.cold_start_reads import (
     _bot_chat_mount_key,
+    _claude_auto_memory_needs_cold_start,
     _claude_spawn_ask_needs_cold_start,
     _crew_oauth_bridges_chat,
     _held_to_parent_denies,
@@ -1078,6 +1079,10 @@ async def _get_or_create_impl(
         # A pooled claude process asked the spawn policy for no session; this one's
         # profile adds the sub-agent asks, which only a session/new built for it carries.
         pool_decision = "bypass_spawn_policy"
+    elif owner._cfg.agent.acp_backend == ACP_BACKEND_CLAUDE and (
+        _claude_auto_memory_needs_cold_start(key)
+    ):
+        pool_decision = "bypass_restricted_context"
     elif owner._cfg.agent.acp_backend == ACP_BACKEND_KAS and await asyncio.to_thread(
         background_tasks.jobs_need_cold_start, key, agent
     ):
@@ -1728,6 +1733,7 @@ async def _get_or_create_impl(
                 session.required_pick = extra_factory_kwargs.get("required_pick")
                 session.app_launch_agent = app_launch_agent
                 session.include_memory = extra_factory_kwargs.get("include_memory") is not False
+                session.subagent_run = extra_factory_kwargs.get("subagent_run") or ""
                 session.extra_env = dict(caller_env) if caller_env else None
                 session.reasoning_effort_override = extra_factory_kwargs.get(
                     "reasoning_effort_override"

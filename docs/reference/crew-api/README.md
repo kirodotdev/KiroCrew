@@ -4,7 +4,7 @@
 
 **Local pages, not a mirror.** This directory is Kiro Crew's own documentation and has no upstream source. It is a named exception in [the Reference index](../README.md).
 
-The Crew API is the HTTP API of a Kiro Crew gateway, under `/v1`. Each endpoint below is marked **Available now**, when the gateway serves it, or **Planned**. An available endpoint also says which callers the gateway serves it to: the owner only, or the owner and apps.
+The Crew API is the HTTP API of a Kiro Crew gateway, under `/v1`. Each endpoint below is marked **Available now**, when the gateway serves it, or **Planned**. An available endpoint also says which callers the gateway serves it to: the owner only, or the owner and apps. A few also serve teammates, the people the owner let into a Shared Crew, with the sign-in they use for the dashboard.
 
 - **Tier** says who an endpoint is for: Public endpoints are for apps, Owner endpoints for the owner of this Kiro Crew alone.
 - **Stability** says how far the request and response shapes are settled: `stable` shapes only gain fields, `preview` and `experimental` shapes may still change.
@@ -39,11 +39,13 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/bots/{bot_id}/goals`](public-bots.md#get-v1crewbotsbot_idgoals) | Read a Bot's goals, key results and readings | Available now: owner and apps | preview |
 | [`GET /v1/crew/bots/{bot_id}/reports`](public-bots.md#get-v1crewbotsbot_idreports) | List a Bot's weekly and monthly reports | Available now: owner and apps | preview |
 | [`POST /v1/crew/bots/{bot_id}/wake`](public-bots.md#post-v1crewbotsbot_idwake) | Wake a Bot | Available now: owner and apps | preview |
-| [`GET /v1/crew/chats`](public-chats.md#get-v1crewchats) | List the user's chats, metadata only | Available now: owner and apps | preview |
+| [`GET /v1/crew/chats`](public-chats.md#get-v1crewchats) | List the user's chats, metadata only | Available now: owner, apps and teammates | preview |
 | [`POST /v1/crew/chats`](public-chats.md#post-v1crewchats) | Create an empty chat in the owner's dashboard | Available now: owner only | preview |
 | [`PATCH /v1/crew/chats/{chat_id}`](public-chats.md#patch-v1crewchatschat_id) | Rename a chat, or change its language model | Available now: owner only | preview |
-| [`GET /v1/crew/chats/{chat_id}/items`](public-chats.md#get-v1crewchatschat_iditems) | Read one chat's messages and tool calls, paged | Available now: owner only | preview |
+| [`GET /v1/crew/chats/{chat_id}/items`](public-chats.md#get-v1crewchatschat_iditems) | Read one chat's messages and tool calls, paged | Available now: owner and teammates | preview |
 | [`GET /v1/crew/chats/{chat_id}/stream`](public-chats.md#get-v1crewchatschat_idstream) | Follow the running turn of one of the user's chats | Available now: owner only | preview |
+| [`POST /v1/crew/chats/{chat_id}/close`](public-chats.md#post-v1crewchatschat_idclose) | Close one of the user's chats | Available now: owner only | preview |
+| [`POST /v1/crew/chats/{chat_id}/reopen`](public-chats.md#post-v1crewchatschat_idreopen) | Open one of the user's closed chats again | Available now: owner only | preview |
 | [`POST /v1/crew/chats/{chat_id}/messages`](public-chats.md#post-v1crewchatschat_idmessages) | Send a message to one of the user's chats | Available now: owner only | preview |
 | [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Available now: owner and apps | preview |
 | [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Available now: owner and apps | preview |
@@ -69,6 +71,10 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/webhooks`](public-webhooks.md#get-v1crewwebhooks) | List this grant's webhook subscriptions | Planned | stable |
 | [`POST /v1/crew/webhooks`](public-webhooks.md#post-v1crewwebhooks) | Subscribe to webhook events | Planned | stable |
 | [`DELETE /v1/crew/webhooks/{webhook_id}`](public-webhooks.md#delete-v1crewwebhookswebhook_id) | Delete a webhook subscription | Planned | stable |
+| [`GET /v1/crew/inbound-webhooks`](public-inbound-webhooks.md#get-v1crewinbound-webhooks) | List the owner's inbound webhooks | Available now: owner only | preview |
+| [`POST /v1/crew/inbound-webhooks`](public-inbound-webhooks.md#post-v1crewinbound-webhooks) | Create an inbound webhook | Available now: owner only | preview |
+| [`DELETE /v1/crew/inbound-webhooks/{webhook_id}`](public-inbound-webhooks.md#delete-v1crewinbound-webhookswebhook_id) | Delete an inbound webhook | Available now: owner only | preview |
+| [`POST /v1/crew/inbound-webhooks/{webhook_id}/rotate`](public-inbound-webhooks.md#post-v1crewinbound-webhookswebhook_idrotate) | Give an inbound webhook a new token | Available now: owner only | preview |
 | [`DELETE /v1/files/{file_id}`](public-files.md#delete-v1filesfile_id) | Delete a file this grant uploaded | Available now: owner and apps | preview |
 | [`GET /v1/crew/grant`](public-crew.md#get-v1crewgrant) | Read the app's own grant | Available now: owner and apps | preview |
 | [`GET /v1/crew/bot-messaging/users`](public-bot-messaging.md#get-v1crewbot-messagingusers) | List the Kiro bot messaging people and Bots | Available now: owner only | experimental |
@@ -128,6 +134,7 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 | [`PATCH /v1/crew/owner/bots/{slug}`](owner-bots.md#patch-v1crewownerbotsslug) | Change one Bot's configuration (Owner view) | Available now: owner only | experimental |
 | [`DELETE /v1/crew/owner/bots/{slug}`](owner-bots.md#delete-v1crewownerbotsslug) | Remove one Bot (Owner view) | Available now: owner only | experimental |
 | [`POST /v1/crew/owner/bots/{slug}/avatar`](owner-bots.md#post-v1crewownerbotsslugavatar) | Stage a picture for one Bot (Owner view) | Available now: owner only | experimental |
+| [`POST /v1/crew/owner/bots/{slug}/wake`](owner-bots.md#post-v1crewownerbotsslugwake) | Wake a Bot in its own chat (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/bots/{slug}/goals`](owner-bots.md#get-v1crewownerbotssluggoals) | A Bot's goal record (Owner view) | Available now: owner only | experimental |
 | [`PUT /v1/crew/owner/bots/{slug}/goals/long-term`](owner-bots.md#put-v1crewownerbotssluggoalslong-term) | Add or change one of a Bot's goals (Owner view) | Available now: owner only | experimental |
 | [`DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}`](owner-bots.md#delete-v1crewownerbotssluggoalsitemsgoal_id) | Remove one of a Bot's goals (Owner view) | Available now: owner only | experimental |

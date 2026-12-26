@@ -25,6 +25,7 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.apps import install_receipt
 from kiro_crew.apps.admission import app_admission_denied, verified_signer
+from kiro_crew.apps.app_redaction import unknown_permissions_warnings
 from kiro_crew.apps.execution import (
     app_execution_denied,
     repository_bound_grant_denied,
@@ -240,6 +241,28 @@ def _install_script_platform_refusal() -> str | None:
     return f"install script not run: {NATIVE_WINDOWS_HOOK_REFUSAL}"
 
 
+#: Why an app lifecycle hook is not run on a POSIX host where :func:`hook_bash`
+#: finds nothing. Shared with ``run_lifecycle_script``, as the text above is.
+NO_BASH_HOOK_REFUSAL = (
+    "app lifecycle hooks run through bash, and this host has none in its system "
+    "directories (such as /bin, /usr/bin or /run/current-system/sw/bin)"
+)
+
+
+def hook_bash() -> str | None:
+    """The bash every app lifecycle hook runs through, or None when there is none.
+
+    ``/bin/bash`` where it exists. NixOS keeps only ``sh`` in ``/bin``, so the
+    other trusted system directories are tried next, never ``PATH``. The quiet
+    lookup, because no hook timeout covers this and the other one's miss
+    diagnostic walks ``PATH``, which a stalled mount can hang. Call it off the
+    event loop: the system directories can sit on a stalled mount too.
+    """
+    if os.access("/bin/bash", os.X_OK):
+        return "/bin/bash"
+    return platform_compat.trusted_system_bin_quiet("bash")
+
+
 def _adoption_pending(name: str) -> str | None:
     """The refusal for a pinned *name* whose record is still builtin-owned, else None."""
     from kiro_crew.apps.builtin_adoption_pins import adoption_pin
@@ -339,7 +362,9 @@ async def install_from_registry(
             held ones the resolved row's card lists too (``builtin_owner_held``); an
             update records none. Its ``hosts`` entries approve ``permissions.hosts`` on a
             fresh install only where the resolved row's card listed them and the fetched
-            manifest declares the same (``hosts_grant.card_hosts_consent``).
+            manifest declares the same (``hosts_grant.card_hosts_consent``). Its
+            ``ownerActions`` entries approve, on a fresh install, the kinds the fetched
+            manifest declares the same way (``owner_actions_manifest.card_consent``).
 
     Steps:
     1. Validate the app exists in the trusted registry JSON
@@ -456,7 +481,7 @@ async def install_from_registry(
         }
     # Before any gate that asks the operator for something: a trust grant or an
     # admission answer cannot help a host that has no git to fetch this row with.
-    git_refusal = git_unavailable_refusal(name)
+    git_refusal = await asyncio.to_thread(git_unavailable_refusal, name)
     if git_refusal is not None:
         return git_refusal
     persisted_git_url = _strip_git_target_userinfo(git_url)
@@ -1109,6 +1134,11 @@ async def install_from_registry(
 
         # Step 2: Run install script
         refusal = _install_script_platform_refusal() if install_script else None
+        bash: str | None = None
+        if install_script and not refusal:
+            bash = await asyncio.to_thread(hook_bash)
+            if bash is None:
+                refusal = f"install script not run: {NO_BASH_HOOK_REFUSAL}"
         if refusal:
             # Nothing was spawned, so the checkout is as the build left it; the
             # retained/restorable-stale handling is owned by the `finally` below,
@@ -1117,7 +1147,7 @@ async def install_from_registry(
             log_lines.append(refusal)
             outcome = {"ok": False, "name": name, "error": refusal}
             return outcome
-        if install_script:
+        if bash is not None:
             log_lines.append(f"Running install script: {install_script}")
             # Sandboxed via wrap_argv(); consider migrating to AcpClient._spawn() for full OS-level isolation.
             # SEL audit event emitted below for traceability.
@@ -1148,7 +1178,7 @@ async def install_from_registry(
             #   set -o pipefail — propagate pipe failures
             safe_script = f"set -euo pipefail\n{install_script}"
 
-            base_cmd = ["/bin/bash", "-c", safe_script]
+            base_cmd = [bash, "-c", safe_script]
             sandboxed_cmd, _cleanup = await wrap_argv_async(
                 base_cmd,
                 mode="standard",
@@ -1588,6 +1618,7 @@ async def install_from_registry(
                 ).resolve()
             )
             # Function-local, so this facade owner gains no module name.
+            from kiro_crew.apps import owner_actions_manifest  # noqa: PLC0415
             from kiro_crew.apps.hosts_grant import row_hosts_consent  # noqa: PLC0415
 
             reg_result = register_external_app(
@@ -1604,6 +1635,7 @@ async def install_from_registry(
                 agent_tools_consent=agent_tools_consent,
                 tools=tools,
                 hosts_consent=row_hosts_consent(entry, grants_consent),
+                owner_actions_consent=owner_actions_manifest.card_consent(grants_consent),
             )
             if not reg_result.ok:
                 # A refused registration leaves the prior record as it was, so the
@@ -1667,6 +1699,13 @@ async def install_from_registry(
             notice = getattr(reg_result, "notice", "")
             if isinstance(notice, str) and notice:
                 outcome["notice"] = notice
+            # Off-loop: the credential policy that masks each key blocks.
+            if ignored := await asyncio.to_thread(
+                unknown_permissions_warnings,
+                AppManifest.from_dict(manifest_data).permissions.unknown_keys,
+            ):
+                log_lines.extend(ignored)
+                outcome["warnings"] = list(ignored)
             return outcome
 
         # Managed by Kiro Crew: copy to ~/.kiro/crew/apps/ and register resources
@@ -1689,6 +1728,7 @@ async def install_from_registry(
                 result = await asyncio.to_thread(update_app, str(app_source))
             else:
                 # Function-local, so this facade owner gains no module name.
+                from kiro_crew.apps import owner_actions_manifest
                 from kiro_crew.apps.builtin_owner_held import card_consent
                 from kiro_crew.apps.hosts_grant import row_hosts_consent
 
@@ -1698,6 +1738,7 @@ async def install_from_registry(
                     agent_tools_consent=agent_tools_consent,
                     held_consent=card_consent(name, entry, grants_consent),
                     hosts_consent=row_hosts_consent(entry, grants_consent),
+                    owner_actions_consent=owner_actions_manifest.card_consent(grants_consent),
                 )
         log_lines.append(result.message or result.error or "done")
         if not result.ok:
@@ -1762,6 +1803,8 @@ async def install_from_registry(
             # e.g. ``session_approval_reconsent``: the app was left disabled on
             # purpose and the routes must neither start it nor report plain success.
             outcome["notice"] = result.notice
+        if result.warnings:
+            outcome["warnings"] = list(result.warnings)
         return outcome
 
     except Exception as exc:

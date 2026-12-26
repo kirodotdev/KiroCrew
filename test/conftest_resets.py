@@ -628,6 +628,7 @@ def _forget_pinned_gateway_spec_path():
         module = sys.modules.get("kiro_crew.env")
         if module is not None:
             module._PINNED_GATEWAY_SPEC_PATH = None
+            module._RESCANNED_NODE_DIRS = ()
 
     forget()
     yield
@@ -1118,14 +1119,6 @@ def _isolate_member_identity_cache(_floor_monkeypatch):
     if member_db is None:
         return
     _floor_monkeypatch.setattr(member_db, "_IDENTITY_CACHE", {})
-
-
-@per_test_guard
-def _isolate_member_records_seal(_floor_monkeypatch):
-    member_records = sys.modules.get("kiro_crew.member_records")
-    if member_records is None:
-        return
-    _floor_monkeypatch.setattr(member_records, "_sealed_homes", set(), raising=False)
 
 
 @per_test_guard

@@ -51,6 +51,7 @@ from kiro_crew.dashboard.handlers.work_ledger_recording import (
     _refuse_unrecorded,
 )
 from kiro_crew.dashboard.handlers.work_ledger_refusals import (
+    CODE_NOT_BOUND,
     _audit,
     _drop_nulls,
     _json_object,
@@ -105,7 +106,22 @@ async def api_work_brief(request: web.Request) -> web.Response:
         dirty = await _refuse_if_dirty(conductor_key, key, "work_brief")
         if dirty is not None:
             return dirty
-        brief = await asyncio.to_thread(work_ledger.read_work_brief, conductor_key, item_id)
+        try:
+            brief = await asyncio.to_thread(
+                work_ledger.read_work_brief, conductor_key, item_id, worker_session_key=key
+            )
+        except WorkLedgerError as exc:
+            if exc.field != "worker_session_key":
+                raise
+            # A stale binding (the item names someone else) is answered as no binding.
+            _audit(key, "work_brief", "denied", error=CODE_NOT_BOUND)
+            return _refuse_403(
+                CODE_NOT_BOUND,
+                "This session is not bound to a work item, so it has no brief to read "
+                "or report against: the message you were given is your whole task. A "
+                "conductor binds an item to a worker session; only that session can use "
+                "the worker tools.",
+            )
     if why := _contained_channel_caller(request, request.headers.get("X-Session-Key", "")):
         # Re-checked AFTER the await, immediately before the data would be
         # returned. An outbound mirror can be added or retargeted at any moment,
@@ -242,6 +258,32 @@ async def _work_report(request: web.Request) -> web.Response:
     dirty = await _refuse_if_dirty(conductor_key, key, "work_report")
     if dirty is not None:
         return dirty
+
+    def _names_another(worker: str) -> bool:
+        # BLOCKING. Whether the bound item names someone else: another worker, a peer
+        # crew's session or nobody. Never on a dirty board, whose cache cannot say.
+        try:
+            work_ledger.read_work_brief(conductor_key, item_id, worker_session_key=worker)
+        except (WorkLedgerError, OSError) as exc:
+            stale = getattr(exc, "field", None) == "worker_session_key"
+            return stale and not work_ledger.cache_dirty(conductor_key)
+        return False
+
+    def _not_named(worker: str) -> web.Response:
+        _audit(worker, "work_report", "denied", error=CODE_NOT_BOUND)
+        return _refuse_403(
+            CODE_NOT_BOUND,
+            "This session is not bound to a work item, so it has no brief to read "
+            "or report against. A conductor binds an item to a worker session; "
+            "only that session can use the worker tools.",
+        )
+
+    # Under the board lock, before any other answer: a bind or release whose record
+    # fails is undone under it, so a read outside can miss a name about to come back.
+    async with _board_lock(conductor_key):
+        stale = await asyncio.to_thread(_names_another, key)
+    if stale:
+        return _not_named(key)
 
     state: DashboardState = request.app["state"]
     unit, urefusal = await asyncio.to_thread(
@@ -385,6 +427,9 @@ async def _work_report(request: web.Request) -> web.Response:
         dirty = await _refuse_if_dirty(conductor_key, caller, "work_report")
         if dirty is not None:
             return dirty
+        # Again in the write's own hold: the item may have moved on since the first check.
+        if await asyncio.to_thread(_names_another, caller):
+            return _not_named(caller)
         # Under the lock, so a close that is still landing (or rolling back) has settled.
         done = cleaned.get("status") == "done"
         closed = ""
@@ -429,8 +474,11 @@ async def _work_report(request: web.Request) -> web.Response:
                     cleaned.get("wake_at"),
                     discussion,
                     new_deliverables,
+                    worker_session_key=caller,
                 )
             except WorkLedgerError as exc:
+                if exc.field == "worker_session_key":
+                    return _not_named(caller)
                 if exc.code == work_ledger.CODE_ITEM_CLOSED and _in_job_wake_turn(state, caller):
                     return _dropped(caller, item_id, "closed")
                 _audit(caller, "work_report", "denied", resources=item_id, error=exc.code)
@@ -612,6 +660,7 @@ def _report(
     wake_at: Any = None,
     discussion: Any = None,
     deliverables: Any = None,
+    worker_session_key: str | None = None,
 ) -> dict[str, Any]:
     return work_ledger.apply_worker_report(
         conductor_key,
@@ -624,6 +673,7 @@ def _report(
         wake_at=wake_at,
         discussion=discussion,
         deliverables=deliverables,
+        worker_session_key=worker_session_key,
     )
 
 
@@ -658,11 +708,12 @@ def _steer_unit(state: Any, keys: tuple[str, ...], board_key: str) -> str:
 
     The recorded-unit fallback first takes a strict listing of the whole session
     store, which raises when the store cannot be listed or a unit header it must read
-    cannot be. When that listing yields no unit for the board (an unreadable
-    work-order hint among the causes), a plain read places the listed units by
-    succession. ``""`` means neither read found a unit for the board.
+    cannot be. When that listing yields no unit for the board, or a file read under it
+    fails (an unreadable work-order hint among the causes), a plain read places the
+    listed units by succession. ``""`` means neither read found a unit for the board.
     """
     from kiro_crew import session_ledger
+    from kiro_crew.crew_log.errors import CrewLogError
     from kiro_crew.crew_log.resolve import UNKNOWN, unit_for_session_key
     from kiro_crew.crew_log.store import held_listing
 
@@ -672,7 +723,10 @@ def _steer_unit(state: Any, keys: tuple[str, ...], board_key: str) -> str:
         if unit and unit != UNKNOWN:
             return unit
     with held_listing():
-        recorded = session_ledger.work_crew_log_units(board_key)
+        try:
+            recorded = session_ledger.work_crew_log_units(board_key)
+        except (CrewLogError, ValueError, OSError):
+            recorded = ()
     if not recorded:
         recorded = session_ledger.work_crew_log_units(board_key)
     return recorded[-1] if recorded else ""

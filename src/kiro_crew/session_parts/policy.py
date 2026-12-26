@@ -341,6 +341,9 @@ def _opt_out_key(key: str) -> str:
 # Background session recycle thresholds (more aggressive than chat compaction)
 _BG_RECYCLE_PCT = 70.0  # recycle at 70% — well before overflow
 _BG_BLIND_RECYCLE_PROMPTS = 40  # unconditional backstop: recycle after 40 prompts
+# A new conversation starts on the live process after this many background prompts:
+# fewer resend less earlier text, more start fewer sessions.
+_BG_NEW_CONVERSATION_PROMPTS = 4
 
 # TTL (seconds) for the per-agent model resolution cache. Bounds how long a
 # stale resolution — especially the "auto" miss for an agent whose JSON is

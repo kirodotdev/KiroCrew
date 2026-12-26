@@ -60,7 +60,11 @@ Temporary tasks also skip memory preparation and automatic lessons. Restricted
 mode cannot be weakened by a retry or child. If reading the task registry fails,
 the runner reports incomplete recovery and refuses to overwrite unknown records.
 
-Internal HTTP callers inherit their authenticated execution. Request labels and
+Internal HTTP callers inherit their authenticated execution. A named `X-Session-Key`
+the transport does not attest is refused 409 `member_identity_unavailable`
+(`internal_memory_scope`), so no run is filed under another chat; a caller naming
+none starts a run with no origin. A sandboxed internal caller reaches only the runs
+whose origin is its own session ([dashboard-token-auth.md](dashboard-token-auth.md)). Request labels and
 arbitrary database paths cannot override it. Normal source-file checks, tool
 allow/deny rules, application permissions and owner-only aggregate controls remain
 independent. Cancellation resolves a canonical task ID once and operates on that
@@ -371,7 +375,7 @@ visible_sources = {"text", "spec", "file", "chat", "dashboard", "mcp", "yaml"}
 | MCP `task_run` tool | `"mcp"` | ✅ |
 | CLI `kirocrew run` | `""` (`runner.run` without `source`, in a process-local runner) | ❌ (not the gateway's runner) |
 | `plan()` API | `"text"`, `"spec"`, `"file"` | ✅ |
-| Cron job | must pass `source="cron"` | ❌ (filtered out) |
+| Cron job | must pass `source="cron"` | ❌ (filtered out, unless Smart notification is on and a stored note says the run was paused, or said so when the page last listed it: `task_run_notices.runs_the_bell_leads_to`) |
 
 The status response derives its top-level `running` flag from the runs that remain
 visible after the source filter. Hidden cron work cannot make an otherwise idle
@@ -424,6 +428,12 @@ reader.
 A YAML plan with no workflow name, no `# ` line and no path is named after its first
 step's title (`auto_name`'s `first_step`), not after its first line, a YAML key such as
 `agents:`.
+Credentials are taken out of the spec and the step title before a line is chosen
+(`credential_cut.without_credentials`), and the name is cut by `credential_cut.cut_head`
+at 60 characters. A long run with no space (a file name, a link), which that cut drops
+whole, keeps its first 60 characters instead: it was already cleaned with the whole
+text. A spec with no usable line gives an empty name, and a run is then shown by its task
+id or spec file name.
 
 ### Data Types
 
@@ -1070,7 +1080,9 @@ result right after the declared status file, before verification, so a test comm
 never runs for it, and this covers the review-rejected retry too: the step returns to
 `PENDING` with `task.error` = `Waiting on input: <question>` (the reply's last paragraph
 and its choices) plus "Edit this step with your answer, then Resume.", which the Task
-Runner page shows on the step; a `running` run turns `paused` with the question in
+Runner page shows on the step (with Smart notification on, "To answer, add your answer to
+the task description, save it, then press Resume.", since the bell's card leads to that
+editor); a `running` run turns `paused` with the question in
 `run.error` (`kirocrew run` prints it and exits 1); and a `Task N needs input` notice
 names the question. No failure notice or lesson follows, and, as for a denied approval,
 the workflow run gets no finish for the step: Resume runs it again under the same agent
@@ -1115,7 +1127,8 @@ a different command; a list with an empty-string element is malformed too, and
 loads as empty without a warning.
 
 The exit status alone is the verdict. `run_tests` keeps only the tail of a
-failing log, so output text never decides it. A runner that exits 0 without
+failing log (2,000 characters, cut by `credential_cut.cut_tail` in a worker thread, so
+the kept end holds no part of a credential), so output text never decides it. A runner that exits 0 without
 running a test (pytest with every test skipped, for example) therefore reads
 `passed`; choose a command that fails on zero tests. A `failed` verdict takes the
 existing bounded retry path (`MAX_RETRIES`, loop detection).
@@ -1165,7 +1178,7 @@ Notifications with a run are prefixed with `[run.name]`, falling back to the spe
 | Plan ready | Plan ready | Step list |
 | Task passed | Done: Task N/M | Title + bounded result preview |
 | Task failed | Error: Task N/M failed | Title + error |
-| Step asked the user | Task N needs input | Title + the question + "Edit this step with your answer, then Resume." |
+| Step asked the user | Task N needs input | Title + the question + "Edit this step with your answer, then Resume." (Smart notification on: "In Task Runner, add your answer to the task description, save it, then press Resume.") |
 | Task completed | Task completed | Steps passed/failed, elapsed, tokens, folder (for a git run, the repository its branch is in: the run's worktree is removed as it ends; a worktree `finalize` keeps for uncommitted work (§ Git Coordination, Finalize) is named instead, with a `Not committed:` line and the branch marked as checked out there), full step list |
 | Task error | Error: Task error | Exception message |
 | Stall warning | Warning: Task may be stalled | Minutes since last activity |
@@ -1396,7 +1409,7 @@ when a mode switch changes whose spec hooks gate the turn). In order:
 1. The Hooks page's PreToolUse hooks, with the agent spec's own on a backend that never receives them, run first and fail closed: a deny, a hook with no verdict, or hooks that cannot be read block the call (`metadata.reason=spec_hook_deny`). Then the hook rules: a deny remains a denial, and an explicit hook auto-approval remains eligible. A hook auto-approval for a **shell** command is honoured only after `name_grant.refusal_for_event(event)` confirms each program name in the command still resolves to the program it appears to name; a refusal downgrades to the run's trust grant, then the interactive prompt (or the headless deny-by-default), and is audited as `outcome=auto_approve_declined` with `reason=name_grant`.
 2. The run's own trust grant (below).
 3. The mid-stream context check, which runs even for a request a hook or the run's trust already granted: past `_MID_STREAM_COMPACT_PCT` the request is rejected bare and the turn re-run after compaction.
-4. When nothing grants the request, `on_tool_approval` decides it if the runner has a callback; otherwise the headless path rejects the tool with `headless_no_authorization`.
+4. When nothing grants the request, `on_tool_approval` decides it if the runner has a callback. The step does not wait its card out: it goes on after 30 s with the card open for 2 h (`_late_approvals_of`, `_CARD_SECS`), waits for the open cards when its turn has ended, and is told each answer as a further prompt of the same turn, by the sub-agent's rules ([subagent](subagent.md), *A card outlives its turn's wait*). The end of the attempt closes its cards; pinned by `test_late_approvals_unattended.py`. Without a callback the headless path rejects the tool with `headless_no_authorization`.
 
 A mid-step agent switch (`EVENT_AGENT_SWITCHED`) rebuilds the ladder for the new agent's spec hooks and calls `spec_hooks.refuse_stale_switch`: when the switched-to agent auto-approves a capability a PreToolUse hook covers, those calls would never reach the permission request, so the turn is cancelled (`StaleProjectionError`) and the next claim resets the stale session.
 
@@ -1500,7 +1513,9 @@ Activity-aware stall detection. Tracks `run.last_task_time` which is bumped on:
 - Step/approval gate entry
 - AcpProcessDied recovery
 
-Only fires when there is truly ZERO activity for the stall period.
+Only fires when there is truly ZERO activity for the stall period. A run with a step that waits
+for a person's answer to an open card after its turn is skipped (`_approval_waiting` on the run,
+a count, since parallel steps share the run), and its idle time starts again at the answer.
 
 - Sustained inactivity first emits a warning notification, then resets the session and enters `AcpProcessDied` recovery.
 - Resets the current step session: `taskrunner:{task_id}:task{current_task}`

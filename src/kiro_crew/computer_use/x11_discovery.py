@@ -232,7 +232,11 @@ def discover(
     def servers() -> dict[int, str]:
         nonlocal scanned, complete
         if scanned is None:
-            scanned, complete = _scan(proc_root=proc_root, uid=uid, deadline=deadline, clock=clock)
+            until = deadline
+            if _WAYLAND_DISPLAY in overlay:
+                # An X server is optional beside a compositor, which needs time to be tried.
+                until = linux_session.candidate_deadline(deadline, clock)
+            scanned, complete = _scan(proc_root=proc_root, uid=uid, deadline=until, clock=clock)
         return scanned
 
     refused = _Refused(refusals)

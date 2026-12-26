@@ -497,7 +497,7 @@ def _blocks(payload: str) -> dict[str, str]:
 #: then edit different lines (testing-conventions.md § Merge-safe ratchets and
 #: counts), and each block's extent stays exact.
 EXPECTED_EXTENTS = {
-    "[CRITICAL RULES": 5369,
+    "[CRITICAL RULES": 4492,
     "[CURRENT DATE]": 48,
     "[CURRENT AGENT]": 196,
     "[WORKSPACE IDENTITY]": 376,
@@ -733,8 +733,10 @@ def test_memory_is_injected_on_the_first_message_only(seeded: Seeded) -> None:
 
     # Main's warm-session request boundary keeps the current user text last;
     # the reply-format reminder does not trigger another memory injection.
-    # The default reply style rides first as its one-line reminder, then the rules.
-    assert follow_up.startswith(
+    # The date rides first, the default reply style as its one-line reminder, then the rules.
+    dated, _, rest = follow_up.partition("\n\n")
+    assert dated.startswith("[CURRENT DATE] ") and "\n" not in dated
+    assert rest.startswith(
         "[RESPONSE PREFERENCES -- MANDATORY]\n## Reply style: Answer Only (still on)"
     )
     assert "[END RESPONSE PREFERENCES]\n\n[REPLY FORMAT RULES]\n" in follow_up
@@ -787,6 +789,8 @@ def test_seeded_home_file_set_is_pinned(seeded: Seeded) -> None:
     * ``config-provenance/published``: ``config.write_provenance``, POSIX only.
     * ``config-provenance/endorsed/config.json``: the same save's endorsed copy
       (``config.loosening_provenance``), every platform.
+    * ``config-history/<time>-<digest>.json``: the versions those writes replaced and
+      wrote (``config.config_history``).
     * ``superseded_acked.json`` and its ``.lock``: ``config.windows_exec_adoption``
       records an absent ``agent.sandbox_allow_unsandboxed_exec`` once, Windows only.
     """
@@ -797,7 +801,10 @@ def test_seeded_home_file_set_is_pinned(seeded: Seeded) -> None:
         if config_loader.unsandboxed_exec_platform_default()
         else set()
     )
-    assert _home_files(seeded.home) == provenance | exec_close | {
+    files = _home_files(seeded.home)
+    versions = {name for name in files if name.startswith("config-history/")}
+    assert len(versions) == 2
+    assert files - versions == provenance | exec_close | {
         "agent-prompt.md",
         "config-provenance/endorsed/config.json",
         "config.json",

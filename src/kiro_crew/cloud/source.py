@@ -1280,8 +1280,8 @@ def _ensure_boundary(
     if aws.is_access_denied(read_err):
         read_missing = aws.map_missing_action(read_err) or "iam:GetPolicy"
         summary = (
-            f"could not read the permissions boundary '{name}': grant `{read_missing}` "
-            "(see `kirocrew cloud iam-policy`) and retry"
+            f"could not read the permissions boundary '{name}': "
+            f"{aws.grant_remedy(read_missing, read_err or '')}"
         )
         raise aws.AWSError(
             f"{summary} — {(read_err or '').strip()[:300]}",
@@ -1339,7 +1339,7 @@ def _ensure_boundary(
     # has had iam:CreatePolicy removed, and a caller that keeps only the head of
     # the message still shows it.
     missing = aws.map_missing_action(err)
-    hint = f" — grant `{missing}` and retry" if missing else ""
+    hint = f" — {aws.grant_remedy(missing, err, see_policy=False)}" if missing else ""
     _audit_iam_policy_change("iam.create-policy", arn, "denied", error=(err or "").strip()[:300])
     lead = (
         f"could not create the permissions boundary '{name}' (an AWS admin can "
@@ -1573,7 +1573,7 @@ def upgrade_boundary(
             )
         else:
             missing = aws.map_missing_action(err)
-            hint = f" — grant `{missing}` and retry" if missing else ""
+            hint = f" — {aws.grant_remedy(missing, err, see_policy=False)}" if missing else ""
         raise aws.AWSError(
             f"could not upgrade the permissions boundary '{name}': "
             f"{(err or '').strip()[:300]}{hint}",
@@ -1632,7 +1632,7 @@ def _archive_digest(bucket: str, key: str, account: str, profile: str, region: s
 
 
 def upload_source(
-    tag: str, profile: str = "", region: str = "", *, new_only: bool = False
+    tag: str, profile: str = "", region: str = "", *, new_only: bool = False, key: str = ""
 ) -> tuple[str, str]:
     """Build + upload the source tarball for ``tag``. Returns (bucket, key).
 
@@ -1640,9 +1640,12 @@ def upload_source(
     key. One with other bytes is another launch's, and raises :class:`SourceKeyTaken`. One
     with this launch's bytes is this upload: the CLI sends again when an answer is lost,
     and the second send meets the first.
+
+    *key* overrides the object key (``<tag>/kirocrew-src.tar.gz``) for a lane whose host
+    reads only under a prefix of its own (the Lightsail lane).
     """
     bucket = ensure_bucket(profile, region)
-    key = f"{tag}/{SOURCE_KEY_NAME}"
+    key = key or f"{tag}/{SOURCE_KEY_NAME}"
     # Pin the upload to OUR account too: ensure_bucket's head/create pins the
     # owner, but a delete+recreate race between that check and this upload could
     # otherwise land the (proprietary) source in a bucket squatted in another
@@ -1725,13 +1728,14 @@ def upload_source(
     return bucket, key
 
 
-def delete_source(tag: str, profile: str = "", region: str = "") -> dict:
+def delete_source(tag: str, profile: str = "", region: str = "", *, key: str = "") -> dict:
     """Remove a launch's uploaded source object (part of teardown).
 
     Returns ``{"removed": bool, "uri": str, "error": str}``. ``s3api delete-object``
     succeeds silently even when the key is already gone, and answers ``NoSuchBucket``
     when no launch ever uploaded source (only an upload creates the bucket): both
-    count as removed. Any other non-zero rc is a real failure (denied, wrong owner)
+    count as removed, and the second also sets ``no_bucket``. The shared bucket itself
+    is never deleted. Any other non-zero rc is a real failure (denied, wrong owner)
     the caller should surface — teardown must not silently leave a private source
     tarball (and its storage cost) behind.
     Never raises: the stack is already deleted by the time this runs, so a
@@ -1743,7 +1747,7 @@ def delete_source(tag: str, profile: str = "", region: str = "") -> dict:
     # tag-is-always-validated invariant shouldn't depend on the caller.
     tag = ec2.validate_tag(tag)
     bucket = bucket_name(profile, region)
-    key = f"{tag}/{SOURCE_KEY_NAME}"
+    key = key or f"{tag}/{SOURCE_KEY_NAME}"
     uri = f"s3://{bucket}/{key}"
     # Pin the delete to OUR account for the same anti-squat reason as the upload:
     # if the deterministic bucket name were recreated in another account, an
@@ -1777,5 +1781,12 @@ def delete_source(tag: str, profile: str = "", region: str = "") -> dict:
         account,
     ]
     rc, _out, err = aws.run_aws(rm, profile, region)
-    removed = rc == 0 or "NoSuchBucket" in (err or "")
-    return {"removed": removed, "uri": uri, "error": "" if removed else (err or "").strip()}
+    # The code only: a denial's message quotes the object ARN, and the tag in it may spell this.
+    no_bucket = rc != 0 and aws.service_error_code(err or "") == "NoSuchBucket"
+    removed = rc == 0 or no_bucket
+    return {
+        "removed": removed,
+        "uri": uri,
+        "error": "" if removed else (err or "").strip(),
+        "no_bucket": no_bucket,
+    }

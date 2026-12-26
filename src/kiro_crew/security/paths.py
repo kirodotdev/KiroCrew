@@ -48,6 +48,7 @@ import asyncio
 import importlib as _importlib
 import logging
 import math
+import ntpath
 import os
 import sys as _sys
 from pathlib import Path
@@ -555,7 +556,42 @@ def sensitive_path_refusal(path_str: str, base_dir: str | None = None) -> str | 
 
     A spelling the gate expands is judged by its expansions alone; Kiro Crew's own readers,
     which open it as written, add :func:`as_written_refusal`.
+
+    On Windows a stream of a file (:func:`_without_named_stream`) is refused when the file is.
     """
+    refusal = _sensitive_path_refusal_as_named(path_str, base_dir)
+    if refusal is None and (file_str := _without_named_stream(path_str)) != path_str:
+        return _sensitive_path_refusal_as_named(file_str, base_dir)
+    return refusal
+
+
+def _without_named_stream(path_str: str) -> str:
+    r"""*path_str* with a ``:stream`` or ``:stream:$TYPE`` suffix dropped from its last name.
+
+    Windows opens ``C:\d\f:s`` as a stream of ``C:\d\f`` and creates ``f`` when it is
+    absent, so the deny gates also judge the file the stream belongs to. Only a deny
+    gate calls this: what a stream spelling is ALLOWED to reach is still matched as
+    written. The drive (``C:``, a namespace prefix) is split off first, so it is never
+    read as a stream. Identity off Windows, where ``:`` is an ordinary name byte.
+    """
+    # Aliased: the bare name is a facade-mirror export, served by __getattr__ not bound
+    # as a global, and importing it unaliased redefines that export.
+    from .paths_resolver import _ON_WINDOWS as _on_windows
+    from .paths_resolver import _WIN_DEFAULT_STREAM_RE as _default_stream
+
+    if not _on_windows:
+        return path_str
+    drive, rest = ntpath.splitdrive(path_str)
+    cut = max(rest.rfind("\\"), rest.rfind("/")) + 1
+    name, colon, stream = rest[cut:].partition(":")
+    # A default stream (``::$DATA``) is the namespace fold's to drop, not this one's.
+    if not name or not colon or _default_stream.fullmatch(colon + stream):
+        return path_str
+    return drive + rest[:cut] + name
+
+
+def _sensitive_path_refusal_as_named(path_str: str, base_dir: str | None) -> str | None:
+    """:func:`sensitive_path_refusal` for *path_str* exactly as named (no stream drop)."""
     try:
         matched = _matches_gate_rows(path_str, _SENSITIVE_HOME_DIRS, base_dir, strict=True)
     except PathResolutionStalled as exc:
@@ -668,7 +704,16 @@ def _held_roots() -> tuple[str, ...]:
 def sensitive_write_path_refusal(path_str: str, base_dir: str | None = None) -> str | None:
     """:func:`is_sensitive_write_path` as reason-or-``None``: same decision except the
     as-written half that boolean adds (:func:`as_written_refusal`); a stall still refuses,
-    worded as the stall :func:`sensitive_path_refusal` words it."""
+    worded as the stall :func:`sensitive_path_refusal` words it. On Windows a stream of a
+    protected file (:func:`_without_named_stream`) is refused as the file is."""
+    refusal = _sensitive_write_path_refusal_as_named(path_str, base_dir)
+    if refusal is None and (file_str := _without_named_stream(path_str)) != path_str:
+        return _sensitive_write_path_refusal_as_named(file_str, base_dir)
+    return refusal
+
+
+def _sensitive_write_path_refusal_as_named(path_str: str, base_dir: str | None) -> str | None:
+    """:func:`sensitive_write_path_refusal` for *path_str* exactly as named (no stream drop)."""
     if _is_device_namespace(path_str):
         return f"Blocked: access to sensitive path: {path_str}"  # before any candidate is built
     try:
@@ -692,6 +737,16 @@ def sensitive_write_path_refusal(path_str: str, base_dir: str | None = None) -> 
         matched = matched or under(_app_readonly_dir_rows())
         if not matched and (rule_rows := _permission_rule_rows()):
             matched = under(rule_rows)
+        if not matched and (hooks_targets := _configured_kiro_hooks_targets()):
+            # Absolute folders, matched as they are: a home-relative row would be
+            # re-anchored under a relocated data home like the crew-home declarations.
+            from kiro_crew.config.paths import at_or_under
+
+            # A spelling that differs only in case or Unicode form is asked of the
+            # volume, not folded: on one that keeps the difference it is another folder.
+            matched = any(
+                at_or_under(cand, target) for cand in candidates for target in hooks_targets
+            )
         matched = matched or _native_store_write(path_str, base_dir)
         matched = matched or _install_root_write(path_str, base_dir)
         # Call-time imports: keep the modules off the MCP servers' import budget.
@@ -954,6 +1009,112 @@ def _permission_rule_rows() -> list[str]:
     return list(_KIRO_PERMISSION_RULE_LEAVES) if on is True else []
 
 
+def _configured_kiro_hooks_targets() -> list[str]:
+    """The ``agent.kiro_hooks_dir`` folder as absolute targets, so its hooks are fenced too.
+
+    Crew reads the user's hooks from that folder instead of ``~/.kiro/hooks`` (which
+    ``_WRITE_PROTECTED_HOME_PATHS`` fences), so an agent's file tools must not write
+    there either. Read live from ``config.json`` at each check, as the hooks readers
+    read it, and accepted by their rule (``resolve_kiro_hooks_dir``): the folder the
+    setting resolves to, a relative one from this process's directory, must lie under
+    the resolved ``$HOME``, not equal or hold one of ``kiro_state_roots`` (``~/.kiro``,
+    the data home, ``KIRO_HOME``), not be, hold or sit inside the agent scratch root, not
+    name anything but a folder, and contain no ``..`` path segment. Both the absolute
+    written spelling and resolved folder are targets, matched as the volume compares
+    names (``config.paths.at_or_under``).
+    No targets when the setting is unset, unreadable or rejected: Crew then reads the
+    default folder. The resolution
+    goes through the gate's bounded resolver, so a stall raises
+    :class:`PathResolutionStalled`, which the gate refuses.
+    """
+    try:
+        from kiro_crew.config import config_path
+        from kiro_crew.config.loader_locations import read_merged_config_files
+
+        agent_section = read_merged_config_files(config_path()).get("agent")
+        value = agent_section.get("kiro_hooks_dir") if isinstance(agent_section, dict) else None
+        if not (isinstance(value, str) and value and "\0" not in value):
+            return []
+        # Reject ``..`` in the setting and its expanded spelling, as the reader does.
+        from kiro_crew.config.paths import (
+            _is_unsafe_home,
+            kiro_hooks_dir_as_written,
+            kiro_hooks_dir_has_parent_segment,
+            peek_data_home,
+        )
+
+        written = str(kiro_hooks_dir_as_written(value))
+        if kiro_hooks_dir_has_parent_segment(value) or kiro_hooks_dir_has_parent_segment(written):
+            return []
+        try:
+            os.fsencode(value)
+            os.fsencode(written)
+        except (UnicodeEncodeError, ValueError):
+            return []
+        home = os.path.expanduser("~")
+        # ``kiro_state_roots``, resolved below: the data home the readers use, so an
+        # override they ignore moves neither root; ``KIRO_HOME`` as set.
+        kiro_override = os.environ.get("KIRO_HOME")
+        data_home = str(peek_data_home())
+        roots = [
+            os.path.join(home, ".kiro"),
+            data_home,
+            *([os.path.expanduser(kiro_override)] if kiro_override else []),
+        ]
+        # ``agent_scratch.scratch_root``, read without I/O (validating an override here could
+        # wait on a share): until this process validates a set override the root is unknown.
+        from kiro_crew.agent_scratch import _SUBDIR as _SCRATCH_SUBDIR
+        from kiro_crew.config.paths import pinned_scratch_root_override
+
+        scratch_known, override = pinned_scratch_root_override()
+        scratch = str(override or os.path.join(data_home, _SCRATCH_SUBDIR))
+    except Exception:  # noqa: BLE001 - an unreadable setting leaves Crew on the default
+        logger.debug("could not read agent.kiro_hooks_dir for the file fence", exc_info=True)
+        return []
+    # Aliased, as in _loggable_stall_prefix: the bare names are facade-mirror exports.
+    from .paths_resolver import StallCause as _StallCause
+    from .paths_resolver import _non_folders as _non_folders_of
+    from .paths_resolver import _realpaths_or_none as _resolve_all
+    from .paths_resolver import _run_resolution_bounded as _bounded
+    from .paths_resolver import _stall_prefix as _prefix_of
+
+    anchors = [written, home, scratch, *roots]
+
+    def _resolve(_expanded: str) -> tuple[list[str | None], bool]:
+        answers = _resolve_all(anchors)
+        return answers, bool(answers[0] and _non_folders_of([answers[0]])[0])
+
+    # In the resolver child within the gate's budget, as the root anchors are: a
+    # folder that does not answer raises PathResolutionStalled, which the gate refuses.
+    found = _bounded(written, _resolve)
+    if found is None:
+        raise PathResolutionStalled(
+            written, _prefix_of(written), cause=_StallCause.RESOLUTION_FAILED
+        )
+    (resolved, real_home, real_scratch, *real_roots), not_a_folder = found
+    if not resolved or not real_home or not _strictly_under(resolved, real_home):
+        return []
+    if not_a_folder:
+        return []  # not a folder: the readers reject it too
+    if kiro_override and real_roots[2] and _is_unsafe_home(Path(real_roots[2])):
+        del real_roots[2]  # ``kiro_home`` ignores it too; ``~/.kiro`` is already listed
+    from kiro_crew.config.paths import at_or_under
+
+    if any(r and at_or_under(r, resolved) for r in real_roots):
+        return []  # holds Kiro state: the readers reject it too
+    if (
+        scratch_known
+        and real_scratch
+        and (at_or_under(resolved, real_scratch) or at_or_under(real_scratch, resolved))
+    ):
+        return []  # in or holding the scratch folder: the readers reject it (unknown: fence)
+    return list(dict.fromkeys(os.path.normpath(t) for t in (resolved, written)))
+
+
+def _strictly_under(path: str, root: str) -> bool:
+    return os.path.normcase(path).startswith(os.path.normcase(root.rstrip(os.sep)) + os.sep)
+
+
 def crew_home_prefixes() -> tuple[str, ...]:
     """Public view of the known crew data-home prefixes.
 
@@ -999,7 +1160,7 @@ def credential_rule_targets() -> tuple[str, ...]:
     """:func:`sandbox_credential_targets`, then :func:`_profile_folder_written_targets`, from ONE
     root lookup: the paths Claude's credential rules and a Side Chat's denied paths name.
     Blocking (resolves the roots); call it off the loop."""
-    roots = _resolve_root_anchors(str(Path.home()))
+    roots = _resolve_root_anchors(str(Path.home()), profiles=False)  # these rows take none
     masked = _anchored_home_targets((), _SENSITIVE_HOME_DIRS, roots=roots)
     return (*masked, *_profile_folder_written_targets(roots))
 
@@ -1042,8 +1203,8 @@ def _anchored_home_targets(
     # interpreter, since no bounded-call deadline is armed (``_outside_bounded_call``),
     # so it neither holds a resolver child nor queues ahead of the loop; the spawn
     # side bounds that wait (``_run_preflight_bounded``, 60 s) and refuses the
-    # adapter on expiry rather than starting it unmasked.
-    resolved = roots or _resolve_root_anchors(str(Path.home()))
+    # adapter on expiry rather than starting it unmasked. The mask takes no WSL profile.
+    resolved = roots or _resolve_root_anchors(str(Path.home()), profiles=False)
     # BOTH home spellings, reusing the two anchors the read gate already keys on.
     # On a host whose home is itself a symlink (``/home/u`` -> ``/local/home/u``) the
     # resolved and logical spellings differ, and the read gate can absorb that because
@@ -1323,6 +1484,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PATH_RESOLVE_WAIT_CAP_SECS,
         _PATH_RESOLVE_WAIT_FLOOR_SECS,
         _PATH_RESOLVE_WAIT_WINDOW_SECS,
+        _SHARE_PREFIX,
+        _SYSTEM_ROOT_RE,
+        _SYSTEM_ROOT_SHARE_RE,
         _UNC_DEVICE_PREFIX_RE,
         _UNC_PREFIX_RE,
         _WIN_DEFAULT_STREAM_RE,
@@ -1352,6 +1516,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _load_arm_budget_spent,
         _local_admin_share,
         _mark_stalled,
+        _non_folders,
         _outside_bounded_call,
         _own_share_hosts,
         _path_resolve_load_probes,
@@ -1373,6 +1538,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _short_names_open,
         _spelling_joins,
         _stall_prefix,
+        _system_root,
         _tool_expandvars,
         _trim_windows_name_ends,
         bounded_judgment,
@@ -1425,18 +1591,33 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ANY_PROFILE,
         _MOUNTINFO,
         _WSL_LISTING_LOCK,
+        _WSL_LISTING_LOST_SECS,
+        _WSL_LISTING_TTL_SECS,
+        _WSL_LOST_LISTINGS_MAX,
         _WSL_WINDOWS_USERS,
         _anchored_under,
         _Anchors,
         _Answer,
         _answered,
+        _answers,
+        _fixed_job,
+        _fixed_listed,
+        _fixed_ran,
+        _fixed_waited,
         _folded,
+        _listed,
         _Profiles,
         _profiles_under,
+        _recorded,
         _started,
+        _table_read,
         _wsl_drive_targets,
         _wsl_fences,
+        _wsl_fixed,
+        _wsl_listed,
         _wsl_listing,
+        _wsl_lost,
+        _wsl_seq,
         _wsl_users_folders,
         _wsl_windows_profiles,
     )
@@ -1461,6 +1642,7 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     )
     from kiro_crew.subprocess_pool import (  # noqa: F401
         OP_LONG_NAME_SPELLINGS,
+        OP_NON_FOLDERS,
         OP_REALPATH_FILE_IN_FOLDER,
         OP_REALPATH_MANY,
         OP_REALPATH_SPELLINGS,

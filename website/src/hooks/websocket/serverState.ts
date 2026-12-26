@@ -27,7 +27,7 @@ import { TITLE_PROMPT_QUERY_KEY } from '../../api/client/chat'
 import { slotChangeUrls } from '../../utils/pullRequestLinks'
 import { dashboardSessionKey, SESSION_CONTROL_STATUS_KEY } from '../useSessionControls'
 import { NOTIFICATION_DND_KEY } from '../useNotificationDnd'
-import { DESKTOP_AGENT_CONFIG_QUERY_KEY, DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
+import { DESKTOP_AGENT_CONFIG_QUERY_KEY, DESKTOP_AGENT_STATE_QUERY_KEY, DUPLEX_VOICE_CHOICE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import type { ChatSlot, PullRequestStatusBatch } from '../../types'
 import { emitArtifactDeleted } from './browserEvents'
 import type { FrameData } from './frames'
@@ -147,7 +147,7 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   { queryKey: ['safety-switches'] },
   // The Security panel's Process Sandbox row is the posture answer's `sandbox`
   // field, which follows `agent.sandbox`: without this a saved change leaves the
-  // row on the previous state until its five-minute stale window ends.
+  // row on the previous state until its next poll.
   { queryKey: ['security-posture'] },
   { queryKey: ['mcp-tool-grants'] },
   // Worded in `dashboard.language`, which the gateway announces with a config frame
@@ -202,6 +202,9 @@ const NARROW_KINDS: Readonly<Record<string, readonly RefreshTarget[]>> = {
   // Pushed when a `decisions` config key, the Decisions consent or its provider changes,
   // from any window, the CLI or an editor. Its three reads are `DECISIONS_READS`.
   decisions: [],
+  // Pushed when the decision model starts or stops failing. Only the consent answer, which
+  // holds the points, is re-read: the provider answer asks each edition model anew.
+  decisions_failure: [],
 }
 
 /** What the Decisions card writes its lines from (`refreshDecisionsReads`). Each read of
@@ -353,6 +356,7 @@ export function invalidateRefreshQueries(
 ): void {
   // Through the queued re-read: an answer whose first read is still out may be the old one.
   if (kinds?.includes('decisions')) for (const target of DECISIONS_READS) refreshDashboardReads(qc, target.queryKey)
+  else if (kinds?.includes('decisions_failure')) refreshDashboardReads(qc, ['decisionsConsent'])
   const narrow = !!kinds?.length && kinds.every(kind => Object.prototype.hasOwnProperty.call(NARROW_KINDS, kind))
   if (!narrow) {
     const turnEnd = isTurnEndOnly(kinds)
@@ -410,6 +414,8 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // Invalidate every slot's summary (the key is per-slot and we cannot
   // know which ones moved); react-query only refetches the observed ones.
   queryClient.invalidateQueries({ queryKey: ['session-summary'] })
+  // The bell's inbox briefs carry the summary's intent.
+  queryClient.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
   // Same for a `pins_changed` frame: every slot's pins, on every client.
   invalidateChatPins(queryClient)
   // A missed removal may have reused a slot key. Discard cached content
@@ -514,6 +520,7 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // `desktop_agent_state` frames, so a run that ended or paused while the
   // socket was down would leave the panel showing it live.
   queryClient.invalidateQueries({ queryKey: DESKTOP_AGENT_STATE_QUERY_KEY })
+  queryClient.invalidateQueries({ queryKey: DUPLEX_VOICE_CHOICE_QUERY_KEY })
   // Same for a change-card frame: every slot's cards are re-read.
   queryClient.invalidateQueries({ queryKey: CHANGE_CARDS_QUERY_PREFIX })
   // A Bot's own goal change reaches an open Goals tab only as a `card_update`

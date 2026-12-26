@@ -272,8 +272,62 @@ class ProviderProtocolError(RuntimeError):
     """The provider answered, but not in a shape this module can read."""
 
 
+class ProviderKeyMissingError(ProviderProtocolError):
+    """There is no key to send, so nothing was."""
+
+    failure = "no_key"  # ``pause.NO_KEY``
+
+
 class ProviderHttpError(RuntimeError):
-    """The provider answered with a non-2xx status."""
+    """The provider answered with a non-2xx status, kept on :attr:`status`."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"HTTP {status}")
+        self.status = status
+
+
+class ProviderUnreachableError(RuntimeError):
+    """The connection failed before a whole response arrived."""
+
+
+#: Statuses a busy server answers with: the local launchers' ``503`` when a
+#: decision cannot start in time, and ``429``.
+_BUSY_STATUSES = frozenset({429, 503})
+
+
+def error_word(exc: BaseException) -> str | None:
+    """The word after ``provider:`` on a failed decision's row, else ``None``.
+
+    ``busy`` for a ``503`` or ``429``, ``http-4xx`` and ``http-5xx`` for other
+    error statuses, ``unreachable`` when the connection failed, and ``protocol``
+    when the client could not build, send or read the call (any other status
+    included, since the client follows no redirect). A closed set of fixed words,
+    so the row stays one countable token and carries no provider text.
+    """
+    if isinstance(exc, ProviderHttpError):
+        status = getattr(exc, "status", None)
+        if isinstance(status, int) and not isinstance(status, bool):
+            if status in _BUSY_STATUSES:
+                return "busy"
+            if 400 <= status <= 499:
+                return "http-4xx"
+            if 500 <= status <= 599:
+                return "http-5xx"
+        return "protocol"
+    if isinstance(exc, ProviderUnreachableError):
+        return "unreachable"
+    if isinstance(exc, ProviderProtocolError):
+        return "protocol"
+    return None
+
+
+def names_vault_key(raw: str) -> bool:
+    """Whether ``provider.api_key`` = *raw* is the one reference this module reads."""
+    value = (raw or "").strip()
+    return (
+        value.startswith(_SECRET_PREFIX)
+        and value[len(_SECRET_PREFIX) :].strip() == VAULT_SECRET_NAME
+    )
 
 
 def resolve_api_key(raw: str) -> str:
@@ -282,8 +336,9 @@ def resolve_api_key(raw: str) -> str:
     ``provider.api_key`` lives in the agent-writable ``config.json``, so a literal
     there would let a prompt-injected shell send any secret it can read as the
     bearer token. Only ``secret://TYPESAFE_API_KEY`` resolves, from the dashboard
-    vault the agent cannot read. Anything else, or a vault failure, returns empty
-    and the caller refuses the request.
+    vault the agent cannot read. Anything else, or an absent entry, returns empty
+    and the caller refuses the request. A vault that cannot be read raises: the key
+    may be there.
 
     WHERE the key goes is decided by the gate: it sends only while consent
     (``decisions.consent.permits``) holds for the configured endpoint.
@@ -317,7 +372,7 @@ def resolve_api_key(raw: str) -> str:
     except Exception as exc:
         # Exception class only: neither vault paths nor entry names belong here.
         logger.warning("decisions: vault lookup for the provider failed: %s", type(exc).__name__)
-        return ""
+        raise ProviderProtocolError("the vault could not be read") from None
 
 
 def _to_wire(
@@ -542,10 +597,12 @@ def _as_bounded_str_or_none(raw: Any) -> str | None:
 
 
 def _response_meta(parsed: Any, request_id: Any) -> dict[str, Any] | None:
-    """The three provider-stamped fields worth a row, each bounded, or ``None``.
+    """The provider-stamped fields worth a row, each bounded, or ``None``.
 
     ``model`` (``jev-latest`` is an alias that can move under a caller), the token
-    ``usage`` the provider reports, and the ``x-typesafe-request-id`` header. Only
+    ``usage`` the provider reports, and the ``x-typesafe-request-id`` header.
+    ``usage.truncated`` and ``usage.state_tokens_dropped`` say a server cut the
+    state to fit its window (Laya reports both), which no answer shows. Only
     the fields actually present are returned, and ``None`` when none are, so a row
     carries metadata only where the provider supplied some. Reads only these keys:
     it never includes ``answers`` or ``state``, so no conversation text can reach it.
@@ -563,6 +620,12 @@ def _response_meta(parsed: Any, request_id: Any) -> dict[str, Any] | None:
         output_tokens = _as_int_or_none(usage.get("output_tokens"))
         if output_tokens is not None:
             meta["output_tokens"] = output_tokens
+        truncated = usage.get("truncated")
+        if isinstance(truncated, bool):
+            meta["provider_truncated"] = truncated
+        dropped = _as_int_or_none(usage.get("state_tokens_dropped"))
+        if dropped is not None:
+            meta["provider_state_tokens_dropped"] = dropped
     rid = _as_bounded_str_or_none(request_id)
     if rid is not None:
         meta["request_id"] = rid
@@ -608,7 +671,11 @@ class SystemOneProvider:
         if not is_loopback_endpoint(self._endpoint):
             api_key = await asyncio.to_thread(resolve_api_key, self._api_key_setting)
             if not api_key:
-                raise ProviderProtocolError("no api key configured")
+                setting = str(self._api_key_setting or "").strip()
+                if setting and not names_vault_key(setting):
+                    # Another value than the reference: a saved key would not be read.
+                    raise ProviderProtocolError("no api key: the reference is not supported")
+                raise ProviderKeyMissingError("no api key configured")
             headers["Authorization"] = f"Bearer {api_key}"
         else:
             _warn_keyless_custom_loopback(self._endpoint, self._model)
@@ -635,7 +702,7 @@ class SystemOneProvider:
                     timeout=httpx.Timeout(seconds),
                 ) as resp:
                     if resp.status_code < 200 or resp.status_code >= 300:
-                        raise ProviderHttpError(f"HTTP {resp.status_code}")
+                        raise ProviderHttpError(resp.status_code)
                     # Read inside the response context, before the body: the header
                     # is the one piece of metadata that does not live in the body.
                     request_id = resp.headers.get(_REQUEST_ID_HEADER)
@@ -655,6 +722,10 @@ class SystemOneProvider:
         except httpx.TimeoutException:
             # The gate reads a timeout by its class; keep it one.
             raise asyncio.TimeoutError from None
+        except (httpx.UnsupportedProtocol, httpx.LocalProtocolError, httpx.ProxyError):
+            raise ProviderProtocolError("transport refused the call") from None
+        except httpx.TransportError:
+            raise ProviderUnreachableError("connection failed") from None
         text = b"".join(chunks).decode("utf-8", errors="replace")
         import json
 

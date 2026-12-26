@@ -1365,7 +1365,7 @@ async def _consolidate(
                 visible_keys=semantic_visible,
                 # A prefs-only pass verifies a correction quote against the
                 # chunk the model read, not the whole window.
-                messages=unconsolidated if include_history else chunk,
+                messages=_prompt_rows(unconsolidated if include_history else chunk),
                 commit_state=commit_state,
             )
             # Its own hold: an answer with no semantic or episodic row took none.
@@ -1614,13 +1614,10 @@ async def _consolidate(
             # The pending queue's TTL needs the same autonomous step, or an expired
             # candidate leaves only when someone opens the review list. The TTL is
             # read from config at call time, on the worker thread with the prune.
-            from kiro_crew.config.loader import KiroCrewConfig
+            from kiro_crew.skills import prune_pending_by_ttl
 
-            loader = self._skills_loader
             try:
-                await asyncio.to_thread(
-                    lambda: loader.prune_pending(KiroCrewConfig.load().skills.pending_ttl_days)
-                )
+                await asyncio.to_thread(prune_pending_by_ttl, self._skills_loader)
             except Exception:
                 self._logger.debug("Periodic pending-skill prune failed", exc_info=True)
 

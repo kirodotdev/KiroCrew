@@ -113,6 +113,7 @@ STT_ERROR_CODES: tuple[str, ...] = (
     "stt_max_duration_exceeded",
     "stt_session_failed",
     "stt_streaming_disabled",
+    "stt_provider_unavailable",
     "stt_consent_required",
     "stt_transcribe_vocabulary_rejected",
     "stt_aws_access_denied",

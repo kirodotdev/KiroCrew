@@ -102,7 +102,7 @@ Same two steps as a local machine (Python backend plus the React dashboard
 bundle). See the [install guide](install.md) for the full walkthrough:
 
 ```bash
-git clone https://github.com/kirodotdev/KiroCrew.git
+git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 
 # Build the frontend bundle and stage it into the package
@@ -501,6 +501,17 @@ the same and the difference is the whole security story:
   origin is added to the running gateway when Tailscale becomes ready. It does
   not widen the network bind or change authentication — every request still
   needs a dashboard session.
+
+  Under the Shared Crew preview with `dashboard.shared_crew.tailnet_direct` on and the
+  identity trust below, opening `https://<your-tailnet-name>/` from **another** device
+  signed in to your own Tailscale user needs no token: the daemon names you, you are the
+  owner, and nothing is stored, so it keeps working across gateway restarts and token
+  rotation. The machine running the gateway still needs a sign-in link, and so does
+  any request the kernel cannot prove came through the daemon. A teammate's device and
+  a tagged node need a link too, and must also pass the identity and allowlist checks.
+  Anyone who holds a device signed in to your Tailscale user is you, so lock the devices
+  you own. This works on macOS only for now: on Linux the kernel proof names only the
+  socket owner's user, so serve keeps asking for a token there.
 
   Optionally, opt in to **identity-pinned sessions** so the session pin binds to
   your device's daemon-verified tailnet identity instead of the tunnel's shared
@@ -1115,14 +1126,16 @@ kirocrew config set dashboard.tailscale.trust_identity true
 |---|---|---|
 | Linux, `tailscaled` as root | Each person is named | Each person is named |
 | Linux, `tailscaled` as any other user | Each person is named | Allowed people get in, shown as Unattributed |
-| macOS | Each person is named | Allowed people get in, shown as Unattributed |
+| macOS, Tailscale app from tailscale.com (root network extension), `netstat -anv` with a `process:pid` column | Each person is named | Each person is named |
+| macOS, daemon running as your own user, the App Store build, or a `netstat` without that column | Each person is named | Allowed people get in, shown as Unattributed |
 | Windows | Each person is named | Allowed people get in, shown as Unattributed |
 
-Through `tailscale serve` on a Mac, teammates who were invited get in but their
-sessions and messages read Unattributed, and Settings > People points at the
-direct link. `GET /api/shared-crew/capabilities` reports the serve-only case as
-`attribution` `unavailable` with reason `platform_unprovable` (macOS, Windows)
-or `daemon_same_user`, and `degraded` with `daemon_not_found` when no
+Through `tailscale serve` on a Mac whose Tailscale daemon runs as your own user or whose
+`netstat -anv` has no `process:pid` column, or on Windows, teammates who were invited get in but their sessions and messages read
+Unattributed, and Settings > People points at the direct link.
+`GET /api/shared-crew/capabilities` reports the serve-only case as
+`attribution` `unavailable` with reason `platform_unprovable` (Windows, or a macOS
+whose `netstat` has no `process:pid` column) or `daemon_same_user`, and `degraded` with `daemon_not_found` when no
 `tailscaled` was running when the gateway started; with the direct link active
 it reports `available` and `attribution_via: tailscale_direct`.
 
@@ -1133,6 +1146,16 @@ one person or Unattributed, and remembers your choice for this Crew. A session a
 schedule or a webhook started reads `Scheduled: <job name>` or `Webhook: <name>`,
 never a person. Until anyone else connects and no sharing path is set up, the
 Crew is personal: the list shows no creator names and no filter.
+
+A teammate can do what you can on the Crew, with two exceptions that stay yours:
+
+- **Security settings:** inviting people, connecting channels, deny rules and the
+  other Settings > Security controls, credentials, the whole-Crew export and import,
+  the Terminal, and signing the Crew in to Kiro.
+- **Deleting your things for good:** sessions you or anyone else started, Bots,
+  artifacts, skills, prompts, steering files, knowledge, remote crews, and emptying
+  the session trash. A teammate can delete a
+  session they started.
 
 Only one person types in a session at a time. When a teammate starts typing,
 your message box turns read-only and its buttons give way to "<name> is

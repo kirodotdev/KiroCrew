@@ -365,6 +365,8 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             logger.warning("could not stop ended Crew API turns (%s)", type(exc).__name__)
 
         resp: dict[str, Any] = result.to_dict()
+        if result.warnings:
+            resp["warnings"] = [_redact_warning(line) for line in result.warnings]
         if grants_consent and grants_consent.get("browserRecipeWatch"):
             # A watch with nothing to run has ended; the new yes starts it again.
             from kiro_crew.dashboard.handlers.browser_media_watch import (  # noqa: PLC0415
@@ -829,7 +831,11 @@ def _announce_app_state(request: web.Request, name: str, *, enabled: bool) -> No
     so a tab takes any ``seq`` from a gateway that restarted (a pid can repeat, and
     the clock can restart lower). Best effort: the change has committed.
     """
-    state = request.app.get("state")
+    _announce_app_state_to(request.app.get("state"), name, enabled=enabled)
+
+
+def _announce_app_state_to(state: Any, name: str, *, enabled: bool) -> None:
+    """:func:`_announce_app_state` for a caller that holds the gateway state."""
     broadcast = getattr(state, "broadcast_ws", None) if state is not None else None
     if broadcast is None:
         return

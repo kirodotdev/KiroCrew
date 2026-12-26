@@ -28,6 +28,7 @@ from kiro_crew.cli_config_values import (
     _wide_encoding_reason,
 )
 from kiro_crew.config import KiroCrewConfig, loader, loosening_provenance
+from kiro_crew.config.bot_loss import bot_loss_refusal, holdings
 from kiro_crew.config.loader import (
     ConfigReadError,
     ConfigWriteRefused,
@@ -122,6 +123,46 @@ def _names_sealed_config(exc: OSError) -> bool:
     return False
 
 
+#: The Windows errors the publishing rename over a config file raises when another
+#: program holds it open: access denied (5), sharing violation (32), lock violation
+#: (33). An ACL that denies the change raises 5 too, so the message names both. A
+#: failure built from an errno alone carries no ``winerror``.
+_HELD_FILE_WINERRORS = frozenset({5, 32, 33})
+
+
+def _named_config_file(exc: OSError) -> str | None:
+    """The ``config.json`` or ``config.local.json`` path *exc* names, if it names one.
+
+    A failure in the ``config-provenance`` directory or on a temp names neither.
+    """
+    files = {os.path.realpath(p): p for p in (config_path(), config_local_path())}
+    for name in (exc.filename, exc.filename2):
+        if isinstance(name, (str, bytes, os.PathLike)):
+            named = files.get(os.path.realpath(os.fsdecode(name)))
+            if named is not None:
+                return str(named)
+    return None
+
+
+def _config_read_failure(exc: ConfigReadError, corrupt: str) -> str:
+    """What to print for *exc*: *corrupt*, unless the file was only refused to us.
+
+    On Windows a read of a file another program opened without read sharing fails
+    with ``EACCES`` and no ``winerror``, the same as an ACL that denies the read;
+    either way the file is not corrupt.
+    """
+    cause = exc.__cause__
+    if not platform_compat.IS_WINDOWS or not isinstance(cause, PermissionError):
+        return corrupt
+    named = _named_config_file(cause)
+    if named is None:
+        return corrupt
+    return (
+        f"❌ Could not read {named}: another program may have it open, or you may not "
+        f"have permission to read it. {exc}"
+    )
+
+
 def _sandboxed_config_write_hint(exc: OSError) -> str | None:
     """The operator-facing reason a config write failed inside the agent sandbox.
 
@@ -134,8 +175,17 @@ def _sandboxed_config_write_hint(exc: OSError) -> str | None:
     dispatch so an inherited value can never buy a sandbox bypass, which means it is
     never set by the time this runs. ``None`` for any other failure, so the caller's
     own error path still reports a genuinely read-only or full data home, or an editor
-    the sandbox would not exec.
+    the sandbox would not exec. A Windows denial (:data:`_HELD_FILE_WINERRORS`) that
+    names one of the two files is another program's hold or the file's own permissions,
+    and is reported as that.
     """
+    if isinstance(exc, PermissionError) and getattr(exc, "winerror", None) in _HELD_FILE_WINERRORS:
+        named = _named_config_file(exc)
+        if named is not None:
+            return (
+                f"❌ Could not write {named}: another program may have it open, or you may "
+                f"not have permission to change it. {exc}"
+            )
     if exc.errno not in _SEALED_CONFIG_ERRNOS:
         return None
     if not _names_sealed_config(exc):
@@ -425,11 +475,15 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 # "unchanged" against what is in force now: the base with this
                 # overlay over it. An overlay entry with no ``dir`` keeps the base dir.
                 if not use_local:
+                    # Before the choices below are recorded: a refused file makes none.
+                    loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_CONFIG)
+                    if refusal := bot_loss_refusal(holdings(cur), data):
+                        raise ConfigWriteRefused(refusal)
                     _refuse_missing_workspace_dirs(data, cur)
                 else:
                     try:
                         base = json.loads(read_endorsed_config_text(config_path()))
-                    except (OSError, ValueError):
+                    except (OSError, ValueError, RecursionError):
                         base = {}
                     if not isinstance(base, dict):
                         base = {}
@@ -699,7 +753,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     update_config_locked(config_path(), mutate=_mutate_base)
                 except ConfigReadError as e:
                     print(
-                        f"❌ Cannot set key in a corrupt config.json: {e}",
+                        _config_read_failure(e, f"❌ Cannot set key in a corrupt config.json: {e}"),
                         file=sys.stderr,
                     )
                     sys.exit(1)
@@ -733,9 +787,11 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
         p = config_path()
         # A dangling link is a config.json that cannot be read, not a fresh install.
         if not p.exists() and not p.is_symlink():
-            cfg = KiroCrewConfig()
-            cfg.save()
-            print(f"👻 Created default config: {p}")
+            try:
+                KiroCrewConfig().save()
+                print(f"👻 Created default config: {p}")
+            except ConfigWriteRefused:
+                pass  # another process wrote the file first: the editor opens that one
         sel().log_api_access(
             caller="cli",
             operation="config_edit",
@@ -750,8 +806,12 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
         from kiro_crew.cli_config_pending import pending_cmd
 
         pending_cmd(args)
+    elif action == "restore":
+        from kiro_crew.cli_config_restore import restore_cmd
+
+        restore_cmd(args)
     else:
-        print("Usage: kirocrew config {get,set,edit,defaults,pending}", file=sys.stderr)
+        print("Usage: kirocrew config {get,set,edit,defaults,pending,restore}", file=sys.stderr)
         sys.exit(1)
 
 
@@ -820,7 +880,7 @@ def _edit_config_endorsed(editor: str) -> None:
     # A corrupt original (the repair path) counts as empty: every edited value is new.
     try:
         original_raw: object = json.loads(strip_utf8_bom(original_text))
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         original_raw = {}
     original_doc: dict = original_raw if isinstance(original_raw, dict) else {}
     parent = config_dir() / loosening_provenance.RECORD_DIR_LEAF
@@ -853,7 +913,7 @@ def _edit_config_endorsed(editor: str) -> None:
             return
         try:
             data = json.loads(strip_utf8_bom(edited.decode("utf-8")))
-        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        except (ValueError, RecursionError) as e:
             print(f"❌ Invalid JSON: {e}{kept}", file=sys.stderr)
             sys.exit(1)
         if not isinstance(data, dict):
@@ -882,7 +942,9 @@ def _edit_config_endorsed(editor: str) -> None:
             return data
 
         try:
-            update_config_locked(config_path(), mutate=_mutate, on_corrupt="reset")
+            update_config_locked(
+                config_path(), mutate=_mutate, on_corrupt="reset", allow_bot_loss=True
+            )
         except (ConfigReadError, ConfigWriteRefused) as e:
             print(f"❌ {e}{kept}", file=sys.stderr)
             sys.exit(1)
@@ -948,7 +1010,7 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
     except OSError as e:
         print(f"❌ Could not read {path}: {e}", file=sys.stderr)
         sys.exit(1)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         # ValueError covers both shapes of unreadable content without restating
         # them: json.JSONDecodeError and UnicodeDecodeError are both subclasses.
         print(f"❌ Could not read {path}: {e}", file=sys.stderr)
@@ -1066,7 +1128,10 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         try:
             update_config_locked(config_path(), mutate=_mutate)
         except ConfigReadError as e:
-            print(f"❌ Cannot edit a corrupt config.json: {e}", file=sys.stderr)
+            print(
+                _config_read_failure(e, f"❌ Cannot edit a corrupt config.json: {e}"),
+                file=sys.stderr,
+            )
             sys.exit(1)
         except ConfigWriteRefused as e:
             print(f"❌ {e}", file=sys.stderr)
@@ -1126,7 +1191,10 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         try:
             recorded = record_acks(keys)
         except ConfigReadError as e:
-            print(f"❌ Cannot read a corrupt config.json: {e}", file=sys.stderr)
+            print(
+                _config_read_failure(e, f"❌ Cannot read a corrupt config.json: {e}"),
+                file=sys.stderr,
+            )
             sys.exit(1)
         except ConfigWriteRefused as e:
             print(f"❌ {e}", file=sys.stderr)
@@ -1201,7 +1269,7 @@ def _read_overlay() -> dict:
     # endorsed (or a deleted file with an endorsed copy) answers like the load.
     try:
         raw = json.loads(read_endorsed_config_text(config_local_path()))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         # ValueError covers malformed JSON and invalid UTF-8 alike; either way the
         # overlay is treated as carrying nothing.
         return {}
@@ -1212,7 +1280,7 @@ def _read_base() -> dict:
     """Return ``config.json`` as a dict, or ``{}`` when absent or unreadable."""
     try:
         raw = json.loads(read_endorsed_config_text(config_path()))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return raw if isinstance(raw, dict) else {}
 
@@ -1253,14 +1321,14 @@ def _written_leaf_paths(key: str, value: object) -> list[tuple[str, ...]]:
     """
     out: list[tuple[str, ...]] = []
 
-    def walk(path: tuple[str, ...], v: object) -> None:
-        if not isinstance(v, dict) or not v:
+    # No recursion: a restore can replace a file nested deeper than Python can recurse.
+    todo: list[tuple[tuple[str, ...], object]] = [(tuple(key.split(".")), value)]
+    while todo:
+        path, v = todo.pop()
+        if isinstance(v, dict) and v:
+            todo.extend((path + (str(child),), held) for child, held in reversed(v.items()))
+        else:
             out.append(path)
-            return
-        for child, child_value in v.items():
-            walk(path + (str(child),), child_value)
-
-    walk(tuple(key.split(".")), value)
     return out
 
 
@@ -1369,7 +1437,7 @@ def _loaded_at(key: str, overlay_value: object) -> object:
     """
     try:
         raw = json.loads(read_endorsed_config_text(config_path()))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         raw = {}
     base_value = _dict_get(raw, key) if isinstance(raw, dict) else _MISSING
     if overlay_value is _MISSING:

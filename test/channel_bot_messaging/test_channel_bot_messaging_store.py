@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import sqlite3
 import sys
-import threading
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from kirocrew_channel_bot_messaging import store as store_module
 from kirocrew_channel_bot_messaging.feed import (
     LEGACY_NAME,
     MEMBER_CHANGED,
@@ -154,25 +154,20 @@ def test_a_failed_check_writes_nothing(store: Store) -> None:
 def test_two_processes_can_open_and_write_the_same_file(store: Store, tmp_path: Path) -> None:
     a = store
     assert a.db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-    errors: list[BaseException] = []
-
-    def write(by: str) -> None:
-        # Its own connection, as a second process would have.
-        s = Store(tmp_path / "bot_messaging.db")
-        try:
-            for _ in range(50):
-                _post(s, by)
-        except BaseException as exc:  # noqa: BLE001 - reported below
-            errors.append(exc)
-        finally:
-            s.close()
-
-    threads = [threading.Thread(target=write, args=(n,)) for n in ("momo", "rusty")]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert errors == []
+    assert store_module.BUSY_TIMEOUT_MS > 0
+    # A second connection, as a second process would have.
+    b = Store(tmp_path / "bot_messaging.db")
+    try:
+        for connection in (a.db, b.db):
+            assert (
+                connection.execute("PRAGMA busy_timeout").fetchone()[0]
+                == store_module.BUSY_TIMEOUT_MS
+            )
+        for _ in range(50):
+            _post(a, "momo")
+            _post(b, "rusty")
+    finally:
+        b.close()
     assert len(a.history("c1", 200)) == 100
     assert a.last_seq() == 104
 

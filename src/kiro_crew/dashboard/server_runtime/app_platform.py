@@ -130,7 +130,7 @@ async def _start_app_backends(app: web.Application, state: DashboardState) -> No
 
     app.on_startup.append(_hooks_startup)
 
-    async def _hooks_shutdown(app_: web.Application) -> None:
+    async def _run_app_shutdown() -> None:
         # Stop the background pollers BEFORE the gateway hook shutdown sweep.
         # The reconciler and the dev-mode watcher can each LOAD/START app hooks
         # on a tick; if either is still live while on_gateway_shutdown() tears
@@ -161,6 +161,18 @@ async def _start_app_backends(app: web.Application, state: DashboardState) -> No
         except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
             logger.exception("Gateway hook shutdown sweep failed")
 
+    # One shutdown task, shared: the gateway's stop starts it BEFORE it closes the listener,
+    # so a routed backend's SIGTERM drain can still post its queued audit rows, and waits a
+    # bounded time for it. The cleanup hook awaits the same task, so a sweep that outlasts
+    # that wait is neither cancelled nor run again (each app's hook runs once per stop).
+    from kiro_crew.dashboard.shared_task import once
+
+    _shutdown_once = once(_run_app_shutdown)
+
+    async def _hooks_shutdown(app_: web.Application) -> None:
+        await asyncio.shield(_shutdown_once())
+
+    state._app_shutdown_before_close = _shutdown_once
     app.on_cleanup.append(_hooks_shutdown)
 
 
@@ -208,15 +220,15 @@ async def _apply_builtin_adoptions(app: web.Application) -> None:
 def _kick_builtin_adoption_staging(state: DashboardState) -> None:
     """Fetch pinned former built-ins in the background, after the listener serves.
 
-    Never mutates an app record; the swap happens at the next boot. Nothing
-    waits on it, and it returns at once when nothing is pinned.
+    An app whose wheel copy is gone is swapped in as soon as it is fetched; any other
+    at the next boot. Nothing waits on it, and it returns at once when nothing is pinned.
     """
     from kiro_crew.apps.builtin_adoption import stage_builtin_adoptions
     from kiro_crew.apps.builtin_adoption_pins import adoption_pin_names
 
     if not adoption_pin_names():
         return
-    task = asyncio.create_task(stage_builtin_adoptions())
+    task = asyncio.create_task(stage_builtin_adoptions(state=state))
     state._background_tasks.add(task)
     task.add_done_callback(state._background_tasks.discard)
 

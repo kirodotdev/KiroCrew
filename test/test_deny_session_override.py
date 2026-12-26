@@ -41,7 +41,7 @@ from dashboard_approval_helpers import (
 from denied_builtins_on import manager_with_builtins_on
 
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.dashboard import session_control, session_deliver
+from kiro_crew.dashboard import deferred_approvals, session_control, session_deliver
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.deny_override import (
     DENY_OVERRIDE_META_KEY,
@@ -525,6 +525,8 @@ class TestDashboardOverrideCard:
             monkeypatch.setattr(safety_override_grant, "_yolo_policy_permitted", False)
         state, client = _make_state(tmp_path, context_builder=_scripted_gate([key]))
         state.approval_timeout_for = MagicMock(return_value=0.05)
+        # Only a card its turn waits out expires; one the turn goes on from stays open.
+        monkeypatch.setattr(deferred_approvals, "deferral_key", lambda *_a: "")
         slot = _make_slot()
         _set_stream(client, _stream())
 
@@ -718,6 +720,8 @@ class TestPlainPromptTimeoutUnderYolo:
         cb.build_message.return_value = ("hello", None)
         state, client = _make_state(tmp_path, context_builder=cb)
         state.approval_timeout_for = MagicMock(return_value=0.05)
+        # Only a card its turn waits out expires; one the turn goes on from stays open.
+        monkeypatch.setattr(deferred_approvals, "deferral_key", lambda *_a: "")
         state.enable_yolo()
         slot = _make_slot()
         slot.linked_session_key = "slack:1793.1"
@@ -758,6 +762,8 @@ class TestPlainPromptTimeoutUnderYolo:
         cb.build_message.return_value = ("hello", None)
         state, client = _make_state(tmp_path, context_builder=cb)
         state.approval_timeout_for = MagicMock(return_value=0.05)
+        # Only a card its turn waits out expires; one the turn goes on from stays open.
+        monkeypatch.setattr(deferred_approvals, "deferral_key", lambda *_a: "")
         slot = _make_slot()
         assert not state.is_yolo_active()
         _set_stream(
@@ -802,6 +808,8 @@ class TestPlainPromptTimeoutUnderYolo:
         cb.build_message.return_value = ("hello", None)
         state, client = _make_state(tmp_path, context_builder=cb)
         state.approval_timeout_for = MagicMock(return_value=0.05)
+        # Only a card its turn waits out expires; one the turn goes on from stays open.
+        monkeypatch.setattr(deferred_approvals, "deferral_key", lambda *_a: "")
         slot = _make_slot()
         assert not state.is_yolo_active()
         _set_stream(
@@ -1091,6 +1099,8 @@ class TestNativeKasChild:
         monkeypatch.setattr("kiro_crew.dashboard.deny_override._overlay_patterns", lambda: set())
         state, client = _make_state(tmp_path, context_builder=_scripted_gate([_RM_ROOT]))
         state.approval_timeout_for = MagicMock(return_value=0.05)
+        # Only a card its turn waits out expires; one the turn goes on from stays open.
+        monkeypatch.setattr(deferred_approvals, "deferral_key", lambda *_a: "")
         slot = _make_slot()
         activity = LLMEvent(
             kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id="toolu_1", tool_call_id="tc-child"

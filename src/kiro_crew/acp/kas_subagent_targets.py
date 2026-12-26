@@ -1042,7 +1042,13 @@ def _project_target(
         return _SHARED.format(servers=", ".join(elsewhere))
     # The target runs in the parent's session, whose cwd *settings_dir* is.
     scope_rules, skill_copies = kas_harness._skill_scope(
-        name, spec, prompt_dir, work_dir, own_notices, session_dir=settings_dir
+        name,
+        spec,
+        prompt_dir,
+        work_dir,
+        own_notices,
+        session_dir=settings_dir,
+        kas_subagent=True,
     )
     projected = spec
     if skill_copies:

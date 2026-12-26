@@ -174,7 +174,7 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
     if (error instanceof ApiError && error.status === 403 && apiErrorCode(error) === 'owner_only') return null
     return (
       // No hand-off: the chat composer beside this chip may hold an unsent draft.
-      <ErrorNotice variant="inline" message={error.message || t('sessionEnvironments.loadError')} />
+      <ErrorNotice variant="inline" message={error.message || t('sessionEnvironments.loadError')} read />
     )
   }
   // Hidden only with nothing to pick and nothing bound. A chat still bound to a

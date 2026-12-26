@@ -423,7 +423,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Code channels (Slack)",
     "labelKey": "pages.settings.slackPanel.slackCode.code_channels",
     "labelSuffix": "Slack",
-    "description": "On: lets the agent open a Slack channel for each coding task, with a context bar and a diff tab, invite you to it, and post and pin messages and keep notes there under its own name. Your Slack app gets 6 permissions for this. Off: nothing changes, and you can remove the permissions in Slack later. Slack is rolling code channels out gradually, so your workspace may not have them yet.",
+    "description": "On: lets the agent open a Slack channel for each coding task, with a context bar and a diff tab, invite you to it, and post and pin messages and keep notes there under its own name. Your Slack app gets 7 permissions for this. Off: nothing changes, and you can remove the permissions in Slack later. Slack is rolling code channels out gradually, so your workspace may not have them yet.",
     "tab": "channels",
     "type": "toggle",
     "occurrence": 1,
@@ -1345,6 +1345,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "advanced"
     },
     "configKey": "session.idle_compaction"
+  },
+  {
+    "id": "chat.compact-long-chats-in-the-background",
+    "label": "Compact long chats in the background",
+    "labelKey": "pages.settings.chatPanel.background_compaction",
+    "description": "Each summary is one extra request on the chat's model, which uses credits.",
+    "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "advanced"
+    },
+    "configKey": "session.background_compaction"
   },
   {
     "id": "chat.compaction-method",
@@ -3249,11 +3263,10 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.summarize-long-kiro-agent-chats-ahead-of-time",
-    "label": "Summarize long Kiro Agent chats ahead of time",
-    "labelKey": "pages.developer.featurePreviewsTab.background_compaction",
-    "description": "Each summary is one extra request on the chat's model, which uses credits.",
-    "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
+    "id": "developer.three-starter-cards-on-a-new-chat",
+    "label": "Three starter cards on a new chat",
+    "labelKey": "pages.developer.featurePreviewsTab.first_run_cards",
+    "hint": "A click on a card sends its text at once. Also shows page guides, which say what a page is for.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3266,18 +3279,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Visual refresh",
     "labelKey": "pages.developer.featurePreviewsTab.visual_refresh",
     "hint": "An in-progress new look for the dashboard. Nothing is restyled yet.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
-    "id": "developer.webhooks",
-    "label": "Webhooks",
-    "labelKey": "pages.developer.featurePreviewsTab.webhooks",
-    "hint": "Inbound webhook tokens, registered contexts, and run history. The API works; the page is not finished.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3876,6 +3877,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Ask the agent in a chat to pin a memory. The agent then sees that memory for the whole chat."
   },
   {
+    "id": "memory.show-removed-lesson-notice-in-chat",
+    "label": "Show removed-lesson notice in chat",
+    "labelKey": "pages.overview.memoryTab.lesson_sweep_notice_label",
+    "hint": "Your agent still learns about each removal.",
+    "tab": "memory",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "focus": "settings"
+    },
+    "configKey": "memory.show_lesson_sweep_notice"
+  },
+  {
     "id": "memory.weekly-note-in-the-bell",
     "label": "Weekly note in the bell",
     "labelKey": "pages.overview.memoryFailuresCard.notice_label",
@@ -4103,6 +4117,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "label": "Skills",
     "description": "New skill candidates awaiting your approval"
+  },
+  {
+    "id": "notifications.smart-notification",
+    "label": "Smart notification",
+    "labelKey": "pages.settings.notificationsPanel.smart_notification",
+    "description": "Hides and silences everything that needs nothing from you, including failed scheduled jobs and failed tasks. Failures still show on the Schedule and Task Runner pages, and turning this off shows the hidden notifications again.",
+    "hint": "The bell lists only what waits on you from every chat, such as approvals, questions and choices. You can answer most of them there. What a scheduled job itself sends to a chat app still arrives.",
+    "tab": "notifications",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sources"
+    },
+    "configKey": "dashboard.smart_notification"
   },
   {
     "id": "notifications.sources",
@@ -4794,5 +4822,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "select",
     "occurrence": 2
+  },
+  {
+    "id": "webhooks.accept-webhooks",
+    "label": "Accept webhooks",
+    "labelKey": "pages.settings.webhooksPanel.accept_webhooks",
+    "hint": "When off, every webhook is refused. Connections and tokens are kept.",
+    "tab": "webhooks",
+    "type": "toggle",
+    "occurrence": 1
   }
 ]

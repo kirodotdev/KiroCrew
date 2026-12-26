@@ -162,7 +162,7 @@ Instead of Jev, decisions can be answered by an open-weight model running on you
 | Strands Decider 2B | about 84% | about 69% | about 12 GB | 48 GB total | about 0.6 s, up to 12 s |
 | Laya | about 67% | about 47% | about 6 GB | 24 GB total | about 0.2 s, up to 0.5 s |
 
-"Accuracy vs Jev" is how many of Jev's correct answers the model also got right on the 231 public items of [JevBench](https://github.com/fstandhartinger/jevbench), measured on a 10-core CPU with no GPU. The card recommends a model only on a machine with at least four times its memory, so running it leaves the rest for your other sessions; below 24 GB it recommends hosted Jev.
+"Accuracy vs Jev" is how many of Jev's correct answers the model also got right on the 231 public items of [JevBench](https://github.com/fstandhartinger/jevbench), measured on a 10-core CPU with no GPU. On a Mac with Apple silicon each model runs on the Mac's GPU when it can, which is usually faster than the CPU times in the table. The card recommends a model only on a machine with at least four times its memory, so running it leaves the rest for your other sessions; below 24 GB it recommends hosted Jev.
 
 A running local model keeps its memory the whole time, not only while it answers, and the card says how much. That memory is gone for everything else on the machine: when free memory runs low Kiro Crew runs fewer subagents at once, and other software you have open can slow down. Pick **No model** to give it back.
 
@@ -201,6 +201,18 @@ A few things worth knowing. The choice belongs to one chat, not to the whole app
 Enabling the decision model allows the message excerpt to leave the machine -- with the candidate skill descriptions for a skill choice, and on its own for a model choice. The message is the one that starts the turn, and you do not write every one: a skill choice also reads the prompt of a scheduled job, the task of a heartbeat check and the task another agent gives a sub-agent, and a model choice also reads a message a conductor session sends into the chat. It does not send earlier turns unless you consent to a ceiling for them, after which that many characters of earlier user and assistant turns from the same conversation leave the machine as well. Credential and suspicious-URL checks refuse matching requests, but they are not a guarantee that all private content is detected. Do not enable the feature for content that must stay local.
 
 A sampled selection waits for a bounded answer. `timeout_ms` controls the provider budget; its default is 1000 milliseconds, a value at or below zero is floored to 1 millisecond rather than disabling the timeout, and the wait is capped at ten seconds whatever that value says. A missing key, unavailable provider or short budget can make the feature fall back without changing the selected skills. There is no automatic retry.
+
+When the model gives no answer, its rows on the Decisions card say why, and opening a row says what to do:
+
+| The row says | What it means | What happens |
+|---|---|---|
+| **Key refused** | The model did not take your key | Nothing is asked for 10 minutes, or until you save another key or pick another model |
+| **Quota used up** | Your allowance with the model is spent | The same |
+| **No key** | There is no key, or you are signed out | The same. After you sign in to a model, refresh the Decisions card or wait up to 10 minutes |
+
+With SageMaker the rows say nothing of this kind, and it is asked every time.
+
+Meanwhile Kiro Crew does what it does without the decision model. The word goes away with the next answer.
 
 ## What a decision leaves on its reply
 
@@ -295,7 +307,7 @@ The decision model is only ever shown the entries the tool was going to hand bac
 
 It happens only for a recall made in a chat you have open in the dashboard. A scheduled job, a sub-agent, an app request and any conversation whose tab is closed are never decided for, because the question sends parts of your own remembered notes and because the receipt appears on a reply you are looking at -- and those have no such reply. A conversation that started in Slack or another channel counts while you have its tab open in the dashboard: you are reading it there, so the receipt reaches you.
 
-What leaves the machine for one of these questions is the question the assistant asked its memory (up to 2000 characters: its start and its end when it is longer) and, for each of at most twenty shortlisted entries (two for a model on this machine), its id and the first 200 characters of its text. API keys and tokens in a known format are replaced in that text, also inside a web address, BEFORE it is shortened. A few formats the check knows are not replaced (an AWS access key ID is one): a request that still holds such a key is not sent. Where a snippet is shortened, no part of a key is kept. The question is not changed: if it, or a snippet, still holds a key, or an address that looks like it collects data, nothing is sent. A password typed as ordinary words is sent as written. The remembered entries are already the earlier conversation, so this question sends no separate conversation history at all, whatever `history_budget_chars` says.
+What leaves the machine for one of these questions is the question the assistant asked its memory (up to 2000 characters: its start and its end when it is longer) and, for each of at most twenty shortlisted entries (two for a model on this machine), a label (Memory 1, Memory 2 and so on) and the first 200 characters of its text. The memory's own id is not sent. API keys and tokens in a known format are replaced in that text, also inside a web address, BEFORE it is shortened. A few formats the check knows are not replaced (an AWS access key ID is one): a request that still holds such a key is not sent. Where a snippet is shortened, no part of a key is kept. The question is not changed: if it, or a snippet, still holds a key, or an address that looks like it collects data, nothing is sent. A password typed as ordinary words is sent as written. The remembered entries are already the earlier conversation, so this question sends no separate conversation history at all, whatever `history_budget_chars` says.
 
 The same switch covers the short notes the agent's browser keeps about a site. With `browser.task_judge` on in `config.json` (off by default; the card calls this the browser's run check, and this setting is the way to turn it on), a later fast `reflex` loop on that site, and the check at its end, carry the notes earlier runs kept, and they go to the decision model only while this switch is on. See [Browser control](browser-control.md).
 

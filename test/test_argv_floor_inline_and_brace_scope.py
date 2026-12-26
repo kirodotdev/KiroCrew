@@ -912,6 +912,7 @@ class TestInlinePayloadNamesTheMintSurface:
             "slot_detail_field": (
                 "names the chat id GET /v1/crew/chats lists for one slot; returns the id"
             ),
+            "owner_chat_ids": "names those chat ids for the owner's slots; returns the ids",
         }
         misses = []
         for mod in seeds:
@@ -1452,9 +1453,9 @@ class TestAGlobArgumentIsNotAKillProgram:
     def test_a_substitution_reads_literally_and_its_body_is_walked(self):
         """The glob reader reads glob and brace syntax; a substitution is literal text.
 
-        What a substitution PRINTS is outside a static reader -- at program position
-        ``$(printf pk)ill -f <name>`` is the documented residual -- and its BODY is the
-        payload walk's business, wherever in the word it sits.
+        What a substitution PRINTS is outside this static reader; the payload walk
+        reads only a body whose output is known (``$(printf pk)ill -f <name>``), and
+        any body is the payload walk's business, wherever in the word it sits.
         """
         pk = frozenset({"pkill"})
         assert _glob_to_regex("$(printf") == r"\$\(printf"

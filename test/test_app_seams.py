@@ -413,6 +413,29 @@ class TestAnAdoptedTreeWhoseWheelCopyIsGone:
         assert seams.provider("fixture_seam") is adopted
         assert adopted.answer() == "from the adopted tree"
 
+    @pytest.mark.parametrize("excluded", [False, True])
+    def test_an_app_adopted_after_the_one_time_load_registers_too(self, adopted_tree, excluded):
+        from kiro_crew.apps import module_loader
+
+        adopted_tree["trusted"] = False
+        assert seams.provider("fixture_seam") is None
+        adopted_tree["trusted"] = True
+        if excluded:
+            adopted_tree["governance"] = "app 'fixture-app' is not allowed by the apps scope"
+        assert seams.provider("fixture_seam") is None, "the load runs once"
+        seams.load_adopted_app("fixture-app")
+        adopted = seams.provider("fixture_seam")
+        assert (adopted is None) is excluded
+        if not excluded:
+            seams.register("fixture_seam", "fixture-app", object())
+            module_loader.unload_app_modules("fixture-app")
+            assert seams.provider("fixture_seam") is adopted
+
+    def test_an_app_adopted_before_the_one_time_load_is_left_to_it(self, adopted_tree):
+        seams.load_adopted_app("fixture-app")
+        assert adopted_tree["asked"] == []
+        assert seams.provider("fixture_seam") is not None
+
     @pytest.mark.parametrize("why", ["untrusted", "denied"])
     def test_a_record_without_pin_trust_is_never_loaded(self, adopted_tree, why):
         from kiro_crew.apps import adopted_seams
@@ -444,6 +467,27 @@ class TestAnAdoptedTreeWhoseWheelCopyIsGone:
         assert not [k for k in sys.modules if k.startswith(root)], "its code ran"
         assert [r["outcome"] for r in adopted_tree["rows"]] == ["denied"]
         assert adopted_tree["rows"][0]["operation"] == "app_seams_load"
+
+    def test_a_tree_adopted_at_an_earlier_pin_registers_with_no_argument(
+        self, adopted_tree, tmp_path
+    ):
+        """An earlier pin's ``register()`` takes no parameter and registers on its own."""
+        hook = tmp_path / "fixture-app" / "backend" / "seams.py"
+        hook.write_text(
+            _ADOPTED_SEAMS.replace("def register(registry):", "def register():")
+            .replace(
+                "registry.register(registry.SEAM_FIXTURE,", "_seams.register(_seams.SEAM_FIXTURE,"
+            )
+            .replace(
+                'APP_ID = "fixture-app"',
+                'from kiro_crew.apps import seams as _seams\n\nAPP_ID = "fixture-app"',
+            ),
+            encoding="utf-8",
+        )
+        provider = seams.provider("fixture_seam")
+        assert provider is not None, "the earlier pin's hook registered nothing"
+        assert provider.answer() == "from the adopted tree"
+        assert seams._builtin_providers["fixture_seam"][0] == "fixture-app"
 
     def test_a_tree_without_the_hook_registers_nothing(self, adopted_tree, tmp_path):
         (tmp_path / "fixture-app" / "backend" / "seams.py").unlink()

@@ -1,10 +1,11 @@
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState, useRef, useEffect, memo, useMemo, useCallback, useContext, useId, type SyntheticEvent } from 'react'
 import { LayoutGroup, AnimatePresence } from 'framer-motion'
 import { X, Tag as TagIcon } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { useCrewMode, usePreviewFlag } from '../hooks/usePreviewFlag'
-import { selectFoldersHoldingSessions, selectMateThreadsHidingSessions } from '../store/dashboardSlice'
+import { selectFoldersHoldingSessions, selectMateThreadsHidingSessions, selectSlotListComplete, selectSlotListLoading } from '../store/dashboardSlice'
 import { selectCloseNotice } from '../store/dashboard/closeWatch'
 import { PREVIEW_FOLDER_CONDUCTOR } from '../utils/previewFlags'
 import { useStore } from 'react-redux'
@@ -13,6 +14,7 @@ import type { RootState } from '../store'
 import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 import { fetchHistory, deleteHistorySession, switchSlot, clearHistorySessions, requestFolderReveal } from '../store/chatSlice'
 import { SharedCrewReadNotices, useSharedCrewListView } from './chat-sidebar/CreatorFilter'
+import { isUnknownPrincipal } from '../api/sharedCrewUi'
 import { useSidebarCreators } from './chat-sidebar/creators'
 import { PEOPLE_POLL_ID, PEOPLE_REFRESH_MS, sharedCrewKeys } from '../hooks/sharedCrew/sharedCrewSocket'
 import { requestRefresh } from '../lib/pollRule'
@@ -39,6 +41,7 @@ import { useChatSetting } from '../hooks/useChatSetting'
 import ResizeHandle from '../components/ResizeHandle'
 import { ListDock } from '../components/ListDock'
 import { LIST_SHELL_CLS } from '../components/listShell'
+import { SlotListLoadingLine } from './chat-sidebar/SlotListLoading'
 import MoveUndoBar from '../components/MoveUndoBar'
 import TagManagerList from '../components/TagManagerList'
 import type { ChatFolder, ChatSlot } from '../types'
@@ -113,7 +116,7 @@ import { renderSessionCleanupPanel, useSessionCleanup } from './chat-sidebar/ses
 import { renderBulkModelPanel, useBulkModelSwitch } from './chat-sidebar/bulkModelSwitch'
 import BroadcastPanel from './chat-sidebar/BroadcastPanel'
 import { makeKindOf, type KindSections } from './chat-sidebar/kindSections'
-import type { Slot } from './chat-sidebar/types'
+import type { HistoryItem, Slot } from './chat-sidebar/types'
 export type { Slot } from './chat-sidebar/types'
 export { useInterruptedRowLabel } from './chat-sidebar/interruptedRowLabel'
 import { foldersForSessionList } from '../utils/mateFolders'
@@ -230,6 +233,7 @@ function ChatSidebarBody({
   const [newChatMenuOpen, setNewChatMenuOpen] = useState(false)
   const [slotFilter, setSlotFilter] = useState('')
   const [historyFilter, setHistoryFilter] = useState('')
+  const [historySearchRefresh, setHistorySearchRefresh] = useState(0)
   const searchScopeState = useSearchScopeState()
   // Folders via React Query. The scoped searches need this same cache before the
   // folder owners below so a subtree change can invalidate their backend results.
@@ -259,10 +263,17 @@ function ChatSidebarBody({
       .sort().join('\u0001') + (scopedSearch ? '\u0002' + folderScopeDigest : ''),
     [localSlots, scopedSearch, folderScopeDigest],
   )
+  const historySearchSignal = slotTitleDigest + '\u0003' + historySearchRefresh
   const {
-    historySearchResults, historySearchFailed, historySearchScan, historySearchSemantic, instancesList, instanceSessions, remoteSessionsError,
+    historySearchResults, historySearchFailed, historySearchScan, historySearchSemantic, historyOlder, instancesList, instanceSessions, remoteSessionsError,
     allRows, allLiveSlots, selectInstance, crewGroups,
-  } = useSessionSources({ historyFilter, slotTitleDigest, localSlots, searchScopeId: searchScopeState.folderId })
+  } = useSessionSources({ historyFilter, slotTitleDigest: historySearchSignal, localSlots, searchScopeId: searchScopeState.folderId })
+  const refreshNewestSearch = historyOlder.refreshNewest
+  useEffect(() => { setHistorySearchRefresh(refreshNewestSearch) }, [refreshNewestSearch])
+  // Folder membership can change while the selected scope id stays the same.
+  // Discard positional windows before the refreshed newest window answers.
+  const resetOlderSearch = historyOlder.reset
+  useEffect(() => { resetOlderSearch() }, [folderScopeDigest, resetOlderSearch])
   // Whether any row renders a runs-elsewhere chip, i.e. whether this sidebar
   // issues the ['instances'] read that RemoteCrewNamesError reports on.
   const hasRemoteExecutedRow = useMemo(
@@ -543,7 +554,10 @@ function ChatSidebarBody({
   // content, so the column count re-measures it.
   const [attachStripEdges, stripEdges, remeasureStripEdges] = useScrollEdges<HTMLDivElement>()
   useEffect(() => { remeasureStripEdges() }, [orderedColumns.length, remeasureStripEdges])
-  usePinnedOrderAuthority({ orderState: pinnedOrderState, slotsLoaded, tagColumnsSettled, boardProjection: orderedColumns.length > 0 })
+  const slotListLoading = useAppSelector(selectSlotListLoading)
+  // A half-restored list would rank only the pins that are back.
+  const slotListComplete = useAppSelector(selectSlotListComplete)
+  usePinnedOrderAuthority({ orderState: pinnedOrderState, slotsLoaded: slotListComplete, tagColumnsSettled, boardProjection: orderedColumns.length > 0 })
   const {
     columnEditId, setColumnEditId, popoverPos, columnPopoverRef, columnPopoverImeLatch, closeColumnPopover,
   } = useColumnPopover()
@@ -1089,13 +1103,23 @@ function ChatSidebarBody({
       confirmLabel: i18nT('pages.chatSidebar.delete_column'),
     }).then(ok => { if (ok) deleteColumnMutation.mutate(columnId) })
   }
+  const clearSessionsHeld = useOwnerOnlyAction('sessions.clear')
   const clearClosedSessionsWithConfirm = async () => {
     const ok = await askAppConfirm({
       title: i18nT('pages.chatSidebar.clear'),
       body: i18nT('pages.chatSidebar.clear_closed_sessions_active_tabs_and_pinned_ses'),
       confirmLabel: i18nT('pages.chatSidebar.clear'),
     })
-    if (ok) { await dispatch(clearHistorySessions()); dispatch(fetchHistory(false)) }
+    if (ok) {
+      const action = await dispatch(clearHistorySessions())
+      if (clearHistorySessions.fulfilled.match(action)) historyOlder.reset()
+      dispatch(fetchHistory(false))
+    }
+  }
+  const deleteHeld = useOwnerOnlyAction('session.delete')
+  const mayDeleteHistorySession = (session: HistoryItem) => {
+    const creator = session.attribution?.creator
+    return !deleteHeld || (!!creator && !isUnknownPrincipal(creator) && creatorView.viewerIds.has(creator.id))
   }
   const deleteHistorySessionWithConfirm = (key: string) => {
     // A delete releases the jobs this chat owns (they keep running, ownerless).
@@ -1106,7 +1130,11 @@ function ChatSidebarBody({
         ? <div className="flex flex-col gap-2"><p className="m-0">{i18nT('pages.chatSidebar.are_you_sure_you_want_to_delete_this_history_ses')}</p><p className="m-0">{jobs}</p></div>
         : i18nT('pages.chatSidebar.are_you_sure_you_want_to_delete_this_history_ses'),
       confirmLabel: i18nT('pages.chatSidebar.delete_history_session'),
-    }).then(ok => { if (ok) dispatch(deleteHistorySession(key)) })
+    }).then(async ok => {
+      if (!ok) return
+      const action = await dispatch(deleteHistorySession(key))
+      if (deleteHistorySession.fulfilled.match(action)) historyOlder.drop(key)
+    })
   }
 
   // Above the search lane's rows: the match count (every row drawn, crew groups
@@ -1140,13 +1168,13 @@ function ChatSidebarBody({
     activeTagIds, activeTagNames, addColumnAfterMutation, allHiddenFolders, armHold, attachStripEdges,
     autoTitleError, availableLanes, boardColumnsLoading, boardError, boardFolderCollapsed, boardLaneActive, boardPeerCount,
     broadcastOpen, bulkModel, changeRecentUnit, citedCreatorExists, cleanupOpen,
-    clearClosedSessionsWithConfirm, clearHiddenFilters, clearModelFilter, clearTagFilter, closeColumnPopover,
+    clearClosedSessionsWithConfirm, clearSessionsHeld, clearHiddenFilters, clearModelFilter, clearTagFilter, closeColumnPopover,
     closeRefused, collapseAllFolders, collapsedCrews, collapsedHistoryGroups, collapsedSpaces, collapsible, columnEditId,
     columnMatches, columnPopoverImeLatch, columnPopoverRef, columnsError, columnsFailed, columnsReady, commitRecentAmount, creatorFilter,
     conductorExpanded, conductorMatching, conductorRows, conductorView, connected, gatewayConnecting, createChatInFolder,
     createAppSessionMutation, createChatMutation, createEphemeralChatMutation, createFolderMutation, createRemoteChatMutation,
     creatingSlot, crewEnable, cycleLane, defaultAgent, deleteColumnWithConfirm,
-    deleteFolderWithConfirm, deleteHistorySessionWithConfirm, derivedHintCol, disarmHold, dismissSortError, dismissUnfiledAboveFoldersError, dispatch,
+    deleteFolderWithConfirm, deleteHistorySessionWithConfirm, mayDeleteHistorySession, derivedHintCol, disarmHold, dismissSortError, dismissUnfiledAboveFoldersError, dispatch,
     dndSensors, dropSlotMutation, editingId, editName, editScope, filterCounts, filterHiddenFolders,
     filterSortOpen, filtersPaused, pausedFilters, flatLaneActive, flatSlots, flatView, folderActionError, folderCleanupOpen, folderOfflineNotice,
     folderCompare, folderConductorPin, countSubfolderContents, folderCreateError, folderDragWithheld, folderEditInputRef, folderCancelEscapeRef,
@@ -1156,7 +1184,7 @@ function ChatSidebarBody({
     handleSidebarDragOver, handleSidebarDragStart, hasRemoteExecutedRow, heldDisplacedRef, heldLane,
     hiddenByContainer, hiddenFilters, hiddenFolderCount, hideEmptyFolderBody, hideEmptyFolders, history, historyDragging,
     historyFilter, historyHasMore, historyHeight, historyOpen, historyResize, historySearchFailed, historySearchResults,
-    historySearchScan, historySearchSemantic, hoverPinRef, ime, installedAgents, instanceSessions, instantCloseId, isFolderFilteredOut,
+    historySearchScan, historySearchSemantic, historyOlder, hoverPinRef, ime, installedAgents, instanceSessions, instantCloseId, isFolderFilteredOut,
     isFolderHidden, isMobile, isStaleExempt, keepCrewWorkerShown, lane, laneRowWindow, laneScrollMemory, laneSlots,
     laneSwitchLabel, lineage, listNarrowed, localSlots, missingLanes, modelFilterInverted, modelFilterRows,
     moveByDrag, moveFolderTo, nativeSessionDrag, navigate, newChatError, newChatNotice, newChatMenuOpen, nextLane, prStatusRefreshError,
@@ -1174,7 +1202,7 @@ function ChatSidebarBody({
     setNewChatError, setNewChatNotice, setNewChatMenuOpen, setPinnedOrderError, setPrStatusRefreshError, setRecentAmountDraft, setRemoteCrewError, setRenameError,
     setSeedError, setSlotFilter, setSortKey: pickSort, setStaleCollapseMs, setStaleExpanded, setToggleSaveFailed,
     manualOrderError, setManualOrderError,
-    showAllFolders, shownCrewGroups, shownCrewRowCount, shownCrewRows, sidebarRows, slotFilter, slotFolders, slotSearchActive,
+    showAllFolders, shownCrewGroups, shownCrewRowCount, shownCrewRows, sidebarRows, slotFilter, slotFolders, slotListLoading, slotSearchActive,
     sortError, sortKey, staleCollapseMs, staleExpanded, startsAutomaticSection, staticRows, stripEdges,
     subagentApprovalCounts, suppressMenuRestore, tagById, tagColumnsEnabled, tagFilterRows, tagsData,
     tagsQueryFailed, tintAgents, toggleCollapse, toggleColumnCollapse, toggleCrewCollapsed, toggleFilter,
@@ -1314,6 +1342,7 @@ function ChatSidebarBody({
         <RowOrderPulse pass={laneRows.orderPass} />
       </LayoutGroup>
       </ListDock>
+      <SlotListLoadingLine />
 
       {/* Drag-move confirmation + undo. Deliberately a SIBLING of the lanes and
           a sibling ABOVE the separator, so it never covers the row that just

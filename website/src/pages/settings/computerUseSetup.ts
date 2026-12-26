@@ -129,8 +129,6 @@ export async function requestGrant(grant: AskableGrant): Promise<GrantAnswer> {
 export const SETUP_STATES: readonly ComputerUseSetupState[] = [
   'disabled',
   'not_configured',
-  'installing',
-  'install_failed',
   'validating',
   'ready',
   'temporarily_unavailable',
@@ -141,9 +139,6 @@ export const SETUP_STATES: readonly ComputerUseSetupState[] = [
 /** What the dialog shows for a document. */
 export type SetupView =
   | 'intro'
-  | 'install'
-  | 'installing'
-  | 'install_failed'
   | 'verify'
   | 'permission'
   | 'ready'
@@ -155,7 +150,7 @@ export type SetupView =
   | 'private_desktop'
 
 /** The private desktop's problems. Each gets the private desktop's view rather than
- *  the driver's error view, whose Reset removes the open-source driver's install. */
+ *  the driver's error view, whose steps cannot start a desktop. */
 const PRIVATE_DESKTOP_PROBLEMS = new Set([
   'private_desktop_missing',
   'private_desktop_unavailable',
@@ -164,21 +159,15 @@ const PRIVATE_DESKTOP_PROBLEMS = new Set([
   'private_desktop_stuck',
 ])
 
-function verifyCurrent(doc: ComputerUseSetupDoc): boolean {
-  return doc.steps.some(s => s.id === 'verify' && s.status === 'current')
-}
-
 /** Whether the private desktop decides the view: Start is the next step, or it
- *  cannot run. Start is the next step while its key is off and while another driver
- *  than the built-in one is set, as the backend decides; both sit on the check step a
- *  start leaves current. Once the next call or the desktop check can start it, the
- *  check's own views answer, as on any desktop. The offer keeps its view under a
- *  refused Start's problem: the driver's Install would download the open-source
- *  driver on a computer with no desktop. */
+ *  cannot run. Start is the next step while its key is off, as the backend decides;
+ *  it sits on the check step a start leaves current. Once the next call or the
+ *  desktop check can start it, the check's own views answer, as on any desktop. The
+ *  offer keeps its view under a refused Start's problem. */
 export function privateDesktopAsks(doc: ComputerUseSetupDoc): boolean {
   if (!doc.private_desktop || doc.state === 'disabled') return false
   if (doc.problem && PRIVATE_DESKTOP_PROBLEMS.has(doc.problem.code)) return true
-  return doc.state === 'not_configured' && (doc.private_desktop.state === 'off' || doc.driver.kind !== 'native')
+  return doc.state === 'not_configured' && doc.private_desktop.state === 'off'
 }
 
 /** Whether the private desktop stands in for the desktop session: its block is in the
@@ -292,31 +281,40 @@ export function grantPollInterval(step: GrantStep | null, since: number, now: nu
   return GRANT_POLL_MS
 }
 
+/** Whether an older gateway's document is, or may be, about the driver this page no
+ *  longer knows, whatever its state. The dialog then offers Check again alone: the
+ *  page's other actions would turn on, run or remove that driver there.
+ *
+ *  A document with no driver (`none`) is a status that could not be read, and on an
+ *  older gateway the driver can still be installed behind it. Every release that had
+ *  the driver sends `progress` in every document, and no later one does, so that key
+ *  tells the two gateways apart. */
+export function namesRetiredDriver(doc: ComputerUseSetupDoc): boolean {
+  const { kind } = doc.driver
+  return kind !== 'native' && (kind !== 'none' || 'progress' in doc)
+}
+
 /** Map a document to the one view that answers it. Total over the contract's
- *  states. A permission step (`grantStep`) comes first. The backend reports
- *  Session 0 and a missing desktop (macOS, Windows or Linux) as
- *  `temporarily_unavailable`; `session.kind` gives each its own view instead of
- *  "the driver is not answering", whose Restart driver cannot fix a missing
- *  session (and does nothing at all for the built-in driver). */
+ *  states; a state outside them (an older gateway's) is the error view. A
+ *  permission step (`grantStep`) comes first. The backend reports Session 0 and a
+ *  missing desktop (macOS, Windows or Linux) as `temporarily_unavailable`;
+ *  `session.kind` gives each its own view. Any other unavailable document (a status
+ *  read that timed out, a gateway that is stopping) gets the unavailable view, whose one
+ *  step is Check again. */
 export function viewFor(
   doc: ComputerUseSetupDoc,
   permissions?: ComputerUsePermissions,
   screenRecordingTurnedOn = false,
 ): SetupView {
+  if (namesRetiredDriver(doc)) return 'error'
   if (grantStep(doc, permissions, screenRecordingTurnedOn) !== null) return 'permission'
   if (privateDesktopAsks(doc)) return 'private_desktop'
   switch (doc.state) {
     case 'disabled':
       return 'intro'
     case 'not_configured':
-      // Installed but never checked: the backend reports not_configured with
-      // the verify step current, and the answer is Run check, not another
-      // download.
-      return verifyCurrent(doc) ? 'verify' : 'install'
-    case 'installing':
-      return 'installing'
-    case 'install_failed':
-      return 'install_failed'
+      // Never checked here: the backend reports not_configured with the verify
+      // step current, and the answer is Run check.
     case 'validating':
       return 'verify'
     case 'ready':
@@ -334,34 +332,29 @@ export function viewFor(
 }
 
 /** The step list the progress rail shows. The document's own steps win; a
- *  document that carries none (an early error, a backend that has not run yet)
- *  gets its driver's standard walk, all pending. An early error names no driver,
- *  so it gets the built-in driver's walk, the default everywhere. The open-source
- *  driver installs, checks the session and runs a desktop check. The built-in
- *  driver installs nothing: on Linux and macOS it runs a desktop check, and on
- *  Windows it runs none yet, so its walk is Ready alone; the macOS grants are
- *  advisory rows on the card. */
+ *  document that carries none it knows (an early error, a backend that has not run yet)
+ *  gets the built-in driver's walk for its platform, all pending. That driver
+ *  installs nothing: on Linux and macOS it runs a desktop check, and on Windows it
+ *  runs none yet, so its walk is Ready alone; the macOS grants are advisory rows on
+ *  the card. */
 export function stepsFor(doc: ComputerUseSetupDoc): ComputerUseSetupStep[] {
-  if (doc.steps.length > 0) return doc.steps
-  let ids: ComputerUseSetupStep['id'][] = ['ready']
-  if (doc.driver.kind === 'upstream') ids = ['install', 'session', 'verify', 'ready']
-  else if (doc.platform === 'linux' || doc.platform === 'macos') ids = ['verify', 'ready']
+  // A step this page has no label for (an older gateway's) is not shown.
+  const known = doc.steps.filter(s => s.id === 'verify' || s.id === 'ready')
+  if (known.length > 0) return known
+  const ids: ComputerUseSetupStep['id'][] = doc.platform === 'linux' || doc.platform === 'macos' ? ['verify', 'ready'] : ['ready']
   return ids.map(id => ({ id, status: 'pending' }))
 }
 
-/** Whether the document's driver runs a desktop check (Run check): the
- *  open-source driver, and the built-in driver on Linux and macOS. The built-in
- *  Windows driver runs none yet, so its verify step does not apply. */
+/** Whether the document's driver runs a desktop check (Run check): the built-in
+ *  driver on Linux and macOS. The built-in Windows driver runs none yet, so its
+ *  verify step does not apply. */
 export function runsDesktopCheck(doc: ComputerUseSetupDoc): boolean {
-  return doc.driver.kind === 'upstream' || (doc.driver.kind === 'native' && (doc.platform === 'linux' || doc.platform === 'macos'))
+  return doc.driver.kind === 'native' && (doc.platform === 'linux' || doc.platform === 'macos')
 }
 
 /** Catalog key for a step's label. A flat record of literal keys so the i18n
- *  key checker can resolve every one. The `session` step has one label on every
- *  platform. */
+ *  key checker can resolve every one. */
 const STEP_LABEL_KEY: Record<string, string> = {
-  install: 'pages.settings.computerUseSetup.step_install',
-  session: 'pages.settings.computerUseSetup.step_session',
   verify: 'pages.settings.computerUseSetup.step_verify',
   ready: 'pages.settings.computerUseSetup.step_ready',
 }
@@ -387,20 +380,14 @@ export function stepLabelKey(id: string): string {
 
 /** States in which the backend is busy on its own and the dialog should look
  *  again shortly. Every other state waits for the user. */
-const MOVING_STATES = new Set<ComputerUseSetupState>(['installing', 'validating'])
+const MOVING_STATES = new Set<ComputerUseSetupState>(['validating'])
 
 /** How often to read the document while waiting, and for how long at most.
  *  Each read re-detects the desktop session and reads the driver's state, so the
  *  wait is bounded: past the bound the dialog stops and offers Check again, and the
- *  view says it is taking longer than expected. Install gets longer because it
- *  downloads and verifies an archive. */
+ *  view says it is taking longer than expected. */
 export const SETUP_POLL_MS = 2000
 export const SETUP_POLL_MAX_MS = 120_000
-export const SETUP_INSTALL_POLL_MAX_MS = 300_000
-
-function waitBound(state: ComputerUseSetupState): number {
-  return state === 'installing' ? SETUP_INSTALL_POLL_MAX_MS : SETUP_POLL_MAX_MS
-}
 
 /** Next read of the document, or `false` to stop. Only the states the backend
  *  moves on its own are re-read. `since` is when the current wait began (the
@@ -411,7 +398,7 @@ export function setupPollInterval(
   now: number,
 ): number | false {
   if (state === undefined || !MOVING_STATES.has(state)) return false
-  if (now - since >= waitBound(state)) return false
+  if (now - since >= SETUP_POLL_MAX_MS) return false
   return SETUP_POLL_MS
 }
 
@@ -420,7 +407,7 @@ export function setupPollInterval(
  *  same moment the polling stops. */
 export function waitExpired(state: ComputerUseSetupState | undefined, since: number, now: number): boolean {
   if (state === undefined || !MOVING_STATES.has(state)) return false
-  return now - since >= waitBound(state)
+  return now - since >= SETUP_POLL_MAX_MS
 }
 
 /** Private desktop states the gateway leaves on its own: a start ends running or
@@ -467,6 +454,7 @@ export type Readiness =
  *  shows its permission step (`grantStep`). Otherwise the badge names the
  *  specific short status, so it never sits above a problem. */
 export function readinessFor(doc: ComputerUseSetupDoc, permissions: ComputerUsePermissions): Readiness {
+  if (doc.state !== 'disabled' && namesRetiredDriver(doc)) return 'attention'
   if (grantStep(doc, permissions) !== null) return 'needs_permission'
   switch (doc.state) {
     case 'disabled':
@@ -474,33 +462,19 @@ export function readinessFor(doc: ComputerUseSetupDoc, permissions: ComputerUseP
     case 'ready':
       return doc.problem ? 'attention' : 'ready'
     case 'unsupported':
-      // The open-source driver chosen on a Mac: the Mac is supported, the choice
-      // is not, and the dialog offers the built-in driver.
-      return doc.platform === 'macos' && doc.driver.kind === 'upstream' ? 'attention' : 'unavailable'
-    case 'install_failed':
-    case 'temporarily_unavailable':
-    case 'error':
-      return 'attention'
-    default:
+      return 'unavailable'
+    case 'not_configured':
+    case 'validating':
       return 'needs_setup'
+    default:
+      // An error, an unavailable driver, or a state this page does not know
+      // (an older gateway's), which the dialog shows as an error.
+      return 'attention'
   }
 }
 
 /** The query string the chat affordance uses to open the dialog on arrival. */
 export const SETUP_QUERY_PARAM = 'setup'
-
-/** The i18n key for the reason the system (endpoint security software) stopped
- *  the upstream driver at launch, or null. On the native driver the text says
- *  Computer Use keeps working on it; elsewhere it replaces the English
- *  `user_action` and names the built-in driver to step back to. Only the
- *  open-source driver is blocked, and it runs only on Linux and Windows, which
- *  both have the built-in driver. Pass `{ how: doc.blocked }` when translating. */
-export function blockedKey(doc: ComputerUseSetupDoc): string | null {
-  if (!doc.blocked) return null
-  return doc.driver.kind === 'native'
-    ? 'pages.settings.computerUseSetup.upstream_blocked_native'
-    : 'pages.settings.computerUseSetup.driver_blocked'
-}
 
 /** The `permissions.responsible` kinds that name the app holding the grants. A
  *  `self` answer names none: macOS holds Kiro Crew's own program responsible, so
@@ -606,8 +580,9 @@ export function permissionStep(step: GrantStep, responsible: ComputerUseResponsi
 /** Whether the document's problem is a desktop check that did not pass: one that
  *  failed (`verify_failed`, or `private_desktop_no_apps` on an empty private
  *  desktop), or one that had not ended (`verify_waiting`). Only a new check clears
- *  any of them, so the button for it runs the check. */
+ *  any of them, so the button for it runs the check; never an older gateway's. */
 export function retriesCheck(doc: ComputerUseSetupDoc): boolean {
+  if (namesRetiredDriver(doc)) return false
   const code = doc.problem?.code
   return code === 'verify_failed' || code === 'verify_waiting' || code === 'private_desktop_no_apps'
 }
@@ -635,16 +610,14 @@ export function checkFailedKey(doc: ComputerUseSetupDoc): string | null {
 }
 
 /** The reason of the document's current problem, for `ErrorNotice`, or null when
- *  nothing is wrong. A launch the system blocked uses the localized reason
- *  (`blockedMessage`), and a macOS check that did not pass its localized step
+ *  nothing is wrong. A macOS check that did not pass uses its localized step
  *  (`checkFailedMessage`, from `checkFailedKey`); otherwise the problem's own
  *  message. The backend's next step (`user_action`) is never added: it is English
  *  for the CLI and the agent, and the view's heading and buttons already say what
  *  to do. */
-export function problemText(doc: ComputerUseSetupDoc, blockedMessage: string | null, checkFailedMessage: string | null = null): string | null {
+export function problemText(doc: ComputerUseSetupDoc, checkFailedMessage: string | null = null): string | null {
   const problem = doc.problem
   if (!problem) return null
-  if (blockedMessage && (problem.code === 'install_blocked' || problem.code === 'launch_blocked')) return blockedMessage
   if (checkFailedMessage && checkFailedKey(doc)) return checkFailedMessage
   return problem.message || null
 }

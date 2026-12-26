@@ -933,6 +933,7 @@ class TestFileGate:
 
 class TestFacadeBridge:
     def _bridge(self, permitted: bool, only: str = "") -> tuple[Any, list[bytes], list[Any]]:
+        # A refused call is answered with the refusal's own reason.
         from kiro_crew.channel_host.facade_bridge import ChannelBridge
 
         sent: list[bytes] = []
@@ -943,7 +944,9 @@ class TestFacadeBridge:
             server="channel-chat",
             out=io.BytesIO(),
             err=io.StringIO(),
-            permitted=lambda: permitted,
+            refusal=lambda: (
+                None if permitted else "outbound messaging blocked by governance policy"
+            ),
             redact=lambda text: text.replace("SECRET", "[redacted]"),
             only_conversation=only,
         )
@@ -999,7 +1002,9 @@ class TestFacadeBridge:
         monkeypatch.setattr(Bridge, "send", lambda self, line: sent.append(line))
         call = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"arguments": {}}}
         bridge.send(json.dumps(call).encode())
-        assert sent == [] and failed and failed[0][0] == [7]
+        assert sent == [] and failed == [
+            ([7], "is denied: outbound messaging blocked by governance policy")
+        ]
 
     def test_other_messages_pass_as_they_are(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from kiro_crew.kas_http_bridge import Bridge

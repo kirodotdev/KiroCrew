@@ -42,7 +42,7 @@ def test_empty_when_no_builtin_ships_grants(monkeypatch, tmp_path, fresh_cache) 
     shipped table's Dev Fleet row froze grants, so an empty table stands in for it."""
     from kiro_crew.apps import builtins
 
-    monkeypatch.setattr(builtins, "BUILTIN_NAMES", ["auto_improvement", "ops_mission_control"])
+    monkeypatch.setattr(builtins, "BUILTIN_NAMES", ["workflows", "ops_mission_control"])
     pin_nothing(monkeypatch, tmp_path)
     seam._read_frozen_host_grants.cache_clear()
     assert seam.frozen_host_grants() == ()

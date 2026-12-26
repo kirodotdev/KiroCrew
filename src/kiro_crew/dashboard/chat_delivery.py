@@ -46,6 +46,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
 from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, another_persons, note_steer
 from kiro_crew.dashboard.slot_queue_repository import (
     ATTACHMENT_META_KEYS,
+    LIVE_SENDER_KEY,
     PUT_BACK_KEY,
     RESTORED_QUEUE_KEY,
     is_held_queue_entry,
@@ -321,9 +322,9 @@ def _queued_entry_id(slot: Any, delivery_id: str) -> str:
 
 
 def find_written_steer_row(
-    slot: Any, message: str, siblings: list[str] | None = None
+    slot: Any, message: str, siblings: list[str] | None = None, was: str = STEER_STATE_WRITTEN
 ) -> dict[str, Any] | None:
-    """Return the persisted row for *message* still in the WRITTEN state, or None.
+    """Return the persisted row for *message* still in the state *was*, or None.
 
     The lifecycle transitions need the row they are correcting, and the delivery
     id cannot supply it: the successful-steer path is terminal for that id and
@@ -380,7 +381,7 @@ def find_written_steer_row(
         m
         for m in slot.messages
         if isinstance(m.get("meta"), dict)
-        and m["meta"].get("steerState") == STEER_STATE_WRITTEN
+        and m["meta"].get("steerState") == was
         and m.get("content") in (target, message)
     ]
     # Newest wins: an older match is a row whose own steer already died without
@@ -581,6 +582,7 @@ async def steer_into_running_turn(
     # Only api_chat's owner/member gate grants this mode. Keep the wire prefix
     # out of pending identity, transcript rows, mirrors and send receipts.
     from kiro_crew.dashboard import responsive_chat
+    from kiro_crew.dashboard.crew_api_owner_bot_wake import kept_steers
 
     responsive = responsive and user_origin and not channel_origin
     send_id = normalize_send_id(send_id)
@@ -687,7 +689,7 @@ async def steer_into_running_turn(
         logger.info("identical steer already pending for slot %s; queueing instead", slot.key)
         return STEER_UNAVAILABLE
 
-    retained_steer_count = len(
+    retained_steer_count = kept_steers(state, slot, message) + len(
         set(slot._pending_steers).union(
             slot._steer_delivery_ids,
             slot._steer_send_ids,
@@ -767,6 +769,7 @@ async def steer_into_running_turn(
     # turn": its tool prompts go back to the owner alone. It also ends "this is
     # the Bot's own check-in" (``slot._turn_goal_checkin``). Before the RPC, as below.
     forget_turn_requester(slot)
+    slot._turn_steered = True
     if channel_origin:
         # NARROW the running turn's directive provenance, at admission. The turn's
         # ``_directive_channel_origin`` is its opener's -- False for a
@@ -787,10 +790,10 @@ async def steer_into_running_turn(
         # (``update_self``), so the turn counts as one the user did not send.
         # Set before the RPC for the reason above; ``chat_runner`` resets it.
         slot._turn_user_sent = False
+    vouched = not owner_origin and creator_vouches(state, slot, sender_key)
     if not owner_origin:
         # Not the owner's: no crew-scoped read; an app's or other dashboard user's ends the mode.
         slot._turn_owner_sent = False
-        vouched = creator_vouches(state, slot, sender_key)
         out = bool(app_actor) or another_persons(user_origin, owner_origin, channel_origin)
         loop = nudge_meta is not None
         note_steer(slot, loop_wake=loop, state=state, creator_sent=vouched, outside_text=out)
@@ -850,6 +853,8 @@ async def steer_into_running_turn(
         # server's mark rides the entry as the peer queue arm's does. A nudge's
         # requeue already names its actor (``AUTOMATION_STEER_META``).
         slot._steer_attachment_meta.setdefault(message, {})[SOUND_AUTOMATION_META_KEY] = True
+    if vouched:
+        slot._steer_attachment_meta.setdefault(message, {})[LIVE_SENDER_KEY] = sender_key
     if user_origin and not channel_origin:
         # The composer's own human asked this to act now. Held for the requeue
         # with the attachment lists rather than in the lockstep origin maps,
@@ -1941,9 +1946,9 @@ def queue_entry_view(item: dict[str, Any]) -> dict[str, Any]:
     # The display label the producer stamped beside the containment snapshot
     # rides with the kind — without it a reloaded queue card renders the
     # generic "app" attribution instead of the app's own name.
-    label = (item.get("meta") or {}).get("appLabel")
-    if isinstance(label, str) and label:
-        view.setdefault("meta", {})["appLabel"] = label
+    for key in ("appLabel", "webhookLabel"):
+        if isinstance(label := (item.get("meta") or {}).get(key), str) and label:
+            view.setdefault("meta", {})[key] = label
     if isinstance((item.get("meta") or {}).get(AUTOMATION_STEER_META), dict):
         view.setdefault("meta", {})[AUTOMATION_STEER_WIRE_KEY] = True
     # Entries loaded from disk on restart carry RESTORED_QUEUE_KEY=True.

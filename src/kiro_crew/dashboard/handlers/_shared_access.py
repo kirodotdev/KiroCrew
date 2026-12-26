@@ -276,7 +276,7 @@ def _caller_bounds(request: web.Request) -> tuple[dict[str, str], int]:
 
 
 async def require_owner_dashboard_request(
-    request: web.Request, operation: str
+    request: web.Request, operation: str, *, host_only: bool = False
 ) -> web.Response | None:
     """Owner gate shared across dashboard handler modules.
 
@@ -291,34 +291,51 @@ async def require_owner_dashboard_request(
     imports chat-state helpers that reach back into sibling handler modules.
     """
     from kiro_crew.dashboard.handlers.source_providers import (
+        is_host_owner_dashboard_request,
         is_owner_dashboard_request,
     )
 
-    if is_owner_dashboard_request(request):
+    # *host_only*: the machine owner alone, for a step that runs on the owner's host
+    # in the owner's name; a Shared Crew teammate is refused and audited the same way.
+    if (is_host_owner_dashboard_request if host_only else is_owner_dashboard_request)(request):
+        return None
+    from kiro_crew.shared_crew.teammate_access import teammate_owns_target
+
+    if await teammate_owns_target(request):
         return None
 
-    # SEL is warmed at gateway startup (sel.warm_sel_singleton), so this
-    # ``log_api_access`` only enqueues to the writer thread — no thread hop
-    # needed. Guarded because a FAILED warm leaves construction to
-    # retry here and possibly raise.
     caller = str(request.get("user") or "unknown")
     # The app claim token auth published, so an app token's refusal names the app
     # (``metadata.app``) beside the user it acts for. A dashboard session's ``""``
     # and an internal caller's absent claim add no key to the row.
     claim = request.get("app")
-    try:
-        from kiro_crew.sel import sel as _sel
 
-        _sel().log_api_access(
-            caller=caller,
-            operation=operation,
-            outcome="denied",
-            source="dashboard",
-            resources="non_owner_block",
-            app=claim if isinstance(claim, str) else "",
-        )
-    except Exception:  # pragma: no cover - audit must never change the outcome
-        logger.debug("SEL audit for non-owner %s failed", operation, exc_info=True)
+    def _audit() -> None:
+        try:
+            from kiro_crew.sel import sel as _sel
+
+            _sel().log_api_access(
+                caller=caller,
+                operation=operation,
+                outcome="denied",
+                source="dashboard",
+                resources="non_owner_block",
+                app=claim if isinstance(claim, str) else "",
+            )
+        except Exception:  # pragma: no cover - audit must never change the outcome
+            logger.debug("SEL audit for non-owner %s failed", operation, exc_info=True)
+
+    from kiro_crew.sel import sel_is_warm
+
+    # A warm log (sel.warm_sel_singleton at gateway startup) only enqueues to its
+    # writer thread. A log whose start failed retries it, with file reads, on the
+    # first write, so that write goes through a thread, off the event loop.
+    if sel_is_warm():
+        _audit()
+    else:
+        import asyncio
+
+        await asyncio.to_thread(_audit)
 
     # Deny decision made above; only the response label changes for a signed
     # pre-owner bootstrap subject (see stale_owner_session_response).

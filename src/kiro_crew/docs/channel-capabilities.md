@@ -137,6 +137,16 @@ guide.
 path, Slack and Discord only. Changing it will not lengthen or shorten the window on any
 other messaging channel.
 
+In a dashboard chat, whoever or whatever wrote the message (you, a teammate, an app, a
+linked channel), an unanswered card does not end anything: after 30
+seconds (or after the whole window, when you set your own value) the agent goes on
+with work that does not need the call, and the card stays open until you answer it.
+If you approve, the agent makes the same call again, which then runs; the approval is for
+that request alone, not for a message someone else sent. A turn that a second person wrote
+in while it ran still waits for the whole window. A gateway
+restart drops open cards; the agent's next try draws a new one. A question an MCP
+server asks itself still ends with the window.
+
 ## Owner DM targets
 
 `send_message` has two different routes, and they differ in what they can reach.

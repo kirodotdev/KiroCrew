@@ -532,6 +532,10 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
         else:
             from kiro_crew.dashboard import mode_scope
 
+            # The restore could give this chat its older kept mode over the press.
+            loading = mode_scope.refuse_while_restoring(state)
+            if loading is not None:
+                return loading
             mode_scope.begin_pick(state, owner, own=card_owner_set)
             if card_owner_set:
                 # The card's Trust takes effect here: its own-pick mark is final.
@@ -567,6 +571,9 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
         if fut and not fut.done():
             from kiro_crew.dashboard import mode_scope
 
+            loading = mode_scope.refuse_while_restoring(state)  # as the card's Trust
+            if loading is not None:
+                return loading
             # Undone below if this click does not settle the card.
             card_pick = mode_scope.begin_pick(state, owner, own=card_owner_set)
         action = "approved_trust_reads"
@@ -770,6 +777,12 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     # Read while still pending: names the row the frame below settles.
     resolved_mid = (owner.approval_instance(request_id) or "") if request_id else ""
     if request_id:
+        if (request_app or _shared_crew_teammate(request)) and (
+            request_id in owner._deferred_approvals
+        ):
+            # The agent went on from this card, so the words would reach it on a turn
+            # that has the owner's approval settings. Only the owner's may.
+            rejection_reason = ""
         if rejection_reason:
             # Kept before the future settles (nothing awaits in between), so the
             # runner the settlement wakes finds it; dropped again if this click

@@ -1,0 +1,4 @@
++3
+The ssh-attach leaf joins _CREW_SECRET_LEAVES in paths_lists.py: the attach lane's ssh
+control sockets reach the attached machine as its SSH user, so no agent file tool may
+open them. One leaf and its two-line reason.

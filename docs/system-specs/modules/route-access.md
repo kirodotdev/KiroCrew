@@ -11,6 +11,8 @@ two parts.
 arrived are listed in a baseline instead. A new route must come with a label, and
 the baseline may only shrink.
 
+The comment beside an entry records who may call the route in one of two terms. "Owner dashboard only" means the owner gate (`is_owner_dashboard_request`): the dashboard owner passes, and so does an admitted Shared Crew teammate, except on the routes `shared_crew.teammate_rules.OWNER_RULES` keeps for the owner ([shared-crew § What a teammate may do](shared-crew.md#what-a-teammate-may-do)). "Machine owner only" means the host owner (`is_host_owner_dashboard_request`), and a Shared Crew teammate is refused (`test_teammate_owner_gate_docs.py`).
+
 The labels are a record. No request reads them, and they do not decide which caller
 may call a route: each route's own checks do that, unchanged. For an app token the
 middleware's scope check decides first ([dashboard-token-auth](dashboard-token-auth.md)):
@@ -88,7 +90,9 @@ outside the contract and has no mark.
 3. The operation carries `x-crew-available-to`, the callers the gateway serves the
    route to: `owner` for an Owner route and for a Public route in
    `OWNER_ONLY_PUBLIC_ROUTES` (`kiro_crew.dashboard.crew_api_auth`), or the list
-   `owner`, `app` for a route that module's `APP_SERVED_ROUTES` names.
+   `owner`, `app` for a route that module's `APP_SERVED_ROUTES` names. Either list also
+   names `teammate` for a route in `crew_api_teammate.ROUTES`, the reads a Shared Crew
+   teammate is served.
 
 ```yaml
       x-crew-status: available
@@ -102,7 +106,7 @@ outside the contract and has no mark.
       - app
 ```
 
-`test/test_crew_api_status_marks.py` reads the registered routes and those two lists,
+`test/test_crew_api_status_marks.py` reads the registered routes and those lists,
 and fails when a mark and the gateway disagree: a served route with no operation or
 no mark, a mark on an operation no route serves, or an `x-crew-available-to` that is
 not the callers the lists name. A change that opens a served route to apps changes

@@ -49,6 +49,7 @@ from kiro_crew.mcp_tools.control_parts.monitor import (
     monitor_update,
     monitor_watch,
 )
+from kiro_crew.mcp_tools.control_parts.webhook import webhook_connection
 from kiro_crew.security import (
     redact_and_truncate,
     redact_credentials,
@@ -65,6 +66,7 @@ from kiro_crew.validation import (
     WAIT_SCHEMA,
     ValidationError,
     format_ask_answers,
+    validate_ask_brief,
     validate_ask_user_question,
     validate_tool_args,
 )
@@ -263,7 +265,7 @@ class _WaitStep(DeferredTool):
             return self._finish(
                 ended_early=True,
                 ended_by=str(reply.get("end_wait_by") or "")[:128],
-                queued=reply.get("end_wait_reason") == "queued",
+                end_reason=str(reply.get("end_wait_reason") or ""),
             )
         self.next_ping = now + self.ping_secs
         return None
@@ -310,7 +312,7 @@ class _WaitStep(DeferredTool):
         ended_early: bool,
         ended_by: str,
         process_exited: bool = False,
-        queued: bool = False,
+        end_reason: str = "",
     ) -> str:
         # Measured on the same monotonic clock as the deadline, so the reply
         # states the time that really passed, even when a step ran late.
@@ -326,11 +328,17 @@ class _WaitStep(DeferredTool):
                 f"Wait ended early by session `{ended_by}` (session_end_wait) after "
                 f"{elapsed}. Resuming: {self.reason_safe}"
             )
-        if ended_early and queued:
+        if ended_early and end_reason == "queued":
             return (
                 f"Wait ended early after {elapsed}: a message is queued for this session. "
                 "It reaches you only after this turn ends, so end the turn instead of "
                 f"waiting again. Was waiting for: {self.reason_safe}"
+            )
+        if ended_early and end_reason == "job_end":
+            return (
+                f"Wait ended early after {elapsed}: a background job of this session "
+                "ended, and you read its result next. Wait again only for something "
+                f"other than that job. Was waiting for: {self.reason_safe}"
             )
         if ended_early:
             return f"Wait ended early by the user after {elapsed}. Resuming: {self.reason_safe}"
@@ -469,10 +477,11 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
         f"External systems should POST to this URL with:\n"
         f'  {{"message": "<results>", "sessionKey": "{session_key_safe}", '
         f'"name": "{hook_id_safe}"}}\n'
-        f"Auth: Authorization: Bearer <webhook token>. Tokens are created in the\n"
-        f"dashboard under Webhooks (each one is shown once, then stored hashed);\n"
-        f"with no token configured the endpoint refuses every call with 401.\n"
-        f"A token that requires signatures (the dashboard default) also needs\n"
+        f"Auth: Authorization: Bearer <webhook token>. The user creates a token for\n"
+        f"this URL in Settings > Webhooks > Advanced (it is shown once). A token made\n"
+        f"with New connection there, or by webhook_connection, sends to a chat or Bot:\n"
+        f"this URL refuses it with 403 token_has_a_target. No token means 401.\n"
+        f"A token from Advanced requires signatures unless that was turned off, with\n"
         f"X-KiroCrew-Timestamp (unix seconds, within 300s of now) and\n"
         f"X-KiroCrew-Signature: sha256=<hex HMAC of '<timestamp>.<raw body>' keyed\n"
         f"by the token's signing secret>; see the bundled inbound-webhooks.md doc.\n"
@@ -510,6 +519,7 @@ def ask_question(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         questions = validate_ask_user_question(args)
     except ValidationError as exc:
         return f"Error: {exc}"
+    brief = validate_ask_brief(args)
     if mcp_core.directive_capture_active():
         # A gateway-side replay (``derive_directive``) runs this handler on the
         # gateway's own event loop, where a blocking loopback POST back to the
@@ -517,7 +527,7 @@ def ask_question(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         # (reproduced: the loop-stall watchdog fired). This tool publishes no
         # directive, so the replay has nothing to derive.
         return ""
-    return _ask_question_blocking(sk, questions)
+    return _ask_question_blocking(sk, questions, brief)
 
 
 #: Consecutive failed wait round-trips (gateway restarting, transport error)
@@ -527,7 +537,9 @@ ASK_WAIT_MAX_ERRORS = 6
 ASK_OPEN_ATTEMPTS = 3
 
 
-def _ask_question_blocking(sk: str, questions: list[dict]) -> "str | DeferredTool":
+def _ask_question_blocking(
+    sk: str, questions: list[dict], brief: dict[str, str] | None = None
+) -> "str | DeferredTool":
     """Show a blocking card on *sk*'s slot and return the outcome as tool text.
 
     Always returns the tool result: the user's answers, how the card ended, or
@@ -541,7 +553,9 @@ def _ask_question_blocking(sk: str, questions: list[dict]) -> "str | DeferredToo
     opened: Any = None
     for attempt in range(ASK_OPEN_ATTEMPTS):
         opened = mcp_core._post(
-            "/api/agent-ask/open", {"questions": questions, "ask_id": ask_id}, session_key=sk
+            "/api/agent-ask/open",
+            {"questions": questions, "ask_id": ask_id, **(brief or {})},
+            session_key=sk,
         )
         if not (isinstance(opened, dict) and opened.get("transport_error")):
             break
@@ -708,6 +722,7 @@ HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
     "route_crew": route_crew,
     "select_crew": select_crew,
     "register_hook": register_hook,
+    "webhook_connection": webhook_connection,
     "autonudge_stop": autonudge_stop,
     "ask_question": ask_question,
     "nothing_to_do": nothing_to_do,
@@ -734,11 +749,13 @@ HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
 #   ``control_parts.schemas`` -- every control descriptor and the two config reads that shape one.
 #   ``control_parts.directive`` -- the directive emitter and the tools whose effect is one directive.
 #   ``control_parts.mcp_wait`` -- waiting for one of the session's MCP servers to finish starting.
+#   ``control_parts.webhook`` -- the calling session's webhook connections to its own chat.
 #   ``control_parts.monitor`` -- the monitoring-loop tools: arm, inspect, update and stop a loop.
 _OWNERS = (
     "kiro_crew.mcp_tools.control_parts.schemas",
     "kiro_crew.mcp_tools.control_parts.directive",
     "kiro_crew.mcp_tools.control_parts.mcp_wait",
+    "kiro_crew.mcp_tools.control_parts.webhook",
     "kiro_crew.mcp_tools.control_parts.monitor",
 )
 for _owner in _OWNERS:
@@ -782,6 +799,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_tools.control_parts.schemas import (  # noqa: F401
         _ARMING_STEER_STRUCTURED_BY_DEFAULT,
         _ARMING_STEER_STRUCTURED_ON_CONDITION,
+        _ASK_BRIEF_OPTION_PROPERTIES,
+        _ASK_BRIEF_PROPERTIES,
+        _ASK_BRIEF_QUESTION_PROPERTIES,
+        _ASK_BRIEF_SENTENCE,
         _FOLLOWUP_CARD_BUDGET_CHARS,
         _MONITOR_MESSAGE_BUDGET_CHARS,
         _WATCH_STEER_STRUCTURED_DEFAULT,
@@ -790,6 +811,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ending_clause,
         _prefers_structured_arming,
         schemas,
+        smart_notification_on,
+    )
+    from kiro_crew.mcp_tools.control_parts.webhook import (  # noqa: F401
+        _CONNECTIONS_PATH,
+        _TOKEN_NOTE,
+        _UNKNOWN_OUTCOME,
+        _connection_row,
+        _curl_line,
     )
 if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still served here
     from kiro_crew import autonudge, session_directive  # noqa: F401
@@ -845,6 +874,7 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         SECTION_MARKER_SCHEMA,
         SET_PROJECT_SCHEMA,
         SUGGEST_FOLLOWUP_SCHEMA,
+        WEBHOOK_CONNECTION_SCHEMA,
         validate_judge_spec,
     )
     from kiro_crew.validation_parts.input_bounds import MAX_MEDIUM_STRING  # noqa: F401

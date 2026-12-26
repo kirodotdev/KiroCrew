@@ -76,6 +76,7 @@ class Case:
     check: Callable[[Any], None] | None = None
     before: Callable[[Any], None] | None = None
     multipart: Mapping[str, str | tuple[str, bytes, str]] | None = None
+    headers: Mapping[str, str] = field(default_factory=dict)
 
 
 def multipart_body(parts: Mapping[str, str | tuple[str, bytes, str]]) -> tuple[str, bytes]:
@@ -313,7 +314,11 @@ def reply_problems(
 
     # Body.
     content = response.get("content", {})
-    if JSON not in content:
+    if reply.status == 204 and not content:
+        # No Content: the spec documents no body, and none may come.
+        if reply.body:
+            problems.append("a 204 answered with a body")
+    elif JSON not in content:
         problems.append(f"the spec's {reply.status} response has no {JSON} body")
     elif not reply.headers.get("content-type", "").startswith(JSON):
         problems.append(f"Content-Type {reply.headers.get('content-type')!r}, not {JSON}")

@@ -10,7 +10,8 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.dashboard.state import live_choice
+from kiro_crew.testing.wait import async_wait_until, await_until, until_parked
 
 #: An app-worker slot mode, as a built-in would register it (``apps/seams.py``).
 _WORKER_MODE = "some-app"
@@ -676,6 +677,440 @@ class TestApiChatSendReceiptMid:
 
         assert data["queued"] is True
         assert "mid" not in data
+
+
+@pytest.mark.asyncio
+class TestApiChatAnswersAWait:
+    """``answers`` names the wait a card outside the chat (the bell) shows. Once another window answered it, the send is refused with ``wait_over``
+    instead of reaching what the chat asks next."""
+
+    @staticmethod
+    def _asking(tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+
+        async def fake_run_chat(st, sl, msg, **_kw):
+            sl.append("assistant", "On it.\n\n[OPTIONS: Ship it | Wait]", "msg msg-a")
+
+        monkeypatch.setattr("kiro_crew.dashboard.chat_handlers._run_chat", fake_run_chat)
+        state = _make_state(tmp_path)
+        slot = state.get_or_create_slot("asks")
+        slot.append("user", "Fix the build", "msg msg-u")
+        slot.append("assistant", "Two ways.\n\n[OPTIONS: Rerun | Leave it]", "msg msg-a")
+        return state, slot
+
+    @staticmethod
+    def _said(slot):
+        return [m["content"] for m in slot.messages if m["role"] == "user"]
+
+    async def test_a_choice_answered_in_another_window_is_not_given_to_the_next_question(
+        self, tmp_path, monkeypatch
+    ):
+        state, slot = self._asking(tmp_path, monkeypatch)
+        first = live_choice(slot)
+        assert first
+        async with TestClient(TestServer(_make_app(state))) as client:
+
+            async def _answer(message: str, **extra):
+                body = {"message": message, "slot": "asks", **extra}
+                return await client.post("/api/chat?ws=1", json=body)
+
+            resp = await _answer("Rerun", answers=first)
+            assert resp.status == 200, await resp.text()
+            await async_wait_until(lambda: not slot.running and live_choice(slot) != first)
+            assert live_choice(slot), "the chat asks its next question"
+
+            # The other window still shows the first card.
+            resp = await _answer("Leave it", answers=first)
+            assert resp.status == 409
+            assert (await resp.json())["code"] == "wait_over"
+            assert self._said(slot) == ["Fix the build", "Rerun"]
+            assert not slot._queue
+
+            # A send that names no wait is the person typing in the chat: not compared.
+            resp = await _answer("Leave it")
+            assert resp.status == 200, await resp.text()
+            await async_wait_until(lambda: not slot.running)
+        assert self._said(slot) == ["Fix the build", "Rerun", "Leave it"]
+
+    @pytest.mark.parametrize("max_age, status", [(3600, 200), (-1, 409)])
+    async def test_a_choice_the_slot_list_no_longer_counts_as_waiting_is_refused(
+        self, tmp_path, monkeypatch, max_age, status
+    ):
+        state, slot = self._asking(tmp_path, monkeypatch)
+        choice = live_choice(slot)
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.slot_projection.OPTIONS_WAITING_MAX_AGE_SECS", max_age
+        )
+        async with TestClient(TestServer(_make_app(state))) as client:
+            body = {"message": "Rerun", "slot": "asks", "answers": choice}
+            resp = await client.post("/api/chat?ws=1", json=body)
+            assert resp.status == status, await resp.text()
+            await async_wait_until(lambda: not slot.running)
+
+    async def test_a_choice_whose_regeneration_failed_takes_no_answer(self, tmp_path, monkeypatch):
+        """The slot list offers no choice in a chat whose last turn was interrupted, though
+        the reply it was to replace is still the last one."""
+        state, slot = self._asking(tmp_path, monkeypatch)
+        choice = live_choice(slot)
+        slot.append("error", "The model did not answer.", "msg msg-err")
+        assert live_choice(slot) == choice
+        async with TestClient(TestServer(_make_app(state))) as client:
+            body = {"message": "Rerun", "slot": "asks", "answers": choice}
+            resp = await client.post("/api/chat?ws=1", json=body)
+            assert (resp.status, (await resp.json())["code"]) == (409, "wait_over")
+        assert self._said(slot) == ["Fix the build"]
+
+    @pytest.mark.parametrize("answers", ["", 7, ["x"], {"ts": "1"}, "card-gone"], ids=repr)
+    async def test_an_answer_that_names_no_open_wait_is_refused(
+        self, tmp_path, monkeypatch, answers
+    ):
+        state, slot = self._asking(tmp_path, monkeypatch)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            body = {"message": "Rerun", "slot": "asks", "answers": answers}
+            resp = await client.post("/api/chat?ws=1", json=body)
+            assert (resp.status, (await resp.json())["code"]) == (409, "wait_over")
+        assert self._said(slot) == ["Fix the build"]
+
+    @pytest.mark.parametrize(("blocking", "status"), [(False, 200), (True, 409)])
+    async def test_a_question_card_answered_by_a_message_is_named_by_its_id(
+        self, tmp_path, monkeypatch, blocking, status
+    ):
+        """A blocking card is answered on its own route, never by a message."""
+        state, slot = self._asking(tmp_path, monkeypatch)
+        slot._question_pending = {
+            "card-1": {"blocking": blocking, "questions": [{"question": "?"}]}
+        }
+        async with TestClient(TestServer(_make_app(state))) as client:
+            body = {"message": "?: yes", "slot": "asks", "answers": "card-1"}
+            resp = await client.post("/api/chat?ws=1", json=body)
+            assert resp.status == status, await resp.text()
+            assert ("card-1" in slot._question_pending) is blocking
+            await async_wait_until(lambda: not slot.running)
+
+    async def test_a_card_whose_answer_is_steered_takes_no_second_answer(
+        self, tmp_path, monkeypatch
+    ):
+        """An answer steered into the running turn is no row until the turn reads it."""
+        from kiro_crew.dashboard.chat_delivery import STEER_STEERED
+
+        state, slot = self._asking(tmp_path, monkeypatch)
+        slot._question_pending = {"card-1": {"blocking": False, "questions": [{"question": "?"}]}}
+        steered: list[str] = []
+
+        async def _steer(_state, _slot, message, **_kw):
+            steered.append(message)
+            return STEER_STEERED
+
+        monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.steer_into_running_turn", _steer)
+        turn = asyncio.create_task(asyncio.Event().wait())
+        slot.task = turn
+        try:
+            async with TestClient(TestServer(_make_app(state))) as client:
+                answers = []
+                for message in ("?: yes", "?: no"):
+                    body = {"message": message, "slot": "asks", "answers": "card-1", "steer": True}
+                    resp = await client.post("/api/chat?ws=1", json=body)
+                    answers.append((resp.status, (await resp.json()).get("code")))
+        finally:
+            slot.task = None
+            turn.cancel()
+        assert answers == [(200, None), (409, "wait_over")]
+        assert steered == ["?: yes"]
+
+    @pytest.mark.parametrize("taken", ["steering", "retired"])
+    async def test_a_card_answered_while_the_steer_is_decided_takes_no_second_answer(
+        self, tmp_path, monkeypatch, taken
+    ):
+        """Whether to steer is asked of a model, and an embedded chat can answer meanwhile."""
+        state, slot = self._asking(tmp_path, monkeypatch)
+        slot._question_pending = {"card-1": {"blocking": False, "questions": [{"question": "?"}]}}
+        steered: list[str] = []
+
+        async def _decide(_slot, _message):
+            if taken == "steering":
+                slot._native_steer_in_flight = {"card-1"}
+            else:
+                slot._question_pending = {}
+            return False, None
+
+        async def _steer(_state, _slot, message, **_kw):
+            steered.append(message)
+            return "steered"
+
+        handlers = "kiro_crew.dashboard.chat_handlers"
+        monkeypatch.setattr(f"{handlers}.decided_message_handling", _decide)
+        monkeypatch.setattr(f"{handlers}.steer_into_running_turn", _steer)
+        turn = asyncio.create_task(asyncio.Event().wait())
+        slot.task = turn
+        try:
+            async with TestClient(TestServer(_make_app(state))) as client:
+                body = {"message": "?: no", "slot": "asks", "answers": "card-1", "steer": "auto"}
+                resp = await client.post("/api/chat?ws=1", json=body)
+                assert (resp.status, (await resp.json())["code"]) == (409, "wait_over")
+        finally:
+            slot.task = None
+            turn.cancel()
+        assert steered == [] and not slot._queue
+
+    @pytest.mark.parametrize("first", ["bell", "embed"])
+    async def test_a_card_takes_no_second_answer_while_the_first_is_steered(
+        self, tmp_path, monkeypatch, first
+    ):
+        """The card is retired once the steer landed; until then the answer holds it."""
+        from kiro_crew.dashboard.chat_delivery import STEER_STEERED
+        from kiro_crew.dashboard.handlers.slot_question import _reserve_native_steer
+        from kiro_crew.shared_crew import send_race
+
+        state, slot = self._asking(tmp_path, monkeypatch)
+        # The second answer gives up at once: the first is held until it has.
+        send_race.send_race_for(state)._settle_wait = 0
+        slot._question_pending = {"card-1": {"blocking": False, "questions": [{"question": "?"}]}}
+        landed = asyncio.Event()
+        steered: list[str] = []
+
+        async def _steer(_state, _slot, message, **_kw):
+            steered.append(message)
+            await await_until(landed, what="the first answer lands")
+            return STEER_STEERED
+
+        monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.steer_into_running_turn", _steer)
+        turn = asyncio.create_task(asyncio.Event().wait())
+        slot.task = turn
+        try:
+            async with TestClient(TestServer(_make_app(state))) as client:
+
+                async def _answer(message: str):
+                    body = {"message": message, "slot": "asks", "answers": "card-1", "steer": True}
+                    resp = await client.post("/api/chat?ws=1", json=body)
+                    return resp.status, (await resp.json()).get("code")
+
+                if first == "embed":
+                    landed.set()
+                    assert _reserve_native_steer(slot, "card-1")
+                    assert await _answer("?: no") == (409, "wait_over")
+                    assert steered == []
+                    return
+                one = asyncio.create_task(_answer("?: yes"))
+                await async_wait_until(lambda: steered == ["?: yes"])
+                # The bell of a second window, then the embed's own route.
+                assert (await _answer("?: no"))[0] == 409
+                assert not _reserve_native_steer(slot, "card-1")
+                landed.set()
+                assert await one == (200, None)
+        finally:
+            slot.task = None
+            turn.cancel()
+        assert steered == ["?: yes"]
+        assert not slot._native_steer_in_flight and not slot._question_pending
+
+    async def test_an_answer_to_a_chat_that_closes_meanwhile_adds_no_row(
+        self, tmp_path, monkeypatch
+    ):
+        from kiro_crew.shared_crew import admission_entry
+
+        state, slot = self._asking(tmp_path, monkeypatch)
+        choice = live_choice(slot)
+        real = admission_entry.admit_chat_turn
+
+        async def _closes_meanwhile(*args, **kwargs):
+            slot._closing += 1
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(admission_entry, "admit_chat_turn", _closes_meanwhile)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            body = {"message": "Rerun", "slot": "asks", "answers": choice}
+            resp = await client.post("/api/chat?ws=1", json=body)
+            assert (resp.status, (await resp.json())["code"]) == (409, "wait_over")
+        assert self._said(slot) == ["Fix the build"]
+
+    async def test_a_choice_whose_answer_is_queued_takes_no_second_answer(
+        self, tmp_path, monkeypatch
+    ):
+        """A paused chat queues the answer, so it adds no row the choice would end with."""
+        from kiro_crew.dashboard.chat_runner import _drain_parked_queues
+
+        state, slot = self._asking(tmp_path, monkeypatch)
+        choice = live_choice(slot)
+        paused = True
+        monkeypatch.setattr("kiro_crew.crew_pause.holds_slot", lambda _slot: paused)
+        async with TestClient(TestServer(_make_app(state))) as client:
+
+            async def _answer(message: str, **extra):
+                body = {"message": message, "slot": "asks", **extra}
+                resp = await client.post("/api/chat?ws=1", json=body)
+                return resp.status, await resp.json()
+
+            status, first = await _answer("Rerun", answers=choice)
+            assert (status, first.get("queued")) == (200, True)
+            status, second = await _answer("Leave it", answers=choice)
+            assert (status, second["code"]) == (409, "wait_over")
+            assert [entry["content"] for entry in slot._queue] == ["Rerun"]
+
+            # Typed in the chat, a message names no wait and queues behind the answer.
+            status, typed = await _answer("And tell me why")
+            assert status == 200
+
+            # While any message is queued the chat offers no choice; with none it does again.
+            assert slot.queue_remove_by_id(first["queue_id"]) is not None
+            status, second = await _answer("Leave it", answers=choice)
+            assert (status, second["code"]) == (409, "wait_over")
+            assert slot.queue_remove_by_id(typed["queue_id"]) is not None
+            assert (await _answer("Leave it", answers=choice))[0] == 200
+            assert [entry["content"] for entry in slot._queue] == ["Leave it"]
+
+            paused = False
+            await _drain_parked_queues(state, ["asks"])
+            await async_wait_until(lambda: not slot._queue and not slot.running)
+        assert "Leave it" in self._said(slot)[-1]
+
+    @pytest.mark.parametrize("busy", ["turn", "linked"])
+    async def test_a_choice_takes_no_answer_while_a_turn_runs(self, tmp_path, monkeypatch, busy):
+        """A regeneration keeps the reply it replaces, and its choice, until it is done."""
+        state, slot = self._asking(tmp_path, monkeypatch)
+        choice = live_choice(slot)
+        turn = asyncio.create_task(asyncio.Event().wait())
+        if busy == "turn":
+            slot.task = turn
+        else:
+            slot.linked_session_key = "slack:1.2"
+            slot._linked_session_busy = lambda _key: True
+        try:
+            assert live_choice(slot) == choice
+            async with TestClient(TestServer(_make_app(state))) as client:
+                body = {"message": "Rerun", "slot": "asks", "answers": choice}
+                resp = await client.post("/api/chat?ws=1", json=body)
+                assert (resp.status, (await resp.json())["code"]) == (409, "wait_over")
+        finally:
+            slot.task = None
+            turn.cancel()
+        assert self._said(slot) == ["Fix the build"]
+        assert not slot._queue
+
+    @pytest.mark.parametrize("responsive", [False, True], ids=["queue", "responsive"])
+    async def test_a_card_is_retired_when_its_answer_is_queued(
+        self, tmp_path, monkeypatch, responsive
+    ):
+        """The window that answered may be gone before it dismisses the card. Taking the
+        answer back returns its text and does not ask the question again."""
+        from kiro_crew.dashboard import responsive_chat
+        from kiro_crew.dashboard.chat_api.prompt_queue import api_chat_slot_queue_cancel
+
+        state, slot = self._asking(tmp_path, monkeypatch)
+        questions = [{"question": "Which scope?", "options": [{"label": "All"}, {"label": "One"}]}]
+        await state.post_question_card("asks", questions)
+        (card_id,) = slot._question_pending
+        app = _make_app(state)
+        app.router.add_delete("/api/chat/slots/{slot}/queue/{queue_id}", api_chat_slot_queue_cancel)
+        if responsive:
+            monkeypatch.setattr(responsive_chat, "eligible", lambda *_a, **_kw: True)
+            slot._stopping = True
+        else:
+            monkeypatch.setattr("kiro_crew.crew_pause.holds_slot", lambda _slot: True)
+        async with TestClient(TestServer(app)) as client:
+            body = {"message": "Which scope?: All", "slot": "asks", "answers": card_id}
+            body["responsive"] = responsive
+            sent = await (await client.post("/api/chat?ws=1", json=body)).json()
+            assert sent["queued"] is True
+            assert ("responsive" in sent) is responsive
+            assert not slot._question_pending
+            second = await client.post("/api/chat?ws=1", json={**body, "message": "?: One"})
+            assert (second.status, (await second.json())["code"]) == (409, "wait_over")
+            resp = await client.delete(f"/api/chat/slots/asks/queue/{sent['queue_id']}")
+            assert (await resp.json())["content"] == "Which scope?: All"
+        assert not slot._queue and not slot._question_pending
+
+    async def test_an_answer_to_a_closed_chat_opens_none(self, tmp_path, monkeypatch):
+        state, _slot = self._asking(tmp_path, monkeypatch)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            body = {"message": "Rerun", "slot": "closed-chat", "answers": "1.0"}
+            resp = await client.post("/api/chat?ws=1", json=body)
+            assert (resp.status, (await resp.json())["code"]) == (409, "wait_over")
+        assert "closed-chat" not in state._slots
+
+    @pytest.mark.parametrize("queued", [True, False], ids=["queued", "turn"])
+    async def test_a_card_dismissed_while_its_answer_is_admitted_takes_no_answer(
+        self, tmp_path, monkeypatch, queued
+    ):
+        from kiro_crew.shared_crew import admission_entry
+
+        state, slot = self._asking(tmp_path, monkeypatch)
+        slot._question_pending = {"card-1": {"blocking": False, "questions": [{"question": "?"}]}}
+        monkeypatch.setattr("kiro_crew.crew_pause.holds_slot", lambda _slot: queued)
+        name = "admit_queued_send" if queued else "admit_chat_turn"
+        real = getattr(admission_entry, name)
+
+        async def _dismissed_meanwhile(*args, **kwargs):
+            slot._question_pending.clear()
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(admission_entry, name, _dismissed_meanwhile)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            body = {"message": "?: yes", "slot": "asks", "answers": "card-1"}
+            resp = await client.post("/api/chat?ws=1", json=body)
+            assert (resp.status, (await resp.json())["code"]) == (409, "wait_over")
+        assert self._said(slot) == ["Fix the build"]
+        assert not slot._queue and not slot.running and not slot._turn_admission_reserved
+
+    async def test_a_choice_is_not_answered_over_a_message_the_chat_has_queued(
+        self, tmp_path, monkeypatch
+    ):
+        """A chip in the chat sends its label alone, and any other text may answer too. A
+        question card stays open beside them: no queued message names it."""
+        state, slot = self._asking(tmp_path, monkeypatch)
+        choice = live_choice(slot)
+        slot._question_pending = {"card-1": {"blocking": False, "questions": [{"question": "?"}]}}
+        monkeypatch.setattr("kiro_crew.crew_pause.holds_slot", lambda _slot: True)
+        async with TestClient(TestServer(_make_app(state))) as client:
+
+            async def _status(message: str, **extra):
+                body = {"message": message, "slot": "asks", **extra}
+                return (await client.post("/api/chat?ws=1", json=body)).status
+
+            assert await _status("Rerun") == 200
+            assert await _status("Leave it", answers=choice) == 409
+            assert await _status("?: yes", answers="card-1") == 200
+            assert await _status("?: no", answers="card-1") == 409
+        assert [entry["content"] for entry in slot._queue] == ["Rerun", "?: yes"]
+
+    @pytest.mark.parametrize("lands", [True, False])
+    async def test_a_choice_takes_one_answer_while_another_is_being_accepted(
+        self, tmp_path, monkeypatch, lands
+    ):
+        """Two windows answer together: the second waits for the first, and is taken only
+        when that one was not."""
+        from kiro_crew.shared_crew import admission_entry, send_race
+
+        state, slot = self._asking(tmp_path, monkeypatch)
+        choice = live_choice(slot)
+        reached, release = asyncio.Event(), asyncio.Event()
+        real_replay = admission_entry.chat_replay
+
+        async def _held_replay(request, **kwargs):
+            if not reached.is_set():
+                reached.set()
+                await await_until(release, what="the first answer is let through")
+                if not lands:
+                    raise RuntimeError("the first answer fails")
+            return await real_replay(request, **kwargs)
+
+        monkeypatch.setattr(admission_entry, "chat_replay", _held_replay)
+        async with TestClient(TestServer(_make_app(state))) as client:
+
+            async def _answer(message: str):
+                body = {"message": message, "slot": "asks", "answers": choice}
+                resp = await client.post("/api/chat?ws=1", json=body)
+                return resp.status
+
+            first = asyncio.create_task(_answer("Rerun"))
+            await await_until(reached, what="the first answer is being accepted")
+            second = asyncio.create_task(_answer("Leave it"))
+            pending = send_race.send_race_for(state)._session("asks").pending
+            await until_parked(pending.settled)
+            release.set()
+            assert await await_until(first, what="the first answer") == (200 if lands else 500)
+            assert await await_until(second, what="the second answer") == (409 if lands else 200)
+            await async_wait_until(lambda: not slot.running)
+        assert self._said(slot) == ["Fix the build", "Rerun" if lands else "Leave it"]
 
 
 def _long_turn(n_chunks: int, finished: asyncio.Event):

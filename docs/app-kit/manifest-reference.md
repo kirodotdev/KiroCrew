@@ -320,6 +320,40 @@ schema allows, and its JSON answer goes back to the agent, redacted. At most 16 
 app. The tools are listed only while your app is enabled, and a call to a disabled app is
 refused.
 
+### `ownerActions` — owner actions your tools may ask for
+
+```json
+"ownerActions": {
+  "kinds": ["host.attach", "host.check", "worktree.discard"],
+  "own": [
+    {
+      "name": "worktree.discard",
+      "verb": "discard",
+      "object": "a worktree and its uncommitted work",
+      "risk": "high",
+      "route": "/owner-actions/discard",
+      "args": ["worktree"],
+      "facts": ["worktree", "files"]
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `kinds` | string[] | Every owner action your tools may ask for through `ctx.owner_actions.ask`: Kiro Crew's own (`host.attach`, `host.check`, `host.detach`, `host.forget`, `host.sign_in_code`, `host.attached_for_others`, `pod_sign_in.set_mode`, `pod_sign_in.set_key`, `pod_sign_in.remove_key`, `gateway.restart`, `gateway.cutover`) and the ones in `own`. At most 32 |
+| `own[].name` | string | Your own kind's id, such as `main.pull_build`. Not one of Kiro Crew's, and not under `host.`, `pod_sign_in.`, `gateway.` or `owner.` |
+| `own[].verb` | string | `choose`, `allow`, `discard`, `build`, `start`, `stop`, `change` or `register`. The owner reads Kiro Crew's sentence, `<your app> asks to <verb> <object>.`, then the facts |
+| `own[].object` | string | What the verb acts on, 1 to 60 characters |
+| `own[].risk` | string | `low` or `high`: how much is at stake, shown on the trust prompt. "Trust all tools" and a live YOLO answer either for the owner, as they answer any confirm-only ask |
+| `own[].route` | string | Your route Kiro Crew calls with `POST`, phase `check` then `perform` ([api-reference](api-reference.md#owner-actions-ctxowner_actions)) |
+| `own[].args` | string[] | The argument names a tool may pass. At most 10 |
+| `own[].facts` | string[] | The fact names your `check` phase returns and the card shows. At most 10 |
+
+The trust prompt lists each kind, its words and who may answer it, and installing
+approves them. An update that adds a kind or changes one of your own waits for the
+owner's approval on your app's page.
+
 ## Scheduling
 
 ### `crons` — Cron Job Definitions
@@ -2283,6 +2317,7 @@ packages at all.
     "pods": false,
     "pullRequests": false,
     "hosts": false,
+    "webhookConnections": false,
     "hostData": [],
     "bots": [],
     "exposeToApps": []
@@ -2330,8 +2365,16 @@ packages at all.
 | `permissions.pods` | boolean | May read a running pod's API and write to its chats as the pod's owner (only to drive the pod's chats, so an agent turns on YOLO, opens chats and sends messages with no click per write) and, for the machine owner's own request, hand the owner a pod's sign-in token, through [`ctx.pods`](api-reference.md#pods-ctxpods), each only for a pod on this host pinned to the checkout the app names. On a Linux host without systemd it may also, through `ctx.pods.cli` (level 107), list pods, read any pod's status and logs, start a pod for a checkout the app names, and restart and delete a pod pinned to the checkout the app names. Such a pod runs the code in that checkout outside the sandbox, so that code can read and change the owner's files; the trust prompt, the app's page and the CLI's install summary say so. Its API calls never see the pod's credential, a route that mints, returns or manages a credential stays refused, and every call is audited. Shown at the trust prompt and in the CLI's install summary; an install approves it, and an update that adds it waits until the owner approves it on the app's page. An approval stored before level 107 covers only the reads, the writes and the sign-in token: `ctx.pods.cli` refuses it with `not_approved`, and the app's page asks the owner again with the text that names start, restart and delete. Read with that approval and the owner's enable on every call. Only the literal `true` declares it. Seam level 79; writes from level 106 |
 | `permissions.pullRequests` | boolean | May read a pull request, and its checks, through [`ctx.source`](api-reference.md#pull-requests-ctxsource), under the owner's code site sign-in, for a URL on a host the dashboard reads. Reads only; the sign-in never reaches the app, and every call is audited. Shown at the trust prompt and in the CLI's install summary; an install approves it, and an update that adds it waits until the owner approves it on the app's page. Read with that approval and the owner's enable on every call. Only the literal `true` declares it. Seam level 96 |
 | `permissions.hosts` | boolean | May list, launch and remove remote hosts through [`ctx.hosts`](api-reference.md#remote-hosts-ctxhosts), with Kiro Crew's own cloud launcher in the owner's AWS account and a profile the owner registered. Only hosts the app launched, inside the owner's `app_hosts` limits (hosts at once, lifetime, sizes); every call is audited. Only the literal `true` declares it; shown at install and approved by an install only when its trust card showed it (otherwise held for the owner on the app's page), held back on an update that adds it |
+| `permissions.webhookConnections` | boolean | May make webhook connections to its own Bots and chats through [`ctx.webhook_connections`](api-reference.md#webhook-connections-ctxwebhook_connections), and list, rotate and remove only the ones it made: a program that holds a connection's token sends text there, and nowhere else. The turn it starts does not take the chat's Trust or YOLO. At most 5 at once; an uninstall removes them, and every call is audited. Not `webhookSource`, which is for a route of the app's own. Shown at the trust prompt and in the CLI's install summary; an install approves it, and an update that adds it waits until the owner approves it on the app's page. Read with that approval and the owner's enable on every call. Only the literal `true` declares it. Seam level 112 |
 | `permissions.hostData` | string[] | Records the Gateway keeps for the person that the app reads or edits through the Gateway, each an entry of Kiro Crew's frozen table: `"awsProfiles.read"` (the registered AWS profiles, the profile names the AWS CLI reports, and the drive-tier IAM policy text, through [`ctx.aws_profiles`](api-reference.md#profile-registry-ctxaws_profiles)), `"awsProfiles.edit"` (add and remove registered profiles, under the registry's own lock) and `"artifacts.read"` (list and read every artifact in the person's library, not only ones the app made, read-only, through [`ctx.artifact_library`](api-reference.md#artifact-library-ctxartifact_library)), and from seam level 41 `"export.snapshot"`, `"export.sessions"` and `"export.conversations"` (redacted copies of the data-home snapshot, the chat sessions and kiro-cli's conversations, made by the Gateway into the app's own folder, through [`ctx.host_exports`](api-reference.md#host-exports-ctxhost_exports)), and from seam level 67 `"export.sessions.attachments"` (the pictures shared in those chats, added to the sessions copy: a PNG, JPEG, GIF, WebP or BMP image byte for byte with its image data not redacted (left out when its bytes also read as text holding a credential), a file among them that reads as text redacted like a transcript, and anything else left out; never implied by `"export.sessions"`, and declarable only beside it); an entry off the table, and `"export.sessions.attachments"` without `"export.sessions"`, fail validation. Each entry is listed at the trust prompt and in the CLI's install summary, an entry an update adds waits for the owner's approval on the app's page, and every call is checked against the declaration, the approval and the owner's enable, and refused (with a Security Event Log row) otherwise. Seam level 39 (41 for an `export.*` entry, 67 for `"export.sessions.attachments"`) |
 | `permissions.exposeToApps` | string[] | App names (or `"*"`) allowed to request cross-app visibility into this app's slots/subagents |
+
+A `permissions` key not in this table grants nothing. It is not refused, so a
+manifest written for a newer host still installs, but `kirocrew app install`,
+`kirocrew app update` and `kirocrew app enable` print
+`ignored unknown manifest keys, which grant nothing` with each such key,
+so a guessed key such as `permissions.chat` does not pass for the grant it meant
+(chat control is `permissions.sessionApproval`).
 
 #### `permissions.spawn` — Background Agents
 
@@ -2671,15 +2714,18 @@ succeeds with an `onEnableFailed` reason, the user gets a notification, and the
 next enable or update runs the script again. `onDisable`
 failures are logged as warnings but do not block the disable operation. Local-path
 installs do not run `onInstall`; build first, then install. The `onEnable`,
-`onDisable` and `onUninstall` hooks always invoke `/bin/bash`, so they are
+`onDisable` and `onUninstall` hooks always invoke the system bash (`/bin/bash`, or
+where that is absent, as on NixOS, the one in another system directory such as
+`/run/current-system/sw/bin`; never one found on `PATH`), so they are
 **not run on native Windows** (which has no `/bin/bash`): the runner refuses the
 hook before any process is started and reports a failure whose message names the
 unsupported platform, rather than letting the spawn fail opaquely and look like
-your script breaking. `onInstall` also runs through `/bin/bash` and gets the
+your script breaking. `onInstall` also runs through that bash and gets the
 same up-front refusal: a registry install or update of an app that declares it
 fails on a native-Windows host with an error naming the unsupported platform,
-before the script is started. Write hooks for POSIX shells; do not rely on them
-running on a native-Windows host.
+before the script is started. A Linux or macOS host with no bash in its system
+directories refuses all four hooks the same way, with an error saying so.
+Write hooks for POSIX shells; do not rely on them running on a native-Windows host.
 
 **Exception — `platform.installMode: "client"` apps.** For a client app the
 script is **advisory**: a failure is reported on the response as

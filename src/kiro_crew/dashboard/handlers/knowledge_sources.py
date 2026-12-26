@@ -15,6 +15,7 @@ import logging
 import os
 import subprocess
 import sys
+import weakref
 from functools import partial
 from os.path import normcase
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -29,7 +30,12 @@ from kiro_crew.dashboard.handlers._shared import (
     require_owner_for_dashboard_caller,
     string_field_error,
 )
-from kiro_crew.dashboard.handlers.files import _PathProbeBusy, _probe_busy_response, _run_path_probe
+from kiro_crew.dashboard.handlers.files import (
+    _path_probe_stall_key,
+    _PathProbeBusy,
+    _probe_busy_response,
+    _run_path_probe,
+)
 from kiro_crew.dashboard.handlers.knowledge_access import (
     _audited_write,
     _sel_log,
@@ -63,10 +69,17 @@ from kiro_crew.knowledge.folder_watcher import (
 from kiro_crew.knowledge.ingestion import _redact
 from kiro_crew.knowledge.kiroignore import MAX_RULES
 from kiro_crew.knowledge.readers import FileReader
-from kiro_crew.knowledge.spend import source_spend
+from kiro_crew.knowledge.spend import (  # noqa: F401 -- the knowledge facade serves source_spend
+    source_progress,
+    source_spend,
+)
 from kiro_crew.knowledge.store import AUTO_REGISTRATION_RETIRED_PROP
 from kiro_crew.knowledge.url_fetch import url_fetch_refusal
 from kiro_crew.security import as_written_refusal, is_sensitive_path
+from kiro_crew.shared_crew.teammate_access import (
+    REQ_UNSCANNED_SOURCE_ONLY,
+    source_awaits_first_scan,
+)
 
 if TYPE_CHECKING:
     # Type-only: importing the module at runtime would load boto3 at gateway
@@ -329,6 +342,100 @@ def _mark_bedrock_searchable(sources: list[dict]) -> None:
             source["searchable_reason"] = "unknown"
 
 
+#: How long the Sources list waits for its cost estimates before it answers
+#: without the ones still running. Healthy folders stat in milliseconds.
+_SPEND_ESTIMATE_WAIT_SECS = 5.0
+
+_Owed = list[tuple[str, tuple[list[tuple[str, float]], int]]]
+_Estimate = tuple[asyncio.Task[None], dict[str, int | None]]
+
+#: The latest estimate for each stall key, per event loop, with the results it
+#: has so far. A read that finds one running waits on it instead of starting
+#: another, so this route never holds more than one probe under one key; a read
+#: that finds it finished starts the next and answers from it if the next is late.
+_running_estimates: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, _Estimate]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+async def _wait_for_estimates(tasks: list[asyncio.Task[None]]) -> None:
+    """Wait for *tasks* until they finish or the estimate deadline passes."""
+    await asyncio.wait(tasks, timeout=_SPEND_ESTIMATE_WAIT_SECS)
+
+
+async def _estimate_in_turn(
+    members: _Owed, uris: dict[str, str], results: dict[str, int | None]
+) -> None:
+    """Fill *results* with each member's estimate, one probe at a time."""
+    for sid, (paths, headroom) in members:
+        try:
+            cost = await _run_path_probe(
+                partial(estimate_scan_cost, paths, max_files=headroom),
+                stall_path=uris.get(sid, ""),
+            )
+        except (_PathProbeBusy, TimeoutError):
+            results[sid] = None
+        else:
+            results[sid] = cost["llm_calls"]
+
+
+async def _spend_estimates(
+    owed: dict[str, tuple[list[tuple[str, float]], int]],
+    uris: dict[str, str],
+    *,
+    prune: bool,
+) -> dict[str, int | None]:
+    """The requests-left estimate per source in *owed*, or None where it could not run.
+
+    The size stat per outstanding file touches the source's folder, which can sit on
+    a mount that never answers. On the shared default executor each list read would
+    park one of its workers there. Here the estimates run on the bounded path-probe
+    pool, keyed to the folder, one probe at a time per stall key across all reads:
+    a dead mount holds one probe worker however often the list is read, and a slow
+    healthy share is never charged two probes at once, so its own estimate cannot
+    make the pool refuse that share. The wait is bounded: an estimate not finished
+    at the deadline runs on, and the list answers with the mount's last finished
+    estimate, or None when there is none or the pool refused the probe.
+    """
+    running = _running_estimates.setdefault(asyncio.get_running_loop(), {})
+    groups: dict[str, _Owed] = {}
+    for sid, args in owed.items():
+        key = _path_probe_stall_key((uris.get(sid, ""),)) or f"source:{sid}"
+        groups.setdefault(key, []).append((sid, args))
+    estimates: list[_Estimate] = []
+    found: dict[str, int | None] = {}
+    for key, members in groups.items():
+        last = running.get(key)
+        if last is not None and not last[0].done():
+            estimates.append(last)
+            continue
+        # The next estimate starts from the last finished one, so every read that
+        # joins it before its probes finish still answers the last known figure.
+        # A filtered read carries every finished value forward, since it cannot
+        # tell a removed source from one it was not shown.
+        results: dict[str, int | None] = {}
+        if last is not None and not last[0].cancelled() and last[0].exception() is None:
+            ids = {sid for sid, _ in members}
+            results.update(
+                (sid, value) for sid, value in last[1].items() if sid in ids or not prune
+            )
+        task = asyncio.ensure_future(_estimate_in_turn(members, uris, results))
+        running[key] = (task, results)
+        estimates.append(running[key])
+    # A read of every source (*prune*) keeps a finished estimate only for the mounts
+    # it owes; a filtered read sees too little to judge. A running one stays, since
+    # its probe still holds a worker under that key.
+    for key in [k for k, (task, _) in running.items() if prune and task.done() and k not in groups]:
+        del running[key]
+    if estimates:
+        await _wait_for_estimates([task for task, _ in estimates])
+    for task, results in estimates:
+        if task.done():
+            task.result()
+        found.update(results)
+    return {sid: found.get(sid) for sid in owed}
+
+
 async def list_sources(request: web.Request) -> web.Response:
     """GET /api/knowledge/sources.
 
@@ -352,10 +459,15 @@ async def list_sources(request: web.Request) -> web.Response:
     scope = await caller_scope(request)
     hidden = await asyncio.to_thread(lambda: scope.source_ids(store.db))
     sources = [dict(r) for r in rows if r["id"] not in hidden]
-    # Aggregate scans plus a size stat per outstanding file, and the dashboard polls
-    # this list while a source is syncing -- offloaded so a large folder cannot stall
-    # chat and heartbeat processing on the event loop.
-    spend = await asyncio.to_thread(source_spend, store, sources)
+    # Aggregate scans, and the dashboard polls this list while a source is syncing
+    # -- offloaded so a large folder cannot stall chat and heartbeat processing on
+    # the event loop.
+    counters, owed = await asyncio.to_thread(source_progress, store, sources)
+    spend: dict[str, dict[str, int | None]] = {sid: dict(c) for sid, c in counters.items()}
+    uris = {s["id"]: str(s.get("uri") or "") for s in sources}
+    whole = not request.query.get("uri") and not hidden
+    for sid, estimate in (await _spend_estimates(owed, uris, prune=whole)).items():
+        spend[sid]["estimated_llm_calls_remaining"] = estimate
     # Reads the consent store from disk, so off the loop like the spend scan.
     await asyncio.to_thread(_mark_bedrock_searchable, sources)
     bots = await asyncio.to_thread(audience_bot_names)
@@ -1168,11 +1280,30 @@ async def delete_source(request: web.Request) -> web.Response:
         # BEGIN IMMEDIATE takes the write lock eagerly and the connection's
         # busy_timeout is 10s, so a concurrent ingestion writer could park this
         # call for that long -- never on the event loop.
-        await _audited_write(
-            partial(store.delete_source_cascade, source_id),
-            event="source.delete",
-            fields={"source_id": source_id},
-        )
+        if request.get(REQ_UNSCANNED_SOURCE_ONLY):
+            # A teammate takes back a source nobody confirmed. Asked again under the
+            # write lock, and the library's other unreferenced entities are kept.
+            def _take_back() -> bool:
+                # One worker take for both: a cancelled request drops no audit line.
+                deleted = store.delete_source_cascade(
+                    source_id,
+                    only_if=lambda _row: source_awaits_first_scan(store, source_id),
+                    prune="own",
+                )
+                if deleted:
+                    _sel_log("source.delete", source_id=source_id)
+                return deleted
+
+            if not await asyncio.to_thread(_take_back):
+                return web.json_response(
+                    {"error": "this source is in use now", "code": "source_changed"}, status=409
+                )
+        else:
+            await _audited_write(
+                partial(store.delete_source_cascade, source_id),
+                event="source.delete",
+                fields={"source_id": source_id},
+            )
     except Exception:
         logger.exception("delete_source failed: source_id=%s", source_id)
         return web.json_response({"error": "internal server error"}, status=500)

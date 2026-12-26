@@ -23,7 +23,7 @@ from kiro_crew.agent_sdk.backends import (
     launch_effort_supported,
     resolve_cc_permission_mode,
 )
-from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_ACP, capabilities_for
+from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_ACP, SubagentRun, capabilities_for
 from kiro_crew.config.integration_sections import (
     AppSettingsConfig,
     AppUpdatesConfig,
@@ -55,6 +55,7 @@ from kiro_crew.config.loader_credentials import (
 )
 from kiro_crew.config.loader_document import (
     ConfigReadError,
+    ConfigWriteRefused,
     _bind_content_digest,
     _config_write_lock,
     _invalidate_config_cache,
@@ -651,6 +652,16 @@ class KiroCrewConfig:
     #: since, because publishing it would still replace the repaired settings.
     _base_unreadable: bool = field(default=False, repr=False, compare=False)
 
+    #: True for an instance read from ``config.json``, or saved to it since. False for one built
+    #: in memory, or loaded while that file was absent: :meth:`save` creates a missing file from
+    #: such an instance but never replaces an existing one. Never serialized.
+    _base_read: bool = field(default=False, repr=False, compare=False)
+    #: The ``config.json`` text this was loaded from (LF, no BOM), for the kept versions; ``None``
+    #: when none were read. They can hold a secret, as the settings themselves can.
+    _base_bytes: bytes | None = field(default=None, repr=False, compare=False)
+    #: The modification time of that file, ``None`` when there was none.
+    _base_since: float | None = field(default=None, repr=False, compare=False)
+
     #: True when the load that built this instance found ``config.local.json``
     #: present but unparseable, so nothing the overlay sets is here. Describes this
     #: read, like ``_base_unreadable``; never serialized. ``degraded_sections`` cannot
@@ -846,6 +857,9 @@ class KiroCrewConfig:
         doc = read_config_document()
         cfg = build_config(doc, cls)
         persist_write_back(cfg, doc)
+        cfg._base_read = doc.base_read
+        cfg._base_bytes = doc.base_bytes
+        cfg._base_since = doc.base_stat[4] / 1e9 if len(doc.base_stat) == 7 else None
         return cfg, doc.ticket, doc.content_digest
 
     def to_dict(self, *, live: bool = False) -> dict:
@@ -1021,6 +1035,8 @@ class KiroCrewConfig:
         **Fails closed on an unreadable file.** If ``config.json`` exists but does
         not parse, this raises :class:`ConfigReadError` and writes nothing: an
         instance loaded from such a file holds defaults, not the user's settings.
+        :class:`ConfigWriteRefused` when the file exists and this object was not read
+        from one, or when the write would remove every Bot (``config/bot_loss.py``).
 
         **Async callers must offload.** A contended POSIX ``flock`` blocks
         the calling thread for as long as the holder keeps it, which on the
@@ -1071,16 +1087,6 @@ class KiroCrewConfig:
                 telemetry_section.pop("enabled", None)
             elif not isinstance(base_telemetry["enabled"], bool):
                 telemetry_section["enabled"] = base_telemetry["enabled"]
-        # The harness fields go back to disk exactly as ``config.json`` stores
-        # them, never from the in-memory value, which is RESOLVED: "no choice"
-        # (absent or "") reads as today's default, and a pick this deployment
-        # cannot serve (a policy-denied ``kas``) reads as the Kiro CLI floor.
-        # Publishing it would turn no choice into a choice, or overwrite the
-        # user's pick with the floor. ``to_dict()`` keeps the resolved value for
-        # every reader (``config get``, the dashboard response, the live
-        # watcher); a pick reaches disk through the delta writers (``config
-        # set``, the dashboard PATCH).
-        _restore_stored_harness_fields(d)
         # A stored edition STT provider this snapshot degraded to ``off`` (it was
         # loaded before the edition registered it) is written back as stored.
         _restore_stored_stt_provider(d)
@@ -1113,7 +1119,7 @@ class KiroCrewConfig:
                     }
                 # Renamed keys compare under the name save() emits.
                 overlay_owned = _canonical_renamed_keys(raw_local)
-        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        except (ValueError, RecursionError, OSError):
             pass
 
         # Atomic + mode-preserving: a concurrent reader must never observe a
@@ -1141,8 +1147,21 @@ class KiroCrewConfig:
                     f"refusing to save over {p}: this snapshot was loaded while the "
                     "file did not parse, so it holds defaults, not the saved settings"
                 )
+            # Nor from an instance that never saw the file: it holds defaults, plus
+            # what its caller set, in place of every setting the file has.
+            if not self._base_read and p.exists():
+                raise ConfigWriteRefused(
+                    f"refusing to save over {p}: these settings were not loaded from "
+                    "a config.json, so saving them would replace the ones it holds"
+                )
+            from kiro_crew.config.bot_loss import holdings  # only a save needs it
+
             # No exists() check: a deleted file reads as its endorsed copy, else {}.
             stored = read_config_for_update(p)
+            # The harness fields stay exactly as ``config.json`` stores them. In memory
+            # they are RESOLVED ("no choice" is today's default, a policy-denied pick is
+            # the Kiro CLI floor), so publishing them would invent or overwrite a choice.
+            _restore_stored_harness_fields(d, stored)
             if overlay_owned is not None:
                 # What config.json stores keeps its own value under an
                 # overlay-owned leaf, so dropping the overlay later still finds it.
@@ -1151,8 +1170,9 @@ class KiroCrewConfig:
                 # back under that spelling.
                 _restore_stored_renamed_spellings(d, stored, overlay_owned)
                 # An equal overlay value must not erase a choice the base file owns.
-                _restore_stored_harness_fields(d)
-            write_config_atomically(p, stamp_config_meta(d))
+                _restore_stored_harness_fields(d, stored)
+            write_config_atomically(p, stamp_config_meta(d), prior=holdings(stored))
+            self._base_read = True
         # Drop the validated-data cache so the next load() re-reads this write.
         # mtime-keying already detects the change; this makes it immediate even
         # if the filesystem mtime resolution is coarse.
@@ -1185,7 +1205,7 @@ class KiroCrewConfig:
                 model = bundled_data.get("model", "")
                 if model:
                     return model
-            except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+            except (ValueError, RecursionError, OSError):
                 pass
         return DEFAULT_MODEL
 
@@ -1689,6 +1709,10 @@ class KiroCrewConfig:
             # same reason: swallowed, its claude session would load and write
             # Claude Code's auto-memory.
             include_memory: bool = True,
+            # The kind of sub-agent run (``turn_session.subagent_run_kind``). NAMED for
+            # the same reason: swallowed, its claude session would mount built-ins it has
+            # no use for.
+            subagent_run: SubagentRun = "",
             # A Default the dashboard slot recorded with no live clear. NAMED for
             # the same reason: swallowed, the start would read back the level the
             # slot's earlier pick left in the workspace cli.json.
@@ -1899,6 +1923,7 @@ class KiroCrewConfig:
                 on_gate_queued=on_gate_queued,
                 side_read_only=side_read_only,
                 include_memory=include_memory,
+                subagent_run=subagent_run,
                 clear_effort_overlay=clear_effort_overlay,
                 # Only a work dir DERIVED from a one-run key is the provider's
                 # to reclaim at shutdown; an explicit ``cwd`` is the caller's

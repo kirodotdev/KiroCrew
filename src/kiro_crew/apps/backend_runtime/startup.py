@@ -23,7 +23,11 @@ from kiro_crew.apps.backend_runtime.ports import (
 )
 from kiro_crew.apps.backend_runtime.registration import _app_enabled_state, _set_backend_health
 from kiro_crew.apps.backend_runtime.stale_reap import _reap_stale_app_backends
-from kiro_crew.apps.execution import app_execution_denied, shipped_builtin_app_root
+from kiro_crew.apps.execution import (
+    app_execution_denied,
+    exempt_from_admission,
+    shipped_builtin_app_root,
+)
 from kiro_crew.apps.manager import _app_activation_denied, get_app_manifest, list_apps
 from kiro_crew.sel import sel
 
@@ -111,7 +115,7 @@ def start_enabled_app_backends() -> list[str]:
         try:
             gov_denied = _app_activation_denied(name)
             adm_denied = None
-            if not gov_denied and app_info.get("origin") != "builtin":
+            if not gov_denied and not exempt_from_admission(name, app_info.get("origin", "")):
                 adm_denied = app_admission_denied(
                     name, manifest=get_app_manifest(name), action="boot"
                 )
@@ -130,17 +134,24 @@ def start_enabled_app_backends() -> list[str]:
 
         denied = gov_denied or adm_denied or execution_denied
         if denied:
-            try:
-                _deregister_agents(name)
-                _deregister_skills(name)
-                _deregister_mcp_servers(name)
-            except Exception as exc:  # noqa: BLE001
-                logger.error(
-                    "Boot resource reconcile: FAILED to revoke resources for " "denied app %s: %s",
-                    name,
-                    exc,
-                )
-            else:
+            revoke_failed = False
+            for resource_kind, deregister in (
+                ("agents", _deregister_agents),
+                ("skills", _deregister_skills),
+                ("MCP servers", _deregister_mcp_servers),
+            ):
+                try:
+                    deregister(name)
+                except Exception as exc:  # noqa: BLE001
+                    revoke_failed = True
+                    logger.error(
+                        "Boot resource reconcile: FAILED to revoke resources (%s) for "
+                        "denied app %s: %s",
+                        resource_kind,
+                        name,
+                        exc,
+                    )
+            if not revoke_failed:
                 logger.warning(
                     "Boot resource reconcile: revoked executable resources for "
                     "denied app %s: %s",
@@ -190,7 +201,7 @@ def start_enabled_app_backends() -> list[str]:
         # across restarts. Builtins (origin == "builtin") are trusted first-party
         # code shipped unsigned, so they are exempt (same carve-out as enable_app)
         # — otherwise a require_signature policy would strand every core app.
-        if app_info.get("origin") != "builtin":
+        if not exempt_from_admission(name, app_info.get("origin", "")):
             try:
                 denied = app_admission_denied(name, manifest=get_app_manifest(name), action="boot")
             except Exception as exc:  # noqa: BLE001 — boot must never crash on re-vet

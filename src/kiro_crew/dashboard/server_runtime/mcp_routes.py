@@ -203,6 +203,22 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/resource-subscriptions/operator",
         _deferred("resource_subscriptions", "api_resource_subscriptions_operator"),
     )
+    # A session's webhook connections to itself (the ``webhook_connection`` tool).
+    app.router.add_get(
+        "/api/webhook-connections", _deferred("webhook_connections", "api_webhook_connections_list")
+    )
+    app.router.add_post(
+        "/api/webhook-connections",
+        _deferred("webhook_connections", "api_webhook_connection_create"),
+    )
+    app.router.add_post(
+        "/api/webhook-connections/rotate",
+        _deferred("webhook_connections", "api_webhook_connection_rotate"),
+    )
+    app.router.add_post(
+        "/api/webhook-connections/remove",
+        _deferred("webhook_connections", "api_webhook_connection_remove"),
+    )
     app.router.add_get("/api/session-ledger", handlers.api_session_ledger_get)
     app.router.add_post("/api/session-ledger/record", handlers.api_session_ledger_record)
     app.router.add_get("/api/work-ledger", _deferred_work_ledger("api_work_ledger_get"))
@@ -264,6 +280,14 @@ def _register_mcp_routes(app: web.Application) -> None:
     )
     app.router.add_post(
         "/api/desktop-agent-sessions/open", _deferred(_sessions, "api_desktop_agent_open_in_app")
+    )
+    # Its drawing tools' legs, behind the same check of the caller.
+    _screen = "desktop_agent_screen_routes"
+    app.router.add_post(
+        "/api/desktop-agent-screen/draw", _deferred(_screen, "api_desktop_agent_screen_draw")
+    )
+    app.router.add_post(
+        "/api/desktop-agent-screen/clear", _deferred(_screen, "api_desktop_agent_screen_clear")
     )
     # The Crew page's masked read of a conductor's work ledger (RFC Phase 4).
     # Deliberately NOT in ``_STRICT_INTERNAL_API_PATHS``: a browser is its only
@@ -403,6 +427,16 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/members/{slug}/dashboard/preview/apply",
         _deferred("member_dashboard", "api_member_dashboard_preview_apply"),
+    )
+    # The Refresh button: its state (GET) and the person's press (POST), which runs
+    # the page's refresh scripts now with no model turn.
+    app.router.add_get(
+        "/api/members/{slug}/dashboard/refresh",
+        _deferred("member_dashboard_refresh", "api_member_dashboard_refresh_read"),
+    )
+    app.router.add_post(
+        "/api/members/{slug}/dashboard/refresh",
+        _deferred("member_dashboard_refresh", "api_member_dashboard_refresh"),
     )
     app.router.add_post(
         "/api/members/{slug}/dashboard/preview/discard",
@@ -798,6 +832,13 @@ def _register_mcp_routes(app: web.Application) -> None:
     # to the declaring app's own route. Same trust class as ``/api/browser/op``.
     app.router.add_post(
         "/api/app-tools/call", _deferred("app_agent_tools", "api_app_agent_tool_call")
+    )
+    # An app tool's request for an owner action (``ctx.owner_actions.ask``): the
+    # ``kirocrew-core`` server posts it with the calling chat's verified key, and the
+    # gateway asks the owner in that chat. Same trust class as the call.
+    app.router.add_post(
+        "/api/owner-actions/agent/request",
+        _deferred("owner_actions", "api_owner_action_request"),
     )
     # The approved third-party tools that server lists: the approvals are in a store
     # the session sandbox masks. Same trust class as the call.

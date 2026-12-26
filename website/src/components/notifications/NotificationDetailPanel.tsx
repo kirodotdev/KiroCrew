@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { shallowEqual } from 'react-redux'
 import { useQuery } from '@tanstack/react-query'
 import { useGuardedLeave } from '../NavigationLeaveGuard'
+import { useOpenNoteLink } from './openNoteLink'
 import { useAppSelector, useAppDispatch } from '../../store'
 import { ackNotification, unackNotification, decideApprovalRow, rowPhase } from '../../store/notificationsSlice'
 import { switchSlot, resumeFromHistory, openCreatedSlot } from '../../store/chatSlice'
@@ -20,11 +21,8 @@ import { CrewmateNoteFace, CrewmateNoteName, CrewmateRosterError, noteMember } f
 import { safeHttpUrl } from '../../lib/safeUrl'
 import { isGatewayConnected, sendErrorToChat, subscribeGatewayConnected } from '../../utils/errorReport'
 import { buildNotificationPrompt, isCutCronResult, wholeCronResult } from './notificationHandoff.prompt'
-import { isMemberThreadSlot } from '../../hooks/unreadOnAttention'
 import { useLoadedInstalledApps } from '../../hooks/panelTabRegistry'
-import { appNavTarget } from '../../appNav'
-import { isChatPageSurface } from '../../utils/channelOrigin'
-import type { InstalledApp } from '../appstore/types'
+import { hiddenChatAppPage, memberThreadPage, noteResumeTarget } from './chatPlace'
 
 import { i18nT } from '../../i18n/t'
 import { crewApiAppOf } from './crewApiNote'
@@ -37,23 +35,6 @@ function logError(msg: string, err: unknown): void {
   console.error(msg, err)
 }
 
-/** The Members page that shows a note's mate thread, or null for a note from any
- *  other session. The chat page does not render a mate's DM thread, so both of the
- *  note's buttons open the page its sidebar row opens: the open slot's `agent`
- *  names the mate, and an open thread without one opens the bare Members page.
- *  Once the thread has closed, the note's `member` names the mate, and a note
- *  without one returns null so Resume chat resumes it from history. */
-function memberThreadPage(
-  slotKey: string | undefined,
-  openSlot: { agent?: string } | null | undefined,
-  member: { name: string } | null,
-  slots: ReadonlyArray<{ key: string; mode?: string }>,
-): string | null {
-  if (!slotKey || !isMemberThreadSlot(slotKey, slots)) return null
-  const name = openSlot ? openSlot.agent : member?.name
-  if (name) return `/members?member=${encodeURIComponent(name)}`
-  return openSlot ? '/members' : null
-}
 
 /** The session list, equal while every row keeps the fields this panel reads:
  *  the key and title (the note's own session and the related-chat match), the
@@ -68,19 +49,6 @@ function sameNoteRows(a: readonly ChatSlot[], b: readonly ChatSlot[]): boolean {
   }))
 }
 
-/** The page of the app that keeps this open chat out of the session lists
- *  (`permissions.hiddenSessions`), or null. /chat does not list such a chat, so
- *  "Go to chat" opens the app's page, where it lives. */
-function hiddenChatAppPage(
-  openSlot: { mode?: string; surface?: string } | null | undefined,
-  apps: readonly InstalledApp[] | undefined,
-): string | null {
-  // `surface` is "" while the app may not hide the chat: it is listed on /chat.
-  const mode = openSlot?.surface ?? openSlot?.mode
-  if (!mode || isChatPageSurface(mode)) return null
-  const app = apps?.find(a => a.name === mode && a.manifest?.permissions?.hiddenSessions === true)
-  return app ? appNavTarget(app)?.route ?? null : null
-}
 
 /**
  * Notification detail view. Takes dispatch/navigate from hooks (not props) so it
@@ -98,6 +66,10 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
   const dispatch = useAppDispatch()
   const routerNavigate = useNavigate()
   const navigate = (to: string) => { onLeave?.(); routerNavigate(to) }
+  // A note's own link navigates as written; a local chat link selects its
+  // session first.
+  const openNoteHref = useOpenNoteLink()
+  const openNoteLink = (to: string) => { onLeave?.(); openNoteHref(to) }
   // Every jump below runs inside this gate, and the gate asks BEFORE the
   // handler: the panel is opened over whatever page the user was on — including
   // one holding an unsaved draft — and most of these handlers switch a slot,
@@ -306,7 +278,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
              renders, so a resume that failed OR landed on a surface the chat
              page cannot display is EXPLAINED there. Staying put would leave the
              button looking dead, which is the defect this touches (#5925). */
-          <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(async () => { if (memberPage) { navigate(memberPage); return } try { await dispatch(resumeFromHistory({ key: n.history_key ?? n.slot!, title: n.title })).unwrap() } catch (e) { logError('Resume failed', e) } navigate('/chat') })}><MessageSquare className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.resume_chat')}</button>
+          <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(async () => { if (memberPage) { navigate(memberPage); return } try { await dispatch(resumeFromHistory(noteResumeTarget(n.slot!, n))).unwrap() } catch (e) { logError('Resume failed', e) } navigate('/chat') })}><MessageSquare className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.resume_chat')}</button>
         )}
         {!directSlot && !n.slot && relatedSlot && (
           <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(() => { dispatch(switchSlot({ key: relatedSlot.key, announceOnMissing: true, gesture: true })); navigate('/chat') })}><MessageSquare className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.go_to_chat')}</button>
@@ -316,7 +288,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
         )}
         {/* RFC Phase 4: dashboard-internal deep link (validated path-only). */}
         {safeInternalUrl(n.url) && (
-          <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(() => navigate(safeInternalUrl(n.url)!), safeInternalUrl(n.url)!)}><ArrowUpRight className="lucide-inline" /> {noteLinkLabel(n)}</button>
+          <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(() => openNoteLink(safeInternalUrl(n.url)!), safeInternalUrl(n.url)!)}><ArrowUpRight className="lucide-inline" /> {noteLinkLabel(n)}</button>
         )}
       </div>
 
@@ -424,7 +396,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
           return urlActions.length > 0 && (
             <div className="flex gap-3 mt-4 flex-wrap">
               {urlActions.map(a => (
-                <button key={a.id} className="px-4 py-2 rounded-lg border border-accent/40 bg-transparent text-accent text-[13px] font-medium cursor-pointer hover:bg-accent-subtle transition-all font-body" onClick={() => leave(() => { navigate(safeInternalUrl(a.url)!); onClose() }, safeInternalUrl(a.url)!)}>{noteActionLabel(n, a)}</button>
+                <button key={a.id} className="px-4 py-2 rounded-lg border border-accent/40 bg-transparent text-accent text-[13px] font-medium cursor-pointer hover:bg-accent-subtle transition-all font-body" onClick={() => leave(() => { openNoteLink(safeInternalUrl(a.url)!); onClose() }, safeInternalUrl(a.url)!)}>{noteActionLabel(n, a)}</button>
               ))}
             </div>
           )

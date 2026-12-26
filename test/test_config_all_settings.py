@@ -515,6 +515,8 @@ _REPLACED_SAVES = [
     ("skills.auto_similarity_threshold", 1.5),
     ("resource_limits.cpu_weight", 0),
     ("resource_limits.cpu_weight", 10001),
+    ("resource_limits.max_processes", 2**32),
+    ("resource_limits.max_memory_mb", 2**44),
     ("resource_limits.scope_memory_high_pct", 101),
     ("resource_limits.slice_reclaim_trigger_pct", 100),
 ]
@@ -945,12 +947,12 @@ def test_a_theme_route_link_names_a_real_settings_control() -> None:
 
 
 def test_a_preview_flag_links_to_feature_previews() -> None:
-    assert all_settings.descriptor(_BY_PATH["dashboard.feature_previews.webhooks"]) == {
+    assert all_settings.descriptor(_BY_PATH["dashboard.feature_previews.artifact_deploy"]) == {
         "mode": "control",
         "page": {"tab": "developer", "sub": "feature-previews"},
     }
     # Its curated rule (the Feature Previews toggle's writer) stays; no generic one is added.
-    assert all_settings.generic_spec("dashboard.feature_previews.webhooks") is None
+    assert all_settings.generic_spec("dashboard.feature_previews.artifact_deploy") is None
 
 
 @pytest.mark.parametrize(

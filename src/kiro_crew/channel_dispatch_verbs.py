@@ -24,7 +24,8 @@ from __future__ import annotations
 # part of its turn; ``workflow_run`` and ``workflow_rerun_subtree`` run an
 # orchestration of agents, and ``workflow_author`` exists only to feed them;
 # ``task_run`` starts the autonomous task runner; ``register_hook`` opens a
-# dedicated session an external POST drives; ``pod_up`` boots a preview gateway;
+# dedicated session an external POST drives; ``webhook_connection`` lets an external
+# POST start turns in the caller's chat; ``pod_up`` boots a preview gateway;
 # the restart, API and provision verbs restart it, drive it and build it.
 #
 # The observe-and-tear-down verbs are deliberately ABSENT, and their absence is
@@ -45,6 +46,7 @@ CHANNEL_AGENT_BLOCKED_DISPATCH_TOOLS: tuple[str, ...] = (
     "workflow_rerun_subtree",
     "task_run",
     "register_hook",
+    "webhook_connection",
     "pod_up",
     "pod_restart",
     "pod_api",

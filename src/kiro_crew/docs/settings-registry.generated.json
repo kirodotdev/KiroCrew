@@ -309,7 +309,7 @@
       "label": "Code channels (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=key%3Aslack.code_channels",
-      "description": "On: lets the agent open a Slack channel for each coding task, with a context bar and a diff tab, invite you to it, and post and pin messages and keep notes there under its own name. Your Slack app gets 6 permissions for this. Off: nothing changes, and you can remove the permissions in Slack later. Slack is rolling code channels out gradually, so your workspace may not have them yet.",
+      "description": "On: lets the agent open a Slack channel for each coding task, with a context bar and a diff tab, invite you to it, and post and pin messages and keep notes there under its own name. Your Slack app gets 7 permissions for this. Off: nothing changes, and you can remove the permissions in Slack later. Slack is rolling code channels out gradually, so your workspace may not have them yet.",
       "configKey": "slack.code_channels",
       "guidable": true
     },
@@ -882,6 +882,16 @@
       "description": "Summarizes a long idle chat so your next message costs less. Each summary costs about one or two replies, even if you never return.",
       "hint": "A chat's cache is a short-term copy of its history that lasts 5 minutes to 1 hour, depending on the Agent Harness. Just before it expires, an idle chat that is at least Idle Compaction Minimum Context full is summarized once. Your next message then sends the summary instead of the full history. The summary keeps less early detail. If you return during a summary, you wait up to the Compaction Time Limit plus about 20 seconds.",
       "configKey": "session.idle_compaction",
+      "guidable": true
+    },
+    {
+      "id": "chat.compact-long-chats-in-the-background",
+      "label": "Compact long chats in the background",
+      "tab": "chat",
+      "route": "/settings/chat/advanced?highlight=key%3Asession.background_compaction",
+      "description": "Each summary is one extra request on the chat's model, which uses credits.",
+      "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
+      "configKey": "session.background_compaction",
       "guidable": true
     },
     {
@@ -2183,12 +2193,11 @@
       "guidable": true
     },
     {
-      "id": "developer.summarize-long-kiro-agent-chats-ahead-of-time",
-      "label": "Summarize long Kiro Agent chats ahead of time",
+      "id": "developer.three-starter-cards-on-a-new-chat",
+      "label": "Three starter cards on a new chat",
       "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.summarize-long-kiro-agent-chats-ahead-of-time",
-      "description": "Each summary is one extra request on the chat's model, which uses credits.",
-      "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
+      "route": "/settings/developer/feature-previews?highlight=developer.three-starter-cards-on-a-new-chat",
+      "hint": "A click on a card sends its text at once. Also shows page guides, which say what a page is for.",
       "guidable": true
     },
     {
@@ -2197,14 +2206,6 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.visual-refresh",
       "hint": "An in-progress new look for the dashboard. Nothing is restyled yet.",
-      "guidable": true
-    },
-    {
-      "id": "developer.webhooks",
-      "label": "Webhooks",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.webhooks",
-      "hint": "Inbound webhook tokens, registered contexts, and run history. The API works; the page is not finished.",
       "guidable": true
     },
     {
@@ -2637,6 +2638,15 @@
       "guidable": true
     },
     {
+      "id": "memory.show-removed-lesson-notice-in-chat",
+      "label": "Show removed-lesson notice in chat",
+      "tab": "memory",
+      "route": "/settings/memory?focus=settings&highlight=key%3Amemory.show_lesson_sweep_notice",
+      "hint": "Your agent still learns about each removal.",
+      "configKey": "memory.show_lesson_sweep_notice",
+      "guidable": true
+    },
+    {
       "id": "memory.weekly-note-in-the-bell",
       "label": "Weekly note in the bell",
       "tab": "memory",
@@ -2787,6 +2797,16 @@
       "tab": "notifications",
       "route": "/settings/notifications/percategory?highlight=notifications.sound-category-skills",
       "description": "New skill candidates awaiting your approval",
+      "guidable": true
+    },
+    {
+      "id": "notifications.smart-notification",
+      "label": "Smart notification",
+      "tab": "notifications",
+      "route": "/settings/notifications/sources?highlight=key%3Adashboard.smart_notification",
+      "description": "Hides and silences everything that needs nothing from you, including failed scheduled jobs and failed tasks. Failures still show on the Schedule and Task Runner pages, and turning this off shows the hidden notifications again.",
+      "hint": "The bell lists only what waits on you from every chat, such as approvals, questions and choices. You can answer most of them there. What a scheduled job itself sends to a chat app still arrives.",
+      "configKey": "dashboard.smart_notification",
       "guidable": true
     },
     {
@@ -3355,6 +3375,14 @@
       "tab": "voice",
       "route": "/settings/voice?highlight=voice.voice-2",
       "hint": "Amazon Polly voice for TTS",
+      "guidable": true
+    },
+    {
+      "id": "webhooks.accept-webhooks",
+      "label": "Accept webhooks",
+      "tab": "webhooks",
+      "route": "/settings/webhooks?highlight=webhooks.accept-webhooks",
+      "hint": "When off, every webhook is refused. Connections and tokens are kept.",
       "guidable": true
     }
   ]

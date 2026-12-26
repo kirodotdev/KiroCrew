@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import time
 from collections import deque
 from pathlib import Path
@@ -652,7 +653,12 @@ async def _handle_connection(
                 "capabilities": list(REGISTERED_CAPABILITIES),
             },
         )
-        logger.info(
+        # One line per stub, which grows mcp-gatewayd.stdout for as long as the
+        # daemon runs, and the mcp-gateway.connect row below already records the
+        # accept. So it is DEBUG for a stub the daemon named, and stays INFO for
+        # one it could not.
+        logger.log(
+            logging.DEBUG if caller is not None else logging.INFO,
             "registered stub_uuid=%s pool=%s",
             stub_uuid,
             pool_key.human_readable(),

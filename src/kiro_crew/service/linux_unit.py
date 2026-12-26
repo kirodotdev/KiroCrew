@@ -306,7 +306,9 @@ def _unit_program(bin_path: str, uid: int | None) -> str:
     return str(through)
 
 
-def render_unit(*, user_scope: bool = False, headless: bool = False) -> str:
+def render_unit(
+    *, user_scope: bool = False, headless: bool = False, bin_path: str | None = None
+) -> str:
     """Render the systemd unit file contents.
 
     Runs the gateway as the invoking user (``User=``, ``Group=``) so it reaches
@@ -326,8 +328,11 @@ def render_unit(*, user_scope: bool = False, headless: bool = False) -> str:
     manager serves no dashboard and binds loopback (``dashboard/headless.py``).
     The command line is the only place the mode is kept:
     :func:`kiro_crew.service.controller.installed_headless` reads it back.
+
+    ``bin_path`` is a :func:`kirocrew_bin` answer the caller already checked, so
+    the unit names that launcher rather than a second lookup's.
     """
-    bin_path = kirocrew_bin()
+    bin_path = bin_path or kirocrew_bin()
     user = _current_user()
     # Only the system unit carries Group=, and resolving it costs an `id -gn`
     # subprocess — skipped for the user scope both because the value is unused
