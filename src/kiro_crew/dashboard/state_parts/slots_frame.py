@@ -1330,7 +1330,9 @@ def _attach_crew_work(self: DashboardState, rows: list[dict]) -> None:
     root's worker list as a push. Roots are followed first, so the follow bound
     never trades a root for a sub-conductor; a conductor that left the frame is
     released. The summary reads the held items against this frame's live slots.
-    No I/O.
+    A Bot's thread, and a conductor another chat opened, keep a board as well: they are
+    followed last, and their rows carry only its questions for the person
+    (``person_asks``), which every conductor's row carries too. No I/O.
     """
     from kiro_crew import crew_mode
     from kiro_crew.dashboard import crew_work
@@ -1347,8 +1349,25 @@ def _attach_crew_work(self: DashboardState, rows: list[dict]) -> None:
         or (row.get(crew_mode.WORKER_FIELD) and row.get("key") in dispatchers)
     ]
     conductors.sort(key=lambda row: not row.get(crew_mode.ROOT_FIELD))
+    summarized = {row.get("key") for row in conductors}
+    askers = [
+        row
+        for row in rows
+        if row.get("key") not in summarized
+        and not row.get("app")
+        and not row.get("instance_id")
+        and (
+            row.get("mode") == crew_mode.MATE_SLOT_MODE
+            or crew_mode.runs_crew_mode(
+                row.get("agent"),
+                row.get("agent_kind"),
+                row.get("mode"),
+                row.get(crew_mode.STAMP_FIELD),
+            )
+        )
+    ]
     followed: list[str] = []
-    for row in conductors:
+    for row in (*conductors, *askers):
         key = row.get("key")
         if not isinstance(key, str):
             continue
@@ -1360,7 +1379,11 @@ def _attach_crew_work(self: DashboardState, rows: list[dict]) -> None:
         # entries are recorded under, and the one primed (``chat-7`` for a dashboard
         # slot, the channel key for a channel one). The raw key is followed too.
         session_key = effective_session_key(slot)
-        crew_work.follow(key, (ledger_key(session_key), session_key, key))
+        crew_work.follow(
+            key, (ledger_key(session_key), session_key, key), asks_only=key not in summarized
+        )
+        if asks := crew_work.asks_for(key):
+            row[crew_work.PERSON_ASKS_FIELD] = asks
         summary = crew_work.summary_for_state(key, self)
         if summary is not None:
             row[crew_work.CREW_WORK_FIELD] = summary

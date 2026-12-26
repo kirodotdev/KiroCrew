@@ -16,6 +16,11 @@ worker's closed and looping liveness read the way the side board reads them
 (``ledger_wake.worker_closed`` / ``worker_looping``). Only "is its turn running" is
 left to the dashboard, which holds the live rows (``website/src/lib/crewWork.ts``).
 
+The same followed boards give a second row field, ``person_asks``: the questions the
+conductor recorded for the person (``work_ask_record``) that still stand
+(:func:`person_asks_of`), with the words the Smart notification inbox shows. A Bot's
+thread keeps a board too, so it carries that field alone.
+
 The items come from the ``work`` slot fold the crew log already publishes on its bus,
 so no read here touches disk. Only live conductors' boards (Crew Mode roots and
 the sub-conductors under them) are followed
@@ -37,6 +42,9 @@ logger = logging.getLogger(__name__)
 #: The slot row field this module fills.
 CREW_WORK_FIELD: Final[str] = "crew_work"
 
+#: The slot row field with the conductor's standing questions for the person.
+PERSON_ASKS_FIELD: Final[str] = "person_asks"
+
 #: The slot fold the summary is read from.
 WORK_FOLD: Final[str] = "work"
 
@@ -56,6 +64,11 @@ _items: dict[str, list[dict[str, Any]]] = {}
 #: Closed items per board slot key as ``(accepted, not_done)``, the fold's forgotten
 #: closes included: the run's settled verdict (``conductor_mode_run``) needs them.
 _closed: dict[str, tuple[int, int]] = {}
+#: The standing questions per board slot key (:func:`person_asks_of`).
+_asks: dict[str, list[dict[str, Any]]] = {}
+#: Followed slots whose row carries only ``person_asks``: a Bot's thread, and a
+#: conductor another chat opened.
+_asks_only: set[str] = set()
 _primed: set[str] = set()
 #: The newest fold revision kept per board slot key: an older publish (a prime that
 #: read before a newer warm fold landed) never replaces what a newer one kept.
@@ -185,10 +198,67 @@ def summarize(
     return {"open": open_count, "person": person, "person_workers": person_workers, "items": listed}
 
 
-def summary_for_state(slot: str, state: Any) -> dict[str, Any] | None:
-    """*slot*'s summary against *state*'s live slots, or ``None`` when not folded yet."""
+def _instant(written_at: str) -> float:
+    """*written_at* as an epoch time, for two stamps may carry different UTC offsets."""
+    try:
+        return datetime.fromisoformat(written_at).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def person_asks_of(items: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The questions a board's open *items* hold for the person, the longest wait first.
+
+    All of them: a reader leaves some out by what their workers do now, so a cut made here
+    could drop the one that waits. The ledger bounds them
+    (``work_ledger.MAX_ITEMS_PER_CONDUCTOR`` open items, each text capped).
+
+    The Board's own test (``awaits_person``) picks them, and each string passes the
+    Board's egress redactor. ``worker`` is the item's worker slot (``""`` for a remote or
+    unbound one): a reader leaves out a question whose worker runs again or has its own
+    tool approval open, as the Board does. A redactor that cannot run gives none.
+    """
+    from kiro_crew.dashboard.handlers.work_ledger_board import _redact_deep, awaits_person
+    from kiro_crew.session_ledger_layout import ledger_key
+    from kiro_crew.work_ledger import WorkItem
+
+    asks: list[dict[str, Any]] = []
+    for raw in items:
+        item = WorkItem.from_dict(dict(raw))
+        if not item.ask or not awaits_person(item, list(raw.get("events") or [])):
+            continue
+        key = "" if item.worker_instance_id else item.worker_session_key or ""
+        asks.append(
+            {
+                "item_id": item.item_id,
+                "worker": ledger_key(key) if key else "",
+                "title": item.title,
+                **{
+                    name: item.ask.get(name) or ""
+                    for name in ("what", "why", "pick", "pick_why", "written_at")
+                },
+                "options": list(item.ask.get("options") or []),
+            }
+        )
+    asks.sort(key=lambda ask: _instant(ask["written_at"]))
+    try:
+        return _redact_deep(asks)
+    except Exception:
+        logger.warning("questions for the person left out: not redacted", exc_info=True)
+        return []
+
+
+def asks_for(slot: str) -> list[dict[str, Any]] | None:
+    """*slot*'s standing questions, or ``None`` when its board is not folded yet."""
     with _lock:
-        items = _items.get(slot)
+        return _asks.get(slot)
+
+
+def summary_for_state(slot: str, state: Any) -> dict[str, Any] | None:
+    """*slot*'s summary against *state*'s live slots, or ``None`` when not folded yet
+    (or when the row carries only its questions, :data:`_asks_only`)."""
+    with _lock:
+        items = None if slot in _asks_only else _items.get(slot)
         accepted, not_done = _closed.get(slot, (0, 0))
     if items is None:
         return None
@@ -256,6 +326,7 @@ def remember(board: str, value: Any, revision: int = 0) -> str | None:
     _open, accepted, not_done = item_counts(
         (raw.get("state") for raw in raw_items if isinstance(raw, dict)), value.get("forgotten")
     )
+    asks = person_asks_of(items)
     with _lock:
         if revision and revision < _revisions.get(slot, 0):
             return None
@@ -265,6 +336,7 @@ def remember(board: str, value: Any, revision: int = 0) -> str | None:
             return None
         _items[slot] = items
         _closed[slot] = (accepted, not_done)
+        _asks[slot] = asks
     return slot
 
 
@@ -300,7 +372,7 @@ def _on_fold(event: Any) -> None:
         logger.debug("crew work summary failed", exc_info=True)
 
 
-def follow(slot: str, fold_keys: Iterable[str]) -> None:
+def follow(slot: str, fold_keys: Iterable[str], *, asks_only: bool = False) -> None:
     """Keep *slot*'s board current: listen to its ``work`` fold, prime it once.
 
     For a live conductor's row. The subscriptions are KEYED to the board's fold
@@ -308,14 +380,26 @@ def follow(slot: str, fold_keys: Iterable[str]) -> None:
     only these boards' ``work`` folds are kept eager. A root with no items kept yet
     gets one background fold, which publishes on the bus and lands here; so a restart
     does not leave its row on the old reading until its ledger next moves.
-    Idempotent; bounded at :data:`CREW_WORK_FOLLOW_LIMIT` boards, and :func:`retain`
-    gives a closed conductor's place back.
+    With *asks_only* its row carries its questions and no summary. Idempotent; bounded
+    at :data:`CREW_WORK_FOLLOW_LIMIT` boards, and :func:`retain` gives a closed
+    conductor's place back. A conductor that finds no place takes one of an *asks_only*
+    board, so Bots never crowd a conductor out.
     """
     from kiro_crew.crew_log import bus
 
     keys = list(dict.fromkeys(k for k in fold_keys if k))
+    if not keys:
+        return
     with _lock:
-        if slot in _followed or len(_followed) >= CREW_WORK_FOLLOW_LIMIT or not keys:
+        full = slot not in _followed and len(_followed) >= CREW_WORK_FOLLOW_LIMIT
+        yields = next(iter(_asks_only), None) if full and not asks_only else None
+        if full and yields is None:
+            return
+    if yields is not None:
+        _release([yields])
+    with _lock:
+        (_asks_only.add if asks_only else _asks_only.discard)(slot)
+        if slot in _followed:
             return
         for key in keys:
             _slot_of_board[key] = slot
@@ -372,10 +456,19 @@ def retain(live_roots: Iterable[str]) -> None:
     keep = set(live_roots)
     with _lock:
         gone = [slot for slot in _followed if slot not in keep]
-        disposers = [d for slot in gone for d in _followed.pop(slot)]
+    _release(gone)
+
+
+def _release(gone: Iterable[str]) -> None:
+    """Drop the subscriptions of the followed boards *gone*, and what they kept."""
+    gone = list(gone)
+    with _lock:
+        disposers = [d for slot in gone for d in _followed.pop(slot, ())]
         for slot in gone:
             _items.pop(slot, None)
             _closed.pop(slot, None)
+            _asks.pop(slot, None)
+            _asks_only.discard(slot)
             _revisions.pop(slot, None)
             _primed.discard(slot)
         for board in [b for b, s in _slot_of_board.items() if s in gone]:
@@ -396,6 +489,8 @@ def forget_for_tests() -> None:
     with _lock:
         _items.clear()
         _closed.clear()
+        _asks.clear()
+        _asks_only.clear()
         _revisions.clear()
         _primed.clear()
         _slot_of_board.clear()

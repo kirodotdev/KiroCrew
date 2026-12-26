@@ -11,7 +11,7 @@ import { answersAsText, questionName, type DraftAnswers } from '../../../utils/q
 import { restoreToComposer } from '../../../utils/composerRestore'
 import { viewSubagentSlots } from '../../../lib/subagentReplayScope'
 import {
-  buildCommandCenter, COMMAND_CENTER_AGENT_FIELDS, effectiveApprovalMode, fleetSources, scopedSlots, slotKey,
+  buildCommandCenter, COMMAND_CENTER_AGENT_FIELDS, effectiveApprovalMode, fleetSources, scopedSlots, slotKey, standingAsks,
   type CommandCenterAgent, type PendingQuestion, type WorkItem,
 } from './model'
 
@@ -79,13 +79,15 @@ const sameRun = sameOn<LiveRun>(RUN_FIELDS)
 const sameRuns = (a: Record<string, LiveRun> | undefined, b: Record<string, LiveRun> | undefined) => sameMaps(a, b, sameRun)
 /** One identity per card: a blocking ask by its ask_id, a stateless card by slot and
  * card_id, a session's trailing `[OPTIONS:]` ask by its slot alone. */
-const cardId = (q: PendingQuestion) => q.ask_id ? JSON.stringify(['ask', q.ask_id])
+const cardId = (q: PendingQuestion) => q.ledger_ask ? JSON.stringify(['ledger-ask', q.ledger_ask.id]) : q.ask_id ? JSON.stringify(['ask', q.ask_id])
   : JSON.stringify([slotKey(q.slot), q.card_id || (q.followUp ? 'follow-up' : '')])
 /** The bell's identity: a trailing `[OPTIONS:]` ask is also its reply and its choices,
  * so a later choice in the same chat never takes an unsent pick made for an earlier one. */
 const bellCardId = (q: PendingQuestion) => q.followUp && !q.ask_id
   ? JSON.stringify([slotKey(q.slot), 'follow-up', q.reply_ts ?? '', (q.questions[0]?.options ?? []).map(o => o.label)])
   : cardId(q)
+
+const NO_ASKS: PendingQuestion[] = []
 
 export interface DraftState {
   scope: string
@@ -164,7 +166,7 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
   const onQuestionDraftChange = (question: PendingQuestion, answers: DraftAnswers) => {
     // A trailing `[OPTIONS:]` ask (`followUp`) has neither id, but a pick in it
     // is unsent text all the same; one per session is all the model ever offers.
-    if (!question.ask_id && !question.card_id && !question.followUp) return
+    if (!question.ask_id && !question.card_id && !question.followUp && !question.ledger_ask) return
     const id = questionId(question)
     setDrafts(previous => {
       if (previous.scope !== draftScope) return previous
@@ -193,6 +195,8 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
       if (provenance === 'composer' || provenance === 'queued') localQuestionReleases.current.add(askId)
     }
   }, [questionRequestsInFlight])
+  // Only the bell lists them: the conductor's own panel already draws these questions.
+  const asks = useMemo(() => attentionOnly ? standingAsks(slots) : NO_ASKS, [slots, attentionOnly])
   const visibleQuestions = useMemo(() => {
     const live = questions.data || []
     const ids = new Set(live.map(questionId))
@@ -202,8 +206,8 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
       .filter(question => !question.followUp && !ids.has(questionId(question))
         && (question.ask_id ? !questionsSettled?.[question.ask_id]
           && questionRequestsInFlight?.[question.ask_id] : !attentionOnly))
-    return [...live, ...retained]
-  }, [questions.data, drafts, draftScope, questionRequestsInFlight, questionsSettled, questionId, attentionOnly])
+    return [...live, ...retained, ...asks]
+  }, [questions.data, drafts, draftScope, questionRequestsInFlight, questionsSettled, questionId, attentionOnly, asks])
   useEffect(() => {
     if (!questions.data || drafts.scope !== draftScope) return
     const liveIds = new Set(questions.data.map(questionId))
@@ -296,6 +300,7 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
     const gone = Object.entries(drafts.cards)
       .filter(([id, { question, send }]) => send !== 'sending' && (question.followUp
         ? !model.attention.some(a => a.question?.followUp && questionId(a.question) === id)
+        : question.ledger_ask ? !asks.some(q => questionId(q) === id)
         : attentionOnly && !question.ask_id && questions.data && !questions.data.some(q => questionId(q) === id)))
       .map(([id]) => id)
     if (!gone.length) return
@@ -316,7 +321,7 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
       for (const { id, slot, question } of back) notices[id] = { slot, question }
       return { ...previous, cards, notices }
     })
-  }, [model.attention, questions.data, drafts, draftScope, questionId, setDrafts, attentionOnly])
+  }, [model.attention, questions.data, asks, drafts, draftScope, questionId, setDrafts, attentionOnly])
   const sources = [questions, approvals, ...(workflows.isEnabled ? [workflows] : []), ...(work.isEnabled ? [work] : [])]
   // Questions and approvals are what a person must act on; the rest decorate.
   // An optional source failing (workflows answer 503 while their service starts)

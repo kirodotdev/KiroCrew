@@ -1250,7 +1250,9 @@ class CrewLogPublisher:
             logger.debug("crew work summary arrived after the loop closed")
 
     def _push_crew_work(self, slot: str) -> None:
-        """Send one row's ``crew_work`` as a ``slot_patch``. On the loop. Never raises.
+        """Send one row's ``crew_work`` and ``person_asks`` as a ``slot_patch``.
+
+        On the loop. Never raises.
 
         The summary is read here, against the live slots, so its closed and looping
         answers are the ones the side board would give now.
@@ -1262,14 +1264,18 @@ class CrewLogPublisher:
             if slot not in (getattr(state, "_slots", None) or {}):
                 return
             summary = crew_work.summary_for_state(slot, state)
-            if summary is None:
+            asks = crew_work.asks_for(slot)
+            if summary is None and asks is None:
                 return
             if state._has_legacy_slots_audience():
                 state.push_slots_update(legacy_only=True)
             if state._has_slot_patch_clients():
-                state._send_slot_patch(
-                    {"slots": [{"key": slot, crew_work.CREW_WORK_FIELD: summary}]}
-                )
+                row: dict[str, Any] = {"key": slot}
+                if summary is not None:
+                    row[crew_work.CREW_WORK_FIELD] = summary
+                if asks is not None:
+                    row[crew_work.PERSON_ASKS_FIELD] = asks
+                state._send_slot_patch({"slots": [row]})
         except Exception:
             logger.debug("crew work push failed for %s", slot, exc_info=True)
 

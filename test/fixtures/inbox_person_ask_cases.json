@@ -1,0 +1,777 @@
+{
+  "$comment": "Which questions of a work ledger wait on the person, and when a reply's choices are the same wait: the gateway's inbox route (test_notification_inbox_person_asks.py) and the dashboard's standingAsks (standingAsks.test.ts) must give every expect, the ids in list order.",
+  "cases": [
+    {
+      "name": "a conductor's question",
+      "rows": [
+        {
+          "key": "c",
+          "person_asks": [
+            {
+              "item_id": "it_1",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            }
+          ]
+        }
+      ],
+      "expect": [
+        "ledger-ask:c:it_1:2026-12-26T09:00:00+00:00"
+      ]
+    },
+    {
+      "name": "a Bot's question",
+      "rows": [
+        {
+          "key": "c",
+          "person_asks": [
+            {
+              "item_id": "it_1",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            }
+          ],
+          "mode": "member"
+        }
+      ],
+      "expect": [
+        "ledger-ask:c:it_1:2026-12-26T09:00:00+00:00"
+      ]
+    },
+    {
+      "name": "the worker runs again: it moved on",
+      "rows": [
+        {
+          "key": "c",
+          "person_asks": [
+            {
+              "item_id": "it_1",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            }
+          ]
+        },
+        {
+          "key": "w",
+          "running": true
+        }
+      ],
+      "expect": []
+    },
+    {
+      "name": "the worker's tool approval is the item",
+      "rows": [
+        {
+          "key": "c",
+          "person_asks": [
+            {
+              "item_id": "it_1",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            }
+          ]
+        },
+        {
+          "key": "w",
+          "pending_approval": true
+        }
+      ],
+      "expect": [
+        "chat:w"
+      ]
+    },
+    {
+      "name": "an idle worker changes nothing",
+      "rows": [
+        {
+          "key": "c",
+          "person_asks": [
+            {
+              "item_id": "it_1",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            }
+          ]
+        },
+        {
+          "key": "w"
+        }
+      ],
+      "expect": [
+        "ledger-ask:c:it_1:2026-12-26T09:00:00+00:00"
+      ]
+    },
+    {
+      "name": "a worker's own question is its open conductor's to pass on",
+      "rows": [
+        {
+          "key": "c",
+          "person_asks": [
+            {
+              "item_id": "it_1",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            }
+          ],
+          "crew_root": "r"
+        },
+        {
+          "key": "r"
+        }
+      ],
+      "expect": []
+    },
+    {
+      "name": "a worker's own question with its conductor closed",
+      "rows": [
+        {
+          "key": "c",
+          "person_asks": [
+            {
+              "item_id": "it_1",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            }
+          ],
+          "crew_root": "r"
+        }
+      ],
+      "expect": [
+        "ledger-ask:c:it_1:2026-12-26T09:00:00+00:00"
+      ]
+    },
+    {
+      "name": "the reply that passes the question on offers its choices: one item",
+      "rows": [
+        {
+          "key": "c",
+          "person_asks": [
+            {
+              "item_id": "it_1",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            }
+          ],
+          "has_options": true,
+          "options": [
+            "Monday",
+            "Friday",
+            "Wait"
+          ],
+          "options_ts": "2"
+        }
+      ],
+      "expect": [
+        "ledger-ask:c:it_1:2026-12-26T09:00:00+00:00"
+      ]
+    },
+    {
+      "name": "a reply that offers other choices is another wait",
+      "rows": [
+        {
+          "key": "c",
+          "person_asks": [
+            {
+              "item_id": "it_1",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            }
+          ],
+          "has_options": true,
+          "options": [
+            "Stop",
+            "Go on"
+          ],
+          "options_ts": "2"
+        }
+      ],
+      "expect": [
+        "ledger-ask:c:it_1:2026-12-26T09:00:00+00:00",
+        "options:c:2"
+      ]
+    },
+    {
+      "name": "two questions of one chat",
+      "rows": [
+        {
+          "key": "c",
+          "person_asks": [
+            {
+              "item_id": "it_1",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            },
+            {
+              "item_id": "it_2",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            }
+          ]
+        }
+      ],
+      "expect": [
+        "ledger-ask:c:it_1:2026-12-26T09:00:00+00:00",
+        "ledger-ask:c:it_2:2026-12-26T09:00:00+00:00"
+      ]
+    },
+    {
+      "name": "a record with no question",
+      "rows": [
+        {
+          "key": "c",
+          "person_asks": [
+            {
+              "item_id": "it_1",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "name": "a Bot's note cut from the reply that passes it on is the same item",
+      "rows": [
+        {
+          "key": "c",
+          "person_asks": [
+            {
+              "item_id": "it_1",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            }
+          ],
+          "has_options": true,
+          "options": [
+            "Monday",
+            "Friday",
+            "Wait"
+          ],
+          "options_ts": "2",
+          "mode": "member"
+        }
+      ],
+      "expect": [
+        "ledger-ask:c:it_1:2026-12-26T09:00:00+00:00"
+      ],
+      "notes": [
+        {
+          "slot": "c",
+          "reply_ts": "2",
+          "inbox": "waiting",
+          "ts": "3"
+        }
+      ]
+    },
+    {
+      "name": "a note cut from a reply that offers other choices is that reply's",
+      "rows": [
+        {
+          "key": "c",
+          "person_asks": [
+            {
+              "item_id": "it_1",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            }
+          ],
+          "has_options": true,
+          "options": [
+            "Stop",
+            "Go on"
+          ],
+          "options_ts": "2"
+        }
+      ],
+      "expect": [
+        "ledger-ask:c:it_1:2026-12-26T09:00:00+00:00",
+        "options:c:2"
+      ],
+      "notes": [
+        {
+          "slot": "c",
+          "reply_ts": "2",
+          "inbox": "waiting",
+          "ts": "3"
+        }
+      ]
+    },
+    {
+      "name": "a wait only the chat answers stays beside a recorded question",
+      "rows": [
+        {
+          "key": "c",
+          "needs_full_chat": true,
+          "person_asks": [
+            {
+              "item_id": "it_1",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            }
+          ]
+        }
+      ],
+      "expect": [
+        "ledger-ask:c:it_1:2026-12-26T09:00:00+00:00",
+        "chat:c"
+      ]
+    },
+    {
+      "name": "a Slack chat the session list hides keeps its recorded question",
+      "rows": [
+        {
+          "key": "c",
+          "slack_list_hidden": true,
+          "person_asks": [
+            {
+              "item_id": "it_1",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            }
+          ]
+        }
+      ],
+      "expect": [
+        "ledger-ask:c:it_1:2026-12-26T09:00:00+00:00"
+      ]
+    },
+    {
+      "name": "the ninth question waits while the workers of the other eight run",
+      "rows": [
+        {
+          "key": "w",
+          "running": true
+        },
+        {
+          "key": "c",
+          "person_asks": [
+            {
+              "item_id": "it_0",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            },
+            {
+              "item_id": "it_1",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            },
+            {
+              "item_id": "it_2",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            },
+            {
+              "item_id": "it_3",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            },
+            {
+              "item_id": "it_4",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            },
+            {
+              "item_id": "it_5",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            },
+            {
+              "item_id": "it_6",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            },
+            {
+              "item_id": "it_7",
+              "worker": "w",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            },
+            {
+              "item_id": "it_8",
+              "worker": "idle",
+              "title": "Release notes",
+              "what": "Ship on Monday or Friday?",
+              "why": "The date is a promise to customers.",
+              "options": [
+                {
+                  "label": "Monday",
+                  "outcome": "Ships before the holiday."
+                },
+                {
+                  "label": "Friday",
+                  "outcome": ""
+                }
+              ],
+              "pick": "Monday",
+              "pick_why": "The tests are green.",
+              "written_at": "2026-12-26T09:00:00+00:00"
+            }
+          ]
+        }
+      ],
+      "expect": [
+        "ledger-ask:c:it_8:2026-12-26T09:00:00+00:00"
+      ]
+    }
+  ]
+}
