@@ -64,6 +64,10 @@ from kiro_crew import _facade_mirror
 # catches an omission.
 NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
     {
+        # An owner question's name with invisible characters is redacted before they are
+        # escaped, since the escaped form of a split credential would pass the display
+        # redactor. It returns the text to the card's facts; each carrier redacts and sends.
+        "owner_actions/request_kinds.py",
         # The cut a channel's inbound text takes: `row_cut.py` redacts it by the
         # transcript's own rule to find where a cut parts a credential, and
         # `channel_host/deliver.py` does the same for an event's JSON, each string
