@@ -4409,6 +4409,7 @@
     },
     "markdownToc": {
       "contents": "Contenido",
+      "current_section": "Sección actual",
       "table_of_contents": "Tabla de contenidos"
     },
     "matesDock": {
