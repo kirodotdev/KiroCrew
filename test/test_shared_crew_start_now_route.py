@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -19,7 +20,7 @@ from kiro_crew.dashboard.token_auth import _start_now_refused
 from kiro_crew.shared_crew import admission_entry
 from kiro_crew.shared_crew import admission_start_now as sn
 from kiro_crew.shared_crew import routes_admission
-from kiro_crew.shared_crew.admission import OperationKind
+from kiro_crew.shared_crew.admission import OperationKind, OperationState
 from kiro_crew.shared_crew.identity import app_principal
 from kiro_crew.shared_crew.teammate_access import is_owner_only_for_teammates
 
@@ -103,10 +104,12 @@ async def test_a_service_that_cannot_load_is_a_recorded_500(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_owner_starts_the_queued_turn(service):
+async def test_the_owner_starts_the_queued_turn(service, monkeypatch):
     (work_id,) = await _queue(service)
     _pend(work_id)
+    seen = _counted(monkeypatch)
     status, body = await _call()
+    assert [kw["outcome"].forced for kw in seen] == [True]
     assert (status, body["started"], body["forced"]) == (200, True, True)
     assert body["over"] == ["principal"]
     assert body["start_now"] == {"in_use": 1, "max": sn.START_NOW_EXTRA_MAX}
@@ -163,6 +166,31 @@ def _counted(monkeypatch) -> list[dict]:
     seen: list[dict] = []
     monkeypatch.setattr(sn, "record_attempt", lambda **kw: seen.append(kw))
     return seen
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_caller_still_records_its_forced_start_once(service, monkeypatch):
+    (work_id,) = await _queue(service)
+    _pend(work_id)
+    seen = _counted(monkeypatch)
+    real, entered, release = service._store.advance, asyncio.Event(), asyncio.Event()
+
+    async def slow(work, to, **kw):
+        if to is OperationState.ADMITTED:
+            entered.set()
+            await release.wait()
+        return await real(work, to, **kw)
+
+    monkeypatch.setattr(service._store, "advance", slow)
+    call = asyncio.ensure_future(_call())
+    await asyncio.wait_for(entered.wait(), 30)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    release.set()
+    await asyncio.wait_for(service.drain_promotions(), 30)
+    outcomes = [(kw["outcome"].started, kw["outcome"].forced, kw["target"]) for kw in seen]
+    assert outcomes == [(True, True, work_id)]
 
 
 _REFUSED = [*TEAMMATES, "internal", "internal_with_owner_claims", "other", "unknown", "app"]

@@ -271,15 +271,20 @@ async def api_slot_start_now(request: web.Request) -> web.Response:
         named = None
     target = named if isinstance(named, str) and _WORK_ID.fullmatch(named) else ""
     work_id = startable_work_id(slot, target)
+
+    def record(outcome: admission_start_now.StartNowOutcome) -> None:
+        session_key = outcome.work.session_key if outcome.work else effective_session_key(slot)
+        _record_start_now(request, session_key=session_key, target=target, outcome=outcome)
+
     try:
         service = await admission_gate.current_service()
     except Exception:  # noqa: BLE001 -- a service that cannot load is a failed attempt
         logger.warning("shared crew: start now could not load admission", exc_info=True)
         outcome = admission_start_now.StartNowOutcome(False, reason=ReasonCode.RUNTIME_ERROR)
     else:
-        outcome = await admission_start_now.start_now(service, work_id)
-    session_key = outcome.work.session_key if outcome.work else effective_session_key(slot)
-    _record_start_now(request, session_key=session_key, target=target, outcome=outcome)
+        outcome = await admission_start_now.start_now(service, work_id, record=record)
+    if not outcome.recorded:
+        record(outcome)
     usage = outcome.start_now_usage()
     if outcome.started:
         return web.json_response(admission_start_now.outcome_body(outcome)[0])
