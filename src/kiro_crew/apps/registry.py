@@ -1236,6 +1236,7 @@ if _typing.TYPE_CHECKING:
         anonymous_git_env,
         contextlib,
         isolated_git_home,
+        isolated_user_config,
         mkdtemp,
         os,
         resolve_ssh_auth_sock,

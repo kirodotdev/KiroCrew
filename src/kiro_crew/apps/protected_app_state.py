@@ -80,6 +80,7 @@ APP_CRONS_DELETED_KIND = "app-crons-deleted"
 APP_BROWSER_SITES_KIND = "app-browser-sites"
 APP_STARTUP_KIND = "app-startup"
 APP_TOKEN_FLOORS_KIND = "app-token-floors"
+APP_UPDATE_TREES_KIND = "app-update-trees"
 
 #: Written in ``app-grants/`` once every app's set has been carried over from the app
 #: tree. Once it exists a missing record means nothing is approved.
@@ -193,6 +194,28 @@ def write_startup_text(app_name: str, text: str | None) -> None:
         return
     mkdirs_owner_only(path.parent)
     atomic_write(path, text)
+
+
+def write_update_stem(app_name: str, stem: str | None) -> None:
+    """Record the stem of *app_name*'s open update swap trees; ``None`` removes it.
+
+    Written before the swap moves the old entries out, so adoption recovery restores only
+    a tree this gateway made, never one found in the staging folder (``manager_adopt``).
+    """
+    path = _record_path(APP_UPDATE_TREES_KIND, app_name, "")
+    if stem is None:
+        path.unlink(missing_ok=True)
+        return
+    mkdirs_owner_only(path.parent)
+    atomic_write(path, stem)
+
+
+def read_update_stem(app_name: str) -> str | None:
+    """The recorded update swap stem, or ``None`` when there is none. Other faults raise."""
+    try:
+        return _record_path(APP_UPDATE_TREES_KIND, app_name, "").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
 
 
 def read_startup_text(app_name: str) -> str | None:

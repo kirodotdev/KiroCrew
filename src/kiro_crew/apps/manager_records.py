@@ -1452,6 +1452,8 @@ def _widening_entries(
 #: root entries while it moves them out, and those entries once all are out.
 UPDATE_TREE_PHASES = ("new", "out", "old")
 
+UPDATE_STAGING_DIRNAME = ".kirocrew-update"  #: holds those trees; sealed for every sandboxed spawn
+
 
 def _update_tree_prefix(name: str, phase: str) -> str:
     """Name prefix of *name*'s ``update_app`` sibling tree in *phase*."""
@@ -1482,6 +1484,8 @@ _tree_swaps_active: dict[str, int] = {}
 
 _tree_swap_last: OrderedDict[str, int] = OrderedDict()
 
+_tree_swap_trees: dict[str, list[tuple[Path, ...]]] = {}  # open swaps' trees: all the seal trusts
+
 
 def _tree_swap_mark(name: str, delta: int) -> None:
     """Record a swap start (+1) or end (-1) for *name*; caller holds the guard."""
@@ -1499,14 +1503,26 @@ def _tree_swap_mark(name: str, delta: int) -> None:
 
 
 @contextmanager
-def _tree_swap(name: str) -> Iterator[None]:
+def _tree_swap(name: str, trees: tuple[Path, ...] = ()) -> Iterator[None]:
     with _tree_swap_guard:
         _tree_swap_mark(name, 1)
+        _tree_swap_trees.setdefault(name, []).append(trees)
     try:
         yield
     finally:
         with _tree_swap_guard:
             _tree_swap_mark(name, -1)
+            held = _tree_swap_trees.get(name, [])
+            if trees in held:
+                held.remove(trees)
+            if not held:
+                _tree_swap_trees.pop(name, None)
+
+
+def _tree_swap_paths(name: str) -> tuple[Path, ...]:
+    """Staging trees this process's open swaps of *name* made, never one found on disk."""
+    with _tree_swap_guard:
+        return tuple(p for trees in _tree_swap_trees.get(name, ()) for p in trees)
 
 
 def _tree_swap_state(name: str) -> _SwapState:

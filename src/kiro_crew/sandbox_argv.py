@@ -291,6 +291,7 @@ def _live_plan_host(
     *,
     permission_rule_leaves: tuple[str, ...] | None = None,
     configured_hooks_dirs: tuple[str, ...] | None = None,
+    own_app_dirs: tuple[str, ...] = (),
 ) -> sandbox_plan.PlanHost:
     """The production :class:`~kiro_crew.sandbox_plan.PlanHost`: this host, read now.
 
@@ -302,8 +303,9 @@ def _live_plan_host(
     ``accept-new`` support, and for its uid for the rename guards; both backends read the
     effective uid to tell which links on a hook's chain the agent could replace.
     *permission_rule_leaves* is the permission rule switch as the caller already read it
-    (:func:`namespace_argv` reads it once per launch); ``None`` reads it here. So is
-    *configured_hooks_dirs*, the configured hooks folder the launch made.
+    (:func:`namespace_argv` reads it once per launch); ``None`` reads it here.
+    *configured_hooks_dirs* is the configured hooks folder the launch made.
+    *own_app_dirs* are the installed app folders the spawn may write (``sandbox_app_seal``).
     """
     namespace = request.backend == sandbox_plan.BACKEND_NAMESPACE
     home = str(Path.home())
@@ -915,6 +917,56 @@ def _live_plan_host(
 
     carveout_probes = tuple(_carveout_probes(sandbox_plan.carveout_candidates(request)).values())
     operator_paths, operator_exceptions = configured_readonly_layer()
+    # Every installed app's folder is read-only too, its ``data/`` writable, except the
+    # folder of an app this spawn installs or runs a lifecycle script for. Call-time
+    # import, so this module's names stay what ``kiro_crew.sandbox`` forwards.
+    from kiro_crew.sandbox_app_seal import (
+        app_tree_layer,
+        declared_app_guards,
+        guarded_app_names,
+    )
+
+    app_paths, app_exceptions = app_tree_layer(
+        guarded_app_names(
+            (*_CREW_HIDDEN_LEAVES, *_RELOCATED_CREW_HIDDEN_LEAVES, *_CREW_READONLY_LEAVES)
+        )
+        | declared_app_guards(guarded_app_names((*app_leaves, *app_readonly_leaves))),
+        own_app_dirs,
+        operator_paths,
+        sandbox_plan.stand_in_roots(uid) if namespace else (),
+    )
+
+    # The plan accepts an exception inside ANY accepted read-only entry, so an operator
+    # exception that only the generated app seal holds (its own entry removed, or one the
+    # plan refuses such as ``/``) would re-open app code. Judge it against the operator
+    # entries the plan accepts, before the app seal joins them.
+    def _spellings(path: str) -> tuple[str, ...]:
+        normal = os.path.normpath(path)
+        return tuple(dict.fromkeys((normal, os.path.realpath(normal))))
+
+    accepted_operator, _refused = sandbox_plan.accepted_readonly_probes(
+        _operator_layer_probes(operator_paths, keep_unprobeable=True),
+        sandbox_plan.stand_in_roots(uid) if namespace else (),
+    )
+    operator_roots = tuple(
+        root for probe in accepted_operator for root in (probe.lexical, probe.canonical)
+    )
+
+    def _held(path: str, roots: Iterable[str]) -> bool:
+        return any(
+            sandbox_plan.path_within(spelling, os.path.normpath(root))
+            for spelling in _spellings(path)
+            for root in roots
+        )
+
+    app_roots = tuple(root for entry in app_paths for root in _spellings(entry))
+    operator_exceptions = tuple(
+        e
+        for e in operator_exceptions
+        if not os.path.isabs(e) or _held(e, operator_roots) or not _held(e, app_roots)
+    )
+    operator_paths = (*operator_paths, *app_paths)
+    operator_exceptions = (*operator_exceptions, *app_exceptions)
     operator_readonly_probes = _operator_layer_probes(operator_paths, keep_unprobeable=True)
     # The same pins for each operator read-only entry, keyed by the canonical spelling
     # the namespace plan accepts it under: a session's bind moves with its directory,
@@ -1057,6 +1109,7 @@ def _live_plan_host(
         installer_canonical_parents=installer_canonical_parents,
         operator_readonly_probes=operator_readonly_probes,
         operator_exception_probes=operator_exception_probes,
+        app_data_dirs=tuple(os.path.realpath(p) for p in app_exceptions),
         operator_parent_pins=operator_parent_pins,
         uid=uid,
         gid=gid,
@@ -1135,6 +1188,9 @@ def _spawn_plan(
     The keyword arguments are the ones the builders below and their callers already
     take, gathered into one :class:`~kiro_crew.sandbox_plan.SandboxRequest`.
     """
+    from kiro_crew.sandbox_app_seal import split_own_app_dirs  # call-time, as above
+
+    own_app_dirs, extra_writable_dirs = split_own_app_dirs(extra_writable_dirs)
     request = sandbox_plan.SandboxRequest(
         tier=sandbox_level,
         backend=backend,
@@ -1162,6 +1218,7 @@ def _spawn_plan(
         request,
         permission_rule_leaves=permission_rule_leaves,
         configured_hooks_dirs=configured_hooks_dirs,
+        own_app_dirs=own_app_dirs,
     )
     plan = sandbox_plan.plan_confinement(request, host)
     _log_refusals(plan.refusals)

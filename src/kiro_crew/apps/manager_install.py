@@ -81,6 +81,7 @@ from kiro_crew.apps.manager_tree import (
     _update_trees,
     _validate_source_path,
     copy_app_tree_as_installed,
+    ensure_update_staging_dir,
     gateway_data_dir_obstruction,
     git_checkout_obstruction,
     preserved_data_awaits,
@@ -1008,7 +1009,8 @@ def update_app(
     secret_file = dest / ".app_secret"
     tmp_data = dest.parent / f".{name}-data-tmp"
     tmp_secret = dest.parent / f".{name}-secret-tmp"
-    trees = _update_trees(name, f"{os.getpid()}-{os.urandom(4).hex()}")
+    stem = f"{os.getpid()}-{os.urandom(4).hex()}"
+    trees = _update_trees(name, stem)
     staging, moving_out, retired = trees
     moved_in: list[str] = []
 
@@ -1144,7 +1146,7 @@ def update_app(
     out_pin: _PinnedDir | None = None
     pins = contextlib.ExitStack()
     pins.callback(dest_pin.close)
-    with pins, _tree_swap(name), update_marker:
+    with pins, _tree_swap(name, trees), update_marker:
         previous_ui: Path | None = None
         ui_recorded = False
         try:
@@ -1161,6 +1163,10 @@ def update_app(
             agent_readonly_dirs.remember_declaration(name)
             # ``data`` and ``.app_secret`` never move, so a running agent's fences on
             # them hold. The source-owned record never reaches the live tree.
+            ensure_update_staging_dir()
+            # In gateway-protected state before anything moves: recovery after a hard
+            # kill restores only the tree with this stem (``manager_adopt``).
+            protected_app_state.write_update_stem(name, stem)
             copy_app_tree_as_installed(source, staging, data_preserved=preserved_data_awaits(name))
             new_pin = pins.enter_context(contextlib.closing(_pin(staging)))
             _remove_in(new_pin, INSTALLED_META_FILENAME)
@@ -1200,6 +1206,8 @@ def update_app(
                 protected_app_state.set_owner_disabled(name, prior_owner_disabled)
                 dest_pin.verify()
                 _write_installed(name, existing)
+                with contextlib.suppress(OSError):  # a stale stem matches no later tree
+                    protected_app_state.write_update_stem(name, None)
             except (OSError, shutil.Error, ValueError) as rollback_exc:
                 rollback_error = f"; rollback failed: {rollback_exc}"
                 logger.error("Failed to restore app %s after update error", name, exc_info=True)
@@ -1218,6 +1226,8 @@ def update_app(
             )
 
         assert out_pin is not None and new_pin is not None  # bound by the swap above
+        with contextlib.suppress(OSError):  # the live record is back; a stale stem is inert
+            protected_app_state.write_update_stem(name, None)
         _remove_tree(out_pin)
         _remove_tree(new_pin)
         protected_app_ui.discard(previous_ui)
