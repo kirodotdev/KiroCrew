@@ -488,13 +488,16 @@ def test_kas_capabilities_open_only_settings_external_urls_and_user_input():
     request: it makes each session's ``_kiro/mcp/status`` list only that session's
     servers, where KAS otherwise merges every session's on the process and a
     sub-agent's readiness wait reads a sibling's "connecting" as its own. The
-    settings channel carries only ``codeIntelligence`` here; the runtime adds the
+    settings channel carries only ``codeIntelligence`` and ``knowledge`` here; the runtime adds the
     rest at spawn.
     """
     kas = harness_for(ACP_BACKEND_KAS).client_capabilities
     assert kas["_meta"] == {
         "kiro": {
-            "settings": {"codeIntelligence": {"enabled": True}},
+            "settings": {
+                "codeIntelligence": {"enabled": True},
+                "knowledge": {"enabled": True},
+            },
             "openExternalUrl": True,
             "userInput": True,
             "approveForMeOption": True,

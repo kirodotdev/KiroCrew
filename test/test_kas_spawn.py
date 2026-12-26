@@ -446,7 +446,8 @@ class TestCapabilities:
     )
     def test_the_kiro_settings_channel_is_announced(self):
         assert KAS_CLIENT_CAPABILITIES["_meta"]["kiro"]["settings"] == {
-            "codeIntelligence": {"enabled": True}
+            "codeIntelligence": {"enabled": True},
+            "knowledge": {"enabled": True},
         }
 
     def test_kas_keeps_the_standard_top_level_declarations(self):
@@ -722,6 +723,7 @@ class TestKasInvocation:
         )
         assert settings == {
             "codeIntelligence": {"enabled": True},
+            "knowledge": {"enabled": True},
             "memory": {"mode": "disabled", "reflection": False},
             "toolSearch": {"enabled": True, "minPct": 5, "minTokens": 50_000},
             "universalBackgroundTool": {"enabled": True, "autoMoveToBackground": True},
@@ -779,6 +781,7 @@ class TestKasInvocation:
         )
         assert settings == {
             "codeIntelligence": {"enabled": True},
+            "knowledge": {"enabled": True},
             "memory": {"mode": "disabled", "reflection": False},
             "universalBackgroundTool": {"enabled": True, "autoMoveToBackground": True},
         }
