@@ -421,6 +421,7 @@ class TaskRunner:
             _override = _resolve_workspace_dir(workspace_dir)
             if _override and run.status == "planned":
                 run.work_dir = _override
+                run.owns_task_dir = False  # the folder is the user's, not the one plan() made
             # The agent follows the same rule: a run that has begun keeps the agent its
             # steps ran with, so resuming it (the Projects page sends its selector with
             # Resume too) or adopting it after a restart cannot switch it.

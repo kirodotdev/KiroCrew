@@ -19,11 +19,15 @@ Instance fields read: ``_consolidator``, ``_ctx``, ``_fresh``, ``_on_run_dropped
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import os
+import re
 import time
+import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew import git_coord, shutdown_event
+from kiro_crew import git_coord, platform_compat, shutdown_event
 from kiro_crew.execution_context import ExecutionContext
 from kiro_crew.messaging import owner_grants
 from kiro_crew.task_models import Project, TaskStatus
@@ -31,6 +35,7 @@ from kiro_crew.task_planner import auto_name
 from kiro_crew.task_reporter import (
     build_resume_context,
     format_completion_summary,
+    load_checkpoint_folder,
     load_checkpoint_steps,
     save_progress,
 )
@@ -158,7 +163,11 @@ async def run(
         self._refresh_from_config(*sized)
     _override = _resolve_workspace_dir(workspace_dir)
     _effective_ws = _override or self._workspace_dir
-    task_dir = Path(_effective_ws) if _effective_ws else self._work_dir / spec_path.stem
+    if _effective_ws:
+        task_dir = Path(_effective_ws)
+    else:
+        earlier = [(r.spec_path, r.work_dir) for r in self._runs.values() if r.spec_path]
+        task_dir = await asyncio.to_thread(_spec_work_dir, self._work_dir, spec_path, earlier)
     await asyncio.to_thread(task_dir.mkdir, parents=True, exist_ok=True)
     # Named before `existing` is read, so naming adds no wait between that read and the
     # write of the run below.
@@ -171,6 +180,7 @@ async def run(
         last_task_time=time.time(),
         status="running",
         source=source,
+        owns_task_dir=not _effective_ws,
         agent=existing.agent if existing else "",
         include_memory=existing.include_memory if existing else True,
         memory_default=existing.memory_default if existing else False,
@@ -243,7 +253,7 @@ async def run(
             await git_coord.init_workspace(run)
         except Exception as exc:
             logger.warning("Git coordination init failed: %s", exc)
-        checkpoint = load_checkpoint_steps(spec_path)
+        checkpoint = await asyncio.to_thread(load_checkpoint_steps, spec_path)
         skipped = 0
         if checkpoint and not self._fresh:
             for task in run.tasks:
@@ -334,6 +344,98 @@ async def run(
             if watchdog_task and not watchdog_task.done():
                 watchdog_task.cancel()
     return run
+
+
+def _spec_work_dir(work_dir: Path, spec_path: Path, earlier: list[tuple[str, str]]) -> Path:
+    """The folder a run of *spec_path* works in when no workspace is set: one per spec path.
+
+    Named by the spec's stem and a hash of its full path, both as its folders list them
+    (``_listed_spelling``), so two projects' ``TASK.md`` do not share a folder, and a run
+    of the same spec again finds the files its earlier runs left. A spec whose earlier
+    runs worked in ``<work dir>/<stem>``, the stem as the caller spelled it (its checkpoint
+    beside it, or a run of it in *earlier*, the registry's ``(spec path, work dir)`` pairs)
+    keeps that folder while it has no folder of its own; nothing is moved. So does one
+    whose checkpoint names the folder it ran in (``load_checkpoint_folder``) when the
+    spec's path hashes to another name, as it does after the spec's folder moved; only a
+    ``<stem>-<8 hex>`` folder is taken, the name a run of this spec gives its folder,
+    and only while the spec the checkpoint ran for is gone or is this spec, so a copy
+    gets its own.
+    """
+    listed = _listed_spelling(spec_path.resolve())
+    key = os.path.normcase(str(listed))
+    own = work_dir / f"{listed.stem}-{hashlib.sha256(os.fsencode(key)).hexdigest()[:8]}"
+    legacy = work_dir / spec_path.stem
+    if own.exists():
+        return own
+    # The folder the spec's checkpoint names, used when the spec's path now hashes to
+    # another name because the spec moved. Any other name, or a link there, is no
+    # folder a run of this spec made.
+    ran_in = load_checkpoint_folder(spec_path)
+    if (
+        ran_in
+        and re.fullmatch(rf"{re.escape(listed.stem)}-[0-9a-f]{{8}}", ran_in)
+        and not platform_compat.is_link_or_junction(work_dir / ran_in)
+        and (work_dir / ran_in).is_dir()
+    ):
+        return work_dir / ran_in
+    if not legacy.is_dir():
+        return own
+    if load_checkpoint_steps(spec_path) is not None or any(
+        _is_folder(Path(ran_in), legacy) and _spec_key(Path(spec)) == key
+        for spec, ran_in in earlier
+    ):
+        return legacy
+    return own
+
+
+def _is_folder(ran_in: Path, folder: Path) -> bool:
+    """True when *ran_in* names *folder*, also in another spelling the volume opens as it."""
+    if ran_in == folder:
+        return True
+    return _folded(ran_in.name) == _folded(folder.name) and _same_file(ran_in, folder)
+
+
+def _spec_key(spec_path: Path) -> str:
+    """*spec_path* as one spelling: resolved, as its folders list it, case-folded on Windows."""
+    return os.path.normcase(str(_listed_spelling(spec_path.resolve())))
+
+
+def _listed_spelling(path: Path) -> Path:
+    """*path* with each part spelled as its folder lists it.
+
+    A macOS volume by default opens ``TASK.md`` for ``task.md``, and a name in either
+    Unicode form (an accented letter as one code point, or as a letter and a combining
+    accent) for the other, while ``resolve()`` keeps the caller's spelling. So a part its folder does not list as given
+    takes the listed name that differs only in case or form and is the same file. On a
+    volume that tells them apart, such a listed name is another file and is not taken. A
+    folder that cannot be listed keeps the part as given.
+    """
+    spelled = Path(path.anchor)
+    for part in path.parts[1:]:
+        try:
+            names = os.listdir(spelled)
+        except OSError:
+            names = []
+        if part not in names:
+            given = spelled / part
+            folded = _folded(part)
+            part = next(
+                (n for n in names if _folded(n) == folded and _same_file(spelled / n, given)),
+                part,
+            )
+        spelled = spelled / part
+    return spelled
+
+
+def _folded(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 def _task_id_taken(runner: TaskRunner, task_id: str) -> bool:

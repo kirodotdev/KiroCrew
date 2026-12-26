@@ -189,6 +189,9 @@ class Project:
     git_enabled: bool = (
         True  # False when the workspace is not a git repo (run in place, no git ops)
     )
+    # True when the runner made ``work_dir`` itself (no workspace was set): a repository
+    # found there is one a step made, not the user's (``git_coord.init_workspace``).
+    owns_task_dir: bool = False
     lessons_learned: list[str] = field(default_factory=list)
     mode: str = "quick"  # "quick" (text only) | "spec" (has spec file/content)
     source_spec: str = ""  # original input text or spec content

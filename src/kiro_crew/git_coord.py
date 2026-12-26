@@ -74,6 +74,12 @@ async def init_workspace(run: Project) -> None:
       control on a folder the user didn't set up as a repo is surprising. Git
       isolation (per-step commit / revert / diff-review) is simply disabled for
       the run via ``git_enabled = False``.
+    - **A repository in the runner's own folder** (``run.owns_task_dir``: no
+      workspace was set, so the runner made the folder): run in place, no git, as
+      for a non-git folder. Such a repository is one an earlier run's step made with
+      ``git init``, not the user's checkout, and a worktree of it would take the
+      run's files away with it at ``finalize``. A user's repository the folder sits
+      inside, or one the folder is a link or junction to, is still isolated as above.
     """
     orig_dir = run.work_dir
     branch = _branch_name(run.task_id)
@@ -88,11 +94,16 @@ async def init_workspace(run: Project) -> None:
         # General coding task on a non-git folder — run directly in it, no git.
         return
 
+    repo_root = git_path_output(await _git(orig_dir, "rev-parse", "--show-toplevel"))
+    if run.owns_task_dir and await asyncio.to_thread(_runner_folder_is_top, repo_root, orig_dir):
+        logger.info(
+            "run %s: %s is a repository a run made; running in place", run.task_id, orig_dir
+        )
+        return
     base = (await _git(orig_dir, "rev-parse", "--abbrev-ref", "HEAD")).strip()
     if base == "HEAD":  # detached: the word "HEAD" would compare the worktree with itself
         base = (await _git(orig_dir, "rev-parse", "HEAD")).strip()
     run.base_branch = base
-    repo_root = git_path_output(await _git(orig_dir, "rev-parse", "--show-toplevel"))
     wt_dir = _worktree_dir(repo_root, run.task_id)
     if await _branch_exists(repo_root, branch):
         # This run's own branch already exists: an earlier start created the
@@ -615,6 +626,11 @@ def _same_dir(a: str, b: str) -> bool:
     except OSError:
         return False
     return os.path.normcase(str(ra)) == os.path.normcase(str(rb))
+
+
+def _runner_folder_is_top(repo_root: str, folder: str) -> bool:
+    """True if *folder*, not a link or junction, is the top of the repository *repo_root*."""
+    return not platform_compat.is_link_or_junction(folder) and _same_dir(repo_root, folder)
 
 
 async def workspace_is_valid(run: Project) -> bool:

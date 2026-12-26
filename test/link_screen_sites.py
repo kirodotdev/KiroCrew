@@ -324,6 +324,8 @@ DECLARED_SITES = frozenset(
         ("snapshot_restore.py", "_refuse_corrupt_source_databases"),
         ("snapshot_restore.py", "_restore_everything_from_rollback"),
         ("staging.py", "staging_dir"),
+        ("task_reporter.py", "_ran_for_another_spec"),
+        ("taskrunner_parts/run_lifecycle.py", "_spec_work_dir"),
         ("ui_prefs.py", "_read_raw"),
         ("work_root.py", "sweep_work_root"),
         ("workspace_cli_settings.py", "_exclude_from_git"),

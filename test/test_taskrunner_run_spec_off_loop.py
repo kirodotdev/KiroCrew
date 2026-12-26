@@ -19,6 +19,7 @@ import pytest
 from taskrunner_helpers import _make_mock_sessions
 
 from kiro_crew.taskrunner import TaskRunner
+from kiro_crew.taskrunner_parts import run_lifecycle
 
 
 def _spy(monkeypatch: pytest.MonkeyPatch, method: str, match: Callable[[Path], bool]) -> list[int]:
@@ -60,7 +61,7 @@ class TestRunSpecIoOffTheEventLoop:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         spec = _write_spec(tmp_path)
-        task_dir = tmp_path / "work" / spec.stem
+        task_dir = run_lifecycle._spec_work_dir(tmp_path / "work", spec, [])
         loop_thread = threading.get_ident()
         mkdirs = _spy(monkeypatch, "mkdir", lambda p: p == task_dir)
         runner = TaskRunner(sessions=_make_mock_sessions(), work_dir=tmp_path / "work")
@@ -76,4 +77,4 @@ class TestRunSpecIoOffTheEventLoop:
         runner = TaskRunner(sessions=_make_mock_sessions(), work_dir=tmp_path / "work")
         with pytest.raises(FileNotFoundError, match="Spec not found"):
             await runner.run(missing)
-        assert not (tmp_path / "work" / missing.stem).exists()
+        assert not list((tmp_path / "work").glob(f"{missing.stem}*"))
