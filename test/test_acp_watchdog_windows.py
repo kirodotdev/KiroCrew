@@ -21,6 +21,7 @@ Two properties are pinned here:
 import asyncio
 import logging
 import time
+from dataclasses import fields as dataclass_fields
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -39,6 +40,7 @@ from kiro_crew.acp.session_handle import (
     _load_watchdog_settings,
 )
 from kiro_crew.config.loader import AgentConfig, KiroCrewConfig, WatchdogConfig
+from kiro_crew.config.section_builders import _build_watchdog_config
 from kiro_crew.constants import CHAT_TURN_TIMEOUT
 
 _LOGGER_NAME = "kiro_crew.acp.session_handle"
@@ -115,6 +117,33 @@ def test_over_ceiling_window_is_clamped_with_a_warning(
     assert wd.tool_stall_hard_cap_secs == _WINDOW_BUDGET
     assert "tool_stall_suspect_secs" in _watchdog_text(caplog)
     assert "clamping" in _watchdog_text(caplog)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "stale_window_secs",
+        "tool_stall_suspect_secs",
+        "tool_stall_hard_cap_secs",
+        "model_silent_probe_secs",
+    ],
+)
+@pytest.mark.parametrize("stored", [0, 0.0, -1, -7.5])
+def test_non_positive_probe_window_loads_as_the_default(key: str, stored: float) -> None:
+    """A stored 0/negative probe window is not "off" (unlike the silence
+    timers): the dispatch loop would probe every silent model wait once
+    ``check_after_secs`` passes. It must load as the shipped default."""
+    cfg = _build_watchdog_config({key: stored})
+
+    assert getattr(cfg, key) == getattr(WatchdogConfig(), key)
+
+
+def test_positive_probe_window_and_zero_silence_timer_pass_through() -> None:
+    cfg = _build_watchdog_config({"stale_window_secs": 42.0, "builtin_tool_silence_secs": 0})
+
+    assert cfg.stale_window_secs == 42.0
+    # 0 documents "off" for the silence timers; that reading is unchanged.
+    assert cfg.builtin_tool_silence_secs == 0
 
 
 def test_in_range_windows_pass_through_untouched(
@@ -300,3 +329,20 @@ def test_platform_limited_evidence_is_its_own_metric_class() -> None:
         )
         == "platform_limited"
     )
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "stale_window_secs",
+        "tool_stall_suspect_secs",
+        "tool_stall_hard_cap_secs",
+        "model_silent_probe_secs",
+    ],
+)
+def test_probe_window_fields_reject_zero_on_save(key: str) -> None:
+    """The schema-derived save rule must reject 0 for the probe windows, so a
+    stored value can never disagree with the loader fallback to the default."""
+    meta = {f.name: f.metadata for f in dataclass_fields(WatchdogConfig)}[key]
+
+    assert meta["exclusive_min"] == 0
