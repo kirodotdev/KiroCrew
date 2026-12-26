@@ -519,6 +519,10 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
       if (typeof id !== "string" || typeof route !== "string" || !Number.isFinite(expiresAt)) return Promise.resolve(false);
       return ipcRenderer.invoke("desktop-agent:open-in-app", { id, route, expiresAt });
     },
+    // Whether any window of this app has the keys, and the click on the panel's own
+    // system notification, which brings the panel up.
+    appInFront: () => ipcRenderer.invoke("desktop-agent:app-in-front"),
+    showPanel: () => ipcRenderer.send("desktop-agent:show"),
   });
 }
 

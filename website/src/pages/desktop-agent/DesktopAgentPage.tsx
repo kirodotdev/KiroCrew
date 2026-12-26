@@ -32,6 +32,7 @@ import { Reply, StepList } from './DesktopAgentStepList'
 import { stepLabel } from './desktopAgentSteps'
 import { useClearCorners, useIslandDocument, useIslandFit, type IslandSize } from './useIslandWindow'
 import { endingStays, islandEnding, useIslandView } from './useIslandView'
+import { useRunNotice } from './useRunNotice'
 import { useDesktopAgentOpen } from './useDesktopAgentOpen'
 import { useAttention } from './useAttention'
 import { useAppRelaunch } from '../../hooks/useAppRelaunch'
@@ -210,13 +211,15 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // With no run, a face with only an empty field to show is no more than the icon.
   const empty = !panel.text && !listening && !panel.speaking && !warning && !noticeShows && !approvalNotice
   // A summons for a microphone that cannot be had is answered with the step that
-  // says so, which can come after the app was asked.
-  const voiceNeeds = !live && (panel.micBlocked || panel.voiceOff !== '')
+  // says so, which can come after the app was asked. A run that ends meanwhile holds
+  // nothing: nobody asked for the panel then, and its ending would count as seen.
+  const needsStep = panel.micBlocked || panel.voiceOff !== ''
+  const voiceNeeds = !live && needsStep
   const attention = useAttention({ inView, summons: panel.summons, typing: panel.mode === 'typing' || panel.fieldAsked || voiceNeeds, live, hovers: pinned })
   const { attended, hold } = attention
-  const [neededStep, setNeededStep] = useState(voiceNeeds)
-  if (neededStep !== voiceNeeds) {
-    setNeededStep(voiceNeeds)
+  const [neededStep, setNeededStep] = useState(needsStep)
+  if (neededStep !== needsStep) {
+    setNeededStep(needsStep)
     if (voiceNeeds) hold()
   }
 
@@ -238,6 +241,8 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
     held: attention.held,
     empty,
   })
+
+  useRunNotice({ live, waits: cardUp, unread: view.unread })
 
   // Escape closes the opened island, above the panel's own Escape (which
   // hides an idle panel and never stops a run). A card the chat waits on

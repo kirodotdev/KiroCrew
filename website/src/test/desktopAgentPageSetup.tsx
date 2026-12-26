@@ -265,6 +265,8 @@ export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerRepo
     claimMic: vi.fn(() => { calls.push('claimMic') }),
     setPanelSize: vi.fn(),
     openInApp: vi.fn(async () => true),
+    appInFront: vi.fn(async () => true),
+    showPanel: vi.fn(),
   }
   window.desktopAgentAPI = bridge as unknown as DesktopAgentAPI
 }

@@ -10,6 +10,7 @@ import { setSlotStatusDetail, refreshSlot, warmSlotCache, selectSidebarSubagentC
 import { APPROVAL_KIND, TURN_DONE_KIND, shouldChimeOnTurnDone } from '../notificationEvent'
 import { ringTurnDone, smartSoundOn, whenTurnWaits } from '../smartSound'
 import { shouldNotifyOnChatComplete } from '../chatCompleteNotify'
+import { panelTells } from '../desktopAgentNotice'
 import { appsMutingSessions, isSlotMuted } from '../sessionMute'
 import { dndActive, NOTIFICATION_DND_KEY, type NotificationDnd } from '../useNotificationDnd'
 import { quietsWorkerChat } from '../quietWorkerChats'
@@ -163,7 +164,8 @@ export function useTurnCompletion({ dispatch, queryClient, reconnectingRef }: Tu
       const bellAnnouncesStop = turnErrored && Number.isFinite(errorRowMs) && selectAnnouncingNotes(store.getState())
         .some(n => n.channel === STOPPED_CHAT_CHANNEL && n.slot === data.slot && Date.parse(n.ts) >= errorRowMs)
       const mayToast = (turnSeconds: number | null) => shouldNotifyOnChatComplete({ slot: data.slot, reconnecting, turnSeconds })
-      if (completionNeedsAttention && !bellAnnouncesStop) {
+      // The desktop agent's panel tells how its own request went, once for all of it.
+      if (completionNeedsAttention && !bellAnnouncesStop && !panelTells(store.getState().dashboard.slots, data.slot)) {
         const doneSlot = data.slot as string
         // A session missing from the slot list keeps its key: its title is
         // unknown, not absent.

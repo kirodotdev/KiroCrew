@@ -620,6 +620,14 @@ function init({
       },
       hidePanel: () => panel.hide(),
       passClicks: (on) => panel.passClicks(on),
+      // A click on the notification: as the Ask app's summon, which opens an ended run
+      // nobody saw. A live one shows with what it waits on.
+      showPanel: () => {
+        if (!(usable() || live) || locked) return;
+        panel.show({ focus: true });
+        if (!live) panel.send("desktop-agent:summon");
+      },
+      appInFront: () => BrowserWindow.getFocusedWindow() !== null,
       // Settings' Open: only while the panel could show, as the button reads it.
       openAskApp: async () => {
         await refresh();

@@ -56,6 +56,7 @@ import { nativeNotificationPermitted, postNativeNotification } from '../lib/nati
 import { i18nT } from '../i18n/t'
 import { quietsWorkerNote } from './quietWorkerChats'
 import { hostDndQuietsNote } from './hostDnd'
+import { panelTells } from './desktopAgentNotice'
 import { crewApiAppOf } from '../components/notifications/crewApiNote'
 
 /** An unread note this hook may toast. A quiet replacement is left out: it is
@@ -103,6 +104,8 @@ export function useNativeNotification(botName: string, avatar: string) {
       .filter((note) => !quietsWorkerNote(slots, note))
       // In a crew pane the hub's Do Not Disturb holds a routine toast, judged at the same moment.
       .filter((note) => !hostDndQuietsNote(note))
+      // An approval in the desktop agent's chat: its panel says that it waits, and quotes no call.
+      .filter((note) => !(note.approval_id && panelTells(slots, note.slot)))
     seen.current = new Set(announcingNotes.map((note) => note.ts))
     if (unseen.length > 0) {
       // Store order runs oldest to newest, so the last unseen note is the

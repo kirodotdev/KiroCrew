@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, waitFor } from '@testing-library/react'
 import { useNativeNotification } from '../hooks/useNativeNotification'
+import { PREVIEW_ASK_KIRO_CREW, setPreviewFlag } from '../utils/previewFlags'
 
 // The hook reads two values off the store via useAppSelector. Mock the module
 // so each test drives notifCount / latestNotif directly and exercises the
@@ -8,9 +9,9 @@ import { useNativeNotification } from '../hooks/useNativeNotification'
 // permission request) without standing up the full Redux tree.
 let notifCount = 0
 let latestNotif: Record<string, unknown> | null = null
-const NO_SLOTS: unknown[] = []
+let slots: unknown[] = []
 // One store object for every render, as react-redux hands out.
-const STORE = { getState: () => ({ dashboard: { slots: NO_SLOTS } }) }
+const STORE = { getState: () => ({ dashboard: { slots } }) }
 
 vi.mock('../store', () => ({
   useAppStore: () => STORE,
@@ -40,6 +41,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   notifCount = 0
   latestNotif = null
+  slots = []
   delete (navigator as unknown as NavLike).serviceWorker
   // isWindowAway() gates delivery on `document.hidden || !document.hasFocus()`.
   // jsdom reports the window visible AND focused, so force the "away" axis on:
@@ -76,6 +78,25 @@ describe('useNativeNotification', () => {
     expect(
       (globalThis as unknown as { Notification: ReturnType<typeof vi.fn> }).Notification,
     ).not.toHaveBeenCalled()
+  })
+
+  it('leaves an approval in the desktop agent\'s chat to its panel, whose words quote no call', () => {
+    setNotification('granted')
+    slots = [{ key: 'desktop-1', origin: 'desktop_agent' }]
+    notifCount = 1
+    latestNotif = { title: 'Approve', body: 'computer_type_text(...)', approval_id: 'a-1', slot: 'desktop-1', ts: '1' }
+    window.desktopAgentAPI = {} as DesktopAgentAPI
+    setPreviewFlag(PREVIEW_ASK_KIRO_CREW, true)
+    try {
+      const { rerender } = renderHook(() => useNativeNotification('Kiro', '/avatar.png'))
+      expect(Notification).not.toHaveBeenCalled()
+      latestNotif = { ...latestNotif, slot: 'chat-2', approval_id: 'a-2', ts: '2' }
+      rerender()
+      expect(Notification).toHaveBeenCalledTimes(1)
+    } finally {
+      delete window.desktopAgentAPI
+      setPreviewFlag(PREVIEW_ASK_KIRO_CREW, false)
+    }
   })
 
   it('falls back to the Notification constructor when the SW registration rejects', async () => {

@@ -48,6 +48,7 @@ import { _resetSlotReadRelayForTest } from '../lib/slotReadRelay'
 import { APPROVAL_KIND, MC_NOTIFICATION_EVENT, TURN_DONE_KIND } from '../hooks/notificationEvent'
 import { _resetTurnErrorsForTest } from '../hooks/turnError'
 import { __setFeaturePreviewLockKnownForTests } from '../utils/editionLocks'
+import { PREVIEW_ASK_KIRO_CREW, setPreviewFlag } from '../utils/previewFlags'
 
 const HUMAN = 'slot-human'
 const CONDUCTOR = 'slot-conductor'
@@ -152,6 +153,25 @@ describe('turn-end sounds for sessions a Bot dispatched', () => {
     send(ws, done(HUMAN))
     expect(chimes).toEqual([APPROVAL_KIND])
     expect(postNativeNotification).toHaveBeenCalledTimes(1)
+  })
+
+  it('the desktop agent\'s chat: its panel tells how the request went, so its turn posts no toast where the panel can be', () => {
+    const ws = mount()
+    const rows = [{ key: HUMAN, messages: 1, running: false, origin: 'desktop_agent' }]
+    act(() => { globalStore.dispatch(sseSlots(rows)) })
+    // A browser has no panel: the opt-in toast stays.
+    send(ws, done(HUMAN))
+    expect(postNativeNotification).toHaveBeenCalledTimes(1)
+    window.desktopAgentAPI = {} as DesktopAgentAPI
+    try {
+      send(ws, done(HUMAN))
+      expect(postNativeNotification).toHaveBeenCalledTimes(2)
+      setPreviewFlag(PREVIEW_ASK_KIRO_CREW, true)
+      send(ws, done(HUMAN))
+      expect(postNativeNotification).toHaveBeenCalledTimes(2)
+    } finally {
+      delete window.desktopAgentAPI
+    }
   })
 
   it('the Bot\'s own thread finishing a turn still plays the turn sound: it carries no mate_root', () => {

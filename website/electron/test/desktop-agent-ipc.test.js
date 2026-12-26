@@ -29,8 +29,9 @@ const INVOKES = {
   "desktop-agent:panel-size": { args: [{ width: 160, height: 120 }], refusal: false },
   "desktop-agent:state": { args: [{ live: true, listening: false }], refusal: false },
   "desktop-agent:open-in-app": { args: [{ route: "/chat?sid=login" }], refusal: null },
+  "desktop-agent:app-in-front": { args: [], refusal: true },
 };
-const SENDS = ["desktop-agent:hide", "desktop-agent:pass-clicks", "desktop-agent:claim-mic"];
+const SENDS = ["desktop-agent:hide", "desktop-agent:show", "desktop-agent:pass-clicks", "desktop-agent:claim-mic"];
 const STATE = "desktop-agent:state";
 
 const click = (wc, type = "mouseDown") => wc.emit("input-event", {}, { type });
@@ -110,6 +111,33 @@ test("the panel's own sends are honored, and its state is answered true once app
   await h.send("desktop-agent:claim-mic", wc);
   assert.deepEqual(other.sent, [["desktop-agent:stop-other-voice"]]);
   await h.send("desktop-agent:hide", wc);
+  assert.equal(panel.visible, false);
+});
+
+test("the panel hears whether a window of the app has the keys, and a click on its notification brings it up", BOUNDED, async () => {
+  const { h, panel, wc } = await withPanel();
+  const heard = () => wc.sent.filter(([channel]) => channel === "desktop-agent:summon").length;
+  assert.equal(await h.invoke("desktop-agent:app-in-front", wc), true, "the press gave the panel the keys");
+  panel.keys(false);
+  assert.equal(await h.invoke("desktop-agent:app-in-front", wc), false);
+  await h.send("desktop-agent:hide", wc);
+  await h.send("desktop-agent:show", wc);
+  assert.equal(panel.visible, true);
+  assert.equal(panel.focused, true);
+  assert.equal(heard(), 1, "an ended run opens as on a summon");
+  // A run that waits: the panel shows with its card, and hears nothing.
+  assert.equal(await h.invoke(STATE, wc, { live: true, listening: false }), true);
+  await h.send("desktop-agent:hide", wc);
+  await h.send("desktop-agent:show", wc);
+  assert.equal(panel.visible, true);
+  assert.equal(heard(), 1);
+});
+
+test("a click on the notification of an agent turned off since shows nothing", BOUNDED, async () => {
+  const { h, panel, wc } = await withPanel();
+  await h.send("desktop-agent:hide", wc);
+  assert.equal((await h.invoke("desktop-agent:set-config", h.dashboard(), { enabled: false })).ok, true);
+  await h.send("desktop-agent:show", wc);
   assert.equal(panel.visible, false);
 });
 

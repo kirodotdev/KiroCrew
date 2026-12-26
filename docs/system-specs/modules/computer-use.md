@@ -10622,6 +10622,23 @@ or the whole field when it no longer starts with them. One residual: a
 stays in the tray and the shortcut stays a stop request until the next report lands;
 it fails toward a stop.
 
+**The notification** (`website/src/pages/desktop-agent/useRunNotice.ts`). A request that
+went on for `RUN_NOTICE_MS` (30 s) or more posts one system notification when it ends unseen
+(`useIslandView`'s `unread`: done, not done, or a step left to the person) or when a card or
+a question waits. A request is the panel's whole live span: its turn, the asks that joined it
+and its helpers, so none is posted for a turn or a sub-agent. A card that comes earlier is told
+of once those 30 s have passed, if it still waits. The person's own Stop tells nothing, nor does anything
+while a window of the app has the keys (`desktop-agent:app-in-front`,
+`BrowserWindow.getFocusedWindow`; a page the gate refuses reads "in front"). It goes
+through `postNativeNotification` with one tag, so a later word of the same request takes the
+place of the one before, is silent, and never asks for the permission. Its words are three fixed lines under
+the panel's name: the request's title can hold what the person asked to have typed, so none
+of the request, its reply, an app or a file is in it, whatever macOS's Show Previews says.
+Do Not Disturb holds back only "done". A click sends `desktop-agent:show`: the shell shows the panel with
+the keys and, outside a run, a summon, which opens the ended run; a run that waits shows with
+its card. The general banners leave this chat to it
+([app-notifications](app-notifications.md#os-toast-client)).
+
 **The menu bar item.** The tray's item shows what must not be missed as a
 face, a second channel beside a panel that has no words until the person attends to it
 (`runtime/desktop-agent/tray-face.js` `createTrayFace`): a card that waits, a microphone
@@ -12391,6 +12408,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `website/electron/native/ask-app/` | the Ask app: `main.m`, its decisions in plain C (`handoff.h`), its `Info.plist` and the symbols it may import (`allowed-symbols.txt`) |
 | `website/electron/scripts/ask-app-stage.js` | the `beforePack` hook that stages the Ask app for every macOS pack with the id, name, icon and version the build uses |
 | `website/electron/runtime/desktop-agent/ask-app.js` | the Ask app's path in this app's bundle and its opener for `desktop-agent:open-ask-app` |
+| `website/src/pages/desktop-agent/useRunNotice.ts`, `website/src/hooks/desktopAgentNotice.ts` | The one system notification of a request nobody watched, and the rule that keeps the general banners from telling of it too |
 | `website/electron/runtime/desktop-agent/open-in-app.js` | `desktop-agent:open-in-app`: the target checked again and opened through the app windows' "Open session" paths |
 | `website/src/pages/desktop-agent/useDesktopAgentOpen.ts` | The panel's listener for the `desktop_agent_open` frame: the bridge call and the answer to the gateway; it draws nothing |
 | `packaging/desktop-ask-app.sh` | builds the Ask app for a channel and refuses an import outside the allowlist |

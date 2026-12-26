@@ -12,6 +12,7 @@ import { appsMutingSessions, isSlotMuted } from '../sessionMute'
 import { isTerminalErrorRow, noteTurnErrorRow, takeTurnErrored } from '../turnError'
 import { noteUnsavedRowTs } from '../../lib/slotReadRelay'
 import { emitThemeSound } from '../themeSound'
+import { panelTells } from '../desktopAgentNotice'
 import { isWindowAway } from '../windowAway'
 import { nativeNotificationPermitted, postNativeNotification } from '../../lib/nativeNotify'
 import { i18nT } from '../../i18n/t'
@@ -83,8 +84,9 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
         // silent because WebAudio owns the sound, and only with the OS
         // permission granted. Neither mute applies (the session's own per-row
         // mute or its creator's): a prompt is the session waiting on the
-        // user, as for turn-done, so no `isSlotMuted` gate here.
-        if (data.slot && nativeNotificationPermitted() && isWindowAway()) {
+        // user, as for turn-done, so no `isSlotMuted` gate here. The desktop
+        // agent's panel says itself that its request waits, and quotes no call.
+        if (data.slot && nativeNotificationPermitted() && isWindowAway() && !panelTells(store.getState().dashboard.slots, data.slot)) {
           // A session missing from the slot list keeps its key: its title is
           // unknown, not absent.
           const approvalSlot = store.getState().dashboard.slots.find(s => s.key === data.slot)

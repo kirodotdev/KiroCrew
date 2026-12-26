@@ -100,6 +100,7 @@ function fakeWebContents({ url = `${BACKEND_URL}/chat` } = {}) {
 function fakeBrowserWindowClass() {
   const made = [];
   class FakeBrowserWindow {
+    static getFocusedWindow() { return made.find((win) => win.focused && !win.destroyed) ?? null; }
     constructor(options) {
       this.options = options;
       this.calls = [];

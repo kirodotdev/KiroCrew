@@ -51,7 +51,8 @@ function refusedConfig() {
  *   real-input watch (computer-use-grant.js `watchRealInput`)
  * @param {object} deps.agent what each channel does once admitted:
  *   `getConfig()`, `setConfig(cfg)`, `micStatus()`, `askMic(arrival)`,
- *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `passClicks(on)`, `claimMic(sender)`,
+ *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `showPanel()`, `appInFront()`,
+ *   `passClicks(on)`, `claimMic(sender)`,
  *   `fitPanel(size)`, `isPanelContents(webContents)` and, optionally,
  *   `panelDocument(webContents)` (the panel's document now, null for any other
  *   contents; without it every panel call goes through the gate) and
@@ -241,6 +242,12 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
   });
 
   ipcMain.on("desktop-agent:hide", (event) => fromPanel(event, "desktop-agent:hide", () => agent.hidePanel()));
+  // The person clicked the panel's system notification.
+  ipcMain.on("desktop-agent:show", (event) => fromPanel(event, "desktop-agent:show", () => agent.showPanel()));
+  // A refusal reads as in front, so a page that may not ask posts no notification.
+  ipcMain.handle("desktop-agent:app-in-front", async (event) => answer(
+    event, "desktop-agent:app-in-front", () => true, () => agent.appInFront(),
+  ));
 
   // The pointer is over a clear corner of the panel's window, or no longer. It
   // changes nothing but that window's own clicks, so it takes no turn behind the

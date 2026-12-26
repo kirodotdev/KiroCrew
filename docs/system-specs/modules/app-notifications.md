@@ -861,6 +861,13 @@ earlier stop's and does not skip it, nor does any note when the row has no `ts`.
 since the hub's Settings toggle cannot write the pane's storage
 ([turn-complete-chime](turn-complete-chime.md)).
 
+A desktop agent chat is told of by its panel alone (`pages/desktop-agent/useRunNotice.ts`,
+[computer-use](computer-use.md#the-desktop-agent-macos)): one banner for a whole request, in
+words that quote none of it. Where the panel can be (`desktopAgentNotice.ts` `panelTells`: the
+Mac app, the feature preview on, a slot of origin `desktop_agent`) the finished-chat toast and
+both approval banners below and above post nothing for that chat. The chime, the bell note
+and the unread badge stay. In a browser that chat is like any other.
+
 An interactive chat's tool prompt (the chat runner's `permission` row, which has no feed note) is toasted by the socket's transcript owner `website/src/hooks/websocket/chatStream.ts` on the row's live arrival, behind the same gate as its chime (`shouldChimeOnPermissionRow`: not `resolved`, not a reconnect replay). It is on by default, posts only with the OS permission granted and while `isWindowAway()`, is `silent`, reads like the chat-complete toast (session title as the title, `Waiting for your approval: <tool>` as the body), and carries a `kirocrew-approval:<slot>:<request_id>` tag, so one pending prompt is one banner however many windows receive the row. Neither mute suppresses it, the session's own per-row mute or its creator's: a prompt is the session waiting on the user.
 
 ## Web Push (closed app)

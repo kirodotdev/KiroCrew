@@ -283,7 +283,7 @@ test("the registrar's gate admits the panel while it is admitted, and no other w
 const API_METHODS = [
   "getConfig", "setConfig", "openAskApp", "onShortcut", "onSummon", "reportState", "hidePanel", "passClicks",
   "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onPanelShown", "onFirstClick", "onStopOtherVoice", "claimMic",
-  "setPanelSize", "openInApp",
+  "setPanelSize", "openInApp", "appInFront", "showPanel",
 ];
 
 test("the preload exposes desktopAgentAPI with exactly the contract's methods, on macOS for a local gateway only", () => {
@@ -346,6 +346,8 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
   await api.askMic("extra");
   assert.equal(await api.openAskApp("/Applications/Other.app"), "answer:desktop-agent:open-ask-app");
   api.claimMic("extra");
+  assert.equal(await api.appInFront("extra"), "answer:desktop-agent:app-in-front");
+  api.showPanel("extra");
   const notSizes = [120, "120", NaN, null, undefined, [160, 56], { height: 120 }, { width: 160 },
     { width: "160", height: 56 }, { width: 160, height: NaN }, { width: Infinity, height: 56 }];
   for (const size of notSizes) assert.equal(await api.setPanelSize(size), false, String(JSON.stringify(size)));
@@ -368,6 +370,8 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
     ["invoke", "desktop-agent:ask-mic"],
     ["invoke", "desktop-agent:open-ask-app"],
     ["send", "desktop-agent:claim-mic"],
+    ["invoke", "desktop-agent:app-in-front"],
+    ["send", "desktop-agent:show"],
     ["invoke", "desktop-agent:panel-size", { width: 160.5, height: 140 }],
     ["invoke", "desktop-agent:panel-size", { width: 0, height: 0 }],
   ]);

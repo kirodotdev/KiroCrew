@@ -338,6 +338,11 @@ declare global {
      *  once the window shows it, false at or past `expiresAt` (epoch ms) and once the
      *  gateway says that the open `id` may not show. Absent in an app that predates it. */
     openInApp?: (request: { id: string; route: string; expiresAt: number }) => Promise<boolean | null>
+    /** Whether any window of the app has the keys now. Absent in an app that predates it. */
+    appInFront?: () => Promise<boolean>
+    /** Show the panel with the keys, on a run that ended unseen: a click on its system
+     *  notification. Absent in an app that predates it. */
+    showPanel?: () => void
   }
 
   /** Remote Crew pane ports the desktop app's managed SSH forward carries in

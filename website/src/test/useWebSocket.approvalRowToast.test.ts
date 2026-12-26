@@ -18,6 +18,7 @@ import { store as globalStore } from '../store'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { postNativeNotification, nativeNotificationPermitted } from '../lib/nativeNotify'
 import { isWindowAway } from '../hooks/windowAway'
+import { PREVIEW_ASK_KIRO_CREW, setPreviewFlag } from '../utils/previewFlags'
 import { isSlotMuted } from '../hooks/sessionMute'
 import { sseSlots } from '../store/dashboardSlice'
 
@@ -145,6 +146,22 @@ describe('interactive approval OS toast from the permission row', () => {
     const ws = await connect()
     ws.frame('chat_message', permissionRow(SLOT, 'req-1', 'mid-1'))
     expect(postNativeNotification).not.toHaveBeenCalled()
+  })
+
+  it('leaves a prompt of the desktop agent\'s chat to its panel, in the app that has one', async () => {
+    const ws = await connect()
+    ws.frame('slots', [{ key: SLOT, messages: 1, running: true, origin: 'desktop_agent' }])
+    window.desktopAgentAPI = {} as DesktopAgentAPI
+    setPreviewFlag(PREVIEW_ASK_KIRO_CREW, true)
+    try {
+      ws.frame('chat_message', permissionRow(SLOT, 'req-1', 'mid-1'))
+      expect(postNativeNotification).not.toHaveBeenCalled()
+    } finally {
+      delete window.desktopAgentAPI
+      setPreviewFlag(PREVIEW_ASK_KIRO_CREW, false)
+    }
+    ws.frame('chat_message', permissionRow(SLOT, 'req-2', 'mid-2'))
+    expect(postNativeNotification).toHaveBeenCalledTimes(1)
   })
 
   it('a row that arrives resolved never toasts', async () => {

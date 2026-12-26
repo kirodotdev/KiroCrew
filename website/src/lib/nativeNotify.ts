@@ -19,9 +19,10 @@
  * `document.hidden`, `silent`) -- only a note the pane would have shown is
  * relayed, so no policy is duplicated here. The parent is the gate.
  *
- * Two call sites: `hooks/useNativeNotification.ts` (bell notes, which is also
- * how an approval reaches the OS) and `hooks/websocket/turnCompletion.ts`
- * (chat finished).
+ * Three call sites: `hooks/useNativeNotification.ts` (bell notes, which is also
+ * how an approval reaches the OS), `hooks/websocket/turnCompletion.ts`
+ * (chat finished) and `pages/desktop-agent/useRunNotice.ts` (a desktop agent
+ * request, `hooks/desktopAgentNotice.ts`).
  */
 import { sliceCodePoints } from '../utils/codePoints'
 import { isEmbeddedPane } from './embedded'
@@ -51,6 +52,9 @@ export interface NativeNotifyOptions {
    * the push banner's destination. Not relayed.
    */
   data?: { url?: string }
+  /** Runs when the person clicks a banner this page made itself (the desktop app, or a
+   *  browser with no service worker). Not relayed. */
+  onClick?: () => void
 }
 
 /** Wire shape a pane posts to its parent. */
@@ -153,10 +157,11 @@ export function postNativeNotification(title: string, options: NativeNotifyOptio
  * errors: an uncaught throw on the WebSocket message path kills the rest of the
  * handler, and an unsupported platform is not the caller's problem.
  */
-function deliverNativeNotification(title: string, options: NotificationOptions): void {
+function deliverNativeNotification(title: string, { onClick, ...options }: NativeNotifyOptions): void {
   const withConstructor = () => {
     try {
-      new Notification(title, options)
+      const shown = new Notification(title, options)
+      if (onClick) shown.onclick = onClick
     } catch {
       /* unsupported platform */
     }

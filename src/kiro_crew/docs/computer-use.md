@@ -1026,6 +1026,12 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   Paused or Stopped, so you can tell where it halted. The list keeps the newest step
   in view; scroll up and it stays where you put it until you scroll back down. A
   finished reply opens at its first line.
+- **When you are elsewhere.** A request that took 30 seconds or more and ended while no
+  Kiro Crew window was in front tells you with one system notification: it is done, it was
+  not finished, or it needs you. It says no more than that, so nothing of your request
+  shows on a locked or shared screen, and it is one for the whole request, not one for
+  each sub-agent. Click it to open the panel on that request. Do not disturb holds back
+  only the one for a request that is done.
 - **What it sees.** By default the agent reads the app's on-screen text only, through
   the accessibility layer: no screenshot is taken and none reaches a live view.
   Screenshots are a separate switch, off by default, that only you can turn on; an
