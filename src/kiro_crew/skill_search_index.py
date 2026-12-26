@@ -127,6 +127,15 @@ def _decoded_field(raw: object) -> str | None:
     return None if "\x00" in text else text
 
 
+def _binds(text: str) -> bool:
+    """Whether sqlite3 can bind *text*: a lone surrogate (a non-UTF-8 name) cannot."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _confirmed_absent(path: str | None) -> bool:
     """True only when a stat of *path* reports no such file.
 
@@ -536,7 +545,11 @@ class SkillSearchIndex:
                     )
                 db.commit()
                 return True
-            except (sqlite3.Error, OSError):
+            # ValueError: a folder name that is not valid UTF-8 reaches Python as a
+            # lone surrogate, which sqlite3 refuses to bind (UnicodeEncodeError).
+            # shortcut: the write is all-or-nothing, so one such name leaves every
+            # row in this call unpersisted (indexed=False) until it is renamed.
+            except (sqlite3.Error, OSError, ValueError):
                 _rollback_quietly(db)
                 logger.debug("skill-search-index: metadata persistence unavailable", exc_info=True)
                 return False
@@ -950,6 +963,12 @@ class SkillSearchIndex:
             stored = dict(db.execute("SELECT key, fingerprint FROM skill_body").fetchall())
             for key, path, fingerprint in rows:
                 if stored.get(key) == fingerprint:
+                    continue
+                if not (_binds(key) and _binds(fingerprint)):
+                    # A row id or fingerprint that is not valid UTF-8 (a folder
+                    # named with other bytes, or a symlinked mapping root whose
+                    # target is) cannot be stored; the caller reads it directly.
+                    deferred.add(key)
                     continue
                 if deadline is not None and time.monotonic() >= deadline:
                     pending.add(key)
