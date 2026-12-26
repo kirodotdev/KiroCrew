@@ -203,6 +203,11 @@ def _folder_project_input(raw: str) -> str:
     return trimmed
 
 
+def _validate_folder_project_input(raw: str) -> tuple[str, str | None]:
+    """Pick the folder project_dir text and validate it; touches the filesystem."""
+    return _validate_project_dir(_folder_project_input(raw))
+
+
 def _folder_project_overlap_denied(resolved: str) -> str | None:
     """Pre-flight the voice-runtime workspace guard for a folder's project_dir.
 
