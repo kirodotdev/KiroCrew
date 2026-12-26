@@ -88,7 +88,13 @@ def test_a_write_through_a_mirror_facade_names_its_owner(tmp_path) -> None:
             "sandbox.py": "import _facade_mirror\n_OWNERS = ('kiro_crew.slice',)\n",
         },
     )
-    floor = "def _pin(_floor_monkeypatch):\n    import kiro_crew.sandbox as sb\n    sb._PROBED = None\n"
+    floor = "\n".join(
+        [
+            "def _pin(_floor_monkeypatch):",
+            "    import kiro_crew.sandbox as sb",
+            "    sb._PROBED = None",
+        ]
+    )
 
     assert FloorStatements([floor], src).names("slice.py", "_PROBED")
 

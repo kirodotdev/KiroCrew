@@ -128,7 +128,9 @@ class FloorStatements:
                 if "_facade_mirror" in text and listed:
                     owners = tuple(_DOTTED.findall(listed.group(1)))
                 elif "_facade_compose" in text:
-                    parts = re.findall(r"^from (kiro_crew(?:\.\w+)*) import (\w+) as _\w+", text, re.M)
+                    parts = re.findall(
+                        r"^from (kiro_crew(?:\.\w+)*) import (\w+) as _\w+", text, re.M
+                    )
                     owners = tuple(
                         m
                         for m in (self._module(f"{pkg}.{leaf}") for pkg, leaf in parts)
