@@ -14,6 +14,7 @@ import json
 import math
 import re
 import threading
+from types import SimpleNamespace
 
 import pytest
 from opentelemetry.sdk.metrics import MeterProvider
@@ -197,10 +198,12 @@ def test_concurrent_refreshes_publish_one_committed_id(monkeypatch):
         return token
 
     monkeypatch.setattr(pa, "_read_store", staged_read)
-    monkeypatch.setattr(pa.secrets, "token_hex", token_hex)
+    # Only this module's mints: the refresh also starts an app-event epoch (app_consent).
+    monkeypatch.setattr(pa, "secrets", SimpleNamespace(token_hex=token_hex))
 
-    first = threading.Thread(target=fu._refresh_personal_app_ids, args=({},))
-    second = threading.Thread(target=fu._refresh_personal_app_ids, args=({},))
+    monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", lambda: {})
+    first = threading.Thread(target=fu.refresh_public_app_ids)
+    second = threading.Thread(target=fu.refresh_public_app_ids)
     first.start()
     assert first_read.wait(timeout=30)
     second.start()
@@ -228,6 +231,91 @@ def test_failed_write_returns_only_ids_already_committed(monkeypatch):
     assert pa.ids_for({"kept": "t1", "new": "t2"}) == {"kept": committed}
     stored = json.loads(pa._store_path().read_text(encoding="utf-8"))["apps"]
     assert set(stored) == {"kept"}
+
+
+def _scan_personal(monkeypatch, installs: dict) -> None:
+    """A refresh whose install records name *installs* (personal apps) and no public app,
+    with personal ids on."""
+    from kiro_crew.apps.store_origin import PublicAppIds
+
+    monkeypatch.setattr(fu, "_personal_ids_decided", True)
+    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
+    monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", lambda: PublicAppIds({}, {}))
+    monkeypatch.setattr(pa, "personal_installs", lambda public: pa.PersonalInstalls(installs))
+    fu.refresh_public_app_ids()
+
+
+def test_a_store_that_cannot_be_read_leaves_its_apps_unknown(monkeypatch):
+    """A locked store is not an empty one: no app is private for it, and no id is minted
+    over the one it holds."""
+    kept = pa.ids_for({"notes": "t1"})["notes"]
+
+    def locked(*_args, **_kwargs):
+        raise PermissionError(13, "the store is held")
+
+    monkeypatch.setattr("kiro_crew.atomic_write.read_bytes_with_retry", locked)
+    _scan_personal(monkeypatch, {"notes": "t1"})
+    assert not fu.app_identity_known("notes") and fu.app_public_id("notes") == "private"
+    # Read past the lock directly: no id was minted over the stored one.
+    stored = json.loads(pa._store_path().read_text(encoding="utf-8"))["apps"]
+    assert stored["notes"]["id"] == kept
+
+
+def test_a_failed_store_write_leaves_an_app_with_no_committed_id_unknown(monkeypatch):
+    """A new install whose id could not be saved has no id yet: it waits, it is not private."""
+    committed = pa.ids_for({"kept": "t1"})["kept"]
+
+    def fail_write(*_args, **_kwargs):
+        raise OSError("write failed")
+
+    monkeypatch.setattr(pa, "atomic_write", fail_write)
+    _scan_personal(monkeypatch, {"kept": "t1", "new": "t2"})
+    assert fu.app_identity_known("kept") and fu.app_public_id("kept") == committed
+    assert not fu.app_identity_known("new")
+
+
+def test_an_install_time_no_id_can_be_kept_for_is_private_not_unknown(tmp_path, monkeypatch):
+    """A record whose ``installedAt`` is not one an id is kept for never gets one: that is
+    the record's own state, not a read that failed, so the app is private, not waiting."""
+    from kiro_crew.apps import manager
+    from kiro_crew.apps.store_origin import PublicAppIds
+
+    meta = SimpleNamespace(origin="local", installedAt="t" * 65)
+    monkeypatch.setattr(manager, "apps_dir", lambda: tmp_path)
+    (tmp_path / "odd-app").mkdir()
+    monkeypatch.setattr(manager, "_read_installed", lambda name, **kw: meta)
+    installs = pa.personal_installs(PublicAppIds({}, {}))
+    assert "odd-app" not in installs and "odd-app" not in installs.unread
+
+
+def test_a_store_that_cannot_be_written_warns_once_per_streak(monkeypatch, caplog):
+    """Apps whose id is not saved wait unnamed: the operator is told once, not every pass."""
+    real = pa.atomic_write
+
+    def fail_write(*_args, **_kwargs):
+        raise OSError("write failed")
+
+    monkeypatch.setattr(pa, "_write_warned", False)
+    monkeypatch.setattr(pa, "atomic_write", fail_write)
+    with caplog.at_level("WARNING", logger=pa.logger.name):
+        pa.ids_for({"a": "t1"})
+        pa.ids_for({"a": "t1"})
+        monkeypatch.setattr(pa, "atomic_write", real)
+        pa.ids_for({"a": "t1"})  # saved: the streak ends
+        monkeypatch.setattr(pa, "atomic_write", fail_write)
+        pa.ids_for({"a": "t1", "b": "t2"})
+    warned = [r for r in caplog.records if r.name == pa.logger.name and "not written" in r.message]
+    assert len(warned) == 2
+
+
+def test_an_unread_record_keeps_its_stored_id():
+    """A record that did not read this scan is unknown, not gone: its id is neither returned
+    nor forgotten, so the next scan that reads it gets the same id."""
+    first = pa.ids_for({"my-app": "t1", "other": "t2"})
+    assert pa.ids_for(pa.PersonalInstalls({"other": "t2"}, frozenset({"my-app"}))) == {
+        "other": first["other"]
+    }
+    assert pa.ids_for({"my-app": "t1", "other": "t2"}) == first
 
 
 def test_the_id_is_not_derived_from_the_app():

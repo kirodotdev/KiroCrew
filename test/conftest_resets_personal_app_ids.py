@@ -27,6 +27,11 @@ def _reset_personal_app_ids():
         if module is not None:
             module._personal_ids_wanted = False
             module._personal_ids_ever_wanted = False
+            module._personal_app_ids_filled = False
+            module._personal_ids_decided = False
+            module._personal_read_warned = False
+            module._unread_app_ids = frozenset()
+            module._personal_scan_failed = False
             module._personal_app_ids = {}
 
     clear()

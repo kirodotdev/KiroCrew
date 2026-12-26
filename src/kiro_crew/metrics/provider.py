@@ -49,7 +49,7 @@ from urllib.parse import urlsplit
 from kiro_crew import __version__, beacon, edition
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir, data_home, run_with_data_home
-from kiro_crew.metrics import consent_pins, destination_filter
+from kiro_crew.metrics import app_consent, consent_pins, destination_filter
 from kiro_crew.metrics import harness as _harness
 from kiro_crew.metrics import kiro_export, otlp_endpoints, otlp_governance, otlp_session
 from kiro_crew.metrics import provider_flush as _provider_flush
@@ -1572,6 +1572,7 @@ def _install_locked(built: _Build) -> None:
     _built_outbound = built.outbound
     _built_agent_key = built.agent_key
     _built_endpoints_key = built.endpoints_key
+    app_consent.note_built(built.consent, built.outbound, built.personal_ids)  # app epoch
     from kiro_crew.metrics.feature_usage import set_personal_ids_wanted
 
     set_personal_ids_wanted(built.personal_ids)
@@ -1658,13 +1659,14 @@ def _consent_worker(generation: int) -> None:
             else:
                 logger.info("telemetry consent changed on disk; rebuilding recorder")
             doomed = _take_provider_locked()
-            # Serve a no-op from here on: withdrawal is complete at this point, and
-            # an opt-in has nothing to serve until the build lands.
+            # A no-op from here: withdrawal is done, and an opt-in has nothing to serve yet.
             _recorder = MetricsRecorder(None)
             _initialized = True
             _built_consent = consent
+            app_consent.note_built(consent, export_moved=outbound_moved)  # stale if consent moved
             rebuild_generation = _build_generation
 
+        app_consent.persist()  # outside the lock, before a restart can lose the change
         # Outside the lock: a provider shutdown joins its reader threads.
         if doomed is not None:
             _flush_detached_provider(doomed)
@@ -1813,6 +1815,7 @@ def _take_provider_locked() -> Optional["_MeterProviderT"]:
     """
     global _recorder, _initialized, _provider, _built_consent, _build_generation
     global _built_agent_key, _built_endpoints_key, _built_outbound
+    app_consent.note_detached()  # waits for an app-event drain still recording into it
     doomed = _provider
     _provider = None
     _recorder = None
@@ -1955,32 +1958,27 @@ _RESOURCE_CONFIG_PATHS: tuple[str, ...] = ("agent.acp_backend", "agent.provider"
 async def _on_config_change(change: object) -> None:
     """Rebuild the recorder whenever anything under ``telemetry`` moves.
 
-    Also on a change to :data:`_RESOURCE_CONFIG_PATHS`: the default harness is a
-    resource attribute, and a resource cannot change under a live provider.
-    Downstream that reads as a new series set from the change on, which is the
-    honest reading of an install that switched harness.
+    Also on a change to :data:`_RESOURCE_CONFIG_PATHS`: the default harness is a resource
+    attribute, which cannot change under a live provider (downstream: a new series set).
 
-    The consent worker re-resolves only ``enabled`` (and, when an export
-    destination exists, whether export is still permitted), on a 30-second window, so
-    every other field in the section (``local_dir``, ``retention_days``,
-    ``max_total_mb``, ``export_interval_seconds``, ``otlp_endpoint``) was frozen
-    into the recorder at first use and stayed there for the process lifetime.
+    The consent worker re-resolves only ``enabled`` (and whether export is still
+    permitted) every 30 seconds, so every other field (``local_dir``, ``retention_days``,
+    ``max_total_mb``, ``export_interval_seconds``, ``otlp_endpoint``) would stay frozen.
     :func:`_detach` drops the recorder and its provider, so the next metric call
-    rebuilds from the new values -- which is also the fast path for ``enabled``,
-    replacing the 30-second wait with an immediate apply.
+    rebuilds from the new values, ``enabled`` included, at once.
 
-    Deliberately blunt: the section is small, a rebuild is bounded, and a config
-    write is rare, so comparing which field moved would buy nothing over
-    rebuilding once. The old provider normally flushes on a detached daemon
-    thread. If it cannot start, await an executor flush to keep the event loop
-    free, though the settings write must then wait for completion.
+    Blunt on purpose (a rebuild is bounded, a write rare); the old provider is flushed after.
     """
-    del change  # any telemetry.* change rebuilds; nothing to inspect
-    doomed = _detach()
-    if doomed is not None and not _provider_flush.flush_in_background(
-        doomed, _flush_detached_provider
-    ):
-        await asyncio.to_thread(_flush_detached_provider, doomed)
+    app_consent.note_config_write(change)  # the app-event epoch is stale from here on
+    doomed = None
+    try:
+        doomed = _detach()
+        await asyncio.to_thread(app_consent.persist)  # writes a file: never on the loop
+    finally:
+        if doomed is not None and not _provider_flush.flush_in_background(
+            doomed, _flush_detached_provider
+        ):
+            await asyncio.to_thread(_flush_detached_provider, doomed)
 
 
 def watch_config() -> None:

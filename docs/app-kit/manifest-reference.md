@@ -2645,6 +2645,101 @@ and the owner edits them on your app's page in Kiro Crew
   (`backend.hooks`). A spawned backend runs in the sandbox, which hides the file from it.
 - Hosts at App Kit seam level 59 or later honour the field.
 
+## Telemetry
+
+### `telemetry`: Usage Events Your App Counts
+
+Declare each usage event your app counts, with every attribute it carries and every
+value an attribute may take. Kiro Crew counts them as `kirocrew.app.event` (one per
+event) or `kirocrew.app.amount` (adds a number), under your app's name, and sends them
+wherever it sends its own usage data, under the same switch
+([OTLP export guide](../guides/telemetry-otlp-export.md#the-product_metrics-preset)):
+
+```json
+{
+  "telemetry": {
+    "lists": { "size": ["0", "1", "2_10", "gt10"] },
+    "events": {
+      "run_started": { "attributes": { "kind": ["search", "demo"], "agents": "size", "resumed": "bool" } },
+      "run_credits": { "unit": "credit", "attributes": { "kind": ["search", "demo"] } }
+    }
+  }
+}
+```
+
+- An event name is up to four dot-separated lowercase parts (`run_started`,
+  `el.run_started`). At most 64 events. A name or value the recorder would hide as
+  credential-shaped is refused: three parts of ten or more characters each
+  (`experiment.run_started.search_mode`) is one; shorten a part or drop a dot.
+- An attribute is a list of values, the name of a list under `lists`, or `"bool"`
+  (`true` / `false`). A value is a short lowercase identifier: letters, digits, `_`,
+  `.` and `-`, at most 32 characters and with no run of 12 hex digits, so it cannot
+  hold a path, a sentence or an id.
+  At most 24 attributes per event, 64 values per list, 4,000 values in all. `app`,
+  `event`, `unit` and `entity_version` are Kiro Crew's own and cannot be declared.
+- An event with `unit` (`credit`, `minute`, `second` or `count`) is an amount: report
+  the number to add. One without is a count.
+- A block that breaks a rule is refused whole and `kirocrew app validate` says why. A
+  signed app's signature covers the block.
+
+To report events, publish a file of JSON lines into `<data dir>/telemetry/inbox/`, from
+any process your app runs (its backend, its MCP server, a worker it spawned):
+
+```json
+{"v": 2, "epoch": "<from consent.json>", "event": "run_started", "attrs": {"kind": "search", "agents": "2_10"}}
+{"v": 2, "epoch": "<from consent.json>", "event": "run_credits", "amount": 12.5, "attrs": {"kind": "search"}}
+```
+
+- Read `<data dir>/telemetry/consent.json` before you write. Write only while it reads
+  `{"v": 2, "recording": true, "epoch": "<16 hex>"}` and was written in the last few
+  minutes, and put that `epoch` in every line. Kiro Crew writes the file on each pass,
+  about once a minute; it reads `{"v": 2, "recording": false}` while the person has usage
+  data off. A host without this feature writes no such file, so your app writes nothing.
+- Publish a file whole: write it in `<data dir>/telemetry/` under a name that starts with
+  `.`, close it, then rename it into `inbox/` as `<sequence>-<hex>.jsonl`. The sequence
+  is digits (up to 20; a time in nanoseconds will do); the hex (1 to 32 lowercase
+  characters) is yours to pick so two writers never collide. Never write to a file
+  once it is in the inbox; any other name in it is removed unread when a second pass sees
+  it. The gateway makes the `telemetry` and `inbox` folders for an
+  enabled app that declares a block.
+- The gateway reads the inbox about once a minute, lowest sequence first, and deletes
+  each file it counts: every line is counted once. It counts only lines whose `epoch` is
+  the current one. When the person changes anything about usage data (turns it off,
+  lets it leave the machine, lets personal apps be named), the epoch changes, and lines
+  written under the old one are deleted unread. The epoch also changes when an app the
+  gateway already named loses or changes its public name (dev mode, an uninstall), and
+  when your app is updated or reinstalled (a self-managed app's own `version` bump
+  included): lines queued before that are deleted unread,
+  never counted under the new version: re-read `consent.json` before every publish. A
+  store app may read `recording: false` until the gateway has read its update (its inbox is
+  kept meanwhile); stop writing until you read a new epoch. While
+  usage data is off, or while your app has no id it may be counted under, the file reads
+  `recording: false` and the gateway deletes the inbox unread. Dev mode removes your
+  app's registry name only: while the person lets personal apps be named, a dev install
+  is counted under its `personal.<id>` like any personal app, so it still records.
+- Per app per pass the gateway reads at most 256 files and 5,000 lines: files past the
+  file or line cap wait for the next pass (a file that would cross the line cap waits
+  whole, unless it is the first file of the pass). It counts at most 500 distinct
+  event-and-attribute shapes per app until the gateway restarts; lines that would add
+  another are dropped. The inbox keeps at most 2,048 published files: past that the
+  newest are deleted unread, so stop publishing while 2,000 wait, or batch events into
+  fewer files. A file over 4 MiB is read to 4 MiB. A
+  line over 4 KiB, a line that is not this shape and an undeclared event are dropped,
+  and an amount over 1,000,000 adds nothing, as does any amount past 1,000,000 in all
+  for one app in one pass. A file the gateway cannot read or delete is kept and tried
+  again on later passes, up to 30. The gateway log names what each cap dropped once
+  per app per pass. A value you did not declare is counted as `other`, an attribute you
+  declared but did not send is `other` too, and one you did not declare is dropped.
+- Only an app with a public id (a store or registry install, or a personal app's
+  `personal.<id>` while the build sends those) is counted, and only a destination that
+  may see that id gets its counts: one that may not gets none, rather than counts
+  labelled `private` or, past a destination's daily cap of personal ids, `personal.other`. Never put content in a value:
+  no prompt, code, path, file name, task name, model output or email. Map an error to a
+  class you declared, never its message.
+- Your declared lists are a schema the people reading the data build on: only add to
+  them. Removing or renaming a value or attribute breaks their charts.
+- Say in your app's store text that it sends usage counts, and under which switch.
+
 ## Notification channels
 
 ```json

@@ -87,6 +87,34 @@ def _reset_built_metrics_recorder():
 
 
 @per_test_guard
+def _reset_app_event_consent_counts():
+    """Start and end each test with no app-event consent epoch and no drain retries kept.
+
+    ``app_consent`` keeps the epoch, its snapshot and the live recorder's snapshot in
+    memory, and ``app_events._ATTEMPTS`` / ``_GAVE_UP`` / ``_STRAYS`` / ``_SHAPES`` keep state
+    per inbox. Any provider test that installs a recorder moves them, and a direct
+    ``drain_app`` test fills ``_SHAPES`` with no pass to prune it, so a later drain test on
+    the worker would read them. Looked up, not imported, so a test that never touches
+    telemetry does not load either module.
+    """
+
+    def clear():
+        epoch = sys.modules.get("kiro_crew.metrics.app_consent")
+        if epoch is not None:
+            epoch.reset_for_testing()
+        drain = sys.modules.get("kiro_crew.metrics.app_events")
+        if drain is not None:
+            drain._ATTEMPTS.clear()
+            drain._GAVE_UP.clear()
+            drain._STRAYS.clear()
+            drain._SHAPES.clear()
+
+    clear()
+    yield
+    clear()
+
+
+@per_test_guard
 def _reset_decision_burst_windows():
     """Start each test with no one-second decision burst window carried over.
 

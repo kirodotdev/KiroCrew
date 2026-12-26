@@ -19807,6 +19807,149 @@ Writers: `apps/crew_api_grant.py`, `dashboard/local_authorization_installed.py`,
 `apps/point_grants.py`, `dashboard/crew_api_grant_changes.py`. Tests:
 `test/test_crew_api_installed_grant.py`.
 
+## 61. An app counts its own usage events through a declared inbox (no seam level)
+
+Kiro Crew already counts what every app is used for from the outside (`kirocrew.app.present`,
+`.opened`, `.foreground_time`, `.session_started`, `.run_time`, `.credits`). What happens
+inside an app (a task set up, a run that finished, a result used) only the app knows, and
+`PRODUCT_METRICS` is closed: an app could not add a name, and a per-app row in core is what
+[No built-in apps](../../../AGENTS.md#no-built-in-apps) forbids. Most of an app's work also
+runs outside the gateway (a chat's stdio MCP server, a worker it spawned), where no
+recorder lives. So the seam is generic, declared and file-based.
+
+**Declared.** The manifest's `telemetry` block (`apps/telemetry_block.py`, kept in
+`AppManifest.extra` and checked by `validate()`) lists every event, every attribute and every
+value. Values are short lowercase identifiers with bounded counts, and the keys Kiro Crew
+sets are reserved. An event name or value the recorder's attribute guard would rewrite
+(`metrics.schema.validate_attrs`) is refused, so two names cannot collapse into one `[REDACTED]`
+series. A block that breaks a rule is refused whole.
+
+**Two generic names.** `metrics/app_events.py` records `kirocrew.app.event` (one per event)
+and `kirocrew.app.amount` (adds a number, with the declared `unit`), both behavioral
+(`Feature=app`, `Activity=<event>`, `Entity=<app id>`). A value outside the declared list is
+`other`, a declared key the app did not send is `other`, an undeclared key is dropped, an
+undeclared event is dropped. A private app records nothing; a destination that may not see a
+personal app's id gets no point of it, nor one past its daily cap of personal ids (`destination_filter.DROP_HIDDEN_ENTITY_METRICS`).
+The schema manifest pins only Kiro Crew's own keys; the app's declared lists are the app's
+schema and follow the same only-grows rule, which the app's own review holds.
+
+**The inbox.** Any process of the app writes a file of JSON lines outside the inbox and
+renames it whole into `<data dir>/telemetry/inbox/<sequence>-<hex>.jsonl`. The gateway task
+(`app_events.start`, from `service_boot` past `KIROCREW_READY`) drains each enabled app once
+a minute, off the loop, lowest sequence first. A file is renamed to a taken name
+(`TAKEN_PREFIX`) before its lines are recorded under the epoch lock, and deleted after, so
+a file that cannot be taken (Windows: another process holds it) is kept and not counted,
+and every line is counted at most once with no ledger; the lock covers only the counter
+writes, at most `ROWS_PER_HOLD` per hold and never file I/O, and when the recorder moves
+between two holds under the same epoch the lines of the rows not yet recorded go back under
+the file's own name, as they were written (re-encoding could push a line past
+`MAX_LINE_BYTES`); when the epoch itself moved they are dropped as `old_epoch`. Any read or take error keeps the file for the next pass, up to
+`MAX_FILE_ATTEMPTS` passes. A link, a FIFO or a device at a published name, a taken file a
+pass left and an empty folder are removed at once; any other name is never read and is
+removed when a second pass sees it (`_STRAYS`), so a temp file an app is still writing in the
+inbox is not deleted under it (a pass looks at most at `MAX_NAMES_SCANNED` names); a file that would cross the pass's line cap waits whole, unless it is the pass's
+first. Nothing reads a file's time, so order is the sequence and the retry bound is a
+count. A file that still does not read after that is skipped for the life of the process,
+never deleted unread (a lock held for long is not a file with nothing in it). What the drain keeps in memory per app (`_ATTEMPTS`, `_GAVE_UP`) holds only
+files still in the inbox and is dropped once the app is no longer drained (`_prune`, each
+`drain_once`). Every read refuses a link at its name (`open_file_no_reparse`, non-blocking,
+regular files only) and is size-bounded; a pass reads at most `MAX_FILES_PER_PASS` files and
+`MAX_LINES_PER_PASS` lines (rejected lines included). The process counts at most
+`MAX_SERIES_PER_APP` distinct shapes per app over all passes (`_SHAPES`, kept while the app's
+folder still holds its manifest or install record, so a record that did not read for one
+listing does not reset them), so one app cannot crowd the two shared instruments' series. The inbox keeps at most
+`MAX_QUEUED_FILES` published files: each pass, even one that counts nothing while a recorder
+is rebuilt, deletes the newest past it unread (`inbox_full`) among the `MAX_NAMES_SCANNED`
+names it looks at, and when those alone hold that many, every published file in the next
+`MAX_NAMES_SCANNED` names listed that is newer than every file kept, so an inbox past the
+window shrinks each pass and keeps its oldest files
+(`shortcut:` an app publishing thousands of files a pass still grows it, as it can any file
+in its data folder). A private app (no public name and no personal id: dev mode or any
+other personal app while personal ids are off) is told `recording: false` and its inbox is
+deleted unread, as is a disabled app's (`app_events.stop_app`) while recording is off.
+Dev mode removes only the registry name: while personal ids are on
+(`feature_usage.personal_ids_wanted`) a dev install is a personal app like any other, gets
+`personal.<16 hex>` and records; while
+personal ids were turned on and no read of the install records has succeeded since
+(`feature_usage.personal_app_ids_known`; a failed read keeps it so) such an app is left
+alone, its files kept for a read that succeeds, since it may be a personal one. Each app
+is told its own token (`app_events._app_epoch`): the consent epoch bound to its exported
+name, to how often that name moved, and to its version and install time
+(`app_events._install_of`; a self-managed app's own `app.json` version too, since it
+bumps that with no new record), so lines queued before an update or a reinstall are dropped as
+`old_epoch`, never counted under the new version; a row is counted only while the version
+its token names is the published one. The record is read again once per pass, at its first
+taken file (`shortcut:` an update landing later in that pass is voided by the next pass's
+token; its rows meanwhile keep the old label). `feature_usage.refresh_public_app_ids` publishes new
+names under the epoch lock (`app_consent.publishing`), which counts a move for each app
+whose known name changed (to or from private too; an uninstall keeps the app's data,
+inbox and all, by default) and keeps the last names, as digests, and the move counts in
+the epoch file, so a move while no gateway ran is seen at the next start (`shortcut:` one
+that moved and back meanwhile is not). A move voids that app's queued lines alone; every
+other app keeps its own. An app whose install record did not read this scan
+(`PublicAppIds.unread`, `PersonalInstalls.unread`: a torn or unreadable record, or the
+edition's registry rows) is unknown, not removed: it keeps its last name (and its stored
+personal id), and the drain leaves its files until a scan reads it
+(`feature_usage.app_identity_known`). While a personal scan fails, every app with no
+public id is unknown the same way, kept id or not (`feature_usage.app_record_read`), as
+is every personal app when the id store cannot be read (a lock) and one whose new id was
+not saved; a scan that cannot stat an app's folder or record names it unread, never absent; a line queued under one name is never counted under
+another; one odd row (an amount out of range, JSON nested too deep) is skipped
+alone. What each cap drops is counted and logged once per app per pass, and a pass whose
+app-label refresh fails counts nothing, so its files wait. The drain opens the app folder,
+its data folder, the telemetry folder and the inbox one through the other
+(`platform_compat.PinnedDirectory`), refusing a link or a Windows junction at each name, and
+holds them for the pass. On POSIX every read, write and delete is relative to the held
+folder's descriptor (`atomic_write_at`, `dir_fd=`), so a folder swapped for a link after the
+check leads nowhere else; on Windows the held handles stop the folders from being renamed or
+deleted meanwhile, so their paths stay the ones checked. The drain makes the telemetry folder
+and the inbox of an enabled app with a valid block, relative to the held folder above, so the
+gateway never writes or deletes elsewhere. A destination that hides names drops a point whose
+`Entity` the recorder's attribute guard replaced (`destination_filter.REDACTED_PREFIX`), since
+no namespace is left to classify it. The block is part of `AppManifest.signing_payload` when
+present.
+
+**Consent: an epoch.** Every line carries the epoch its writer read from the app's
+`consent.json` (`metrics/app_consent.py`). An epoch is a random token issued for one consent
+snapshot: recording on, export permitted, personal apps named. A config write the watcher
+applies that can move the snapshot (`note_config_write`, before it detaches; a write to
+only where and how often metrics are kept, or the harness, cannot), a withdrawal or opt-in the consent worker
+applies, and an install whose snapshot differs (`note_built`) make it stale; the next pass
+issues a new epoch for the live recorder's snapshot (`refresh`) and deletes lines of any other
+epoch unread. So an off, an export opt-in or personal ids turned on, however briefly and
+however many changes came between two passes, starts a new epoch. A rebuild under the same
+snapshot keeps it. The epoch, its snapshot, the stale mark and the config time it vouches
+for are kept in
+`app_telemetry_epoch.json` in the data home, written before an app is told the epoch and
+before anything counts under it; the watcher and the worker write the stale mark from their
+own threads right after a change (`persist`), never on the event loop, and the drain writes
+it when it starts. Only the process that runs the drain writes the file; the MCP daemon or a
+stdio server that runs the consent worker keeps its epoch state to itself. A pass that finds the epoch good vouches for it: the file says fresh, with
+the config files' write time once that write is `CONFIG_SETTLED_SECS` (120 s) old; until a
+pass of the process vouched, the file says stale. A restart keeps the epoch when the file
+says fresh, its config time is the config files' time now and the first recorder's snapshot
+matches, so queued lines still count once (a config write no consent reads keeps it too,
+once vouched). A stale mark written before the restart, a config write made while no
+gateway ran or less than 120 s before it, or a run that stopped before its first pass (one
+an environment pin turned recording off for) starts a new epoch. The drain checks the epoch and records under the
+epoch lock (`held`), which the provider takes in `_install_locked` and `_take_provider_locked`,
+so a withdrawal cannot land between the check and the counter writes. While the recorder is
+rebuilt, or a new epoch is not yet written, a pass changes nothing. While the owner has
+recording off a pass deletes the inbox unread and writes `{"v": 2, "recording": false}`;
+otherwise it writes the epoch with `true`. A disabled app, or one whose block is refused, is
+told `false` (`stop_app`) and is not drained. A host without this section writes no consent
+file, so an app that honours it writes nothing there either and needs no level check: that is
+why the section has no seam level. A line an agent forges into the inbox can only add counts
+within the declared values, under the current epoch; it reaches no other metric and no other
+app.
+
+Writers: `apps/telemetry_block.py`, `apps/manifest.py` (`validate`), `metrics/app_events.py`,
+`metrics/behavioral_metrics.py`, `metrics/product_metrics.py`, `metrics/destination_filter.py`,
+`metrics/app_consent.py` (`note_built`, `note_detached`, `note_config_write`, from
+`provider`), `slack/gateway_runtime/service_boot.py`. Tests: `test/metrics/test_app_events.py`,
+`test/metrics/test_app_events_interleavings.py`. App
+authors: `docs/app-kit/manifest-reference.md` § Telemetry.
+
 ## Windows stale-backend cleanup capacity
 
 Stale-backend tree reaping shares the Windows cleanup admission budget with ACP.

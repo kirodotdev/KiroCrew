@@ -2,6 +2,33 @@
   "_comment": "The exported metric schema: every metric in PRODUCT_METRICS, its kind, unit, instrumentation scope, temporality, attribute keys and closed values. Rows, keys and values are only ever added; see docs/guides/telemetry-otlp-export.md (Metric schema contract). Regenerate with: python test/metrics_schema_helpers.py --write",
   "metrics": [
     {
+      "name": "kirocrew.app.amount",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro.crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "Activity": {},
+        "Entity": {},
+        "Feature": {
+          "values": [
+            "app"
+          ]
+        },
+        "entity_version": {},
+        "unit": {
+          "values": [
+            "count",
+            "credit",
+            "minute",
+            "other",
+            "second"
+          ]
+        }
+      }
+    },
+    {
       "name": "kirocrew.app.credits",
       "kind": "counter",
       "unit": "credit",
@@ -14,6 +41,24 @@
             "credits"
           ]
         },
+        "Entity": {},
+        "Feature": {
+          "values": [
+            "app"
+          ]
+        },
+        "entity_version": {}
+      }
+    },
+    {
+      "name": "kirocrew.app.event",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro.crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "Activity": {},
         "Entity": {},
         "Feature": {
           "values": [

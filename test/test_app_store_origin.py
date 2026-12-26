@@ -8,7 +8,9 @@ through ``install_app`` / ``set_app_provenance`` and, end to end, through
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -174,6 +176,112 @@ def test_a_reinstall_from_a_local_tree_is_private(tmp_path, labels):
     assert manager.update_app(_source(tmp_path / "local", "weather-app", "2.0.0")).ok
     labels()
     assert fu.app_public_id("weather-app") == "private"
+
+
+def test_an_unreadable_install_record_is_unread_not_removed(tmp_path, labels):
+    """A record there that does not read says nothing about the app's id: the scan names it
+    unread, so its last name is kept rather than taken for an uninstall."""
+    from kiro_crew.apps.manager import INSTALLED_META_FILENAME
+    from kiro_crew.apps.store_origin import public_app_ids
+
+    _install(tmp_path, "weather-app", registry_id="")
+    _install(tmp_path, "other-app", registry_id="")
+    (manager.app_dir("weather-app") / INSTALLED_META_FILENAME).write_text("{torn", encoding="utf-8")
+    ids = public_app_ids()
+    assert "weather-app" not in ids and "other-app" in ids
+    assert ids.unread == frozenset({"weather-app"})
+
+
+def _stat_fails_at(monkeypatch, target: Path) -> None:
+    """``stat`` and ``lstat`` of *target* fail as a lock or an access fault does."""
+    import errno
+    import os
+
+    for fn in ("stat", "lstat"):
+        real = getattr(os, fn)
+
+        def fails(path, *args, _real=real, **kwargs):
+            if str(path) == str(target):
+                raise PermissionError(errno.EACCES, "held")
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, fn, fails)
+
+
+@pytest.mark.parametrize("at", ["folder", "record"])
+@pytest.mark.parametrize("scan", ["public", "personal"])
+def test_an_app_the_scan_cannot_stat_is_unread_not_gone(tmp_path, labels, monkeypatch, at, scan):
+    """A stat that fails says nothing: the app is read on, or named unread, never left out
+    (left out, it reads private, and a private app's inbox is deleted unread)."""
+    from kiro_crew.apps.manager import INSTALLED_META_FILENAME
+    from kiro_crew.apps.store_origin import PublicAppIds, public_app_ids
+    from kiro_crew.metrics.personal_app_ids import personal_installs
+
+    _install(tmp_path, "weather-app", registry_id="" if scan == "public" else None)
+    folder = manager.app_dir("weather-app")
+    if at == "record":
+        real = manager._read_installed
+        monkeypatch.setattr(
+            manager,
+            "_read_installed",
+            lambda name, **kw: None if name == "weather-app" else real(name, **kw),
+        )
+    _stat_fails_at(monkeypatch, folder if at == "folder" else folder / INSTALLED_META_FILENAME)
+    ids = public_app_ids() if scan == "public" else personal_installs(PublicAppIds({}, {}))
+    assert "weather-app" in ids or "weather-app" in ids.unread
+
+
+def test_a_folder_check_reads_the_disk_each_time(tmp_path):
+    """Never cached: an app folder made after a check is seen by the next one."""
+    from kiro_crew.apps.store_origin import _maybe_app_folder
+
+    folder = tmp_path / "late-app"
+    assert not _maybe_app_folder(folder)
+    folder.mkdir()
+    assert _maybe_app_folder(folder)
+
+
+def test_a_folder_named_like_a_record_is_no_record(tmp_path):
+    """Only a file (or a link) can be an install record: a folder at its name never reads,
+    so it would hold the app unread for good."""
+    from kiro_crew.apps.store_origin import _record_there
+
+    (tmp_path / "installed.json").mkdir()
+    assert not _record_there(tmp_path / "installed.json")
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="POSIX links")
+def test_a_dangling_link_at_a_records_name_is_no_record(tmp_path):
+    """A link to nothing never reads either: the app is not held unread for good."""
+    from kiro_crew.apps.store_origin import _record_there
+
+    (tmp_path / "installed.json").symlink_to(tmp_path / "gone.json")
+    assert not _record_there(tmp_path / "installed.json")
+    (tmp_path / "gone.json").write_text("{}", encoding="utf-8")
+    assert _record_there(tmp_path / "installed.json")
+
+
+@pytest.mark.parametrize("scan", ["public", "personal"])
+def test_an_apps_folder_the_scan_cannot_stat_fails_the_scan(tmp_path, labels, monkeypatch, scan):
+    """Not an empty scan: every app would read private. A failed scan keeps the last names."""
+    from kiro_crew.apps.store_origin import PublicAppIds, public_app_ids
+    from kiro_crew.metrics.personal_app_ids import personal_installs
+
+    _install(tmp_path, "weather-app", registry_id="" if scan == "public" else None)
+    root = manager.apps_dir()
+    # Python 3.13+: Path.is_dir answers false for any error, so a return to it must fail here.
+    monkeypatch.setattr(type(root), "is_dir", lambda self: False if self == root else True)
+    real = type(root).iterdir
+
+    def unlisted(self):
+        if self == root:
+            raise PermissionError(13, "held")
+        return real(self)
+
+    monkeypatch.setattr(type(root), "iterdir", unlisted)
+    _stat_fails_at(monkeypatch, root)
+    with pytest.raises(OSError):
+        public_app_ids() if scan == "public" else personal_installs(PublicAppIds({}, {}))
 
 
 def test_an_uninstalled_store_app_drops_out(tmp_path, labels):
@@ -597,6 +705,21 @@ def test_a_raising_edition_leaves_every_other_id_as_it_was(tmp_path, labels, mon
     assert fu.app_public_id("weather-app") == "weather-app"
     assert fu.app_public_id("notes-app") == "private"
     assert "aws-control" in ids
+    # The registry app's name is unknown, not private: a lookup that failed is no answer.
+    assert ids.unread == {"notes-app"}
+
+
+def test_a_raising_edition_hides_names_from_every_other_destination():
+    """A reader is built once: one built while the rows did not read must still hide a name
+    a later refresh publishes, so a failed read counts as "names may exist"."""
+    from kiro_crew.metrics.destination_filter import hides_entity_names
+
+    _edition(RuntimeError("edition down"))
+    assert store_origin.edition_names_apps()
+    assert hides_entity_names(object())
+    assert not hides_entity_names(object(), operator_owned=True)
+    _edition([])
+    assert not store_origin.edition_names_apps()  # rows that read and name none
 
 
 def test_with_no_record_naming_a_registry_the_edition_is_never_asked(tmp_path, labels, monkeypatch):
@@ -682,3 +805,76 @@ def test_a_repo_only_row_names_its_apps(tmp_path, labels):
     _install(tmp_path, "weather-app", registry_id=REGISTRY_REPO)
     labels()
     assert fu.app_public_id("weather-app") == "acme.weather-app"
+
+
+@pytest.mark.parametrize("personal", [False, True], ids=["personal ids off", "personal ids on"])
+@pytest.mark.parametrize("broken", ["index missing", "edition raises", "rows raise"])
+def test_a_named_registry_that_did_not_read_leaves_its_apps_unknown(
+    tmp_path, labels, monkeypatch, broken, personal
+):
+    """A missing index cache is not an index that lists nothing, and rows that raise are not
+    rows that name nothing: the app's name is unknown, not private and not personal, so the
+    drain leaves its queued rows alone and counts them once the registry reads again."""
+    from unittest.mock import patch
+
+    from kiro_crew.apps import telemetry_block
+    from kiro_crew.apps.registry_pipeline.caches import (
+        _external_registry_cache_identity,
+        _external_registry_cache_path,
+    )
+    from kiro_crew.metrics import app_consent
+    from kiro_crew.metrics import app_events as ae
+    from kiro_crew.metrics import provider
+
+    class _Rec:
+        enabled = True
+
+        def __init__(self) -> None:
+            self.counted: list[dict] = []
+
+        def counter(self, name, value=1, **kwargs) -> None:
+            self.counted.append(kwargs.get("attrs") or {})
+
+    spec, errors = telemetry_block.parse({"events": {"el.run_started": {}}})
+    assert errors == [] and spec is not None
+    monkeypatch.setattr(fu, "_personal_ids_decided", True)
+    monkeypatch.setattr(fu, "_personal_ids_wanted", personal)
+    _edition([_row()])
+    _install(tmp_path, "weather-app", registry_id="acme-index")
+    labels()
+    data = manager.app_dir("weather-app") / "data"
+    rec = _Rec()
+    with (
+        patch.object(provider, "get_recorder", return_value=rec),
+        patch.object(provider, "_recorder", rec),
+        patch.object(provider, "_built_consent", True),
+    ):
+        with provider._lock:
+            app_consent.note_built(True, True, True)
+        ae.drain_app("weather-app", data, spec, app_root=data.parent)
+        told = json.loads((data / ae.TELEMETRY_DIR / ae.CONSENT).read_text())
+        inbox = data / ae.TELEMETRY_DIR / ae.INBOX
+        row = {"v": 2, "epoch": told["epoch"], "event": "el.run_started", "attrs": {}}
+        (inbox / "1-ab12.jsonl").write_text(json.dumps(row) + "\n")
+        with contextlib.ExitStack() as unread:
+            if broken == "index missing":
+                for reg in registry._pinned_registries():
+                    _external_registry_cache_path(_external_registry_cache_identity(reg)).unlink()
+            elif broken == "edition raises":
+                _edition(RuntimeError("edition down"))  # default_registries() raises
+            else:
+                unread.enter_context(
+                    patch.object(
+                        store_origin, "_registry_namespaces", side_effect=RuntimeError("bad row")
+                    )
+                )
+            ids = labels()
+            assert ids is not None and ids.unread == {"weather-app"}
+            assert fu.app_public_id("weather-app") == "private"  # no personal id either
+            assert not fu.app_identity_known("weather-app")
+            assert ae.drain_app("weather-app", data, spec, app_root=data.parent) == 0
+            assert [p.name for p in inbox.iterdir()] == ["1-ab12.jsonl"]
+        _edition([_row()])  # the registry reads again
+        labels()
+        assert ae.drain_app("weather-app", data, spec, app_root=data.parent) == 1
+    assert rec.counted[0]["app"] == "acme.weather-app"

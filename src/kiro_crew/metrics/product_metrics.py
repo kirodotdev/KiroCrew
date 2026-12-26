@@ -111,6 +111,12 @@ _FEATURES = frozenset(
         # Owner views only: sent through the owner-gated /api/telemetry/app-view.
         "kirocrew.app.opened",
         "kirocrew.app.foreground_time",
+        # An app's own usage events (metrics/app_events.py): Entity / entity_version
+        # as above, `event` and every other value from the closed lists the app
+        # declares in its manifest's `telemetry` block, with `other` as the
+        # remainder; `unit` on amount is one of telemetry_block.UNITS.
+        "kirocrew.app.event",
+        "kirocrew.app.amount",
         "kirocrew.channel.message.received",
         # One per admitted dashboard chat turn; `mode` is a tuple-backed enum
         # of the approval-mode ids with `other` as the remainder.

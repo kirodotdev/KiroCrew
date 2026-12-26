@@ -1306,6 +1306,9 @@ async def run(self: GatewayOrchestrator) -> None:
     self._session_environments_ready = True
     if not self._test_mode:
         _start_coder_retention(live.snapshot() or self._cfg)
+        from kiro_crew.metrics import start_app_event_drain
+
+        start_app_event_drain()  # app usage events, past KIROCREW_READY; never raises
 
     # The HTTP socket is bound, and the optional machine-readable marker
     # has been emitted. Background approval-state writes may start now.
