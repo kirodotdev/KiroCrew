@@ -116,8 +116,8 @@ def test_a_confirming_run_that_writes_no_report_is_an_environment_error(
     )
     real_run_pytest = prove.run_pytest
 
-    def lose_the_confirming_report(worktree, test_files, report, *watched):
-        code = real_run_pytest(worktree, test_files, report, *watched)
+    def lose_the_confirming_report(worktree, test_files, report, *watched, **options):
+        code = real_run_pytest(worktree, test_files, report, *watched, **options)
         if report.name.endswith("-again.json"):
             report.unlink()
         return code
