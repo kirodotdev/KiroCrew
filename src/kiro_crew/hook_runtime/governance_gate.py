@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from kiro_crew.hooks import (
         _GATE_UNCOUNTED,
         _UNATTENDED_TURN,
+        GOVERNANCE_UNEVALUATED,
         logger,
         sel,
     )
@@ -156,7 +157,7 @@ def _governance_denial(
         except Exception:
             logger.debug("governance degrade audit unavailable", exc_info=True)
         if unattended:
-            return "Blocked by governance policy: it could not be evaluated for an unattended turn"
+            return GOVERNANCE_UNEVALUATED
         return None
 
 

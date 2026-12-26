@@ -512,6 +512,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_turn_actor",
         "_sound_automation",
         "_live_sender_key",
+        "_channel_replies",
         "_approval_opener",
         "_outside_text",
         "_agent_started",

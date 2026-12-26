@@ -495,6 +495,9 @@ class AcpSessionHandle:
         # scan looks at its sockets. Empty means no server can be found, which
         # keeps the whole-tree sample and the full window.
         self._mcp_launches: dict[str, tuple[tuple[str, ...], ...]] = {}
+        # The final ``mcpServers`` array this session sent, beside the roster: a
+        # channel reply is matched against the facade it holds (``reply_grant``).
+        self._mcp_wire_servers: list[dict[str, Any]] = []
         # The servers the session declared with a ``url``, recorded beside the
         # roster: an MCP call on one of them gets the network silence bound
         # (``acp.tool_silence``), any other MCP call the stdio one.

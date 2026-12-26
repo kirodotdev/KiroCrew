@@ -1025,6 +1025,47 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   is not connected (on an entry with no owner id of its own) heads the line
   `allowed sender` instead. A display name and
   the text are never read for either answer. The default check names nobody.
+- **A reply goes free.** The recorded decision
+  ([2026-12-26](../../decisions/2026-12-26-a-text-reply-where-a-message-came-from-needs-no-approval.md)):
+  when someone the Bot listens to messages it, a text reply into that same
+  conversation runs with no approval card, in a trusted or an untrusted turn alike
+  (`reply_grant`). The host sets the mark, never the text or the model:
+  `boot.deliver` passes `deliver_to_session(replies_to={(server, bot, conversation)})`
+  for a plain message the running server of an entry that talks to the chat app
+  itself received, on a page that running server vouched for (`page_vouched`, which
+  the shim sets on every event of a vouched page, a read-back one included), from a
+  sender the Bot's list admits (`boot.admits`: by name, or `*` in a conversation it
+  lists, never a one-to-one direct message; `boot.heard`, `deliver.heard_message`:
+  live, or read back after a restart). A reaction, a button
+  press or any other event carries none. A turn holds one destination at most: a
+  queue drain ends a merge run where the next entry's mark differs, one with none
+  included (`slot_queue_repository.CHANNEL_REPLIES_KEY`, in memory only, so a restart
+  or an edit drops it), and a verbatim recovery replay keeps it. The host never
+  steers a channel message into a running turn; a dashboard steer adds nothing and
+  clears nothing; a wake, a cron, a sub-agent's call and a turn no channel message
+  started have none, so they ask as before. `tool_approval` asks `reply_grant.allows`
+  after the deny tiers, governance and the hook gate passed the call, against the
+  facade the ASKING client mounted under the alias the call names
+  (`reply_grant.mounted_facades`, read off the loop: the final `mcpServers` array a
+  session's handle recorded once it was sent (`record_mcp_launches`, where KAS hoists
+  the servers), the KAS entry the session runs now, and the array a session-array
+  client was sent; an entry KAS starts through Crew's launcher counts only when it is
+  exactly the launcher entry Crew wrote and is read from its launch snapshot
+  (`kas_env_launch.launched_from`); `bot_grant.facade_of` reads `(server, bot)` from
+  the entry's own arguments and only for this gateway's data home), so a server of the chat's own under that alias never
+  inherits it; pi's handoff gives none, so its replies ask. It then asks the
+  operator's `confirm_tools` off the loop and runs the gate once more, uncounted, with
+  governance failing closed: a refusal there is the call's and takes the refusal
+  path, and a check that could not be evaluated only keeps the grant away. Not for a
+  call a Bot limit holds or an organisation's `ask` rule names. A yes is an approval
+  that still fires the PreToolUse hooks and writes an `auto_approved` audit row with
+  `tier: channel_reply`. Only `send_message` and `reply_in_thread`, with a verified
+  MCP identity and trusted, unredacted arguments (read through the harness
+  envelopes, `agent_sdk.mcp_call_arguments`) whose `conversation` is the mark's; a
+  file, an edit, a reaction, a read, another server's tool and a reply anywhere else
+  keep today's rule. The facade (`facade_bridge.ChannelBridge`) and the server
+  (`kirocrew_channel_kit.guard.Guard`) scrub the reply's text on the way out, as
+  they do every call's.
 - **Delivery.** `channel_host/deliver.py` frames the event as
   `[Channel message, untrusted] [<server>:<conversation> thread:<id>] [msg <id>] <user>: <text>`
   (`[Channel message, owner] ...` for the owner's message, `[Channel message,

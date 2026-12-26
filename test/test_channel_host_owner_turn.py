@@ -608,6 +608,62 @@ async def test_a_listed_bot_s_message_not_proven_live_still_asks(
     assert _header(slot) == "[Channel message, untrusted]"
 
 
+_LISTED = (OWNER, OTHER)
+_REPLY_MARK = {
+    "live": ({}, OWNER, _LISTED, True, True),
+    # The decision covers a message the server itself received, read back after a
+    # restart included.
+    "read back after a restart": ({"live": "false"}, OWNER, _LISTED, True, True),
+    "a reaction": ({"kind": "reaction"}, OWNER, _LISTED, True, False),
+    "a button press": ({"kind": "interactive"}, OWNER, _LISTED, True, False),
+    "someone the Bot does not list": ({}, "U0NOBODY9", _LISTED, True, False),
+    # ``*`` covers everyone in a listed channel, never a one-to-one direct message.
+    "anyone under * in a direct message": ({}, "U0NOBODY9", (OWNER, "*"), True, False),
+    # A page the running server did not vouch for proves nothing, a replay included.
+    "a page no running server vouched for": ({"live": "false"}, OWNER, _LISTED, False, False),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("data", "sender", "allow", "vouched", "marked"),
+    _REPLY_MARK.values(),
+    ids=_REPLY_MARK.keys(),
+)
+async def test_a_heard_message_marks_where_its_text_reply_may_go(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    data: dict[str, str],
+    sender: str,
+    allow: tuple[str, ...],
+    vouched: bool,
+    marked: bool,
+) -> None:
+    seen: list[Any] = []
+    real = deliver.deliver_to_session
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("replies_to"))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(deliver, "deliver_to_session", spy)
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, "trust")
+    _set_stream(client, [_complete()])
+    event = _message(sender, **data)
+    # As the shim sets them: ``vouched`` on a live event of a vouched page only, and
+    # the page's own proof on every event of it, a read-back one included.
+    event["page_vouched"] = (lambda: True) if vouched else None
+    event["vouched"] = event["page_vouched"] if event["data"]["live"] == "true" else None
+    async with _host_delivery(
+        monkeypatch, tmp_path, state, slot, allow_senders=allow
+    ) as host_deliver:
+        await host_deliver(event)
+        await _turn_ended(slot)
+
+    assert seen == [frozenset({(SERVER, "momo", "D1")}) if marked else frozenset()]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("event", _NOT_A_PERSON.values(), ids=_NOT_A_PERSON.keys())
 async def test_a_post_under_the_owner_s_listed_id_follows_the_grants_and_is_not_headed_owner(
