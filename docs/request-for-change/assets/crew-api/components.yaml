@@ -1286,6 +1286,10 @@ components:
               type: boolean
               description: 'Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be
                 used. False to an app credential: only the machine owner manages them.'
+            owner_bot_mcp_servers:
+              type: boolean
+              description: 'Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684: whether /v1/crew/owner/bots/{slug}/mcp-servers is
+                served. False to an app credential: only the machine owner may call it.'
         agents:
           type: object
           additionalProperties:
@@ -4900,6 +4904,27 @@ components:
                   message: The first result of this Idempotency-Key is no longer kept; it is not run again.
                   param: null
                   request_id: req_01JBXQ4K7Y2M
+    NotFoundOwnerBotMcp:
+      description: '404 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: not_found. No quota headers.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Crew-API-Version:
+          $ref: '#/components/headers/Crew-API-Version'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            not_found:
+              summary: No Bot has this slug, or the Bot has no MCP server of its own by that name.
+              value:
+                error:
+                  type: not_found_error
+                  code: not_found
+                  message: This Bot has no MCP server of its own by that name.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
     NotFoundOwnerWake:
       description: '404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-24). No quota
         headers.'
@@ -5144,6 +5169,45 @@ components:
                   type: conflict_error
                   code: idempotency_key_in_use
                   message: A request with this Idempotency-Key is still running; retry after it ends.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+    ConflictOwnerBotMcp:
+      description: '409 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: ambiguous_slug, bot_file_required, invalid_spec. No quota headers.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Crew-API-Version:
+          $ref: '#/components/headers/Crew-API-Version'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            ambiguous_slug:
+              summary: Several Bots share this slug; name one with member.
+              value:
+                error:
+                  type: conflict_error
+                  code: ambiguous_slug
+                  message: Several Bots share this slug; name one with member.
+                  param: member
+                  request_id: req_01JBXQ4K7Y2M
+            bot_file_required:
+              summary: This Bot has no agent file of its own.
+              value:
+                error:
+                  type: conflict_error
+                  code: bot_file_required
+                  message: This Bot has no agent file of its own.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            invalid_spec:
+              summary: The Bot's agent file is not a valid agent; correct it first.
+              value:
+                error:
+                  type: conflict_error
+                  code: invalid_spec
+                  message: The Bot's agent file is not a valid agent; correct it first.
                   param: null
                   request_id: req_01JBXQ4K7Y2M
     ConflictNoQuota:
@@ -5773,6 +5837,54 @@ components:
                   type: server_error
                   code: store_unavailable
                   message: The Bot's memory store cannot be opened, so its chat does not open.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+    OwnerBotMcpUnavailable:
+      description: '503 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: instance_unavailable, prune_in_progress, audit_unavailable (the audit log cannot start), capabilities_unavailable (a file could not be read, or not in time). No quota headers.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Crew-API-Version:
+          $ref: '#/components/headers/Crew-API-Version'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            instance_unavailable:
+              summary: The crew is offline; usually answered before the request reaches the gateway.
+              value:
+                error:
+                  type: server_error
+                  code: instance_unavailable
+                  message: The crew is offline; usually answered before the request reaches the gateway.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            prune_in_progress:
+              summary: The Bot roster is being tidied; retry later.
+              value:
+                error:
+                  type: server_error
+                  code: prune_in_progress
+                  message: The Bot roster is being tidied; retry later.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            audit_unavailable:
+              summary: The audit log is not available.
+              value:
+                error:
+                  type: server_error
+                  code: audit_unavailable
+                  message: The audit log is not available.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            capabilities_unavailable:
+              summary: The Bot's agent file could not be read.
+              value:
+                error:
+                  type: server_error
+                  code: capabilities_unavailable
+                  message: The Bot's agent file could not be read.
                   param: null
                   request_id: req_01JBXQ4K7Y2M
     OwnerUnavailable:

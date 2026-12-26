@@ -948,6 +948,35 @@ fn inline_artifact_comments_keep_unknown_timestamps() {
 }
 
 #[test]
+fn a_bots_servers_decode_whatever_an_app_registered() {
+    let payload = serde_json::json!({"object": "list", "revision": "r1", "data": [
+        {"object": "crew.bot_mcp_server", "name": "notes:args", "revision": "r1",
+         "command": "/n", "args": [], "env": {}, "status": {"state": "not_checked"}},
+        {"object": "crew.bot_mcp_server", "name": "notes:text", "revision": "r1",
+         "command": "/n", "args": ["80"],
+         "env": {"PORT": {"set": true, "stored_in": "app_registration"}},
+         "status": {"state": "not_checked"}},
+        {"object": "crew.bot_mcp_server", "name": "notes:none", "revision": "r1",
+         "status": {"state": "not_checked"}},
+        {"object": "crew.bot_mcp_server", "name": "later", "revision": "r1",
+         "url": "https://a.example.com/",
+         "headers": {"A": {"set": true, "stored_in": "somewhere_new"}},
+         "status": {"state": "not_checked"}}
+    ]});
+    let listed: types::OwnerBotMcpServerList = serde_json::from_value(payload.clone()).unwrap();
+    assert_eq!(listed.data.len(), 4);
+    assert!(listed.data[2].command.is_none());
+    assert_eq!(
+        serde_json::to_value(&listed.data[1]).unwrap(),
+        payload["data"][1]
+    );
+    assert_eq!(
+        serde_json::to_value(&listed.data[3]).unwrap(),
+        payload["data"][3]
+    );
+}
+
+#[test]
 fn a_credential_in_a_response_type_is_not_printed_by_debug() {
     let token: types::EntryToken = serde_json::from_value(serde_json::json!({
         "access_token": "tok_secret", "token_type": "Bearer", "expires_in": 300, "grant_id": "grt_1",

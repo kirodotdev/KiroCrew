@@ -300,6 +300,8 @@ GET /v1/crew/grant
 GET /v1/crew/info
 GET /v1/crew/owner/approvals
 GET /v1/crew/owner/approvals/{approval_id}
+GET /v1/crew/owner/bots/{slug}/mcp-servers
+GET /v1/crew/owner/bots/{slug}/mcp-servers/{server}
 GET /v1/crew/owner/cards
 GET /v1/crew/owner/grant-requests
 GET /v1/crew/owner/grant-requests/{request_id}

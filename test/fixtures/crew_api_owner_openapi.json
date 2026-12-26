@@ -720,6 +720,159 @@
         }
       }
     },
+    "/v1/crew/owner/bots/{slug}/mcp-servers": {
+      "get": {
+        "operationId": "get_v1_crew_owner_bots_slug_mcp_servers",
+        "summary": "A Bot's own MCP servers (Owner view)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "description": "The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "member",
+            "in": "query",
+            "required": false,
+            "description": "The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The servers the Bot's file adds",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              },
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotMcpServerList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/agents/{name}/capabilities"
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/mcp-servers/{server}": {
+      "get": {
+        "operationId": "get_v1_crew_owner_bots_slug_mcp_servers_server",
+        "summary": "One of a Bot's MCP servers (Owner view)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "description": "The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "server",
+            "in": "path",
+            "required": true,
+            "description": "The MCP server's name. A new one is 1 to 128 letters, digits, '.', '_' or '-', starts with a letter or digit and holds no '..'.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "member",
+            "in": "query",
+            "required": false,
+            "description": "The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The server",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              },
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotMcpServer"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/agents/{name}/capabilities"
+      }
+    },
     "/v1/crew/owner/bots/{slug}/goals": {
       "get": {
         "operationId": "get_v1_crew_owner_bots_slug_goals",
@@ -1459,6 +1612,127 @@
         "type": "object",
         "required": ["object", "id", "bot", "slug", "ref", "status", "waiting"],
         "properties": {"object": {"const": "bot.wake"}, "id": {"type": "string"}, "bot": {"type": "string"}, "slug": {"type": "string"}, "ref": {"type": "string"}, "status": {"enum": ["started", "queued"]}, "waiting": {"type": "integer"}}
+      },
+      "OwnerBotMcpServerStatus": {
+        "type": "object",
+        "required": ["state"],
+        "properties": {
+          "state": {
+            "type": "string",
+            "description": "Open enum: treat an unknown value as not known. not_checked does not mean the server works."
+          }
+        }
+      },
+      "OwnerBotMcpServer": {
+        "type": "object",
+        "required": [
+          "object",
+          "name",
+          "revision",
+          "status"
+        ],
+        "properties": {
+          "object": {
+            "const": "crew.bot_mcp_server"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string",
+            "description": "The agent file's revision; a write sends it back."
+          },
+          "command": {
+            "type": "string",
+            "description": "Only on a command server."
+          },
+          "args": {
+            "type": "array",
+            "description": "Only on a command server.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": [
+                "set",
+                "stored_in"
+              ],
+              "properties": {
+                "set": {
+                  "type": "boolean",
+                  "description": "Whether it has a value that is not empty."
+                },
+                "stored_in": {
+                  "type": "string",
+                  "examples": [
+                    "agent_file",
+                    "app_registration",
+                    "vault"
+                  ]
+                }
+              }
+            },
+            "description": "Only on a command server."
+          },
+          "url": {
+            "type": "string",
+            "description": "Only on a URL server."
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": [
+                "set",
+                "stored_in"
+              ],
+              "properties": {
+                "set": {
+                  "type": "boolean",
+                  "description": "Whether it has a value that is not empty."
+                },
+                "stored_in": {
+                  "type": "string",
+                  "examples": [
+                    "agent_file",
+                    "app_registration",
+                    "vault"
+                  ]
+                }
+              }
+            },
+            "description": "Only on a URL server."
+          },
+          "status": {
+            "$ref": "#/components/schemas/OwnerBotMcpServerStatus"
+          }
+        }
+      },
+      "OwnerBotMcpServerList": {
+        "type": "object",
+        "required": [
+          "object",
+          "revision",
+          "data"
+        ],
+        "properties": {
+          "object": {
+            "const": "list"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OwnerBotMcpServer"
+            }
+          }
+        }
       },
       "OwnerBotGoals": {
         "type": "object",

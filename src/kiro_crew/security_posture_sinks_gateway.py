@@ -1063,6 +1063,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "never logged or audited.",
     ),
     (
+        "Crew API Bot MCP servers",
+        "dashboard/crew_api_owner_bot_mcp.py",
+        "Each server row served by /v1/crew/owner/bots/{slug}/mcp-servers to the machine "
+        "owner: an environment variable or header is its redacted name and whether it is "
+        "set, never its value; the command, arguments and URL pass the Capabilities page's "
+        "view, which masks a credential it recognizes. An error is logged by its type alone.",
+    ),
+    (
         "Crew API Kiro bot messaging timeline",
         "dashboard/crew_api_bot_messaging.py",
         "The text of each message row served by /v1/crew/bot-messaging/* to the owner "

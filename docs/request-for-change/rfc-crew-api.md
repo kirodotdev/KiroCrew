@@ -736,6 +736,7 @@ concurrency or wake limit was hit).
 | 409 | `conflict_error` | `channel_paused`, `channel_closed` | Planned, proposed amendment, 2026-12-16: a Bot posted in a paused channel, or anyone posted or added a member in a closed one |
 | 409 | `conflict_error` | `artifact_conflict` | Proposed, 2026-12-23: on `PATCH /v1/crew/artifacts/{artifact_id}` with `expected_token`, the content changed since the read that gave the token. Nothing was written; read the artifact again |
 | 409 | `conflict_error` | `name_taken` | Proposed, 2026-12-16: on `POST /v1/crew/bot-messaging/channels`, a Kiro bot messaging channel of that name exists |
+| 409 | `conflict_error` | `bot_file_required`, `invalid_spec` | Owner tier only, amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684: on `/v1/crew/owner/bots/{slug}/mcp-servers`, the Bot has no agent file of its own to hold a server, or that file is not a valid agent (a server's `autoApprove` that is not a list of tool names counts) |
 | 410 | `resync_required_error` | `resync_required` | The event cursor is stale or untrustworthy; the body carries `oldest_seq` and `latest_seq` |
 | 413 | `invalid_request_error` | `payload_too_large` | Input too large |
 | 415 | `invalid_request_error` | `unsupported_media_type`, `unsupported_content_encoding` | Proposed, 2026-12-23: on `POST /v1/crew/chats` and `POST /v1/crew/chats/{chat_id}/messages`, a body whose `Content-Type` is not JSON, or a compressed body; on `PATCH /v1/crew/chats/{chat_id}` (proposed, 2026-12-25: and on the `POST`s under `/v1/crew/inbound-webhooks`), the first only; on `POST /v1/crew/owner/bots/{slug}/wake` (Owner tier; amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713), a body not declared `application/json` |
@@ -751,6 +752,7 @@ concurrency or wake limit was hit).
 | 503 | `server_error` | `instance_unavailable` | The user's Kiro Crew is offline |
 | 503 | `server_error` | `prune_in_progress` | Only on endpoints that read the Bot roster: the gateway is still tidying it after a start. Proposed, 2026-12-23: also on a `POST` under `/v1/crew/chats`. Proposed, 2026-12-25: also on a `POST` or `DELETE` under `/v1/crew/inbound-webhooks` |
 | 503 | `server_error` | `audit_unavailable` | Owner tier only, proposed amendment, 2026-12-18: on `PATCH /v1/crew/owner/bots/{slug}`, a change that gives the Bot more trust could not be recorded, so it was not made |
+| 503 | `server_error` | `capabilities_unavailable` | Owner tier only, amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684: on `/v1/crew/owner/bots/{slug}/mcp-servers`, the Bot's agent file could not be read |
 
 Both `type` and `code` are open sets: a client treats an unknown `code` by its HTTP status.
 
@@ -1296,6 +1298,35 @@ The setting is changed in the config file or with `kirocrew config set`. The set
 `PATCH /api/config/kirocrew`, does not change it.
 
 The Kiro relay is a separate path with its own rules and is outside this amendment.
+
+**A Bot's MCP servers** (amendment, 2026-12-23; accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684). An owner who runs a gateway with no
+dashboard can read the tools a Bot has:
+
+| Method | Path | Phase | Purpose |
+|---|---|---|---|
+| GET | `/v1/crew/owner/bots/{slug}/mcp-servers` | 1b | List the servers the Bot's own agent file adds, each with its status |
+| GET | `/v1/crew/owner/bots/{slug}/mcp-servers/{server}` | 1b | Read one |
+
+1. A server is a command this machine runs, or a URL. Only the machine owner may call these routes,
+   because a server's definition says what program runs here. An app, a teammate, the entry port and an
+   internal caller get 403 `owner_only`. `HEAD` answers as `GET` does.
+2. No answer, error or log line carries the value of an environment variable or a header. A read says
+   for each name whether it is set and where it is kept (`stored_in`): `agent_file`, the Bot's file;
+   `app_registration`, the registration of the enabled app that brought the server, which the
+   worker starts it from; or `vault`. A client treats a value it does not know as an unknown
+   source. A credential in an argument or a URL cannot
+   always be recognized, so secrets belong in `env` and `headers`.
+3. A file whose server holds `autoApprove` as anything but a list of tool names is 409 `invalid_spec`,
+   the code a list holding anything but a name already gets. It is never read as a list of letters.
+4. The servers reach the Bot's worker sessions, not the Bot's own chat, as in the dashboard. A
+   `POST /v1/responses` turn that names the Bot runs in the Bot's chat session, so it does not have them.
+5. A status is `disabled` or `not_checked`. Values will be added, so a client treats one it does not know
+   as not known. `not_checked` does not mean the server works: no route here tries a server.
+
+Adding, changing and removing a server are not served yet.
+
+The feature `owner_bot_mcp_servers` of `GET /v1/crew/capabilities` says the routes are served; an app
+reads it as `false`.
 
 #### Remote owner credential
 

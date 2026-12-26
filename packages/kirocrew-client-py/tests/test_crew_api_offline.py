@@ -572,6 +572,23 @@ def test_an_enum_in_a_request_stays_strict() -> None:
         models.OwnerApprovalDecision.model_validate({"decision": "allow_always"})
 
 
+def test_a_bots_servers_decode_whatever_an_app_registered() -> None:
+    """No launch line, empty arguments, and a place or state a later server names."""
+    row = {"object": "crew.bot_mcp_server", "revision": "r1", "status": {"state": "not_checked"}}
+    kept = {"set": True, "stored_in": "app_registration"}
+    data = [
+        {**row, "name": "notes:args", "command": "/n", "args": [], "env": {}},
+        {**row, "name": "notes:text", "command": "/n", "args": ["80"], "env": {"PORT": kept}},
+        {**row, "name": "notes:none"},
+        {**row, "name": "later", "url": "https://a.example.com/", "headers": {"A": {"set": True, "stored_in": "somewhere_new"}}},
+    ]
+    listed = models.OwnerBotMcpServerList.model_validate({"object": "list", "revision": "r1", "data": data})
+    assert [server.args for server in listed.data] == [[], ["80"], None, None]
+    assert listed.data[1].env and listed.data[1].env["PORT"].stored_in == "app_registration"
+    assert listed.data[2].command is None and listed.data[2].env is None
+    assert listed.data[3].headers and listed.data[3].headers["A"].stored_in == "somewhere_new"
+
+
 def _acrew(handler: Any, **kw: Any) -> AsyncCrew:
     return AsyncCrew("http://crew.test", http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)), **kw)
 

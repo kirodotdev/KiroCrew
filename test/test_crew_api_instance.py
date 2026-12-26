@@ -82,6 +82,7 @@ async def test_the_owner_gets_the_capabilities_this_gateway_serves(monkeypatch) 
                 "file_uploads",
                 "inbound_webhooks",
                 "tool_call_details",
+                "owner_bot_mcp_servers",
             }
             for name in instance.FEATURES
         },
@@ -115,6 +116,7 @@ def test_no_feature_is_reported_that_no_route_serves() -> None:
             "file_uploads",
             "inbound_webhooks",
             "tool_call_details",
+            "owner_bot_mcp_servers",
         }
     )
     assert instance.SERVED_FEATURES <= set(instance.FEATURES)

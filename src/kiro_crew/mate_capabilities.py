@@ -17,6 +17,8 @@ import copy
 import hashlib
 import json
 import logging
+import os
+import stat
 from pathlib import Path
 from typing import Any, Callable
 
@@ -33,6 +35,10 @@ SECTIONS = agent_state.CAPABILITY_SECTIONS
 #: A file field a Bot edit can take out that is not a capability row: the file's
 #: own ``toolsSettings`` (from an add or the upgrade move), one tool's entry per ``remove``.
 TOOLS_SETTINGS = "toolsSettings"
+
+#: How often the fence compares a path with the Bot's own name. A save can land between
+#: the two looks of one comparison and make one file look like two.
+_IDENTITY_LOOKS = 3
 
 
 def skill_catalog(member: str, catalog: Callable[[str], dict[str, str]]) -> dict[str, str]:
@@ -93,16 +99,55 @@ def _revision(spec: Any) -> str:
     return _digest(spec)
 
 
-def _load_spec(member: str) -> tuple[Any, dict]:
-    """Read the owned mate spec; refuse a path that escapes the mate dir."""
-    from kiro_crew.agent import _read_spec_capped, _spec_path_is_safe
+def _names_another_file(own: Path) -> Callable[[Path], bool]:
+    """Whether a path is not the file at *own*: the reader's fence for a Bot's own file.
+
+    The reader follows a link at the name and asks this about where it led, then about
+    the path of the file it opened. The answer is the file's identity, never its spelling:
+    one folder can hold two names that differ only in case. A link at the name is refused,
+    so one put there after the checks in :func:`_load_spec` is never read as this Bot's
+    file. A name that is gone raises ``OSError``, which the reader takes as a failed read.
+    """
+    replaced = own.parent.resolve() / f"{own.name} (deleted)"
+
+    def other(path: Path) -> bool:
+        if path == replaced:
+            # Linux marks the name of a file that was replaced after it was opened. A file
+            # that really has the marked name is another file.
+            return os.path.lexists(replaced)
+        for _ in range(_IDENTITY_LOOKS):
+            at_name = os.lstat(own)
+            if not stat.S_ISREG(at_name.st_mode):
+                return True
+            if os.path.samestat(at_name, os.stat(path)):
+                return False
+        return True
+
+    return other
+
+
+def _load_spec(member: str, *, unread: list[Path] | None = None) -> tuple[Any, dict]:
+    """Read the owned mate spec; refuse a path that escapes the mate dir.
+
+    The file that is read is the one at the Bot's own name, never one a link there leads
+    to (:func:`_names_another_file`). *unread*, when given, gets the path when the refusal
+    came from a disk that failed the read rather than from a file that was refused.
+    """
+    from kiro_crew.agent import _read_spec_capped, _spec_path_shape_refusal
     from kiro_crew.agent_capabilities import CapabilityError
 
     root = mate_agents_dir()
     path = mate_config_path(member)
-    if not _spec_path_is_safe(path, root):
+    try:
+        refusal = _spec_path_shape_refusal(path, root)
+        fence = _names_another_file(path)
+    except (OSError, RuntimeError) as exc:
+        if unread is not None and isinstance(exc, OSError):
+            unread.append(path)
+        raise CapabilityError("invalid_spec") from None
+    if refusal is not None:
         raise CapabilityError("invalid_spec")
-    spec = _read_spec_capped(path)
+    spec = _read_spec_capped(path, fence=fence, unread=unread)
     if not isinstance(spec, dict):
         raise CapabilityError("invalid_spec")
     if "systemPrompt" in spec:

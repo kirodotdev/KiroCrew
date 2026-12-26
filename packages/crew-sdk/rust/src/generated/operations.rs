@@ -100,6 +100,8 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "delete_owner_bot_key_result", id: "deleteOwnerBotKeyResult", spec_id: "delete_v1_crew_owner_bots_slug_goals_key_results_kr_id", method: "DELETE", path: "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "cancel_owner_bot_key_result_removal", id: "cancelOwnerBotKeyResultRemoval", spec_id: "post_v1_crew_owner_bots_slug_goals_key_results_kr_id_restore", method: "POST", path: "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "update_owner_bot_goal", id: "updateOwnerBotGoal", spec_id: "put_v1_crew_owner_bots_slug_goals_long_term", method: "PUT", path: "/v1/crew/owner/bots/{slug}/goals/long-term", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "list_owner_bot_mcp_servers", id: "listOwnerBotMcpServers", spec_id: "get_v1_crew_owner_bots_slug_mcp_servers", method: "GET", path: "/v1/crew/owner/bots/{slug}/mcp-servers", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "get_owner_bot_mcp_server", id: "getOwnerBotMcpServer", spec_id: "get_v1_crew_owner_bots_slug_mcp_servers_server", method: "GET", path: "/v1/crew/owner/bots/{slug}/mcp-servers/{server}", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_owner_bot_wake", id: "createOwnerBotWake", spec_id: "post_v1_crew_owner_bots_slug_wake", method: "POST", path: "/v1/crew/owner/bots/{slug}/wake", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_owner_cards", id: "listOwnerCards", spec_id: "get_v1_crew_owner_cards", method: "GET", path: "/v1/crew/owner/cards", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "decide_owner_card", id: "decideOwnerCard", spec_id: "post_v1_crew_owner_cards_card_id_decision", method: "POST", path: "/v1/crew/owner/cards/{card_id}/decision", tier: "owner", phase: "1b", status: "available", stream_event: None },
@@ -1749,6 +1751,50 @@ pub async fn update_owner_bot_goal(crew: &Crew, slug: &str, body: &types::OwnerG
     let mut call = Call::new("PUT", "/v1/crew/owner/bots/{slug}/goals/long-term", vec![("slug", slug.to_string())], &[Auth::Bearer]);
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
     call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`list_owner_bot_mcp_servers`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListOwnerBotMcpServersParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).
+    pub member: Option<String>,
+}
+
+/// A Bot's own MCP servers (Owner view)
+///
+/// `GET /v1/crew/owner/bots/{slug}/mcp-servers`.
+///
+/// Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684. The MCP servers in the Bot's own agent file, with the file's revision and each server's status. They reach the Bot's worker sessions, its scheduled jobs and the agents it spawns, not the Bot's own chat, nor a POST /v1/responses turn that names the Bot: that turn runs in the Bot's chat session. The servers every worker has are not listed. No environment variable's or header's value is in an answer: each name says whether it is set and where it is kept. A credential recognized in the command, an argument or the URL is shown as [REDACTED], but one in a plain argument cannot be recognized, so a secret belongs in env or headers. 409 bot_file_required when the Bot shares an agent template and has no agent file of its own. 409 invalid_spec when that file is not a valid agent, the safe read refuses it (a link, broken or not, a hard link, over the size limit), or a server's autoApprove in it is not a list of tool names. 503 capabilities_unavailable when the disk fails the read of that file, or of the agent file every Bot's workers share; the message says which. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+pub async fn list_owner_bot_mcp_servers(crew: &Crew, slug: &str, params: &ListOwnerBotMcpServersParams) -> Result<types::OwnerBotMcpServerList, Error> {
+    let mut call = Call::new("GET", "/v1/crew/owner/bots/{slug}/mcp-servers", vec![("slug", slug.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.member { call.query.push(("member", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`get_owner_bot_mcp_server`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GetOwnerBotMcpServerParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).
+    pub member: Option<String>,
+}
+
+/// One of a Bot's MCP servers (Owner view)
+///
+/// `GET /v1/crew/owner/bots/{slug}/mcp-servers/{server}`.
+///
+/// Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684. One row of GET /v1/crew/owner/bots/{slug}/mcp-servers. 404 not_found when the Bot's file adds no server of that name. 409 bot_file_required when the Bot shares an agent template and has no agent file of its own. 409 invalid_spec when that file is not a valid agent, the safe read refuses it (a link, broken or not, a hard link, over the size limit), or a server's autoApprove in it is not a list of tool names. 503 capabilities_unavailable when the disk fails the read of that file, or of the agent file every Bot's workers share; the message says which. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+pub async fn get_owner_bot_mcp_server(crew: &Crew, slug: &str, server: &str, params: &GetOwnerBotMcpServerParams) -> Result<types::OwnerBotMcpServer, Error> {
+    let mut call = Call::new("GET", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}", vec![("slug", slug.to_string()), ("server", server.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.member { call.query.push(("member", one.to_string())); }
     let expect = Expect::Json(&[200]);
     crew.send(call, expect).await?.json().await
 }

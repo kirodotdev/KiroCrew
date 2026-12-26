@@ -317,8 +317,9 @@ def make_lts_gate_middleware(
             and _is_spa_shell_request(request)
         ):
             return await spa_shell_handler(request)
-        if answers_refusals_in_contract_shape(path):
-            # The same refusal, raised as the gate raises it, in the Crew API body.
+        if answers_refusals_in_contract_shape(request.rel_url.raw_path):
+            # The same refusal, raised as the gate raises it, in the Crew API body. The
+            # path as sent: a decoded ``%2F`` in a server name would add a segment.
             refused = contract_error(
                 403,
                 ERROR_CODE,
