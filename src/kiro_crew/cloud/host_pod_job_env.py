@@ -468,6 +468,21 @@ def _text(data: bytearray) -> str:
     return data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
+def fence_record(path: str) -> dict:
+    """The record at *path* that is about to be rewritten: empty when there is none or it
+    is not one. A file that cannot be opened raises, never an empty record written over it."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except FileNotFoundError:
+        return {}
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def run_bounded(
     argv: list, *, timeout: float, env: dict, cwd: "str | None" = None, input: "str | None" = None
 ) -> "subprocess.CompletedProcess[str]":

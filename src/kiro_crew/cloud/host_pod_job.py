@@ -1056,7 +1056,7 @@ def fence(name: str) -> None:
         return
     # One entry per record: two gateways' clocks are never compared.
     owner, path = os.environ.get(OWNER_ENV, ""), os.path.join(ROOT, FENCE_LEAF % name)
-    seen = read_json(path)
+    seen = job_env.fence_record(path)
     last = seen.get(owner)
     if isinstance(last, int) and last >= int(sent):
         raise JobError("superseded", "a later up or down of this pod reached the host first")

@@ -13,6 +13,7 @@ from aiohttp import web
 from kiro_crew.apps import owner_action_calls
 from kiro_crew.apps.route_registry import ROUTE_FAILED
 from kiro_crew.owner_actions import requests as flow
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 APP = "fleet-app"
 PERFORM = {"owner_action": {"phase": "perform"}}
@@ -71,11 +72,11 @@ def test_cancelling_the_caller_still_cancels_the_app_call() -> None:
         task = asyncio.ensure_future(
             owner_action_calls._in_gateway(_Registry(handler), APP, "/act", PERFORM)
         )
-        await asyncio.wait_for(parked.wait(), 5)
+        await asyncio.wait_for(parked.wait(), FALLBACK_TIMEOUT_SECS)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        await asyncio.wait_for(stopped.wait(), 5)
+        await asyncio.wait_for(stopped.wait(), FALLBACK_TIMEOUT_SECS)
         return True
 
     assert asyncio.run(scenario())

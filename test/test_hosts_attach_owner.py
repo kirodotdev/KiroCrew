@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -163,7 +164,7 @@ def test_a_check_claiming_while_a_clean_deletes_keeps_its_new_folder(
     real = shutil.which("rm")
     (shims / "rm").write_text(
         "#!/bin/sh\n"
-        f'if [ "$1" = -rf ]; then {real} -f -- "$3/{ae.OWNER_FILE}"; sh {check}; fi\n'
+        f'if [ "$1" = -rf ]; then {real} -f -- "$3/{ae.OWNER_FILE}"; sh {shlex.quote(str(check))}; fi\n'
         f'exec {real} "$@"\n',
         encoding="utf-8",
     )

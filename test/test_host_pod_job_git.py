@@ -32,6 +32,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from git_maintenance_helpers import git_global_config_text
 from host_pod_git_helpers import git as _git
 
 from kiro_crew.apps import host_pods_sdk
@@ -69,7 +70,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     y, cy = _upstream(tmp_path, "y")
     config = tmp_path / "gitconfig"
     config.write_text(
-        f'[url "{x.as_uri()}"]\n\tinsteadOf = {X_URL}\n'
+        git_global_config_text() + f'[url "{x.as_uri()}"]\n\tinsteadOf = {X_URL}\n'
         f'[url "{y.as_uri()}"]\n\tinsteadOf = {Y_URL}\n',
         encoding="utf-8",
     )
