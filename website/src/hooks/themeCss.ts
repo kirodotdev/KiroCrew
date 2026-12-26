@@ -531,7 +531,7 @@ const _DECL_DENY_RE =
 
 // Mirror of the backend `_css_external_image_set`: image-set() takes a bare
 // STRING as an image URL, with no url( in front. Its argument is walked with
-// parentheses balanced at any depth (a gradient holding rgba() before the
+// parentheses balanced at any depth (a gradient holding a color function before the
 // string) and strings skipped whole; an http(s) or protocol-relative string is
 // external, and so is a var() (its string is set elsewhere and substituted
 // here). data: and pack-relative strings stay allowed.
