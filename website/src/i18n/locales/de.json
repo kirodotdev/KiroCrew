@@ -5112,6 +5112,16 @@
       "your_role": "Deine Rolle",
       "translucent_panels_short_desc": "Lass Inhalte durch die obere Leiste und das Nachrichtenfeld scheinen, wie Milchglas."
     },
+    "pageIntro": {
+      "schedule_title": "Neu hier? Was ein Zeitplan ist",
+      "schedule_body": "Ein Zeitplan führt eine Aufgabe zu festen Zeiten aus und meldet dir das Ergebnis, auch wenn dieses Fenster geschlossen ist. Beispiel: jeden Werktag um 8:45 Uhr ein Überblick über deine Pull Requests.",
+      "schedule_body_while_running": "Ein Zeitplan führt eine Aufgabe zu festen Zeiten aus und meldet dir das Ergebnis, solange Crew läuft. Beispiel: jeden Werktag um 8:45 Uhr ein Überblick über deine Pull Requests.",
+      "schedule_example_prompt": "Gib mir jeden Werktag um 8:45 Uhr einen Überblick über meine offenen Pull Requests",
+      "set_up_in_chat": "Im Chat einrichten",
+      "turn_off": "Seitenanleitungen ausschalten",
+      "close": "Diese Anleitung schließen",
+      "save_failed": "Deine Auswahl konnte nicht gespeichert werden. Schließe die Seitenanleitung beim nächsten Besuch noch einmal."
+    },
     "pastedChip": {
       "collapse_paste": "Einfügung einklappen",
       "expand_paste": "Einfügung aufklappen",
@@ -13490,7 +13500,7 @@
         "crew_reply_status": "Worker-Status unter der Antwort",
         "crew_reply_status_desc": "Eine Zeile unter der neuesten Antwort eines conductors zeigt, was seine Worker tun. Ein Klick öffnet Worker.",
         "first_run_cards": "Drei Startkarten in einem neuen Chat",
-        "first_run_cards_desc": "Ein Klick auf eine Karte sendet ihren Text sofort.",
+        "first_run_cards_desc": "Ein Klick auf eine Karte sendet ihren Text sofort. Zeigt auch Seitenanleitungen, die sagen, wofür eine Seite da ist.",
         "crew_api_data": "Artifacts über die Crew API",
         "crew_api_data_desc": "Umfasst: die Artifact-Liste, die Versionsliste eines Artifacts und seine Kommentare. Schalte das aus, wenn eine dieser Seiten nicht lädt.",
         "kas_subagents_permissions": "Ein Sub-Agent führt ohne Zustimmung nur aus, was sein Chat ohne Zustimmung ausführt. Eine denyByDefault-Liste gilt weiter, auch wenn die Shell vorab erlaubt ist.",
