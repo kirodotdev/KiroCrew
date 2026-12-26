@@ -538,7 +538,30 @@ def _chat_link(session_key: str) -> str | None:
     return f"/chat?sid={quote(session_key.removeprefix('dashboard:'), safe='')}"
 
 
-def _resource_rows(raw: bytes, service_running: bool = True) -> list[AutomationRow]:
+def _remote_store_raw(home: Path) -> bytes:
+    """The remote (url) subscription file beside the store, ``b""`` when there is none."""
+    from kiro_crew.mcp_gateway.resource_subscription_store import (
+        REMOTE_STORE_LEAF,
+        STORE_DIR_LEAF,
+    )
+
+    try:
+        return (home / STORE_DIR_LEAF / REMOTE_STORE_LEAF).read_bytes()
+    except FileNotFoundError:
+        return b""
+
+
+def _store_holders(raw: bytes) -> list[Any]:
+    doc = json.loads(raw.decode("utf-8"))
+    holders = doc.get("holders") if isinstance(doc, dict) else None
+    if not isinstance(holders, list):
+        raise ValueError("not a subscription store")
+    return holders
+
+
+def _resource_rows(
+    raw: bytes, service_running: bool = True, remote_raw: bytes = b""
+) -> list[AutomationRow]:
     """Each held and each paused URI, in the state the subscription list itself
     shows (``resource_subscriptions._row``: a per-holder or per-URI pause, or the
     daily wake limit). *service_running*: this gateway holds a live subscription
@@ -547,11 +570,21 @@ def _resource_rows(raw: bytes, service_running: bool = True) -> list[AutomationR
     from kiro_crew.dashboard.handlers.resource_subscriptions import rows_for
     from kiro_crew.mcp_gateway.resource_subscription_store import HolderRecord
 
-    doc = json.loads(raw.decode("utf-8"))
-    holders = doc.get("holders") if isinstance(doc, dict) else None
-    if not isinstance(holders, list):
-        raise ValueError("not a subscription store")
-    records = [r for r in (HolderRecord.from_json(entry) for entry in holders) if r is not None]
+    # Remote records live in their own file beside the store (a build that predates
+    # them never rewrites it); one there replaces a same-keyed row of the store.
+    remote = [
+        r
+        for r in (
+            HolderRecord.from_json(e) for e in (_store_holders(remote_raw) if remote_raw else [])
+        )
+        if r is not None
+    ]
+    keys = {r.key for r in remote}
+    records = [
+        r
+        for r in (HolderRecord.from_json(entry) for entry in _store_holders(raw))
+        if r is not None and r.key not in keys
+    ] + remote
     rows = []
     for sub in rows_for(records):
         if not service_running:
@@ -667,7 +700,9 @@ def collect(
         "heartbeat": lambda raw: _heartbeat_rows(raw, heartbeat_running),
         "webhook_source": lambda raw: _webhook_source_rows(raw, legacy_webhook_token),
         "register_hook": _register_hook_rows,
-        "resource_subscription": lambda raw: _resource_rows(raw, subscriptions_running),
+        "resource_subscription": lambda raw: _resource_rows(
+            raw, subscriptions_running, _remote_store_raw(home)
+        ),
     }
     reports = [_report(source, locators[source], build) for source, build in builders.items()]
     hooks = next(r for r in reports if r.source == "webhook_source")

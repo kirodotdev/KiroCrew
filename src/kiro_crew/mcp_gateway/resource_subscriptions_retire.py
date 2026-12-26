@@ -17,11 +17,12 @@ so a patch of the facade reaches it.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Awaitable, Callable, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterable, Optional
 
 from kiro_crew.mcp_gateway.backend_wire import _log_safe_identifier, _tool_call_error_text
 from kiro_crew.mcp_gateway.resource_holder import HANDSHAKE_TIMEOUT_SECS
@@ -59,6 +60,79 @@ def set_active_service(service: Optional[ResourceSubscriptionService]) -> None:
     _ACTIVE = service
 
 
+def _remote_tokens() -> Any:
+    from kiro_crew.mcp_gateway.resource_holder_http import provider_token_reader
+
+    return provider_token_reader
+
+
+async def _remote_still_admitted(
+    record: Any, *, remote_entry: Optional[Callable[[str, str], Awaitable[Any]]] = None
+) -> "bool | str":
+    """Whether the stored remote *record*'s session admits the same url entry now:
+    True, False (no such entry now), or why not when the entry is there.
+
+    Asked through the same lookup a live subscribe uses (*remote_entry*: the
+    session's own provider, so its current agent, work directory and KAS backend,
+    with switch-offs applied; for an open chat whose runtime is not running, the
+    entry read from the identity it was admitted for). No entry, another agent or
+    backend, an entry naming another url, its tools switched off, or another
+    sign-in (another helper or edition provider) leaves the record dormant: a
+    restart never presents the sign-in for a session that would be refused now.
+    """
+    if remote_entry is None or not record.agent:
+        return False
+    from kiro_crew.mcp_gateway.remote_sign_in import same_endpoint
+    from kiro_crew.mcp_gateway.resource_holder_http import (
+        SessionNotLive,
+        entry_sign_in,
+        stored_entry,
+    )
+
+    try:
+        entry = await remote_entry(record.session_key, record.server)
+    except SessionNotLive:
+        # An open chat whose runtime is not running (idle, evicted): its entry is
+        # read from the agent, checkout and engine it was admitted for, as a live
+        # link reads an idle session's, so a restore keeps its wakes.
+        entry = await asyncio.to_thread(
+            stored_entry,
+            record.agent,
+            record.server,
+            record.work_dir,
+            record.session_key,
+            record.backend,
+        )
+
+    # Not admitted: False when the entry is gone or names another url, else why
+    # (the record shows it, so the operator is not sent to subscribe again).
+    if entry is None or not same_endpoint(entry.url, record.url):
+        return False
+    if entry.tools_denied:
+        return (
+            f"{record.server!r} has tools switched off for this session; it resumes "
+            "once they are on again"
+        )
+    if entry.unsupported:
+        return f"{record.server!r} cannot be subscribed now: {entry.unsupported}"
+    if entry_sign_in(entry) != record.sign_in:
+        return (
+            f"{record.server!r} now presents another sign-in; it resumes if the entry "
+            "presents the earlier one again, or unsubscribe these and subscribe again "
+            "under the new one"
+        )
+    # In memory only: the holder this restore starts vouches with the entry just
+    # verified, even if the session's runtime is gone before its first read.
+    record.admitted_entry = entry
+    return True
+
+
+def _remote_connector() -> Any:
+    from kiro_crew.mcp_gateway.resource_holder_http import vetted_connector
+
+    return vetted_connector
+
+
 def active_service() -> Optional[ResourceSubscriptionService]:
     return _ACTIVE
 
@@ -71,8 +145,11 @@ async def start_active_service(
     session_is_closed: SessionClosedCheck = lambda _session_key: False,
     backends_shared: Callable[[], bool] = lambda: True,
     backend_spawn_wait_secs: float = HANDSHAKE_TIMEOUT_SECS,
+    remote_entry: Optional[Any] = None,
+    remote_only: bool = False,
 ) -> ResourceSubscriptionService:
-    """Start the process's service on the broker's socket.
+    """Start the process's service on the broker's socket; with *remote_only* (no
+    broker) it holds remote subscriptions alone.
 
     *sink* is called with the service before it starts and answers the
     :data:`EventSink` every event of that service goes to, so a sink that needs
@@ -87,6 +164,15 @@ async def start_active_service(
         session_is_closed=session_is_closed,
         backends_shared=backends_shared,
         probe_timeout_secs=backend_spawn_wait_secs,
+        remote_entry=remote_entry,
+        remote_tokens=_remote_tokens() if remote_entry is not None else None,
+        remote_connector=_remote_connector() if remote_entry is not None else None,
+        remote_still_admitted=(
+            functools.partial(_remote_still_admitted, remote_entry=remote_entry)
+            if remote_entry is not None
+            else None
+        ),
+        remote_only=remote_only,
     )
     # Bound before anything can emit: nothing does until ``start``.
     service._sink = sink(service)

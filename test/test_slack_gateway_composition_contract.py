@@ -290,6 +290,13 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, manager: 'GatewayManager', approvals: 'LaunchApprovals', "
             "socket_path: 'Path', stubs: 'frozenset[str]', sharing: 'bool') -> 'None'",
         ),
+        ("_start_remote_only_subscriptions", "method", "(self) -> 'None'"),
+        (
+            "_start_resource_subscriptions",
+            "method",
+            "(self, socket_path: 'Callable[[], Path | None]', *, remote_only: 'bool' = False)"
+            " -> 'None'",
+        ),
         ("_mcp_gateway_start_retry_delay", "method", "(self, attempt: 'int') -> 'float'"),
         (
             "_retry_mcp_gateway_start",
@@ -309,6 +316,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, target_env: 'dict[str, str]', *, force: 'bool' = False) -> 'dict[str, str]'",
         ),
         ("_refresh_mcp_resolutions", "async method", "(self) -> 'dict'"),
+        ("_stop_resource_subscriptions", "async method", "(self) -> 'None'"),
         ("_stop_mcp_broker", "async method", "(self) -> 'None'"),
         ("_stop_mcp_broker_for_exit", "async method", "(self) -> 'None'"),
         (

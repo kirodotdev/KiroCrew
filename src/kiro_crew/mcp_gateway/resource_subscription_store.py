@@ -31,9 +31,14 @@ logger = logging.getLogger(__name__)
 
 STORE_DIR_LEAF = "mcp-resource-subscriptions"
 STORE_LEAF = "subscriptions.json"
+#: Remote (url) records, beside :data:`STORE_LEAF`: a build that predates them
+#: rewrites that file from the rows it can read, and never touches this one.
+REMOTE_STORE_LEAF = "remote-subscriptions.json"
 #: Largest serialized Register or initialize container retained in one record.
 RETAINED_CONTAINER_MAX_BYTES = 256 * 1024
 _VERSION = 1
+#: :attr:`HolderRecord.transport` of a remote Streamable HTTP server (§4.11).
+TRANSPORT_HTTP = "http"
 
 
 def serialized_container_size(value: dict[str, Any]) -> int:
@@ -120,18 +125,56 @@ class HolderRecord:
     paused_uris: dict[str, str] = field(default_factory=dict)
     #: Per subscribed URI: its id, instruction and wake budget.
     subscriptions: dict[str, SubscriptionMeta] = field(default_factory=dict)
+    #: ``"http"`` for a remote Streamable HTTP server (§4.11), empty for a stdio
+    #: one. A remote record has no ``register`` or ``initialize`` on disk, so an
+    #: older build skips it as malformed rather than register it as a stub.
+    transport: str = ""
+    #: The remote server's url; empty for a stdio record.
+    url: str = ""
+    #: For a remote record, the agent and work directory its entry was resolved
+    #: for: a restore checks the session still has that entry before dialing.
+    agent: str = ""
+    work_dir: str = ""
+    #: For a remote record, the session engine its entry was read for (it picks
+    #: the spec a restore reads the entry from while the session is idle).
+    backend: str = ""
+    #: For a remote record, the sign-in its link presents (``sign_in_key``: an edition
+    #: provider's name, or a digest of the entry's ``headersHelper`` and owner). A
+    #: name, never a credential.
+    sign_in: str = ""
+    #: In memory only, never stored: the session's url entry its subscribe was
+    #: admitted with, so the holder it starts vouches with it from the first read.
+    admitted_entry: Any = field(default=None, compare=False, repr=False)
+    #: In memory only, never stored: why a running service left this remote record
+    #: unstarted at its restore (§4.11). Listed as paused; a later restore asks again.
+    dormant_reason: str = field(default="", compare=False)
+
+    @property
+    def remote(self) -> bool:
+        return self.transport == TRANSPORT_HTTP
 
     @property
     def key(self) -> tuple[str, str]:
         return (self.session_key, self.server)
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        doc: dict[str, Any] = {
             "session_key": self.session_key,
             "channel_id": self.channel_id,
             "server": self.server,
-            "register": self.register,
-            "initialize": self.initialize,
+        }
+        if self.remote:
+            doc.update(
+                transport=self.transport,
+                url=self.url,
+                agent=self.agent,
+                work_dir=self.work_dir,
+                backend=self.backend,
+                sign_in=self.sign_in,
+            )
+        else:
+            doc.update(register=self.register, initialize=self.initialize)
+        return doc | {
             "uris": list(self.uris),
             "private_backend": self.private_backend,
             "paused_reason": self.paused_reason,
@@ -148,7 +191,21 @@ class HolderRecord:
             return None
         if not raw.get("session_key") or not raw.get("server"):
             return None
-        register, initialize = raw.get("register"), raw.get("initialize")
+        transport, url = raw.get("transport", ""), raw.get("url", "")
+        agent, work_dir = raw.get("agent", ""), raw.get("work_dir", "")
+        sign_in, backend = raw.get("sign_in", ""), raw.get("backend", "")
+        register: Any = {}
+        initialize: Any = {}
+        if transport == TRANSPORT_HTTP:
+            if not isinstance(url, str) or not url:
+                return None
+            if not all(isinstance(v, str) for v in (agent, work_dir, sign_in, backend)):
+                return None
+        elif transport:
+            return None
+        else:
+            register, initialize, url = raw.get("register"), raw.get("initialize"), ""
+            agent, work_dir, sign_in, backend = "", "", "", ""
         uris, paused_uris = raw.get("uris", []), raw.get("paused_uris", {})
         if not isinstance(register, dict) or not isinstance(initialize, dict):
             return None
@@ -175,6 +232,12 @@ class HolderRecord:
                 u: r for u, r in paused_uris.items() if isinstance(u, str) and isinstance(r, str)
             },
             subscriptions=metas,
+            transport=transport,
+            url=url,
+            agent=agent,
+            work_dir=work_dir,
+            backend=backend,
+            sign_in=sign_in,
         )
 
 
@@ -183,6 +246,7 @@ class ResourceSubscriptionStore:
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.remote_path = path.with_name(REMOTE_STORE_LEAF)
 
     @contextmanager
     def _locked(self, deadline: float | None = None) -> Iterator[None]:
@@ -202,45 +266,63 @@ class ResourceSubscriptionStore:
                 yield
 
     def _read(self) -> list[HolderRecord]:
+        remote = self._read_file(self.remote_path)
+        keys = {r.key for r in remote}
+        # A remote row the main file still holds (written before the split) is read
+        # until the next write moves it to the remote file.
+        return [r for r in self._read_file(self.path) if r.key not in keys] + remote
+
+    def _read_file(self, path: Path) -> list[HolderRecord]:
         try:
-            raw = self.path.read_bytes()
+            raw = path.read_bytes()
         except FileNotFoundError:
             return []
         except OSError as exc:
-            raise StoreUnreadable(f"{self.path}: {exc}") from exc
+            raise StoreUnreadable(f"{path}: {exc}") from exc
         try:
             doc = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise StoreUnreadable(f"{self.path}: {exc}") from exc
+            raise StoreUnreadable(f"{path}: {exc}") from exc
         if not isinstance(doc, dict) or not isinstance(doc.get("holders"), list):
-            raise StoreUnreadable(f"{self.path}: not a subscription store")
+            raise StoreUnreadable(f"{path}: not a subscription store")
         records = []
         for entry in doc["holders"]:
             record = HolderRecord.from_json(entry)
             if record is None:
                 logger.warning(
                     "resource subscriptions: dropping a malformed entry in %s",
-                    _log_safe_identifier(str(self.path)),
+                    _log_safe_identifier(str(path)),
                 )
                 continue
             records.append(record)
         return records
 
     def _write(self, records: list[HolderRecord]) -> None:
+        remote = [r for r in records if r.remote]
+        if remote or self._exists(self.remote_path):
+            self._write_file(self.remote_path, remote)
+        self._write_file(self.path, [r for r in records if not r.remote])
+
+    def _write_file(self, path: Path, records: list[HolderRecord]) -> None:
         doc = {"version": _VERSION, "holders": [r.to_json() for r in records]}
         atomic_write(
-            self.path, json.dumps(doc, indent=2).encode("utf-8"), fsync=True, restrict_to_owner=True
+            path, json.dumps(doc, indent=2).encode("utf-8"), fsync=True, restrict_to_owner=True
         )
+
+    @staticmethod
+    def _exists(path: Path) -> bool:
+        """Whether *path* exists; any other stat error counts as there (the read says)."""
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return True
 
     def _absent(self) -> bool:
         """Whether no store file exists; any other stat error is left to the read."""
-        try:
-            self.path.stat()
-        except FileNotFoundError:
-            return True
-        except OSError:
-            return False
-        return False
+        return not self._exists(self.path) and not self._exists(self.remote_path)
 
     def load(self) -> list[HolderRecord]:
         # No file means nothing to read; taking the lock would create its
