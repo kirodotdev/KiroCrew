@@ -1059,6 +1059,61 @@ class TestBackendGoneHandling:
         replacement.cancel()
 
     @pytest.mark.asyncio
+    async def test_a_replacement_with_a_moved_tool_serves_the_tools_that_did_not_move(
+        self, peer_ok, monkeypatch
+    ):
+        """A server rebuilt with a renamed tool keeps the connection serving: a
+        call naming a tool that did not move runs on the replacement, and a call
+        built against a tool that moved is answered with an error naming it, never
+        forwarded, while the connection stays open. The first moved call is the
+        one in flight across the respawn; the second goes through the ordinary
+        forward, and a notification naming a moved tool is dropped unanswered."""
+        backend = _fake_backend()
+        backend.forward_from_stub = _initialize_then_dead(backend)  # type: ignore[method-assign]
+        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(backend, True)))
+
+        fresh = _fake_backend(pid=5152)
+        fresh.forward_from_stub = AsyncMock()  # type: ignore[method-assign]
+        inbox: asyncio.Queue[bytes] = asyncio.Queue()
+        drain = asyncio.create_task(asyncio.Event().wait(), name="cov-drain-moved")
+
+        async def _respawn(*_args: Any, **_kwargs: Any) -> Any:
+            fresh.mark_stale_tools(
+                _STUB,
+                {"read_file": "s1", "list_dir": "s2"},
+                {"readFile": "s1", "list_dir": "s2"},
+            )
+            return fresh, inbox, drain
+
+        monkeypatch.setattr(gw, "_respawn_backend_for_stub", _respawn)
+        moved = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "read_file"}}
+        kept = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_dir"}}
+        moved_again = {**moved, "id": 4}
+        moved_note = {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "read_file"}}
+        reader = _ScriptedReader(
+            _register_frame(),
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            moved,
+            kept,
+            moved_again,
+            moved_note,
+        )
+        writer = _FakeWriter()
+        await _handle(reader, writer, _fake_pool())
+
+        forwarded = [c.args[1] for c in fresh.forward_from_stub.await_args_list]
+        assert forwarded == [kept]
+        for call_id in (2, 4):
+            errors = [f for f in writer.frames() if f.get("id") == call_id]
+            assert len(errors) == 1
+            assert "read_file" in errors[0]["error"]["message"]
+            # The replacement's whole set is not narrowed to the session's grant.
+            assert "readFile" not in errors[0]["error"]["message"]
+        assert not any("id" in f and f["id"] is None for f in writer.frames())
+        assert reader.remaining == 0, "the connection must stay open after a moved tool"
+        drain.cancel()
+
+    @pytest.mark.asyncio
     async def test_a_request_whose_write_failed_is_not_replayed(self, peer_ok, monkeypatch):
         """A write that failed on a live backend may have delivered the call,
         so sending it again could run a mutation twice: it gets the retryable
