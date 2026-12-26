@@ -120,6 +120,10 @@ cross-home flake three tests later.
      drained first so none lands after the home is gone.
    * ``config.live`` snapshot and subscriptions -- the process-global config
      watcher every point-of-use reader prefers over its own config.
+   * ``config.bots_missing`` state -- the Bots the config watcher last saw in the
+     home, and an open loss of them. With the old ones kept, the next boot does not
+     begin with its own home's, and whether it replaces ``_seen`` depends on
+     whether a config load runs before the boot ends.
    * ``autonudge._INSTANCE`` -- the process-global service reference the
      gateway publishes; stopped and cleared if ``_shutdown()`` left it.
    * ``platform.context`` active :class:`PlatformContext` and
@@ -373,6 +377,7 @@ from kiro_crew.apps import (
     routes_proxy,
 )
 from kiro_crew.apps.builtin_adoption_pins import HARNESS_PINS_ENV, load_adoption_pins
+from kiro_crew.config import bots_missing
 from kiro_crew.config import live as config_live
 from kiro_crew.config import loader as config_loader
 from kiro_crew.config.loader import CREDENTIAL_KEYS
@@ -889,6 +894,13 @@ def _reset_home_bound_globals() -> None:
     # The machine token fence's config.json read, keyed on the home's file.
     kas_machine._fence_config = None
     config_live.reset_for_tests()
+    with bots_missing._lock:
+        bots_missing._known = bots_missing._seen = None
+        bots_missing._kept = bots_missing._early = None
+        bots_missing._loss = bots_missing._unwritten = None
+        bots_missing._accepted = bots_missing._undo = None
+        bots_missing._over = False
+        bots_missing._saves = 0
     # The once-per-process boot ``.env`` record: a fresh boot in a different
     # home must not keep the prior home's credential map as its diff baseline,
     # so the harness forgets it between boots. ``config_live.reset_for_tests``
