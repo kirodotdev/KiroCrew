@@ -16660,7 +16660,7 @@
         "setup_failed_title": "浏览器没装好",
         "waiting_allow_desc": "Chrome 弹出了提示，点“允许”就好。",
         "credentials_label": "使用 {{provider}} 登录",
-        "credentials_hint": "用 {{provider}} 登录 Kiro 自己的浏览器，让智能体能打开这些网站。你的 Chrome 不会被改动，智能体也看不到登录信息。",
+        "credentials_hint": "用 {{provider}} 登录 Kiro 自己的浏览器，让智能体能打开这些网站。你的 Chrome 不会被改动，但智能体可能可以读取 Kiro 浏览器中此次登录的 Cookie。",
         "credentials_pending": "从 Kiro 的 Chromium 打开的下一个页面起使用",
         "credentials_disabled": "关",
         "credentials_skipped": "智能体操作你自己的浏览器时不使用",

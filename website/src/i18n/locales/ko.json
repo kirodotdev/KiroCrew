@@ -16660,7 +16660,7 @@
         "setup_failed_title": "브라우저 설정 실패",
         "waiting_allow_desc": "Chrome이 묻고 있습니다. 거기서 허용을 누르세요.",
         "credentials_label": "{{provider}} 로그인 사용",
-        "credentials_hint": "Kiro 전용 브라우저에 {{provider}}(으)로 로그인해 에이전트가 해당 사이트를 열 수 있게 합니다. 사용자의 Chrome은 변경되지 않으며, 에이전트는 로그인 정보를 보지 못합니다.",
+        "credentials_hint": "Kiro 전용 브라우저에 {{provider}}(으)로 로그인해 에이전트가 해당 사이트를 열 수 있게 합니다. 사용자의 Chrome은 변경되지 않지만, Kiro 전용 브라우저에서 에이전트가 로그인 쿠키를 읽을 수 있을 수도 있습니다.",
         "credentials_pending": "Kiro의 Chromium이 다음에 여는 페이지부터 사용됩니다",
         "credentials_disabled": "끄기",
         "credentials_skipped": "에이전트가 사용자의 브라우저를 제어하는 동안에는 사용되지 않습니다",

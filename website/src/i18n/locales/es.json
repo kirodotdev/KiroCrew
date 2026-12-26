@@ -17554,7 +17554,7 @@
         "setup_failed_title": "No se pudo configurar el navegador",
         "waiting_allow_desc": "Chrome está preguntando. Haz clic en Permitir allí.",
         "credentials_label": "Usar el inicio de sesión de {{provider}}",
-        "credentials_hint": "Inicia sesión con {{provider}} en el navegador propio de Kiro para que el agente pueda abrir esos sitios. Tu Chrome nunca cambia y el agente nunca ve el inicio de sesión.",
+        "credentials_hint": "Inicia sesión con {{provider}} en el navegador propio de Kiro para que el agente pueda abrir esos sitios. Tu Chrome nunca cambia, pero es posible que el agente pueda leer las cookies del inicio de sesión en el navegador propio de Kiro.",
         "credentials_pending": "Se usará desde la próxima página que abra el Chromium de Kiro",
         "credentials_disabled": "Desactivado",
         "credentials_skipped": "No se usa mientras el agente controla tu propio navegador",

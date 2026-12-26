@@ -18720,7 +18720,7 @@
         "credentials_disabled": "Kapalı",
         "credentials_error": "Kiro'nun Chromium'unda oturum açılamadı.",
         "credentials_error_reason": "Kiro'nun Chromium'unda oturum açılamadı ({{reason}}).",
-        "credentials_hint": "Ajanın bu siteleri açabilmesi için Kiro'nun kendi tarayıcısında {{provider}} ile oturum açar. Chrome'unuz hiçbir zaman değiştirilmez ve ajan oturum açma bilgilerini hiçbir zaman görmez.",
+        "credentials_hint": "Ajanın bu siteleri açabilmesi için Kiro'nun kendi tarayıcısında {{provider}} ile oturum açar. Chrome'unuz hiçbir zaman değiştirilmez, ancak ajan Kiro'nun kendi tarayıcısındaki oturum açma çerezlerini okuyabiliyor olabilir.",
         "credentials_label": "{{provider}} oturum açma bilgisini kullan",
         "credentials_needs_refresh": "{{provider}} oturum açma bilgisinin süresi doldu. Bilgiyi orada yenileyin.",
         "credentials_pending": "Kiro'nun Chromium'unun açacağı bir sonraki sayfadan itibaren kullanılır",

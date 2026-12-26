@@ -17554,7 +17554,7 @@
         "setup_failed_title": "La configuration du navigateur a échoué",
         "waiting_allow_desc": "Chrome pose la question. Clique sur Autoriser.",
         "credentials_label": "Utiliser la connexion {{provider}}",
-        "credentials_hint": "Connecte le navigateur de Kiro avec {{provider}} pour que l’agent puisse ouvrir ces sites. Ton Chrome n’est jamais modifié, et l’agent ne voit jamais la connexion.",
+        "credentials_hint": "Connecte le navigateur de Kiro avec {{provider}} pour que l’agent puisse ouvrir ces sites. Ton Chrome n’est jamais modifié, mais l’agent pourrait être en mesure de lire les cookies de la connexion dans le navigateur de Kiro.",
         "credentials_pending": "Utilisé dès la prochaine page qu’ouvre le Chromium de Kiro",
         "credentials_disabled": "Désactivé",
         "credentials_skipped": "Non utilisé tant que l’agent pilote ton propre navigateur",
