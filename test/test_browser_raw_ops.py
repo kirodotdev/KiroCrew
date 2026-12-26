@@ -41,9 +41,13 @@ def fake(tmp_path: Path) -> RawBrowser:
 
 
 @pytest.fixture
-def audits(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
-    rows: list[tuple[str, str]] = []
-    monkeypatch.setattr(raw_ops, "_audit", lambda op, resource: rows.append((op, resource)))
+def audits(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    rows: list[tuple[str, ...]] = []
+
+    def record(op: str, resource: str, outcome: str = "invoked") -> None:
+        rows.append((op, resource) if outcome == "invoked" else (op, resource, outcome))
+
+    monkeypatch.setattr(raw_ops, "_audit", record)
     return rows
 
 
@@ -131,14 +135,104 @@ def test_cdp_sends_the_method_on_the_current_tab(fake: RawBrowser, audits: list)
         ({"method": "Target.exposeDevToolsProtocol", "params": {}}, "local_path"),
         ({"method": "Runtime.evaluate; x"}, "bad_method"),
         ({}, "bad_method"),
+        # An earlier refusal wins over another chat's context id, and writes no row.
+        (
+            {"method": "evaluate", "params": {"browserContextId": "CTX-other"}},
+            "bad_method",
+        ),
+        (
+            {
+                "method": "Target.closeTarget",
+                "params": {"targetId": "T-person", "browserContextId": "CTX-other"},
+            },
+            "not_agent_tab",
+        ),
+        (
+            {
+                "method": "Runtime.evaluate",
+                "params": {"sessionId": "S1", "browserContextId": "CTX-other"},
+            },
+            "not_agent_tab",
+        ),
+        (
+            {
+                "method": "Browser.setDownloadBehavior",
+                "params": {"behavior": "allow", "browserContextId": "CTX-other"},
+            },
+            "local_path",
+        ),
     ],
 )
 def test_cdp_refuses_before_sending(
     fake: RawBrowser, audits: list, args: dict[str, Any], code: str
 ) -> None:
-    out = run(ops.run_op("cdp", args, fake.ctx()))
+    ctx = fake.ctx()
+    ctx.other_contexts = lambda: ["CTX-other"]
+    out = run(ops.run_op("cdp", args, ctx))
     assert out["code"] == code
     assert _raw_calls(fake) == [] and audits == []
+
+
+@pytest.mark.parametrize(
+    ("method", "extra"),
+    [
+        ("Storage.getCookies", {}),
+        ("Storage.setCookies", {"cookies": []}),
+        ("Target.createTarget", {"url": "about:blank"}),
+        ("Target.disposeBrowserContext", {}),
+    ],
+)
+def test_cdp_refuses_another_chat_s_context_and_logs_the_refusal(
+    fake: RawBrowser, audits: list, method: str, extra: dict[str, Any]
+) -> None:
+    # ``browser.isolation: per_session``: every method that takes the id is held at
+    # once. The SEL row names the method and the code, never the id or the params.
+    ctx = fake.ctx()
+    ctx.other_contexts = lambda: ["CTX-other"]
+    args = {"method": method, "params": {"browserContextId": "CTX-other", **extra}}
+    out = run(ops.run_op("cdp", args, ctx))
+    assert out["ok"] is False and out["code"] == "not_agent_tab"
+    assert _raw_calls(fake) == []
+    assert audits == [("cdp", f"method={method} code=not_agent_tab", "denied")]
+
+
+def test_cdp_refuses_another_chat_s_context_when_the_log_cannot_be_written(
+    fake: RawBrowser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import sel as sel_module
+
+    def broken() -> Any:
+        raise OSError("the security log is unavailable")
+
+    monkeypatch.setattr(sel_module, "sel", broken)
+    ctx = fake.ctx()
+    ctx.other_contexts = lambda: ["CTX-other"]
+    args = {"method": "Storage.getCookies", "params": {"browserContextId": "CTX-other"}}
+    out = run(ops.run_op("cdp", args, ctx))
+    assert out["ok"] is False and out["code"] == "not_agent_tab"
+    assert _raw_calls(fake) == []
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"browserContextId": "CTX-own"},  # the caller's own, or one no chat holds
+        {"browserContextId": ""},
+        {"browserContextId": 7},  # not an id: the browser's to refuse, as before
+        {"browserContextId": ["CTX-other"]},
+        {"filter": {"browserContextId": "CTX-other"}},  # CDP reads the id at the top only
+    ],
+)
+def test_cdp_sends_a_context_id_no_other_chat_holds(
+    fake: RawBrowser, audits: list, params: dict[str, Any]
+) -> None:
+    fake.helpers["cdp"] = {}
+    ctx = fake.ctx()
+    ctx.other_contexts = lambda: ["CTX-other"]
+    out = run(ops.run_op("cdp", {"method": "Storage.getCookies", "params": params}, ctx))
+    assert out["ok"] is True
+    assert _raw_calls(fake) == [("cdp", {"method": "Storage.getCookies", "params": params})]
+    assert audits == [("cdp", "method=Storage.getCookies")]
 
 
 def _targets(*rows: tuple[str, str, str, str | None]) -> dict[str, Any]:

@@ -403,6 +403,14 @@ def build_context(
         held = [t for t in _ledgered_targets(supervisor) if t in mine]
         return _own_targets(hub, supervisor, session_key, held)
 
+    def _other_contexts() -> list[str]:
+        # Every per-chat context on the browser this op runs on, except its own.
+        relay = hub.bound_relay(session_key) or getattr(supervisor, "relay", None)
+        if relay is None:
+            return []
+        own = relay.session_context(session_key)
+        return [c for c in relay.session_context_ids() if c != own]
+
     def _loop(info: Any) -> Any:
         return hub.loop(session_key, info)
 
@@ -445,6 +453,7 @@ def build_context(
         step=_step,
         in_control=_in_control,
         agent_targets=_agent_targets,
+        other_contexts=_other_contexts,
         screenshot_dir=harness_ops.screenshot_dir(config_dir()),
         staging_dir=config_dir() / IPC_LEAF / "shots",
         upload_dir=config_dir() / IPC_LEAF / "uploads",
