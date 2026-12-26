@@ -606,7 +606,9 @@ async def test_an_answered_ask_is_not_replaced_before_its_poll_reads_it() -> Non
     hub, _rec, ask = await _asked(
         page, {"kind": "confirm", "targets": ["action=e2"], "reason": "Buy", "summary": "Pay"}
     )
+    before = hub.page_mark(KEY)
     assert (await _answer({"ask_id": ask.id, "action": "confirm"}))[0] == 200
+    assert hub.page_mark(KEY) != before, "a late yes for the page before is not for this one"
     again = await browser_ask.run_ask(
         hub, KEY, {"kind": "confirm", "targets": ["action=e2"], "reason": "Buy", "summary": "Pay"}
     )

@@ -216,9 +216,14 @@ def own_entry(servers: dict[str, Any], kind: str, slug: str) -> str:
     return ""
 
 
+#: The start of every vault name this module stores (:func:`vault_prefix`). No other
+#: writer uses it: a remote session may not write or delete any name with it.
+VAULT_NAME_PREFIX = "channel-"
+
+
 def vault_prefix(server: str) -> str:
     """The start of every vault name this module stores for *server*."""
-    return f"channel-{server}-"
+    return f"{VAULT_NAME_PREFIX}{server}-"
 
 
 def vault_name(server: str, field: SecretField, rev: str) -> str:

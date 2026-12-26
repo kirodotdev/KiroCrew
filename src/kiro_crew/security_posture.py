@@ -64,6 +64,12 @@ from kiro_crew import _facade_mirror
 # catches an omission.
 NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
     {
+        # The cut a channel's inbound text takes: `row_cut.py` redacts it by the
+        # transcript's own rule to find where a cut parts a credential, and
+        # `channel_host/deliver.py` does the same for an event's JSON, each string
+        # decoded. Neither sends anything; the turn's row is redacted where it is read.
+        "row_cut.py",
+        "channel_host/deliver.py",
         # The output seams' table and scope: it applies no redactor and
         # emits nothing; the call-site scan matches the seam names its prose
         # lists (`redact(x)`, `redact_log_via_context`).

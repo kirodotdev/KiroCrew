@@ -2680,11 +2680,22 @@ an entry ends, so the next load is attempted at once, when:
 
 **A load asks the host's policy first.** An app that does not run yet is loaded only when the
 governance `apps` scope and the admission policy admit it, the question a restart of its
-backend asks (`hook_reconcile._policy_refusal`), so an app that the command line installed or
+backend asks (`backend_runtime.restart.boot_refusal`), so an app that the command line installed or
 enabled, or a swap brought back, gets no routes, jobs or startup hook while the policy
 excludes it. The refusal counts as a failed load, so the same backoff asks again and a policy
 that admits the app later loads it. A running app is never unloaded by this question.
-Tests: `test/test_hook_reconcile.py`.
+The gateway's own start asks the same before it registers an enabled app's jobs and loads its
+routes and hooks (`hooks_integration.on_gateway_startup`), and writes an `app_hooks_boot` row
+for a refusal. A governance evaluator that fails refuses too, and the reconciler asks again. It
+removes nothing: the app's jobs stay in the store and are refused when they fire
+(`mcp_cron_vet._vet_app_owner_enabled`, [governance](governance.md)). An app that declares no
+hook is not in the reconciler's round, so a job that is new in its manifest is registered at
+the next start. The gateway's stop calls no `on_shutdown` of an app that was never loaded
+because the policy excludes it. First-party code is left out of the admission policy only when
+its copy ships here (`execution.exempt_from_admission`); an install record that says `builtin`
+is not enough.
+Tests: `test/test_hook_reconcile.py`, `test/test_app_hook_health.py`,
+`test/test_cron_app_disabled_fire_time_gate.py`.
 
 **A module body that ends the process is a failed load.** `module_loader.load_app_module`
 runs a hook module's body under `except (Exception, SystemExit)`: a body that raises, calls

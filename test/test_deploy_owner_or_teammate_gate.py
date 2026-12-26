@@ -6,7 +6,7 @@ registry, confirm or dismiss a pending deploy. The routes are walked from the
 registered table, so a write route added later is checked too: the owner and an
 admitted Shared Crew teammate pass, while any other dashboard session (an empty app
 claim, a subject that is neither) is refused 403 ``owner_only``. A deploy profile names
-the AWS credentials agents use, so its writes are the owner's alone
+the AWS credentials agents use, so its writes, the default profile's included, are the owner's alone
 (``saved_credentials.write``). The GET routes are not changed here.
 """
 
@@ -183,7 +183,9 @@ def _routes() -> list[tuple[str, str, Any, dict]]:
 
 ROUTES = _routes()
 WRITES = [r for r in ROUTES if r[0] != "GET"]
-PROFILE_WRITES = [r for r in WRITES if r[1].startswith("/api/deploy/profiles")]
+PROFILE_WRITES = [
+    r for r in WRITES if r[1].startswith("/api/deploy/profiles") or r[1] == "/api/deploy/config"
+]
 SHARED_WRITES = [r for r in WRITES if r not in PROFILE_WRITES]
 
 

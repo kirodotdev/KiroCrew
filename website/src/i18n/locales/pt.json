@@ -7909,6 +7909,7 @@
       "result_undone": "Restaurado: {{title}}",
       "retry": "Tentar de novo",
       "risk_code_exec": "Isso executa código de terceiros nesta máquina.",
+      "risk_code_exec_on": "Isso executa código de terceiros em {{machine}}.",
       "risk_widen": "Isso deixa os Bots fazerem mais sem perguntar a você.",
       "risk_widen_import": "Este Bot vai usar {{servers}} sem perguntar a você.",
       "risk_widen_ack": "Entendo que isso amplia as permissões",
@@ -17555,7 +17556,7 @@
         "setup_failed_title": "Falha ao configurar o navegador",
         "waiting_allow_desc": "O Chrome está perguntando. Clique em Permitir lá.",
         "credentials_label": "Usar o login do {{provider}}",
-        "credentials_hint": "Faz login com {{provider}} no navegador próprio do Kiro para que o agente possa abrir esses sites. Seu Chrome nunca muda, e o agente nunca vê o login.",
+        "credentials_hint": "Faz login com {{provider}} no navegador próprio do Kiro para que o agente possa abrir esses sites. Seu Chrome nunca muda, mas o agente talvez consiga ler os cookies do login no navegador próprio do Kiro.",
         "credentials_pending": "Usado a partir da próxima página que o Chromium do Kiro abrir",
         "credentials_disabled": "Desativado",
         "credentials_skipped": "Não usado enquanto o agente controla seu próprio navegador",
@@ -22512,8 +22513,6 @@
       "more_reactions": "Mais reações",
       "reactions_more": "+{{n}}",
       "list_failed": "Não foi possível carregar os canais.",
-      "policy_off_title": "As mensagens de Bot estão desligadas pela sua política de canais.",
-      "policy_off_body": "Fale com quem gerencia essa política e reinicie o {{productName}}.",
       "new_loading": "Carregando…",
       "new_no_bots": "Ainda não há bots.",
       "new_no_people": "Ninguém mais para adicionar.",
@@ -23917,6 +23916,7 @@
     "current_state_label": "O que este Bot faz agora"
   },
   "sharedCrew": {
+    "app_data_owner_only": "Só o dono desta Crew pode excluir os dados do app.",
     "owner_only": "Só o dono desta Crew pode alterar isto.",
     "approved_by_person": "{{name}} aprovou",
     "refused_crew_queue_counts": "A fila do Crew está cheia ({{n}} de {{limit}} aguardando). Seu rascunho foi mantido.",

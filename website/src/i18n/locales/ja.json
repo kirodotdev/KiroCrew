@@ -7631,6 +7631,7 @@
       "result_undone": "元に戻しました：{{title}}",
       "retry": "再試行",
       "risk_code_exec": "このマシンでサードパーティのコードを実行します。",
+      "risk_code_exec_on": "{{machine}} でサードパーティのコードを実行します。",
       "risk_widen": "Bot が確認なしでできることが増えます。",
       "risk_widen_import": "この Bot は確認なしで {{servers}} を使います。",
       "risk_widen_ack": "権限が広がることを理解しました",
@@ -16661,7 +16662,7 @@
         "setup_failed_title": "ブラウザーの設定に失敗しました",
         "waiting_allow_desc": "Chrome が確認を求めています。そこで「許可」をクリックしてください。",
         "credentials_label": "{{provider}} のサインインを使う",
-        "credentials_hint": "Kiro 専用のブラウザーに {{provider}} でサインインし、エージェントがそれらのサイトを開けるようにします。あなたの Chrome は変更されず、エージェントがサインイン情報を見ることもありません。",
+        "credentials_hint": "Kiro 専用のブラウザーに {{provider}} でサインインし、エージェントがそれらのサイトを開けるようにします。あなたの Chrome は変更されませんが、Kiro 専用のブラウザーでは、エージェントがサインインの Cookie を読み取れる可能性があります。",
         "credentials_pending": "Kiro の Chromium が次に開くページから使われます",
         "credentials_disabled": "オフ",
         "credentials_skipped": "エージェントがあなたのブラウザーを操作している間は使われません",
@@ -21474,8 +21475,6 @@
       "more_reactions": "ほかのリアクション",
       "reactions_more": "+{{n}}",
       "list_failed": "チャンネルを読み込めませんでした。",
-      "policy_off_title": "Bot メッセージはチャンネルポリシーでオフになっています。",
-      "policy_off_body": "そのポリシーの管理者に相談してから、{{productName}} を再起動してください。",
       "new_loading": "読み込み中…",
       "new_no_bots": "Bot はまだいません。",
       "new_no_people": "ほかに追加できる人はいません。",
@@ -22859,6 +22858,7 @@
     "current_state_label": "この Bot の現在の動作"
   },
   "sharedCrew": {
+    "app_data_owner_only": "アプリデータを削除できるのは、この Crew のオーナーだけです。",
     "owner_only": "これを変更できるのは、この Crew のオーナーだけです。",
     "approved_by_person": "{{name}} が承認しました",
     "refused_crew_queue_counts": "Crew のキューが満杯です（{{limit}} 件中 {{n}} 件が待機中）。下書きは残っています。",

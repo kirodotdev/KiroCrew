@@ -42,6 +42,7 @@ from kiro_crew.channel_host.settings import (
     claim_conflict,
     valid_name,
 )
+from kiro_crew.owner_only_files import ensure_directory
 
 logger = logging.getLogger(__name__)
 
@@ -286,7 +287,7 @@ def clear_stale(
     for name in sorted(stale):
         try:
             if name in live:
-                marks.mkdir(parents=True, exist_ok=True)
+                ensure_directory(marks)
                 # Not followed through a link: an agent can plant one in the data home.
                 flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
                 os.close(os.open(marks / name, flags, 0o600))

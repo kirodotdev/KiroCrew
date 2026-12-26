@@ -37,6 +37,7 @@ from kiro_crew.channel_host.routing import Delivery, Routes
 from kiro_crew.channel_host.settings import BotSpec, ServerSpec
 from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim
 from kiro_crew.http_proxy import _PROXY_ENV_VARS
+from kiro_crew.owner_only_files import ensure_directory
 
 logger = logging.getLogger(__name__)
 
@@ -209,9 +210,13 @@ class ServerProcess:
         permitted: Callable[[str], Awaitable[bool]] | None = None,
         bot_permitted: Callable[[str, str], Awaitable[bool]] | None = None,
         host_env: dict[str, str] | None = None,
+        builtin: bool = False,
         bot_id_holder: Callable[[str, str], str] | None = None,
     ):
         self.spec = spec
+        #: Kiro bot messaging's own server: no ``channels`` rule, its posture's
+        #: conversation list included, governs it, so its gate is told so.
+        self.builtin = builtin
         #: ``(this server, WeCom Bot ID)`` -> another server that started on that id,
         #: or ``""`` (``ChannelHost.bot_id_holder``).
         self.bot_id_holder = bot_id_holder
@@ -435,6 +440,7 @@ class ServerProcess:
                             "posture",
                             "--member",
                             self.spec.policy_member,
+                            *(["--builtin"] if self.builtin else []),
                         ],
                         "env": gate_env,
                     }
@@ -450,7 +456,7 @@ class ServerProcess:
 
     def _open_log(self) -> BinaryIO:
         folder = server_dir(self.state_root, self.spec.name)
-        folder.mkdir(parents=True, exist_ok=True)
+        ensure_directory(folder)
         # Not followed through a link: the server runs outside the agents' sandbox,
         # and an agent can plant one at this path in the data home.
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
@@ -535,9 +541,7 @@ class ServerProcess:
         try:
             for b in self.spec.bots:
                 await asyncio.to_thread(
-                    runtime_file(self.state_root, self.spec.name, b.name).parent.mkdir,
-                    parents=True,
-                    exist_ok=True,
+                    ensure_directory, runtime_file(self.state_root, self.spec.name, b.name).parent
                 )
                 await asyncio.to_thread(
                     atomic_write,
@@ -764,6 +768,7 @@ class ChannelHost:
         pre_route: Callable[[str, dict[str, Any]], Awaitable[bool | str]] | None = None,
         turn: Callable[[str], asyncio.Future[Any] | None] | None = None,
         host_env: dict[str, dict[str, str]] | None = None,
+        builtin: bool = False,
         bot_id_outside: Callable[[str], str] | None = None,
     ):
         """*routed* names the servers whose events are routed per session, each with its routes.
@@ -777,6 +782,9 @@ class ChannelHost:
         again when that turn ends.
 
         *host_env* is ``{server name: CHANNEL_* values}`` set for that server too.
+
+        *builtin*: this host runs Kiro bot messaging's own server, which no
+        ``channels`` rule governs (:class:`ServerProcess`'s ``builtin``).
 
         *bot_id_outside(bot_id)* names what outside the host signs in on WeCom *bot_id*
         now (the built-in WeCom channel), ``""`` for nothing: no server starts on it.
@@ -794,7 +802,8 @@ class ChannelHost:
             permitted,
             bot_permitted,
             (host_env or {}).get(spec.name),
-            self.bot_id_holder,
+            builtin,
+            bot_id_holder=self.bot_id_holder,
         )
         #: Servers removed but not yet reaped: their Bot ID stays theirs till then.
         self._stopping: list[ServerProcess] = []
@@ -1037,9 +1046,9 @@ class ChannelHost:
             return await client.call_tool(tool, args, timeout=30)
 
     async def run(self) -> None:
-        await asyncio.to_thread(self.state_root.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(ensure_directory, self.state_root)
         if self.routed:
-            await asyncio.to_thread((self.state_root / "queues").mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread(ensure_directory, self.state_root / "queues")
         try:
             async with asyncio.TaskGroup() as tg:
                 self._tg = tg

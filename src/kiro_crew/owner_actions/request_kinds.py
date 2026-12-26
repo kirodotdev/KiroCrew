@@ -178,20 +178,35 @@ def _clean_attach(args: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _resolve_attach(state: Any, args: dict[str, Any], app: str) -> dict[str, Any]:
+    from kiro_crew.apps.hosts_attach import (
+        INSTALL_UNREADABLE,
+        INSTALL_UNREADABLE_TEXT,
+        current_install,
+    )
     from kiro_crew.cloud import ssh_pod_transport as st
     from kiro_crew.owner_actions.kinds_hosts import app_refusal, resolve_destination
     from kiro_crew.platform.interfaces_pods import PodTransportError
 
     del state
     target = target_of(args, app)
+    # Which install of the target the owner answers for: a late yes after it was installed
+    # anew reads another one here, so it is refused as ``facts_changed``.
+    install = await asyncio.to_thread(current_install, target)
     # The target's own refusal: installed, and holding the hosts grant. Its own limit
     # applies when the attach runs (``kinds_hosts.attach``, for the target).
     code, sentence = await asyncio.to_thread(app_refusal, target)
     if code:
         raise BadRequest(code, sentence)
-    extra: dict[str, Any] = {}
+    if not install:
+        raise BadRequest(INSTALL_UNREADABLE, INSTALL_UNREADABLE_TEXT)
+    extra: dict[str, Any] = {"install": install}
     if target != app:
-        extra = {FOR_APP: target, "for_label": await asyncio.to_thread(_label_of, target)}
+        # The asking app too: what it attached for another app is told to its install alone.
+        asking = await asyncio.to_thread(current_install, app)
+        if not asking:
+            raise BadRequest(INSTALL_UNREADABLE, INSTALL_UNREADABLE_TEXT)
+        label = await asyncio.to_thread(_label_of, target)
+        extra.update({FOR_APP: target, "for_label": label, "asking_install": asking})
     from kiro_crew.apps.host_pods_key import pods_use_key
 
     # Whether the sentence names the pods' key: a fact, so a mode changed before a late
@@ -254,6 +269,8 @@ def _attach_args(args: dict[str, Any], facts: dict[str, Any], app: str) -> dict[
         "destination": args["destination"],
         "port": args["port"],
         "label": args["label"],
+        "install": facts.get("install"),
+        "asking_install": facts.get("asking_install"),
         "acknowledged": True,
         # The sentence the card showed, by id: the attach checks it is the one that applies.
         "notice_id": attach_notice_id(key=facts.get("key") is True),
@@ -292,13 +309,16 @@ def _check_asks(args: dict[str, Any]) -> bool:
 
 
 async def _own_job(state: Any, job_id: str, app: str) -> Any:
+    from kiro_crew.apps.hosts_attach import UNINSTALLED, is_of_current_install
     from kiro_crew.owner_actions.kinds_hosts import launch_jobs
 
     job = next((j for j in await launch_jobs(state) if j.id == job_id), None)
-    if job is None or job.removed_at:
+    if job is None or job.removed_at or job.launched_by == app + UNINSTALLED:
         raise BadRequest(UNKNOWN_HOST, "no such host")
     if job.launched_by != app:
         raise BadRequest(NOT_THIS_APP, "the host is another app's")
+    if not await asyncio.to_thread(is_of_current_install, job):
+        raise BadRequest(UNKNOWN_HOST, "no such host")
     return job
 
 

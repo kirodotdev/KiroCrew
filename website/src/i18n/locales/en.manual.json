@@ -4427,6 +4427,7 @@
       "result_undone": "Restored: {{title}}",
       "retry": "Try again",
       "risk_code_exec": "This runs third-party code on this machine.",
+      "risk_code_exec_on": "This runs third-party code on {{machine}}.",
       "risk_widen": "This lets bots do more without asking you.",
       "risk_widen_import": "This bot will use {{servers}} without asking you.",
       "risk_widen_ack": "I understand this widens permissions",
@@ -11474,7 +11475,7 @@
         "setup_failed_title": "Browser setup failed",
         "waiting_allow_desc": "Chrome is asking. Click Allow there.",
         "credentials_label": "Use {{provider}} sign-in",
-        "credentials_hint": "Signs Kiro’s own browser in with {{provider}} so the agent can open those sites. Your Chrome is never changed, and the agent never sees the sign-in.",
+        "credentials_hint": "Signs Kiro’s own browser in with {{provider}} so the agent can open those sites. Your Chrome is never changed, but the agent may be able to read the sign-in’s cookies in Kiro’s browser.",
         "credentials_pending": "Used from the next page Kiro’s Chromium opens",
         "credentials_disabled": "Off",
         "credentials_skipped": "Not used while the agent drives your own browser",
@@ -13697,6 +13698,7 @@
     "why_work_state": "Task progress, like a PR waiting on review, stays in its own tool and isn't saved as a fact."
   },
   "sharedCrew": {
+    "app_data_owner_only": "Only this Crew's owner can delete app data.",
     "owner_only": "Only this Crew's owner can change this."
   },
   "memoryRecall": {

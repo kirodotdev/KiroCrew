@@ -88,14 +88,14 @@ class ChannelBridge(Bridge):
     def __init__(
         self,
         *args: Any,
-        permitted: Callable[[], bool],
+        refusal: Callable[[], str | None],
         redact: Callable[[str], str],
         only_conversation: str = "",
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self._opener.add_handler(_ThisUsersHandler())
-        self._permitted = permitted
+        self._refusal = refusal
         self._redact = redact
         self._only = only_conversation
         if only_conversation:
@@ -108,9 +108,10 @@ class ChannelBridge(Bridge):
             super().send(line)  # the base relay reports a line that is not JSON
             return
         if isinstance(msg, dict) and msg.get("method") == "tools/call":
-            if not self._permitted():
+            why = self._refusal()
+            if why is not None:
                 if "id" in msg:
-                    self._fail([msg["id"]], "is denied by the channels policy")
+                    self._fail([msg["id"]], f"is denied: {why}")
                 return
             params = msg.get("params")
             if self._only:
