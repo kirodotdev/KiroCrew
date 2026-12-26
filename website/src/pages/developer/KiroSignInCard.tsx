@@ -7,7 +7,7 @@ import { LookingGhost } from '../../assets/onboarding/LookingGhost'
 import { api, type KasLoginSources, type KasLoginStatus } from '../../api/client'
 import { isPermissionRefusal } from '../../api/apiError'
 import { isAccountOnly, parseKiroUsagePayload } from '../../api/kiroUsage'
-import { kasInUse, type AcpBackendConfig } from '../../api/acpBackend'
+import { ACP_BACKEND_KAS, kasInUse, type AcpBackendConfig } from '../../api/acpBackend'
 import {
   KasLoginEmbedded,
   SIGN_IN_TEXT_BUTTON,
@@ -416,6 +416,9 @@ export function KiroSignInCard() {
     if (observed === undefined) return
     if (lastAuthenticated.current !== null && lastAuthenticated.current !== authenticated) {
       void queryClient.invalidateQueries({ queryKey: SOURCES_QUERY_KEY })
+      // A sign-in or sign-out made elsewhere (another tab) changes whether a
+      // key signs the engine in, and beside a Bot nothing polls that status.
+      void queryClient.invalidateQueries({ queryKey: ['kas-bundle'] })
     }
     lastAuthenticated.current = authenticated
   }, [authenticated, observed, queryClient])
@@ -430,8 +433,16 @@ export function KiroSignInCard() {
   const engine = useObservedEngineStatus()
   // "Use a Kiro API key": the form replaces the sign-in choices while it shows.
   const [keyFormOpen, setKeyForm] = useState(false)
+  // Saving a key here also makes Kiro Agent the main harness, so the key is
+  // managed here only where it already is: beside a Bot on Kiro Agent off another
+  // main the header names the key, with no Replace, Remove or key form.
+  const kasMain = useQuery<AcpBackendConfig>({
+    queryKey: ['kirocrewConfig'],
+    queryFn: () => api.kirocrewConfig(),
+    enabled: false,
+  }).data?.agent?.acp_backend === ACP_BACKEND_KAS
   // The pane relay denies key saves and removal, including priority-only changes.
-  const canManageKey = !notOwner && !isRelayedPane()
+  const canManageKey = !notOwner && !isRelayedPane() && kasMain
   const keySource = engine?.api_key_source ?? ''
   const canOpenKeyForm = canManageKey && (keySource !== 'launch' || engine?.api_key_can_take_priority !== false)
   const keyForm = keyFormOpen && canOpenKeyForm
@@ -534,12 +545,15 @@ export function KiroSignInCard() {
         />
       ) : null}
       <SignInBackContext.Provider value={backSlot}>
-        {/* Hidden, not unmounted, under the form, and under a key put first, where a
-            sign-in made here would not be used. */}
-        <div className={keyForm || (keyHeader && engine?.api_key_first === true && signedOut) ? 'hidden' : 'w-full'}>
+        {/* Hidden, not unmounted, under the form, and under a key put first on a Kiro
+            Agent main, where a sign-in made here would not be used. Beside a Bot off
+            that main the sign-in stays, as Team Crews sends the owner here to sign in. */}
+        <div className={keyForm || (keyHeader && engine?.api_key_first === true && signedOut && kasMain) ? 'hidden' : 'w-full'}>
           <SignInBody
             extraChoice={keyChoice}
-            renderSignedIn={(status, reauth) => (keyHeader && !signInLapsed(status) ? null : (
+            // Off a Kiro Agent main the key controls are not offered, so the
+            // stored sign-in keeps its own Sign out and Switch account.
+            renderSignedIn={(status, reauth) => (keyHeader && kasMain && !signInLapsed(status) ? null : (
               <>
                 <SignedInSummary status={status} onReauth={reauth} secondary={sources?.kiro_cli_harness === true} apiKeyInUse={keyHeader} />
                 {keyIgnoredLine('mt-4', true)}

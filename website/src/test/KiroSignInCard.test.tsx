@@ -744,6 +744,7 @@ describe('KiroSignInCard', () => {
     queryClient.setQueryData(['kiro-usage'], ADA)
     queryClient.setQueryData(['relay-viewer', 'crews'], { crews: [{ endpointId: 'e1', name: 'Team Crew' }] })
     const reset = vi.spyOn(queryClient, 'resetQueries')
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
     const summary = await screen.findByTestId('kiro-sign-in-summary')
     expect(summary).toHaveAttribute('data-lapsed', 'false')
     expect(screen.getByTestId('kiro-sign-in-provider')).toHaveTextContent('Signed in with Google')
@@ -763,6 +764,8 @@ describe('KiroSignInCard', () => {
     await waitFor(() => expect(reset).toHaveBeenCalledWith({ queryKey: ['available-models'] }))
     expect(queryClient.getQueryData(['available-models', 'acp'])).toBeUndefined()
     expect(localStorage.getItem('kc.acp.models.v1')).toBeNull()
+    // A key it held back may sign the engine in now: the engine status is read again.
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['kas-bundle'] })
     // Its usage reading names it, so that drops too (#36156): no stale name on the next sign-in.
     expect(queryClient.getQueryData(['kiro-usage'])).toBeUndefined()
     // The Team Crews list was the signed-out account's: it is not shown as online any longer.
@@ -771,6 +774,17 @@ describe('KiroSignInCard', () => {
     // signed-out header and the sign-in choices.
     expect(await screen.findByTestId('kiro-sign-in-inline')).toBeInTheDocument()
     expect(screen.getByTestId('kiro-sign-in-hero')).toBeInTheDocument()
+  })
+
+  it('a sign-out made elsewhere reads the engine status again', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_IN)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    await screen.findByTestId('kiro-sign-in-summary')
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    // Another tab signs out: this card learns it only from the status read.
+    act(() => { queryClient.setQueryData(['kas-login'], SIGNED_OUT) })
+    expect(await screen.findByTestId('kiro-sign-in-hero')).toBeInTheDocument()
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['kas-bundle'] }))
   })
 
   it('signed in on KAS before the reading arrives: gray placeholders for the avatar and name, with the actions right away', async () => {
@@ -1090,6 +1104,7 @@ describe('KiroSignInCard', () => {
     const { queryClient } = renderWithProviders(<KiroSignInCard />)
     queryClient.setQueryData(['available-models', 'acp'], [{ name: 'auto' }, { name: 'account-a-model' }])
     const reset = vi.spyOn(queryClient, 'resetQueries')
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
     await openSignIn()
     fireEvent.click(await screen.findByRole('button', { name: 'Continue with GitHub' }))
     const cancel = await screen.findByRole('button', { name: 'Use another way' })
@@ -1098,6 +1113,8 @@ describe('KiroSignInCard', () => {
     fireEvent.click(cancel)
     await waitFor(() => expect(api.kasLoginCancel).toHaveBeenCalled())
     await waitFor(() => expect(reset).toHaveBeenCalledWith({ queryKey: ['available-models'] }))
+    // Beside a Bot nothing polls the engine status: the key header reads it again.
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['kas-bundle'] })
     expect(queryClient.getQueryData(['available-models', 'acp'])).toBeUndefined()
     expect(localStorage.getItem('kc.acp.models.v1')).toBeNull()
     expect(await screen.findByTestId('kiro-sign-in-summary')).toBeInTheDocument()

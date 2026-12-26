@@ -5,7 +5,7 @@ import ErrorBoundary from '../../components/ErrorBoundary'
 import type { KiroAccountUsage } from '../../components/KiroAccountModal'
 import { useKasLoginStatus } from '../../hooks/useKasLogin'
 import { api, type KasBundleStatus, type KasLoginSources } from '../../api/client'
-import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, configuredAcpBackend, type AcpBackendConfig } from '../../api/acpBackend'
+import { ACP_BACKEND_KIRO, configuredAcpBackend, kasInUse, type AcpBackendConfig } from '../../api/acpBackend'
 import { KiroCreditsCard } from './KiroCreditsCard'
 import { signInLapsed } from './kiroSignInState'
 import { useSignedInAccount } from './kiroSignedInAccount'
@@ -56,12 +56,14 @@ export function KiroAccountPanel({ signInOffered, usage, showCredits }: {
   const kiroCliHarness = cfg !== undefined && configuredAcpBackend(cfg) === ACP_BACKEND_KIRO
   // The built-in engine signing in with the host's `KIRO_API_KEY` is Kiro Crew's
   // sign-in too, though nothing is stored: its reading is the key's account.
-  // Observed only: the app-level engine notice owns the read.
+  // That holds wherever a session runs on Kiro Agent, a Bot beside another main
+  // included. Observed only: the app-level notices own the read
+  // (`useObservedEngineStatus` beside a Bot).
   const keySignIn = useQuery<KasBundleStatus>({
     queryKey: ['kas-bundle'],
     queryFn: () => api.kasBundleStatus(),
     enabled: false,
-  }).data?.api_key_in_use === true && cfg !== undefined && configuredAcpBackend(cfg) === ACP_BACKEND_KAS
+  }).data?.api_key_in_use === true && cfg !== undefined && kasInUse(cfg)
   const crewStored = crewStatus?.authenticated === true || keySignIn
   // Signed out here on the Kiro CLI harness: the card's header names kiro-cli's
   // account, so Credits does not name it again.
