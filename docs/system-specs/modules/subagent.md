@@ -4385,7 +4385,8 @@ per-sub-agent completion note. Dashboard chat only.
   model …`` line on its completion event, a `served_model_downgrade` field on the
   `spawn_sub_agents` record, a `This agent ran on …` line ahead of a `spawn_status` result, and
   `served_model_downgrade` on `GET /api/spawn/{id}`. No pin, `auto`, an alias of
-  the pin, or a difference that is only a routing prefix or version tail adds
+  the pin, a bare `opus` / `sonnet` pin served any version of its family, or a
+  difference that is only a routing prefix or version tail adds
   nothing. Notice-only, like the note above
   ([decision](../../decisions/2026-12-02-a-sub-agent-result-names-the-requested-model-when-a-different-one-served.md)).
 - **Crew's tools withheld** — a claude run whose folder holds a `.claude` settings

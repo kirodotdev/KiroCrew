@@ -24,7 +24,7 @@
  */
 import type { ChatMessage } from '../types'
 import { normalizeModelKey } from './model'
-import { canonicalKey, isFamilyAliasOf } from '../providers/modelRegistry'
+import { canonicalKey, claudeFamily, isFamilyAliasOf } from '../providers/modelRegistry'
 
 const SINGLE_PREFIX = '[Subagent completion event]'
 const BATCH_PREFIX = '[Subagent batch completion event]'
@@ -147,6 +147,9 @@ export function isModelDowngrade(requestedModel: string, resolvedModel: string):
   // `normalizeModelKey` folds `auto`/`default` to `"auto"` — no pin, so nothing
   // to downgrade from.
   if (reqKey === 'auto') return false
+  // A bare `opus`/`sonnet` request names the family, so any served version of it is honored.
+  const reqLower = req.toLowerCase()
+  if ((reqLower === 'opus' || reqLower === 'sonnet') && claudeFamily(res) === reqLower) return false
   const resKey = normalizeModelKey(res)
   if (reqKey === resKey) return false
   // The registry fold is authoritative when it recognizes BOTH sides: two

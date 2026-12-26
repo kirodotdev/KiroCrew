@@ -18,6 +18,7 @@ type Entry = {
   supports_auto?: boolean
   released_at?: string
   aliases?: string[]
+  claude_code_aliases?: string[]
   providers: Record<string, string>
 }
 
@@ -119,7 +120,18 @@ export function canonicalKey(name: string): string | null {
 export function isFamilyAliasOf(id: string, key: string): boolean {
   const alias = (id || '').trim().toLowerCase()
   if (!alias || /\d/.test(alias)) return false
-  return (REGISTRY[key]?.aliases ?? []).some(a => a.toLowerCase() === alias)
+  const row = REGISTRY[key]
+  return [...(row?.aliases ?? []), ...(row?.claude_code_aliases ?? [])].some(
+    a => a.toLowerCase() === alias,
+  )
+}
+
+/** The Claude family (`opus`, `sonnet`, `haiku`, `fable`) a versioned id names,
+ *  or `null`. Read off the id itself, not a registry row's alias list; mirrors
+ *  `model_registry._claude_family`. */
+export function claudeFamily(id: string): string | null {
+  const folded = (id || '').trim().toLowerCase().replace(ROUTING_PREFIX_RE, '').replace(/\./g, '-')
+  return /^claude-(opus|sonnet|haiku|fable)-\d/.exec(folded)?.[1] ?? null
 }
 
 /** Registry-declared effort support, or `null` when the row declares none or

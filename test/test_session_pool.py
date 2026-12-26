@@ -965,12 +965,80 @@ class TestModelMatchesPoolDefault:
 
     @pytest.mark.asyncio
     async def test_pool_claude_backend_folds_an_unadvertised_bare_alias(self, monkeypatch):
-        """With no advertised bare alias, 'opus' and the pool's versioned flagship id
-        fold to the same registry provider id, so no redundant switch is sent."""
+        """With no advertised bare alias, 'opus' folds against the claimed session's
+        own list onto the pool's claude-opus-5.5 id, so no redundant switch is sent."""
         from kiro_crew import model_registry
         from kiro_crew.providers.acp import AcpProvider
 
         monkeypatch.setattr(model_registry, "advertised_models", lambda provider: [])
+        mgr, factory = _make_manager(pool_agent="kirocrew")
+        pooled = _make_provider()
+        pooled.__class__ = AcpProvider
+        pooled.available_models = MagicMock(
+            return_value=[{"modelId": "global.anthropic.claude-opus-5-5[1m]"}]
+        )
+        pooled.client = MagicMock()
+        pooled.client.backend = "claude"
+        pooled.client.set_model = AsyncMock()
+        pooled.client.resumed = False
+        pooled.client._session_id = "fake-sid"
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="claude-opus-5.5"):
+            await mgr.get_or_create("test-key", agent="kirocrew", model="opus")
+
+        pooled.client.set_model.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_pool_claim_with_a_bare_opus_pool_pin_skips_the_redundant_switch(
+        self, monkeypatch
+    ):
+        """The pool is itself pinned to bare `opus` and the chat asks for `opus`: the
+        claimed session serves only the 4.8 id, so the folded pool pin and the folded
+        request are the same model and no redundant set_model is sent."""
+        from kiro_crew import model_registry
+        from kiro_crew.providers.acp import AcpProvider
+
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {"claude_code": ["global.anthropic.claude-opus-5-5[1m]"]},
+        )
+        mgr, factory = _make_manager(pool_agent="kirocrew")
+        pooled = _make_provider()
+        pooled.__class__ = AcpProvider
+        pooled.available_models = MagicMock(
+            return_value=[{"modelId": "global.anthropic.claude-opus-4-8[1m]"}]
+        )
+        pooled.client = MagicMock()
+        pooled.client.backend = "claude"
+        pooled.client.set_model = AsyncMock()
+        pooled.client.resumed = False
+        pooled.client._session_id = "fake-sid"
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="opus"):
+            await mgr.get_or_create("test-key", agent="kirocrew", model="opus")
+
+        pooled.client.set_model.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_pool_claude_backend_keeps_a_pool_on_the_newest_advertised_opus(
+        self, monkeypatch
+    ):
+        """A pool already on the newest advertised Opus is not switched for 'opus'."""
+        from kiro_crew import model_registry
+        from kiro_crew.providers.acp import AcpProvider
+
+        monkeypatch.setattr(
+            model_registry,
+            "advertised_models",
+            lambda provider: (
+                ["global.anthropic.claude-opus-4-8[1m]"] if provider == "claude_code" else []
+            ),
+        )
         mgr, factory = _make_manager(pool_agent="kirocrew")
         pooled = _make_provider()
         pooled.__class__ = AcpProvider
@@ -1151,6 +1219,469 @@ class TestModelMatchesPoolDefault:
         # sent under the qualified spelling the backend never advertised.
         pooled.client.set_model.assert_awaited_once_with("z-ai/glm-5.3-flash")
         assert provider is pooled
+
+    @pytest.mark.asyncio
+    async def test_pool_claim_resolves_a_bare_opus_against_the_claimed_sessions_list(
+        self, monkeypatch
+    ):
+        """A bare opus pin is folded against the claimed session's own list, not
+        the shared cache: the cache still names 5.5 while the session serves
+        only 4.7, so the claim sends 4.7 instead of refusing the pin. 4.7 on
+        purpose: an early fold onto the registry's own row (5.5 here, 4.8 on
+        main's) sends an id the session never advertised and fails."""
+        from kiro_crew import model_registry
+        from kiro_crew.providers.acp import AcpProvider
+
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {"claude_code": ["global.anthropic.claude-opus-5-5[1m]"]},
+        )
+        mgr, factory = _make_manager(pool_agent="kirocrew")
+        pooled = _make_provider()
+        pooled.__class__ = AcpProvider
+        pooled.client = MagicMock()
+        pooled.client.backend = "claude"
+        pooled.client.set_model = AsyncMock()
+        pooled.client.refresh_available_models = AsyncMock(return_value=[])
+        pooled.client.resumed = False
+        pooled.client._session_id = "fake-sid"
+        pooled.available_models = MagicMock(
+            return_value=[{"modelId": "global.anthropic.claude-opus-4-7[1m]"}]
+        )
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="claude-sonnet-4.6"):
+            await mgr.get_or_create("test-key", agent="kirocrew", model="opus")
+
+        pooled.client.set_model.assert_awaited_once_with("global.anthropic.claude-opus-4-7[1m]")
+        assert pooled.client.model_pin_refused == ""
+
+    @pytest.mark.asyncio
+    async def test_pool_claim_sends_a_versioned_pin_on_the_claimed_sessions_spelling(
+        self, monkeypatch
+    ):
+        """A versioned pin must be sent on the claimed session's spelling, not folded
+        onto the shared cache's: the cache holds the bare id, the session serves the
+        dotted [1m] one, so folding onto the cache withholds a pin the session serves."""
+        from kiro_crew import model_registry
+        from kiro_crew.providers.acp import AcpProvider
+
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {"claude_code": ["claude-opus-4-8"]},
+        )
+        mgr, factory = _make_manager(pool_agent="kirocrew")
+        pooled = _make_provider()
+        pooled.__class__ = AcpProvider
+        pooled.client = MagicMock()
+        pooled.client.backend = "claude"
+        pooled.client.set_model = AsyncMock()
+        pooled.client.refresh_available_models = AsyncMock(return_value=[])
+        pooled.client.resumed = False
+        pooled.client._session_id = "fake-sid"
+        pooled.available_models = MagicMock(
+            return_value=[{"modelId": "global.anthropic.claude-opus-4-8[1m]"}]
+        )
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="claude-sonnet-4.6"):
+            await mgr.get_or_create(
+                "test-key", agent="kirocrew", model="global.anthropic.claude-opus-4-8[1m]"
+            )
+
+        pooled.client.set_model.assert_awaited_once_with("global.anthropic.claude-opus-4-8[1m]")
+        assert pooled.client.model_pin_refused == ""
+
+    @pytest.mark.asyncio
+    async def test_pool_claim_sends_a_versioned_pin_when_the_cache_holds_the_1m_spelling(
+        self, monkeypatch
+    ):
+        """The reverse spelling: the shared cache holds the [1m] id, the claimed session
+        serves the bare one, and the bare-window pin must still be sent instead of being
+        folded onto the cache's 1M spelling and withheld."""
+        from kiro_crew import model_registry
+        from kiro_crew.providers.acp import AcpProvider
+
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {"claude_code": ["claude-opus-4-8[1m]"]},
+        )
+        mgr, factory = _make_manager(pool_agent="kirocrew")
+        pooled = _make_provider()
+        pooled.__class__ = AcpProvider
+        pooled.client = MagicMock()
+        pooled.client.backend = "claude"
+        pooled.client.set_model = AsyncMock()
+        pooled.client.refresh_available_models = AsyncMock(return_value=[])
+        pooled.client.resumed = False
+        pooled.client._session_id = "fake-sid"
+        pooled.available_models = MagicMock(return_value=[{"modelId": "claude-opus-4-8"}])
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="claude-sonnet-4.6"):
+            await mgr.get_or_create("test-key", agent="kirocrew", model="claude-opus-4-8")
+
+        pooled.client.set_model.assert_awaited_once_with("claude-opus-4-8")
+        assert pooled.client.model_pin_refused == ""
+
+    @pytest.mark.asyncio
+    async def test_pool_claim_with_a_versioned_pool_pin_skips_the_redundant_switch(
+        self, monkeypatch
+    ):
+        """The claimed session already serves the pinned model under its own [1m]
+        spelling, so both sides must fold onto it and compare equal — no switch."""
+        from kiro_crew import model_registry
+        from kiro_crew.providers.acp import AcpProvider
+
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {"claude_code": ["claude-opus-4-8[1m]"]},
+        )
+        mgr, factory = _make_manager(pool_agent="kirocrew")
+        pooled = _make_provider()
+        pooled.__class__ = AcpProvider
+        pooled.client = MagicMock()
+        pooled.client.backend = "claude"
+        pooled.client.set_model = AsyncMock()
+        pooled.client.refresh_available_models = AsyncMock(return_value=[])
+        pooled.client.resumed = False
+        pooled.client._session_id = "fake-sid"
+        pooled.available_models = MagicMock(return_value=[{"modelId": "claude-opus-4-8[1m]"}])
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="claude-opus-4.8"):
+            await mgr.get_or_create("test-key", agent="kirocrew", model="claude-opus-4.8")
+
+        pooled.client.set_model.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_pool_claim_with_a_bare_alias_request_and_a_versioned_pool_pin_skips_the_redundant_switch(
+        self, monkeypatch
+    ):
+        """A bare `opus` request and a versioned pool pin naming the same served
+        model must fold BOTH sides before comparing — no redundant switch."""
+        from kiro_crew import model_registry
+        from kiro_crew.providers.acp import AcpProvider
+
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {"claude_code": ["claude-opus-4-8[1m]"]},
+        )
+        mgr, factory = _make_manager(pool_agent="kirocrew")
+        pooled = _make_provider()
+        pooled.__class__ = AcpProvider
+        pooled.client = MagicMock()
+        pooled.client.backend = "claude"
+        pooled.client.set_model = AsyncMock()
+        pooled.client.refresh_available_models = AsyncMock(return_value=[])
+        pooled.client.resumed = False
+        pooled.client._session_id = "fake-sid"
+        pooled.available_models = MagicMock(return_value=[{"modelId": "claude-opus-4-8[1m]"}])
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="claude-opus-4.8"):
+            await mgr.get_or_create("test-key", agent="kirocrew", model="opus")
+
+        pooled.client.set_model.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_pool_claim_with_a_versioned_request_and_a_bare_alias_pool_pin_skips_the_redundant_switch(
+        self, monkeypatch
+    ):
+        """The reverse: a versioned request and a bare `opus` pool pin naming the
+        same served model must fold BOTH sides before comparing — no switch."""
+        from kiro_crew import model_registry
+        from kiro_crew.providers.acp import AcpProvider
+
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {"claude_code": ["claude-opus-4-8[1m]"]},
+        )
+        mgr, factory = _make_manager(pool_agent="kirocrew")
+        pooled = _make_provider()
+        pooled.__class__ = AcpProvider
+        pooled.client = MagicMock()
+        pooled.client.backend = "claude"
+        pooled.client.set_model = AsyncMock()
+        pooled.client.refresh_available_models = AsyncMock(return_value=[])
+        pooled.client.resumed = False
+        pooled.client._session_id = "fake-sid"
+        pooled.available_models = MagicMock(return_value=[{"modelId": "claude-opus-4-8[1m]"}])
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="opus"):
+            await mgr.get_or_create("test-key", agent="kirocrew", model="claude-opus-4.8")
+
+        pooled.client.set_model.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_pool_claim_with_an_empty_shared_cache_and_a_bare_alias_request_skips_the_redundant_switch(
+        self, monkeypatch
+    ):
+        """With no shared cache, a bare `opus` request and a versioned pool pin
+        naming the same served model must fold BOTH sides on the session's own
+        list — no redundant switch."""
+        from kiro_crew import model_registry
+        from kiro_crew.providers.acp import AcpProvider
+
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {"claude_code": []},
+        )
+        mgr, factory = _make_manager(pool_agent="kirocrew")
+        pooled = _make_provider()
+        pooled.__class__ = AcpProvider
+        pooled.client = MagicMock()
+        pooled.client.backend = "claude"
+        pooled.client.set_model = AsyncMock()
+        pooled.client.refresh_available_models = AsyncMock(return_value=[])
+        pooled.client.resumed = False
+        pooled.client._session_id = "fake-sid"
+        pooled.available_models = MagicMock(return_value=[{"modelId": "claude-opus-4-8[1m]"}])
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="claude-opus-4.8"):
+            await mgr.get_or_create("test-key", agent="kirocrew", model="opus")
+
+        pooled.client.set_model.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_pool_claim_with_an_empty_shared_cache_and_a_versioned_request_skips_the_redundant_switch(
+        self, monkeypatch
+    ):
+        """The reverse pair on an empty shared cache: a versioned request and a
+        bare `opus` pool pin naming the same served model must fold BOTH sides
+        on the session's own list — no redundant switch."""
+        from kiro_crew import model_registry
+        from kiro_crew.providers.acp import AcpProvider
+
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {"claude_code": []},
+        )
+        mgr, factory = _make_manager(pool_agent="kirocrew")
+        pooled = _make_provider()
+        pooled.__class__ = AcpProvider
+        pooled.client = MagicMock()
+        pooled.client.backend = "claude"
+        pooled.client.set_model = AsyncMock()
+        pooled.client.refresh_available_models = AsyncMock(return_value=[])
+        pooled.client.resumed = False
+        pooled.client._session_id = "fake-sid"
+        pooled.available_models = MagicMock(return_value=[{"modelId": "claude-opus-4-8[1m]"}])
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="opus"):
+            await mgr.get_or_create("test-key", agent="kirocrew", model="claude-opus-4.8")
+
+        pooled.client.set_model.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_pool_claim_with_a_skewed_shared_cache_and_a_bare_alias_request_skips_the_redundant_switch(
+        self, monkeypatch
+    ):
+        """A shared cache spelled differently from the session's own list (no
+        [1m]) must not stop a bare `opus` request and a versioned pool pin of
+        one served model from folding equal — no redundant switch."""
+        from kiro_crew import model_registry
+        from kiro_crew.providers.acp import AcpProvider
+
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {"claude_code": ["claude-opus-4-8"]},
+        )
+        mgr, factory = _make_manager(pool_agent="kirocrew")
+        pooled = _make_provider()
+        pooled.__class__ = AcpProvider
+        pooled.client = MagicMock()
+        pooled.client.backend = "claude"
+        pooled.client.set_model = AsyncMock()
+        pooled.client.refresh_available_models = AsyncMock(return_value=[])
+        pooled.client.resumed = False
+        pooled.client._session_id = "fake-sid"
+        pooled.available_models = MagicMock(return_value=[{"modelId": "claude-opus-4-8[1m]"}])
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="claude-opus-4.8"):
+            await mgr.get_or_create("test-key", agent="kirocrew", model="opus")
+
+        pooled.client.set_model.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_pool_claim_with_an_empty_shared_cache_and_a_bare_opus_request_skips_the_redundant_switch_on_5_5(
+        self, monkeypatch
+    ):
+        """Bare `opus` means 5.5 on the Claude backend while the static index still
+        reads it as 4.8: on an empty shared cache the pair must still fold equal on
+        the session's own list — no redundant switch."""
+        from kiro_crew import model_registry
+        from kiro_crew.providers.acp import AcpProvider
+
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {"claude_code": []},
+        )
+        mgr, factory = _make_manager(pool_agent="kirocrew")
+        pooled = _make_provider()
+        pooled.__class__ = AcpProvider
+        pooled.client = MagicMock()
+        pooled.client.backend = "claude"
+        pooled.client.set_model = AsyncMock()
+        pooled.client.refresh_available_models = AsyncMock(return_value=[])
+        pooled.client.resumed = False
+        pooled.client._session_id = "fake-sid"
+        pooled.available_models = MagicMock(return_value=[{"modelId": "claude-opus-5-5[1m]"}])
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="claude-opus-5.5"):
+            await mgr.get_or_create("test-key", agent="kirocrew", model="opus")
+
+        pooled.client.set_model.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_pool_claim_with_an_empty_shared_cache_and_a_versioned_5_5_request_skips_the_redundant_switch(
+        self, monkeypatch
+    ):
+        """The reverse 5.5 pair on an empty shared cache: a `claude-opus-5.5`
+        request and a bare `opus` pool pin fold equal on the session's list."""
+        from kiro_crew import model_registry
+        from kiro_crew.providers.acp import AcpProvider
+
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {"claude_code": []},
+        )
+        mgr, factory = _make_manager(pool_agent="kirocrew")
+        pooled = _make_provider()
+        pooled.__class__ = AcpProvider
+        pooled.client = MagicMock()
+        pooled.client.backend = "claude"
+        pooled.client.set_model = AsyncMock()
+        pooled.client.refresh_available_models = AsyncMock(return_value=[])
+        pooled.client.resumed = False
+        pooled.client._session_id = "fake-sid"
+        pooled.available_models = MagicMock(return_value=[{"modelId": "claude-opus-5-5[1m]"}])
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="opus"):
+            await mgr.get_or_create("test-key", agent="kirocrew", model="claude-opus-5.5")
+
+        pooled.client.set_model.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_pool_claim_with_a_skewed_shared_cache_and_a_bare_opus_request_skips_the_redundant_switch_on_5_5(
+        self, monkeypatch
+    ):
+        """A shared cache spelled without [1m] must not stop a bare `opus` request
+        and a `claude-opus-5.5` pool pin of the served 5.5 from folding equal."""
+        from kiro_crew import model_registry
+        from kiro_crew.providers.acp import AcpProvider
+
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {"claude_code": ["claude-opus-5-5"]},
+        )
+        mgr, factory = _make_manager(pool_agent="kirocrew")
+        pooled = _make_provider()
+        pooled.__class__ = AcpProvider
+        pooled.client = MagicMock()
+        pooled.client.backend = "claude"
+        pooled.client.set_model = AsyncMock()
+        pooled.client.refresh_available_models = AsyncMock(return_value=[])
+        pooled.client.resumed = False
+        pooled.client._session_id = "fake-sid"
+        pooled.available_models = MagicMock(return_value=[{"modelId": "claude-opus-5-5[1m]"}])
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="claude-opus-5.5"):
+            await mgr.get_or_create("test-key", agent="kirocrew", model="opus")
+
+        pooled.client.set_model.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_pool_claim_switches_when_a_1m_request_meets_a_200k_pool_pin(self, monkeypatch):
+        """The fold must not erase the window: `opus` folding to the 1M id and a
+        200K `claude-opus-4-8` pool pin stay different models, so the switch runs."""
+        from kiro_crew import model_registry
+        from kiro_crew.providers.acp import AcpProvider
+
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {"claude_code": []},
+        )
+        mgr, factory = _make_manager(pool_agent="kirocrew")
+        pooled = _make_provider()
+        pooled.__class__ = AcpProvider
+        pooled.client = MagicMock()
+        pooled.client.backend = "claude"
+        pooled.client.set_model = AsyncMock()
+        pooled.client.refresh_available_models = AsyncMock(return_value=[])
+        pooled.client.resumed = False
+        pooled.client._session_id = "fake-sid"
+        pooled.available_models = MagicMock(return_value=[{"modelId": "claude-opus-4-8[1m]"}])
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="claude-opus-4-8"):
+            await mgr.get_or_create("test-key", agent="kirocrew", model="opus")
+
+        pooled.client.set_model.assert_awaited_once_with("claude-opus-4-8[1m]")
+
+    @pytest.mark.asyncio
+    async def test_pool_claim_switches_when_a_bare_request_meets_an_unregistered_pool_pin(
+        self, monkeypatch
+    ):
+        """An unregistered pool pin is not taken as the bare request's model."""
+        from kiro_crew import model_registry
+        from kiro_crew.providers.acp import AcpProvider
+
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {"claude_code": []},
+        )
+        mgr, factory = _make_manager(pool_agent="kirocrew")
+        pooled = _make_provider()
+        pooled.__class__ = AcpProvider
+        pooled.client = MagicMock()
+        pooled.client.backend = "claude"
+        pooled.client.set_model = AsyncMock()
+        pooled.client.refresh_available_models = AsyncMock(return_value=[])
+        pooled.client.resumed = False
+        pooled.client._session_id = "fake-sid"
+        pooled.available_models = MagicMock(return_value=[{"modelId": "claude-opus-4-8[1m]"}])
+        mgr._drain_and_claim = AsyncMock(return_value=pooled)
+        mgr._schedule_replenish = MagicMock()
+
+        with patch.object(type(mgr), "_resolve_agent_model", return_value="claude-opus-9"):
+            await mgr.get_or_create("test-key", agent="kirocrew", model="opus")
+
+        pooled.client.set_model.assert_awaited_once_with("claude-opus-4-8[1m]")
 
 
 # Stateless sessions must not claim from pool

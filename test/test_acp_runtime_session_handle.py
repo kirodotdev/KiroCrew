@@ -788,6 +788,261 @@ async def test_handle_set_model():
 
 
 @pytest.mark.asyncio
+async def test_shared_handle_set_model_resolves_a_bare_opus_against_the_sessions_list(
+    monkeypatch,
+):
+    """The shared-runtime push folds a bare opus pin against THIS session's list:
+    the cache still names 5.5 while the session serves only 4.8, so 4.8 is
+    pushed instead of the pin being dropped to the session's default."""
+    from kiro_crew import model_registry
+    from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+
+    monkeypatch.setattr(
+        model_registry,
+        "_ADVERTISED_MODELS",
+        {"claude_code": ["global.anthropic.claude-opus-5-5[1m]"]},
+    )
+    rt, _, _ = _make_runtime()
+    rt._acp_backend = ACP_BACKEND_CLAUDE
+    q = _register(rt, "sA")
+    handle = AcpSessionHandle("sA", q["sA"], rt)
+    handle._available_models = [{"modelId": "global.anthropic.claude-opus-4-8[1m]"}]
+
+    sent_payloads = []
+    req_counter = [400]
+
+    async def capture_send(method, params, **_kw):
+        sent_payloads.append((method, params))
+        req_counter[0] += 1
+        answer = asyncio.get_running_loop().create_future()
+        answer.set_result({})
+        return answer
+
+    rt.send_request_for_answer = capture_send
+
+    await handle.set_model("opus")
+
+    assert sent_payloads == [
+        (
+            METHOD_SET_CONFIG_OPTION,
+            {
+                "sessionId": "sA",
+                "configId": "model",
+                "value": "global.anthropic.claude-opus-4-8[1m]",
+            },
+        )
+    ]
+    assert handle._model == "global.anthropic.claude-opus-4-8[1m]"
+    assert handle.model_pin_refused == ""
+
+
+@pytest.mark.asyncio
+async def test_shared_handle_set_model_sends_a_versioned_pin_the_session_lists_verbatim(
+    monkeypatch,
+):
+    """A versioned pin matching the session's own list is sent as-is, not folded
+    onto the shared cache's [1m] spelling that leaves nothing to send."""
+    from kiro_crew import model_registry
+    from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+
+    monkeypatch.setattr(
+        model_registry,
+        "_ADVERTISED_MODELS",
+        {"claude_code": ["global.anthropic.claude-opus-4-8[1m]"]},
+    )
+    rt, _, _ = _make_runtime()
+    rt._acp_backend = ACP_BACKEND_CLAUDE
+    q = _register(rt, "sA")
+    handle = AcpSessionHandle("sA", q["sA"], rt)
+    handle._available_models = [{"modelId": "claude-opus-4-8"}]
+
+    sent_payloads = []
+
+    async def capture_send(method, params, **_kw):
+        sent_payloads.append((method, params))
+        answer = asyncio.get_running_loop().create_future()
+        answer.set_result({})
+        return answer
+
+    rt.send_request_for_answer = capture_send
+
+    await handle.set_model("claude-opus-4-8")
+
+    assert sent_payloads == [
+        (
+            METHOD_SET_CONFIG_OPTION,
+            {
+                "sessionId": "sA",
+                "configId": "model",
+                "value": "claude-opus-4-8",
+            },
+        )
+    ]
+    assert handle._model == "claude-opus-4-8"
+    assert handle.model_pin_refused == ""
+
+
+@pytest.mark.asyncio
+async def test_provider_set_model_resolves_a_bare_opus_against_the_sessions_list(
+    monkeypatch,
+):
+    """The provider's own pre-flight (the slot path into the shared handle) folds a
+    bare opus with the session's list: the cache names 5.5, the session serves only
+    4.8, so opus is pushed as 4.8 instead of refused as unavailable."""
+    from kiro_crew import model_registry
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+
+    monkeypatch.setattr(
+        model_registry,
+        "_ADVERTISED_MODELS",
+        {"claude_code": ["global.anthropic.claude-opus-5-5[1m]"]},
+    )
+    rt, _, _ = _make_runtime()
+    rt._acp_backend = ACP_BACKEND_CLAUDE
+    q = _register(rt, "sA")
+    handle = AcpSessionHandle("sA", q["sA"], rt)
+    handle._available_models = [{"modelId": "global.anthropic.claude-opus-4-8[1m]"}]
+    monkeypatch.setattr(
+        rt,
+        "probe_advertised_models",
+        AsyncMock(return_value=[{"modelId": "global.anthropic.claude-opus-4-8[1m]"}]),
+    )
+
+    sent_payloads = []
+
+    async def capture_send(method, params, **_kw):
+        sent_payloads.append((method, params))
+        answer = asyncio.get_running_loop().create_future()
+        answer.set_result({})
+        return answer
+
+    rt.send_request_for_answer = capture_send
+
+    provider = AcpSessionProvider(handle, rt)
+    await provider.set_model("opus")
+
+    assert sent_payloads == [
+        (
+            METHOD_SET_CONFIG_OPTION,
+            {
+                "sessionId": "sA",
+                "configId": "model",
+                "value": "global.anthropic.claude-opus-4-8[1m]",
+            },
+        )
+    ]
+    assert handle.model_pin_refused == ""
+
+
+@pytest.mark.asyncio
+async def test_provider_set_model_refolds_a_bare_pick_with_the_fresh_probe_before_judging(
+    monkeypatch,
+):
+    """The first fold runs on the stale startup snapshot; when that snapshot
+    names no Opus at all, the bare pick must be refolded with the fresh probe's
+    answer before the refusal check, not raised as unavailable."""
+    from kiro_crew import model_registry
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+
+    monkeypatch.setattr(
+        model_registry,
+        "_ADVERTISED_MODELS",
+        {"claude_code": ["global.anthropic.claude-opus-5-5[1m]"]},
+    )
+    rt, _, _ = _make_runtime()
+    rt._acp_backend = ACP_BACKEND_CLAUDE
+    q = _register(rt, "sA")
+    handle = AcpSessionHandle("sA", q["sA"], rt)
+    # The entitlement-race snapshot: captured before Opus reached the account,
+    # so there is no row for the first fold to place the pick on.
+    handle._available_models = [{"modelId": "global.anthropic.claude-sonnet-5-5[1m]"}]
+    monkeypatch.setattr(
+        rt,
+        "probe_advertised_models",
+        AsyncMock(return_value=[{"modelId": "global.anthropic.claude-opus-4-8[1m]"}]),
+    )
+
+    sent_payloads = []
+
+    async def capture_send(method, params, **_kw):
+        sent_payloads.append((method, params))
+        answer = asyncio.get_running_loop().create_future()
+        answer.set_result({})
+        return answer
+
+    rt.send_request_for_answer = capture_send
+
+    provider = AcpSessionProvider(handle, rt)
+    await provider.set_model("opus")
+
+    assert sent_payloads == [
+        (
+            METHOD_SET_CONFIG_OPTION,
+            {
+                "sessionId": "sA",
+                "configId": "model",
+                "value": "global.anthropic.claude-opus-4-8[1m]",
+            },
+        )
+    ]
+    assert handle.model_pin_refused == ""
+
+
+@pytest.mark.asyncio
+async def test_provider_set_model_sends_a_versioned_pin_the_session_lists_verbatim(
+    monkeypatch,
+):
+    """A versioned pin is judged against the session's own list, so the shared
+    cache's [1m] spelling must not fold it into an id the session refuses."""
+    from kiro_crew import model_registry
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+
+    monkeypatch.setattr(
+        model_registry,
+        "_ADVERTISED_MODELS",
+        {"claude_code": ["global.anthropic.claude-opus-4-8[1m]"]},
+    )
+    rt, _, _ = _make_runtime()
+    rt._acp_backend = ACP_BACKEND_CLAUDE
+    q = _register(rt, "sA")
+    handle = AcpSessionHandle("sA", q["sA"], rt)
+    handle._available_models = [{"modelId": "claude-opus-4-8"}]
+    monkeypatch.setattr(
+        rt,
+        "probe_advertised_models",
+        AsyncMock(return_value=[{"modelId": "claude-opus-4-8"}]),
+    )
+
+    sent_payloads = []
+
+    async def capture_send(method, params, **_kw):
+        sent_payloads.append((method, params))
+        answer = asyncio.get_running_loop().create_future()
+        answer.set_result({})
+        return answer
+
+    rt.send_request_for_answer = capture_send
+
+    provider = AcpSessionProvider(handle, rt)
+    await provider.set_model("claude-opus-4-8")
+
+    assert sent_payloads == [
+        (
+            METHOD_SET_CONFIG_OPTION,
+            {
+                "sessionId": "sA",
+                "configId": "model",
+                "value": "claude-opus-4-8",
+            },
+        )
+    ]
+    assert handle.model_pin_refused == ""
+
+
+@pytest.mark.asyncio
 async def test_handle_set_model_refusal_is_recorded_and_keeps_the_serving_model():
     """An adapter that refuses ``session/set_model`` must not read as a switch.
 
