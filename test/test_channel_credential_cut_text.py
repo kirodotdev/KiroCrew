@@ -168,7 +168,6 @@ def test_text_within_its_limit_is_left_as_written() -> None:
     assert deliver._framed(text) == text
     assert deliver._json_framed(json.dumps({"a": text})) == json.dumps({"a": text})
     assert deliver._token(_SECRET) == _SECRET
-    assert deliver.display_name(_SECRET) == _SECRET
     assert _SECRET in TelegramClient._reply_context_payload({"reply_to_message": {"text": text}})
     assert ebt._extract_trusted_bot_attachment_text({"attachments": [{"fallback": text}]}) == text
     assert slack_format.forwarded_files_from_slack([{"name": text}])[0].name == text
@@ -206,24 +205,32 @@ _KEY = "\n".join(
 )
 
 
-@pytest.mark.parametrize(
-    "secret",
-    [
-        _SECRET,
-        _jwt(20),
-        _KEY,
-        "password=" + synth(24),
-        "postgres://admin:" + synth(16) + "@db.example.com:5432/app",
-        "Authorization: Bearer " + synth(32),
-        '"password": "correct horse ' + synth(24) + '"',
-    ],
-    ids=["token", "jwt", "private-key", "password", "database-url", "bearer", "quoted-phrase"],
-)
-@pytest.mark.parametrize(
-    "lead",
-    ["word ", f"word {_SECRET} password={synth(24)} mid ", f"word {_KEY} mid "],
-    ids=["plain", "after-credentials", "after-a-key"],
-)
+_SHAPES = {
+    "token": _SECRET,
+    "jwt": _jwt(20),
+    "private-key": _KEY,
+    "password": "password=" + synth(24),
+    "database-url": "postgres://admin:" + synth(16) + "@db.example.com:5432/app",
+    "bearer": "Authorization: Bearer " + synth(32),
+    "quoted-phrase": '"password": "correct horse ' + synth(24) + '"',
+}
+_LEADS = {
+    "plain": "word ",
+    "after-credentials": f"word {_SECRET} password={synth(24)} mid ",
+    "after-a-key": f"word {_KEY} mid ",
+}
+
+
+@pytest.mark.parametrize("secret", _SHAPES.values(), ids=_SHAPES)
+@pytest.mark.parametrize("lead", _LEADS.values(), ids=_LEADS)
+@pytest.mark.parametrize("tail", [" tail", "\n", f" {_SECRET}"], ids=["text", "lines", "another"])
+def test_a_credential_that_ends_at_the_limit_is_kept(secret: str, lead: str, tail: str) -> None:
+    text = lead + secret + tail * 8
+    assert row_cut.cut_text(text, len(lead + secret)) == lead + secret
+
+
+@pytest.mark.parametrize("secret", _SHAPES.values(), ids=_SHAPES)
+@pytest.mark.parametrize("lead", _LEADS.values(), ids=_LEADS)
 def test_no_cut_position_parts_a_credential(secret: str, lead: str) -> None:
     """Every limit up to and past the credential, read back as the row's reader reads it."""
     text = lead + secret + " tail" * 8
@@ -426,8 +433,8 @@ _CUTS: dict[str, tuple[int, Callable[[pytest.MonkeyPatch, str], str]]] = {
         lambda _m, t: ebt._extract_trusted_bot_attachment_text({"attachments": [{"fallback": t}]}),
     ),
 }
-#: These have always redacted what they are given, whole or cut.
-_ALWAYS_REDACTED = {"discord-quote", "modal-text", "modal-preview"}
+#: These redact what they are given, whole or cut.
+_ALWAYS_REDACTED = {"discord-quote", "modal-text", "modal-preview", "name"}
 #: A credential that sits whole before every limit.
 _EARLY = github_classic(seed=5)
 
@@ -468,6 +475,29 @@ def test_an_event_with_line_breaks_keeps_its_early_credentials_as_sent() -> None
     line = deliver.mcp_event_text("gh", {**_EVENT_FRAME, "data": {"b": body}})
     assert f"first\\n{_SECRET}\\nthen word" in line
     assert line.count(_SECRET[:10]) == 1
+
+
+@pytest.mark.parametrize("limit", [deliver.NAME_MAX, None])
+def test_a_short_name_shows_no_credential(limit: int | None) -> None:
+    """Its marks go, and a reader finds the credential by them."""
+    password = synth(12)
+    said = f"db postgres://bot:{password}@db.example.com/x"
+    assert len(said) <= deliver.NAME_MAX
+    name = deliver.display_name(said, limit=limit)
+    assert name.startswith("db ")
+    assert password not in name
+    event = {"data": {"conversation_id": "C1", "message_id": "m1", "user_id": "U1", "text": "hi"}}
+    event["data"]["user_name"] = said
+    line = deliver.event_text("chat", event)
+    assert "U1 (db " in line
+    assert password not in line
+
+
+@pytest.mark.parametrize(
+    "said", ["Ann Lee", "李 雷", "ops-token-rotation", "Joe | password resets", "a.b+c=d", "é" * 64]
+)
+def test_a_name_with_no_credential_is_kept_as_written(said: str) -> None:
+    assert deliver.display_name(said) == said
 
 
 def test_a_run_of_credentials_is_cut_between_two_of_them() -> None:
