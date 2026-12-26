@@ -40,7 +40,7 @@ from ...presets import linux_mac_and_windows
 @agentic.variant(
     "all-languages-and-auto",
     change="""
-        After setup, open Settings, then Display, then Language. Choose each of the 12 languages and
+        After setup, open Settings, then General, then Language. Choose each of the 13 languages and
         then Auto, one after the other, without reloading, and read the page, a date and a number
         each time. The UI, dates and numbers change at once for every language, with no flash of
         English, and Auto names the language the browser reports.
@@ -113,7 +113,7 @@ def test_firstrun_non_english_locale(tester):
         Send "Say hello and tell me one thing you can do for me." written in the variant's language.
     """)
     tester.play("""
-        Open Settings → Remote Crew → Set up a new one and read the AWS checks and the crew sign-in
+        Open Settings → Remote Crew → Set up a new Crew and read the AWS checks and the crew sign-in
         text, without launching anything.
     """)
     tester.play("Find the language setting, switch to English, reload, then switch back.")

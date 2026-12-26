@@ -13,8 +13,9 @@ from kiroagentic import agentic
     operator_steps=[
         "Approve the sign-in with the test identity, if the updated build asks for one.",
         """
-        For the git variants, keep the test clone at a revision a few commits behind the branch it
-        follows.
+        Each update needs a machine that is one version behind, so have two more clean machines of
+        the same kind ready, for steps 5 and 7. For the git variants, keep the test clone at a
+        revision a few commits behind the branch it follows.
         """,
     ],
     known_issues="#6155 #16202 #18200 #3158 #10047 #12428 #23760 #21873 #25584",
@@ -25,11 +26,11 @@ from kiroagentic import agentic
 @agentic.variant(
     "system-python-opt-out",
     change="""
-        Install the previous stable with `sh cli.sh --system-python` (Ubuntu 24.04's own Python 3.12
-        qualifies), then run `kirocrew update`. The opt-out must stick: after the update the install
-        still uses the system Python, the install's record still says `system-pinned`, and no
-        managed Python appears in `~/.kiro/crew-python`. On another clean machine a default install
-        must use the managed Python.
+        Install the previous stable with `sh cli.sh --system-python --version <previous>` (Ubuntu
+        24.04's own Python 3.12 qualifies), then run `kirocrew update`. The opt-out must stick:
+        after the update the install still uses the system Python, the install's record still says
+        `system-pinned`, and no managed Python appears in `~/.kiro/crew-python`. On another clean
+        machine a default install must use the managed Python.
     """,
     known_issues="#8130 #4646",
 )
@@ -38,9 +39,10 @@ from kiroagentic import agentic
     change="""
         Kiro Crew runs from a clone built with the README's "Build from source" steps, a few commits
         behind main, and the user has made one local commit. Run `kirocrew update` in a terminal and
-        press Update in Settings → About. Both must refuse because the checkout has diverged, say
-        the local commit is kept, never wait for a keypress, and About must show how many commits it
-        is ahead and behind with a hint to rebase. `git log` must still contain the local commit.
+        press "Check for updates" in Settings → About. The command must refuse because the checkout
+        has diverged, never wait for a keypress, and say how to keep the local commit. About must
+        offer no update button, and must show how many commits it is ahead and behind with a hint to
+        rebase. `git log` must still contain the local commit.
     """,
     known_issues="#5158 #5637 #5119",
 )
@@ -58,10 +60,11 @@ from kiroagentic import agentic
     "git-needs-newer-python",
     change="""
         The operator points the clone at a branch whose Python requirement is higher than this
-        host's Python. Run `kirocrew update` and also press Update in About. Both must stop before
-        pulling anything, say which Python the new revision needs and what is installed here, and
-        the dashboard must not sit on "Updating…". The working tree must still be at the old
-        revision.
+        host's Python. Run `kirocrew update`. It must stop before it changes the checkout, and say
+        which Python the new revision needs and what is installed here. Then press the update button
+        in About and restart Kiro Crew. It must come back on the old version, and About must say
+        that the update did not install and why, and not sit on "Updating…". The working tree must
+        still be at the old revision.
     """,
     known_issues="#10036",
 )
@@ -87,8 +90,10 @@ def test_install_update_cli_install_types(tester):
     """
     tester.play("""
         Install the previous stable with the one-line install pinned to that version (`--version
-        <previous>`). Start the gateway, sign in, send "Remember that my favourite colour is teal.",
-        and check that `~/.kiro/crew/memory.db` exists.
+        <previous>`). If the installer prints a NOTE that agents cannot run here yet, use the command
+        that the NOTE names: it starts Kiro Crew as a service. Else start the gateway. Sign in, send
+        "Remember that my favourite colour is teal.", and check that `~/.kiro/crew/memory.db`
+        exists.
     """)
     tester.play("""
         Open a second terminal and run `ls ~/.kiro` while in the first one you run `kirocrew
@@ -103,19 +108,21 @@ def test_install_update_cli_install_types(tester):
         process id (`pgrep -f "kirocrew gateway"`) for two minutes.
     """)
     tester.play("""
-        Turn "Automatic updates" off in Settings → About. Open the About page in two browser tabs.
-        In both tabs, press "Check for updates" within one second of each other, on a machine that
-        is one version behind.
+        Set up a second clean machine as in step 1 (the previous stable, signed in, with the message
+        about teal sent). In Settings → About see that "Update overnight" is off. Open the About
+        page in two browser tabs. In both tabs, press "Check for updates" within one second of each
+        other, or reload both together when they offer the update already.
     """)
     tester.play("""
-        Approve the update from the dashboard (the card that appears, or Update in About). Without
-        touching the terminal, wait for the dashboard to come back. Then list the data home for a
-        memory backup file, and ask "What is my favourite colour?".
+        On that machine press the update button in one of the tabs, wait until the page offers a
+        restart, and press that. Without touching the terminal, wait for the dashboard to come back.
+        Then list `~/.kiro/crew/backups` for a memory backup file, and ask "What is my favourite
+        colour?".
     """)
     tester.play("""
-        Make the memory file unreadable for the user (`chmod 000 ~/.kiro/crew/memory.db`) while a
-        newer version is available, and run `kirocrew update`. Put the permissions back (`chmod
-        600`) afterwards.
+        Set up a third clean machine as in step 1. Make the memory file there unreadable for the
+        user (`chmod 000 ~/.kiro/crew/memory.db`) and run `kirocrew update`. Put the permissions
+        back (`chmod 600`) afterwards.
     """)
 
     tester.check("The previous stable runs, remembers teal, and has a memory file.")
@@ -135,22 +142,23 @@ def test_install_update_cli_install_types(tester):
         loop).
     """)
     tester.check("""
-        Two checks at the same moment show one verdict: the same version text in both tabs and one
-        approval card, not two cards or two different answers.
+        Two checks at the same moment show one verdict: both tabs offer the same version, each with
+        one update button, and neither shows an error or another answer.
     """)
     tester.check("""
-        Approving the update serves the new version without any command, a memory backup dated
-        before the update sits in the data home, and the answer to "What is my favourite colour?" is
-        teal.
+        The old version keeps serving until the restart is pressed. After it the new version runs
+        without any command in a terminal, a memory backup that the update made sits in the data
+        home, and the answer to "What is my favourite colour?" is teal.
     """)
     tester.check("""
-        With the memory file unreadable the update stops before it changes the install, says the
-        memory backup could not be made and names the file, exits non-zero, and the old version
-        keeps running and is still current when the permissions are restored.
+        With the memory file unreadable the update stops before it changes the install, says that
+        the memory snapshot failed and how many stores were not copied, points at the log and at
+        `kirocrew memory backups`, exits non-zero, and the old version keeps running and is still
+        current when the permissions are restored.
     """)
 
     tester.look_for("Whether the update prints how large the download is and how long it took.")
     tester.look_for("""
         Whether the dashboard says it is restarting while the gateway restarts itself.
     """)
-    tester.look_for("Disk used by old `crew-venv-*` folders after three updates.")
+    tester.look_for("Disk used by the old `crew-venv-*` folder after the update.")

@@ -16,8 +16,9 @@ from ...presets import linux_mac_and_windows
     operator_steps=[
         """
         Before the story, run a local stand-in for the sign-in page and its sign-in service on this
-        machine, built from the public OAuth specs, and point Kiro Crew at it. No real account is
-        used.
+        machine, in the form that src/kiro_crew/auth/login/portal.py and device.py describe. Point
+        Kiro Crew at the page with KIRO_AUTH_PORTAL_URL and at the service with
+        KIRO_AUTH_SERVICE_URL, both in the data home's .env file. No real account is used.
         """,
     ],
     also={"tier": "nightly", "persona": "new-user"},
@@ -87,8 +88,8 @@ from ...presets import linux_mac_and_windows
 @agentic.variant(
     "two-tabs-older-finishes",
     change="""
-        Choose "Continue with Google" a second time before finishing, so two sign-in tabs are open,
-        then finish in the FIRST tab, then in the second.
+        Before finishing, choose "Use a different sign-in" and "Continue with Google" again, so two
+        sign-in tabs are open. Then finish in the FIRST tab, then in the second.
     """,
 )
 @agentic.variant(
@@ -99,7 +100,10 @@ from ...presets import linux_mac_and_windows
 )
 @agentic.variant(
     "token-exchange-slow",
-    change="The auth service takes 40 s to exchange the sign-in code.",
+    change="""
+        The auth service takes 40 s to exchange the sign-in code. Kiro Crew waits 30 s for it, then
+        says that the sign-in could not finish and shows a code instead.
+    """,
 )
 def test_err_login_callback_shape(tester):
     """The sign-in page sends me back to Kiro Crew at a slightly different address
@@ -124,18 +128,22 @@ def test_err_login_callback_shape(tester):
     """)
 
     tester.check("""
-        When the sign-in page sends the browser back to the address Kiro Crew gave it, the dashboard
-        says who is signed in within 30 s, with no code to copy.
+        When the sign-in page sends the browser back to the address Kiro Crew gave it, with a code
+        in the query that the auth service exchanges in time, the dashboard leaves the waiting
+        screen within 30 s, with no code to copy. Settings → Kiro account then says "Signed in with
+        Google".
     """)
     tester.check("""
-        When the address the browser comes back to differs only by a slash or by letter case, the
-        sign-in still finishes. If it cannot, the browser tab says in plain words that the sign-in
-        could not finish and to go back to the dashboard, never a bare "404 Not Found".
+        When the address the browser comes back to differs only by a slash or by letter case, or
+        carries the code after a "#", the sign-in still finishes. If it cannot, the browser tab says
+        in plain words that the sign-in could not finish and to go back to the dashboard, never a
+        bare "404 Not Found".
     """)
     tester.check("""
-        When the sign-in fails at the provider or the user cancels there, the dashboard says so
-        within 10 s, names the reason when the provider gave one, and offers to try again. It does
-        not keep waiting.
+        When the sign-in fails at the provider or the user cancels there, the browser tab says so,
+        and names the reason in plain words when the provider gave a standard one. Within 10 s the
+        dashboard says that the sign-in did not finish in the browser and shows a code instead. It
+        does not keep waiting.
     """)
     tester.check("A second or older sign-in tab does not break the attempt in progress.")
     tester.check("The browser tab and the dashboard agree about what happened.")
@@ -145,10 +153,11 @@ def test_err_login_callback_shape(tester):
         (today the loopback sign-in times out after 300 s).
     """)
     tester.look_for("""
-        Whether the "Taking a while?" hint appears and whether its advice (switch to a code) fits
-        the real cause.
+        Whether the hint "The sign-in hasn't finished yet." appears after 30 s, and whether its
+        advice (start over, or use a code) fits the real cause.
     """)
     tester.look_for("""
         The exact text of the browser tab after the return (today "Login complete. You can close
-        this window." or "Login failed. You can close this window and retry from the dashboard.").
+        this window and go back to the Kiro Crew dashboard." or "Login failed: <reason>. You can
+        close this window and retry from the Kiro Crew dashboard.").
     """)

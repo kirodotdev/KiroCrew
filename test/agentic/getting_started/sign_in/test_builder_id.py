@@ -21,7 +21,10 @@ from kiroagentic import agentic
     "cli",
     change="""
         Sign in with `kirocrew kas login` in a terminal instead of the dashboard, then open the
-        dashboard.
+        dashboard. The terminal must print the link and the code, and say within 10 s of the
+        approval that you are signed in: check that in place of the sign-in offer and the code
+        screen of the dashboard. On Windows with the desktop app call the `kirocrew.cmd` that the
+        Windows install guide names.
     """,
 )
 @agentic.variant(
@@ -39,8 +42,8 @@ def test_login_builder_id(tester):
     dashboard, so that my agents can run.
     """
     tester.play("""
-        Open the dashboard. If it does not ask you to sign in, find where to (Settings → Agent
-        Harness → Kiro sign-in).
+        Open the dashboard. If it does not ask you to sign in, find where to (Settings → Kiro
+        account).
     """)
     tester.play('Choose "Continue with AWS Builder ID".')
     tester.play("""
@@ -57,12 +60,15 @@ def test_login_builder_id(tester):
         The code and the link are shown together, with a copy button, and the link opens in a new
         tab.
     """)
-    tester.check("The dashboard notices approval by itself within 10 s and says who is signed in.")
+    tester.check("""
+        The dashboard notices approval by itself within 10 s. Settings → Kiro account then says who
+        is signed in ("Show email" makes the email readable).
+    """)
     tester.check("The first chat after sign-in works without starting a new chat or resending.")
     tester.check("Sign-in survives a restart.")
 
     tester.look_for("""
-        The "Extra step" badge and the two-step copy ("Open this link in your browser", "Enter this
-        code"); is it clear the code is already filled in?
+        The code screen ("Finish in your browser", "Check the page shows this code"): is it clear
+        that the page already has the code filled in?
     """)
     tester.look_for("Whether the account panel shows the email and account type.")

@@ -28,10 +28,13 @@ def test_install_pip_wheel(tester):
     venv I control and run the gateway, so that Kiro Crew does not touch my system Python or shell
     profile.
     """
-    tester.play("Create a venv with Python 3.12 and activate it.")
+    tester.play("""
+        Run `umask 022`, as the install guide says, create a venv with Python 3.12 and activate it.
+    """)
     tester.play("Install the wheel with the pip command from the install guide.")
     tester.play("""
         Start the gateway the way the guide says, open the dashboard, sign in, send a first message.
+        If Kiro Crew says that the agent sandbox cannot start, do what that message says first.
     """)
 
     tester.check("The guide's pip command works as written.")
@@ -40,8 +43,8 @@ def test_install_pip_wheel(tester):
         progress, or the guide names the one extra command.
     """)
     tester.check("""
-        With Python 3.11, pip's refusal is followed by guidance that says Python 3.12 or newer is
-        needed.
+        With Python 3.11, pip refuses to install and its message names Python 3.12 or newer, as the
+        install guide does.
     """)
 
     tester.look_for("Any message that tells a wheel user to run a source-checkout command.")

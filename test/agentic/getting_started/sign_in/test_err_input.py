@@ -15,7 +15,14 @@ from kiroagentic import agentic
 )
 @agentic.machines("macos-arm64", "windows-11", "ubuntu-24.04-min")
 @agentic.budget(minutes=10)
-@agentic.variant("wrong-start-url", change="A start URL that is well-formed but not a real portal.")
+@agentic.variant(
+    "wrong-start-url",
+    change="""
+        A start URL that is well-formed but not a real portal, such as
+        https://example-not-a-real-company.awsapps.com/start. Do not take AWS's own address for
+        Builder ID: it starts a sign-in.
+    """,
+)
 @agentic.variant("start-url-typo", change="The real start URL with a typo in the subdomain.")
 @agentic.variant("wrong-region", change="The right start URL with a real but wrong region.")
 @agentic.variant(
@@ -25,7 +32,13 @@ from kiroagentic import agentic
         AWS region name."
     """,
 )
-@agentic.variant("cli", change="Same mistakes through `kirocrew kas login --provider idc`.")
+@agentic.variant(
+    "cli",
+    change="""
+        Same mistakes through `kirocrew kas login --provider idc`. On Windows with the desktop app
+        call the `kirocrew.cmd` that the Windows install guide names.
+    """,
+)
 @agentic.variant(
     "pasted-start-url-shapes",
     change="""
@@ -33,7 +46,8 @@ from kiroagentic import agentic
         slash, with the portal's "#/" ending, without "/start", with "//start", with upper-case
         letters in the host, and with spaces around it, through `kirocrew kas login --provider idc`.
         Each shape must start the same sign-in as the plain URL (a code to approve), or say which
-        part of the URL to fix.
+        part of the URL to fix. On Windows with the desktop app call the `kirocrew.cmd` that the
+        Windows install guide names.
     """,
 )
 def test_err_login_input(tester):
@@ -43,7 +57,9 @@ def test_err_login_input(tester):
     start URL or region to be named as that mistake, so that I fix the field instead of checking my
     network.
     """
-    tester.play('Open the dashboard sign-in and choose "Continue with company SSO".')
+    tester.play("""
+        Open the dashboard sign-in and choose "Company SSO — I have an …awsapps.com/start URL".
+    """)
     tester.play("Enter the value the variant names and submit.")
     tester.play("""
         Read the message. Fix the field as the message suggests and submit again with the correct
@@ -52,17 +68,20 @@ def test_err_login_input(tester):
 
     tester.check("""
         The message is about the field that is wrong (rubric M3); it does not say "Check your
-        connection".
+        connection". AWS gives one and the same answer for an unknown address and for a wrong
+        Region, so there a message that names both fields is right.
     """)
-    tester.check("It shows what a correct value looks like.")
     tester.check("""
-        The form keeps what the user typed, and a corrected submit starts the sign-in without
-        reloading.
+        When a value has the wrong form, the dashboard's message shows what a correct value looks
+        like.
+    """)
+    tester.check("""
+        The dashboard's form keeps what the user typed, and a corrected submit there starts the
+        sign-in without reloading.
     """)
 
     tester.look_for("""
-        Today the AWS refusal text is good ("AWS did not accept the start URL '…'. Use your
-        company's AWS access portal URL, which looks like https://your-company.awsapps.com/start.")
-        but it sits under the title "Could not start the sign-in. Check your connection and try
-        again."
+        The title over a refusal. It should name the field ("Check the company sign-in URL.", "Check
+        the AWS Region. A Region name looks like us-east-1.", or one that names both), and not say
+        "Could not start the sign-in. Check your connection and try again."
     """)

@@ -64,6 +64,7 @@ def test_err_login_callback_unreachable(tester):
     tester.check("Sign-in finishes on the first or second attempt.")
 
     tester.look_for("""
-        Today after 30 s the dashboard says "Taking a while? If the sign-in page can't reach this
-        computer, switch to a code…" and only falls back by itself after 300 s.
+        Today after 30 s the dashboard says "The sign-in hasn't finished yet. If you closed the
+        sign-in tab, start over. If the sign-in page can't reach this computer, use a code
+        instead." It falls back by itself only after 300 s.
     """)

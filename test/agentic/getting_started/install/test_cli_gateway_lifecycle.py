@@ -79,9 +79,9 @@ def test_install_cli_gateway_lifecycle(tester):
         ~/.kiro/crew/logs` or the folder `kirocrew doctor` names under Data Home).
     """)
     tester.play("""
-        Find the gateway's process id (`kirocrew status` or `pgrep -f "kirocrew gateway"`). Freeze
-        it with `kill -STOP <that id>`, wait 20 seconds, then run `kirocrew status` and `kirocrew
-        token`. Release it with `kill -CONT <that id>` and run both again.
+        In both terminals at the same moment run `kirocrew status`, `echo $?` and then `kirocrew
+        token | sed -E 's/token=[^ &]+/token=(hidden)/'`, without giving any port. Do this three
+        times, and compare what the two terminals say.
     """)
     tester.play("""
         Run `kirocrew service install` (skip if already done), so a service gateway runs on the
@@ -135,8 +135,9 @@ def test_install_cli_gateway_lifecycle(tester):
         `gateway.log.prev` for the one before it.
     """)
     tester.check("""
-        A frozen gateway is reported as busy or as "is up but did not answer", never as "not
-        running". After `kill -CONT` both commands answer normally.
+        Every call answers for the gateway that runs. `kirocrew status` shows its version and an
+        uptime that only grows, and `echo $?` prints 0. `kirocrew token` prints a dashboard address
+        with that gateway's port. No call says "not running" or names another port.
     """)
     tester.check("""
         `kirocrew stop --port 9000` stops only the gateway on 9000. `kirocrew status` still shows

@@ -30,7 +30,7 @@ def test_install_wsl2(tester):
         Try the installer's suggestion for keeping Kiro Crew running (service install), if any.
     """)
 
-    tester.check("The install guide says whether WSL is supported and how.")
+    tester.check("The install guide or the Windows guide says whether WSL is supported and how.")
     tester.check("The dashboard link printed in WSL opens in the Windows browser without changes.")
     tester.check("Sign-in works from the Windows browser.")
     tester.check("""

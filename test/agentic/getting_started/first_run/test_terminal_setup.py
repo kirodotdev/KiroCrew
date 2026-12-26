@@ -34,8 +34,9 @@ from kiroagentic import agentic
     change="""
         Run `kirocrew setup < /dev/null`, as a provisioning script would, instead of answering the
         questions. Setup must finish or stop cleanly, say which steps it skipped and how to finish
-        them, and leave an install whose `kirocrew gateway` works. Today an input that ends early
-        can stop setup with "⏭  Setup aborted: <reason>. Re-run interactively to finish."
+        them, and leave an install whose `kirocrew gateway` works. An input that ends early can stop
+        setup with "⏭  Setup aborted: <reason>.", then a line "Not finished:" with the steps that
+        are left, and the command that finishes them.
     """,
 )
 @agentic.variant(
@@ -44,8 +45,10 @@ from kiroagentic import agentic
         Stock Ubuntu 24.04, whose AppArmor setting restricts unprivileged user namespaces, and a
         normal user with no sudo. Setup asks whether agents may run commands without the agent
         sandbox. The question must say what that means and what the safer fix is (and that it needs
-        an administrator). After answering no, the first chat must say why tools cannot run; after
-        answering yes, Settings must show that commands run without the sandbox.
+        an administrator). After answering no, setup must end by saying that no agent can run on
+        this machine yet, and the dashboard must give the sandbox as the reason, not a generic
+        failure. Then run `kirocrew setup` again and answer yes: the first chat must answer, and
+        Settings must show that commands run without the sandbox.
     """,
     machines=["ubuntu-24.04-server"],
     known_issues="#31913",
@@ -69,9 +72,10 @@ def test_firstrun_terminal_setup(tester):
         outside this machine (a cloud crew) or build software.
     """)
     tester.play("""
-        When it asks for a workspace folder, first paste a folder path wrapped in double quotes, the
-        way a file manager's "Copy as path" gives it. If that is refused, read why, then try a
-        relative path such as `work`, and last the plain absolute path.
+        When it asks for a workspace folder, first try a relative path such as `work` and read what
+        it says. When it asks again, paste a folder path wrapped in double quotes, the way a file
+        manager's "Copy as path" gives it. If that is refused too, read why, and give the plain
+        absolute path.
     """)
     tester.play("When setup ends, do what its last lines say, in order, and open the dashboard.")
     tester.play("""
@@ -79,6 +83,9 @@ def test_firstrun_terminal_setup(tester):
         when asked and send "Say hello and tell me one thing you can do for me."
     """)
     tester.play("Run `kirocrew doctor` and compare what it says with what setup said it did.")
+    tester.play("""
+        Run `kirocrew setup` once more, press Ctrl+D at its first question and read what it says.
+    """)
 
     tester.check("""
         Each question says what it is for, what the default is, and where it can be changed later.
@@ -104,8 +111,10 @@ def test_firstrun_terminal_setup(tester):
     tester.check("`kirocrew doctor` afterwards shows no red ❌ for anything setup said it set up.")
 
     tester.look_for("""
-        Today setup ends with "👻 Done! Try: kirocrew doctor && kirocrew gateway"; record whether it
-        also says how to keep the crew running (a service) and how to open the dashboard.
+        Setup ends with "👻 Done! Run `kirocrew doctor`; when it reports no issues, run
+        `kirocrew gateway`." or, when the sandbox cannot run and stays required, with a line that no
+        agent can run yet and that `kirocrew doctor` has the fix; record whether it also says how to
+        keep the crew running (a service) and how to open the dashboard.
     """)
     tester.look_for(
         'Today setup can ask "Launch KiroCrew on AWS now? [y/N]:"; record whether it says what a cloud crew costs and what it needs before it asks.'  # brand-ok: what the product prints

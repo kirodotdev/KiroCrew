@@ -22,12 +22,18 @@ from kiroagentic import agentic
 )
 @agentic.variant(
     "builder-id-no-access",
-    change="A Builder ID that has never used Kiro.",
+    change="""
+        A Builder ID that has never used Kiro. If its chats run, Kiro gave it the free plan: report
+        that and leave out the checks, because the account then has access.
+    """,
     sign_in="builder_id",
 )
 @agentic.variant(
     "social-no-access",
-    change="A GitHub test account that has never used Kiro.",
+    change="""
+        A GitHub test account that has never used Kiro. If its chats run, Kiro gave it the free
+        plan: report that and leave out the checks, because the account then has access.
+    """,
     sign_in="github",
 )
 def test_err_login_entitlement(tester):
@@ -48,9 +54,13 @@ def test_err_login_entitlement(tester):
         It does not say "Sign-in failed" with no detail, and it does not store an identity that
         cannot run agents.
     """)
-    tester.check("If the user sends a message anyway, the reply explains the same thing.")
+    tester.check("""
+        If the user sends a message anyway, the reply says that Kiro Crew needs a sign-in when none
+        was stored, or else that the account has no Kiro access.
+    """)
 
     tester.look_for("""
-        Today an Identity Center user with no Kiro profile gets the generic "Sign-in failed…"; the
-        CLI says "❌ sign-in failed (error); nothing was stored."
+        Today an Identity Center user with no Kiro profile reads "This account has no Kiro profile,
+        so it can't run chats. Sign in with an account that has a Kiro subscription.", in the
+        dashboard and from `kirocrew kas login`. Is it clear who can give the access?
     """)

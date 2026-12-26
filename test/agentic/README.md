@@ -27,9 +27,9 @@ account.** Many steps change or delete what a real user has: chats, settings, th
 
 | Folder | What it covers | Stories | Tests | P0 tests |
 |---|---|---|---|---|
-| [`getting_started/install`](getting_started/install) | Put Kiro Crew on a machine, and what happens when something is missing | 17 | 103 | 37 |
+| [`getting_started/install`](getting_started/install) | Put Kiro Crew on a machine, and what happens when something is missing | 17 | 102 | 37 |
 | [`getting_started/update`](getting_started/update) | Update, upgrade, move the data, uninstall | 5 | 44 | 29 |
-| [`getting_started/first_run`](getting_started/first_run) | The first minutes of a new user | 11 | 223 | 28 |
+| [`getting_started/first_run`](getting_started/first_run) | The first minutes of a new user | 11 | 222 | 28 |
 | [`getting_started/sign_in`](getting_started/sign_in) | Every way to sign in, sign out, and a sign-in that fails | 14 | 188 | 76 |
 | [`chat/conversation`](chat/conversation) | Send, steer, stop, attach, and what the answer shows | 19 | 100 | 71 |
 | [`chat/sessions`](chat/sessions) | Many chats: order, folders, search, history, restore | 14 | 80 | 31 |
@@ -49,7 +49,7 @@ account.** Many steps change or delete what a real user has: chats, settings, th
 | [`surfaces/teams`](surfaces/teams) | Crew for Teams: several people, one crew | 27 | 180 | 46 |
 | [`system/gateway`](system/gateway) | The process behind it all: start, settings, network | 7 | 94 | 10 |
 | [`system/security`](system/security) | Approvals, sandbox, policies and secrets | 14 | 86 | 50 |
-| | **All** | 277 | 2,212 | 714 |
+| | **All** | 277 | 2,210 | 714 |
 
 <!-- The end of the table. -->
 

@@ -15,16 +15,27 @@ from ...presets import linux_mac_and_windows
     preconditions={"machine": "crew-installed"},
     operator_steps=[
         """
-        Before the story, run a local stand-in for the sign-in service's code flow on this machine,
-        built from RFC 8628, and point Kiro Crew at it. No real account is used.
+        Before the story, run a local stand-in for the sign-in service's code flow on this machine.
+        It answers /oauth/device/authorization and /oauth/device/poll in the form that
+        src/kiro_crew/auth/login/device.py describes, which is not the form of RFC 8628. Point Kiro
+        Crew at it with KIRO_AUTH_SERVICE_URL in the data home's .env file. No real account is used.
         """,
-        "Start Kiro Crew so that it cannot receive a browser callback, as on a remote box.",
+        """
+        Start Kiro Crew so that it cannot receive a browser callback, as on a remote box
+        (KIRO_AUTH_TRANSPORT=device in the same .env file).
+        """,
     ],
     also={"tier": "nightly", "persona": "new-user"},
 )
 @linux_mac_and_windows
 @agentic.budget(minutes=15)
-@agentic.variant("refused", change='Choose "Deny" on the code page instead of approving.')
+@agentic.variant(
+    "refused",
+    change="""
+        Choose "Deny" on the code page instead of approving. The stand-in then answers the status
+        check with invalid_token, as the service has no status of its own for a refusal.
+    """,
+)
 @agentic.variant(
     "code-expires",
     change="The code is valid for 1 minute. Wait 90 s before opening the link, then approve.",
@@ -54,9 +65,12 @@ def test_err_login_device_poll(tester):
     """)
     tester.play("If it offers to start again, take it once and read what happens.")
 
-    tester.check("After approval, the dashboard says who is signed in within 15 s.")
     tester.check("""
-        After a refusal, the dashboard says the sign-in was refused within 15 s and offers to start
+        After approval of a code that is still valid, the dashboard leaves the code screen within
+        15 s, and Settings → Kiro account says "Signed in with Google".
+    """)
+    tester.check("""
+        After a refusal, the dashboard says within 15 s that the sign-in failed and offers to start
         again. It does not keep waiting until the code expires.
     """)
     tester.check("""

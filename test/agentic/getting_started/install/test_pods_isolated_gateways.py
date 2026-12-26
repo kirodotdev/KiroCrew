@@ -16,16 +16,19 @@ from kiroagentic import agentic
     """,
     also={"persona": "contributor"},
 )
-@agentic.machines("ubuntu-24.04-server", "windows-11")
+@agentic.machines("ubuntu-24.04-server")
 @agentic.budget(minutes=55)
 @agentic.variant(
     "windows-task-scheduler",
     change="""
-        On Windows run `kirocrew pod up <worktree>` in PowerShell, open the pod, and then run
-        `kirocrew pod down <worktree>`. The pod must start through Task Scheduler and show in
+        On Windows run `kirocrew pod up kc-pod-1 --provision > $HOME/pod.txt` in PowerShell from
+        inside the clone. Read that file without its token (`Get-Content $HOME/pod.txt |
+        Select-String -NotMatch token`), open the pod with the link in the file, and then run
+        `kirocrew pod down kc-pod-1`. The pod must start through Task Scheduler and show in
         `kirocrew pod ls`, and `pod down` must stop it and delete its data folder even when a file
         is briefly held open (it retries instead of failing with a sharing violation). Look in Task
-        Scheduler afterwards: no task is left.
+        Scheduler afterwards: no task is left. Leave out the steps for `pod api`, `pod restart`,
+        systemd, linger and limits, which a pod on Windows does not have.
     """,
     machines=["windows-11"],
     known_issues="#9585 #10442 #16124",
@@ -41,79 +44,90 @@ def test_install_pods_isolated_gateways(tester):
         Have a normal Kiro Crew running with its data home (`kirocrew status` shows its port). Clone
         the repository, build it with the README's "Build from source" steps, and make two worktrees
         (`git worktree add ../kc-pod-1` and `../kc-pod-2`). Note the live gateway's port and a chat
-        you can recognise in it.
+        you can recognise in it. Run the `kirocrew pod` commands below from inside the clone: a pod
+        has the name of its worktree's folder.
     """)
     tester.play("""
-        Run `kirocrew pod up ../kc-pod-1` and read what it prints (port, data home, token or
-        address). Stop that pod (`kirocrew pod down ../kc-pod-1`), start another program on the port
-        it chose (`python3 -m http.server <that port> --bind 127.0.0.1`), and run `kirocrew pod up
-        ../kc-pod-1` again. Open the live gateway afterwards.
+        Make a file that only you can read (`install -m 600 /dev/null ~/pod.txt`). Run `kirocrew pod
+        up kc-pod-1 --provision > ~/pod.txt` (the first start of a pod builds its worktree) and read
+        it with `sed 's/token.*/token (hidden)/' ~/pod.txt`. Send what each later `kirocrew pod up`
+        prints to that file too. To open the pod, open the link from that file in the browser, and
+        never put the token or the link into a command or a report. Read the port and the data home
+        in `kirocrew pod status kc-pod-1 --json`. Stop that pod (`kirocrew pod down kc-pod-1`),
+        start another program on the port it had (`python3 -m http.server <that port> --bind
+        127.0.0.1`), and start the pod again. Open the live gateway afterwards.
     """)
     tester.play("""
-        Run `kirocrew pod scenarios` and read each description in full. Then run one read-only call
-        through `kirocrew pod api` (take the form from `kirocrew pod api --help`) against the
-        running pod.
+        Run `kirocrew pod scenarios` and read each description. Then run one read-only call through
+        `kirocrew pod api` (take the form from `kirocrew pod api --help`) against the running pod.
     """)
     tester.play("""
-        Run `kirocrew pod up ../kc-pod-2`, then `kirocrew pod ls`. Delete the `kc-pod-2` worktree
-        folder from disk while its pod is still running (`rm -rf ../kc-pod-2`). Run `kirocrew pod
-        ls` again and read the age it shows for the orphan. Run `kirocrew pod prune`, then `kirocrew
-        pod down ../kc-pod-2`. Check `ls ~/.kiro` and `systemctl --user list-units 'kirocrew*'` for
-        left-overs.
+        Start `kc-pod-2` the same way (`--provision` again), then run `kirocrew pod ls`. Delete the
+        `kc-pod-2` worktree folder from disk while its pod is still running (`rm -rf ../kc-pod-2`),
+        and stop the pod's unit without `pod down` (`systemctl --user stop kirocrew-pod@kc-pod-2`).
+        Run `kirocrew pod ls` again and read the age it shows for the orphan. Run `kirocrew pod
+        prune`, `kirocrew pod prune --all --dry-run`, and then `kirocrew pod down kc-pod-2`. Check
+        `ls ~/.kirocrew-pods` and `systemctl --user list-units 'kirocrew*'` for left-overs.
     """)
     tester.play("""
-        Run `kirocrew pod up ../kc-pod-1` and, in the same second, call the pod with the token it
-        printed (`curl -H "Authorization: Bearer <token>" http://127.0.0.1:<port>/` or the link it
-        printed). Then, in a chat in the live gateway, ask the agent "Bring up a pod for ../kc-pod-1
-        with your pod tool" and read the answer.
+        Bring the pod down. Run `kirocrew pod up kc-pod-1 > ~/pod.txt && kirocrew pod api kc-pod-1
+        GET sessions`, so that the call comes in the same second. Then bring the pod down, turn on
+        the Dev Fleet app in Apps of the live gateway (set it up for this clone if it asks), and in
+        a new chat there ask the agent "Bring up a pod for kc-pod-1 with your pod tool" and read the
+        answer.
     """)
     tester.play("""
-        Start the host's CPUs working (`yes > /dev/null &` per core), run `kirocrew pod up
-        ../kc-pod-1` again after bringing it down, and read what it says while it waits. Stop the
-        `yes` processes.
+        Bring the pod down. Start the host's CPUs working (`yes > /dev/null &` per core), run
+        `kirocrew pod up kc-pod-1 --wait-secs 10 > ~/pod.txt`, and read what it says when the time
+        is over. Run it again without that flag. Stop the `yes` processes.
     """)
     tester.play("""
-        Start `kirocrew pod up ../kc-pod-1`. Then, as on a headless server, run `loginctl
-        disable-linger $USER`, log out of SSH, log back in, and run `kirocrew pod ls` and `kirocrew
-        pod down ../kc-pod-1`. Read any error.
+        Start the pod again. Then, as on a headless server, run `loginctl disable-linger $USER`, log
+        out of every SSH session, wait a minute, log back in, and run `kirocrew pod ls`, `kirocrew
+        doctor` and `kirocrew pod down kc-pod-1`. Read what each says. Turn linger on again
+        (`loginctl enable-linger $USER`).
     """)
     tester.play("""
         Install the GitLab CLI as a user (`mise use -g glab` or a download into `~/.local/bin`),
         start a pod, and in the pod's chat ask "Run glab --version and tell me what it prints."
     """)
     tester.play("""
-        Run `kirocrew pod up ../kc-pod-1` with a memory limit and a CPU limit (the flags `kirocrew
-        pod up --help` names), make a chat in the pod, then run `kirocrew pod restart ../kc-pod-1`.
-        Check the limits the system reports for the pod (`systemctl --user show` on its unit) and
-        open the pod again.
+        Run `kirocrew pod up kc-pod-1` with a memory limit and a CPU limit (the flags `kirocrew pod
+        up --help` names), make a chat in the pod, then run `kirocrew pod restart kc-pod-1`. Check
+        the limits the system reports for the pod (`systemctl --user show` on its unit) and open the
+        pod again.
     """)
 
     tester.check("The live gateway is running with a chat to find again, and two worktrees exist.")
     tester.check("""
-        The pod prints its own port and its own data home (not the live one). The live gateway and
-        its data are untouched by `pod up` and `pod down`. If the port derived for the pod is busy
-        the pod picks a free port and says so.
+        The pod has its own port and its own data home (not the live one). The live gateway and its
+        data are untouched by `pod up` and `pod down`. If the port derived for the pod is busy the
+        pod picks a free port and says so.
     """)
     tester.check("""
-        `pod scenarios` shows full descriptions, not clipped one-liners, and the `pod api` call
-        returns a real answer from the pod.
+        `pod scenarios` shows a readable description for each scenario, never cut inside a word
+        (`--json` has them in full), and the `pod api` call returns a real answer from the pod.
     """)
     tester.check("""
-        `pod ls` shows how old each orphaned pod is. `pod prune` removes the pod whose worktree is
-        gone, `pod down` works even when the worktree folder does not exist, and no folder, unit or
-        process is left.
+        `pod ls` shows how old each orphaned pod is. `pod prune` keeps an orphan younger than three
+        days and says so, and `pod prune --all --dry-run` lists it as one that it would reclaim.
+        `pod down` removes it although the worktree folder does not exist, and no folder, unit or
+        process of `kc-pod-2` is left.
     """)
     tester.check("""
-        The pod waits until its credential exists, so the token works at once. The agent's `pod_up`
-        call starts the pod and returns the same kind of address and token.
+        The pod waits until its credential exists, so the API call works at once. The agent's
+        `pod_up` call starts the pod and returns its address, its port and its checkout, and no
+        token.
     """)
     tester.check("""
-        On a slow host the pod says it is slow to boot and keeps waiting. It never says it "never
-        became healthy" while it is still starting.
+        When the time is over and the pod still boots, the command says that it is still starting
+        and which flag waits longer (`--wait-secs`). It never says that the pod "never became
+        healthy" while it is still starting.
     """)
     tester.check("""
-        After logout with linger off, the error says why the pod stopped and suggests `loginctl
-        enable-linger`.
+        After the logout with linger off, `pod ls` lists the pod as one that went away without `pod
+        down`, `pod down` cleans it up, and `kirocrew doctor` says that linger is off, that a logout
+        stops running pods, and how to turn it on (`loginctl enable-linger`).
     """)
     tester.check("""
         The pod's PATH includes the tool manager's folder, and `glab --version` prints its version.

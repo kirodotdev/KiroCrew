@@ -17,20 +17,33 @@ from kiroagentic import agentic
 )
 @agentic.machines("macos-arm64", "ubuntu-24.04-min", "windows-11")
 @agentic.budget(minutes=15)
-@agentic.variant("too-old", change="A Kiro CLI older than the minimum Kiro Crew supports.")
+@agentic.variant(
+    "too-old",
+    change="""
+        An old Kiro CLI is the first `kiro-cli` on PATH. Kiro Crew runs without it, so nothing may
+        warn about its age or ask to update it.
+    """,
+)
 @agentic.variant(
     "stored-pick-binary-missing",
     change="""
-        Kiro Crew was set to use Kiro CLI, then the binary was removed. Today the error reads
-        "kiro-cli not found (…). Install it from …, or point KIROCREW_KIRO_BIN at the binary."
+        Kiro CLI is not installed, but a setting of Kiro Crew names it: after the sign-in on the
+        setup screen and before the first message, run `kirocrew config set agent.acp_backend kiro`
+        and reload the dashboard. Chats must run on Kiro Agent all the same. One dialog must say
+        that Kiro Crew runs without Kiro CLI, and after "Got it" it must not come back, not even in
+        another browser.
     """,
     preconditions={"kiro_cli": "absent"},
 )
 @agentic.variant(
     "signed-in-vault-empty",
     change="""
-        Kiro CLI is signed in; Kiro Crew's own sign-in is empty. Agents run, so the card should not
-        say signed out.
+        Kiro CLI is signed in; Kiro Crew's own sign-in is empty. Kiro Crew does not use the sign-in
+        of Kiro CLI, so the card must ask for one of its own. On the setup screen choose Set up
+        later, read the card in Settings → Kiro account, and send a message. Then sign in on that
+        card, read it again and send another message. The card and the chats must agree: before that
+        sign-in no chat runs and the card says so, and after it chats run and the card must not say
+        signed out.
     """,
     preconditions={"kiro_cli": "signed-in"},
     known_issues="#27049",
@@ -38,12 +51,13 @@ from kiroagentic import agentic
 @agentic.variant(
     "slow-to-answer",
     change="""
-        A current Kiro CLI is installed and signed in, but it is slow to answer the first time it is
-        asked (stand in for a busy laptop or a first-launch antivirus scan by putting a wrapper
-        ahead of it on PATH that waits 20 s before running the real binary). The setup screen must
-        say the check for Kiro CLI took too long and offer to check again, never that Kiro CLI is
-        missing or that setup or sign-in is required, and the next check must pass once Kiro CLI
-        answers.
+        A current Kiro CLI is installed and signed in, but it is slow to answer (stand in for a busy
+        laptop or a first-launch antivirus scan by putting a wrapper ahead of it on PATH that waits
+        20 s before running the real binary). Kiro Crew runs without Kiro CLI, so neither the setup
+        screen, nor `kirocrew doctor`, nor the first reply may wait for those 20 seconds. When one
+        of them is slow, look in a terminal at that moment whether a kiro-cli is running: only then
+        did it wait for Kiro CLI. Nothing may say that Kiro CLI is missing or took too long, or ask
+        for a sign-in to Kiro CLI.
     """,
     preconditions={"kiro_cli": "signed-in"},
     known_issues="#29796",
@@ -51,22 +65,21 @@ from kiroagentic import agentic
 @agentic.variant(
     "updated-while-running",
     change="""
-        Kiro CLI is signed in and Kiro Crew is set to use it. After the first reply, leave Kiro Crew
-        running and update Kiro CLI the way its own update command does (the old binary is replaced
-        or moved while the gateway still runs), then send "Say hello." in the same chat and in a new
-        one. Both must answer, or the chat must say Kiro CLI was just updated and offer to reconnect
-        in one click, never "not found" or a reinstall.
+        Kiro CLI is installed and signed in. After the first reply, leave Kiro Crew running and
+        update Kiro CLI the way its own update command does (the old binary is replaced or moved
+        while the gateway still runs), then send "Say hello." in the same chat and in a new one.
+        Both must answer, and nothing may name Kiro CLI or ask to reconnect.
     """,
     machines=["windows-11", "macos-arm64"],
     preconditions={"kiro_cli": "signed-in"},
     known_issues="#16343",
 )
 @agentic.variant(
-    "binary-missing-searched-dirs",
+    "built-in-agent-asked-for",
     change="""
-        Rename Kiro CLI so it is no longer on PATH (move the binary away), then start a session on
-        the Kiro CLI harness. The error must list the folders that were searched and name the
-        environment variable that points at the binary.
+        In a chat type `/agent kiro_default`, the name of an agent that only Kiro CLI has, and send
+        "Say hello." The chat must say that this agent is built into Kiro CLI and name Kiro Crew's
+        own agent to pick instead. Pick that one and send "Say hello." again: it must answer.
     """,
     machines=["ubuntu-24.04-min"],
     preconditions={"kiro_cli": "absent"},
@@ -76,23 +89,25 @@ from kiroagentic import agentic
 def test_err_kiro_cli_states(tester):
     """Kiro CLI is old, missing, or signed in differently
 
-    As someone who already has some version of Kiro CLI on my machine, I want Kiro Crew to work out
-    what it can use and tell me plainly when my Kiro CLI is the problem, so that I do not get
-    blocked by a tool I may not even need.
+    As someone who already has some version of Kiro CLI on my machine, I want Kiro Crew to run
+    without it and to say plainly which sign-in it uses, so that I do not get blocked by a tool I do
+    not need.
     """
     tester.play("Set up Kiro CLI the way the variant names before the story starts.")
     tester.play("""
         Install Kiro Crew with the README's one-line install (the desktop app on Windows) and open
-        the dashboard.
+        the dashboard. If the installer prints a NOTE that agents cannot run here yet, use the
+        command that the NOTE names first. On Windows call the `kirocrew.cmd` that the Windows
+        install guide names wherever a variant says `kirocrew`.
     """)
     tester.play('Follow what the setup screen says until you can send "Say hello."')
 
     tester.check("""
-        When Kiro Crew can run without Kiro CLI, an old or missing Kiro CLI does not block the user.
+        An old, missing or slow Kiro CLI does not block the user: after the sign-in to Kiro Crew,
+        "Say hello." gets a reply.
     """)
     tester.check("""
-        When it does need a newer Kiro CLI, the screen says which version is needed and how to
-        update, with a button where the dashboard can do it.
+        No screen asks to install, to update or to sign in to Kiro CLI.
     """)
     tester.check("""
         The setup screen, the sign-in card and the actual behaviour agree on which sign-in agents
@@ -100,5 +115,5 @@ def test_err_kiro_cli_states(tester):
     """)
 
     tester.look_for("""
-        The "Set up Kiro" screen's commands, and whether they work on this OS.
+        The commands that the setup screen shows, if any, and whether they work on this OS.
     """)

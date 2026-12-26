@@ -47,6 +47,7 @@ def test_login_external_idp(tester):
     """)
 
     tester.look_for("""
-        Today Kiro Crew can store and refresh this identity type but has no way to start the
-        sign-in; record exactly what the user is offered.
+        Which option fits. Today it is "Work account — sign in with my work email". Its form takes a
+        work email domain or a Kiro start URL, and the browser must be on the same computer. Record
+        exactly what the user is offered.
     """)

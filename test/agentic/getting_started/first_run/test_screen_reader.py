@@ -68,7 +68,10 @@ def test_firstrun_screen_reader(tester):
         switch back to Kiro Crew (Alt+Tab, or Cmd+Tab on macOS) and find out from the screen reader
         alone whether you are signed in.
     """)
-    tester.play("When your first mate greets you, answer its questions.")
+    tester.play("""
+        Open Bots in the left rail with the keyboard. When your first mate greets you, answer its
+        questions.
+    """)
     tester.play("""
         In the chat, send "Say hello and tell me one thing you can do for me." Do not move focus
         while the reply is written. Then read the reply from start to end with the reading keys, and

@@ -26,17 +26,27 @@ from kiroagentic import agentic
 @agentic.variant(
     "gateway-restart",
     change="""
-        Restart the gateway after starting the sign-in and before approving. Today this says "No
-        pending login with that id."
+        Restart the gateway after starting the sign-in and before approving. Today this says "We
+        lost the connection to Kiro Crew, which may have restarted. Start over to sign in again.",
+        or "No pending login with that id." when the restart was very quick.
     """,
 )
-@agentic.variant("popup-blocked", change="The browser blocks the new tab the dashboard opens.")
-@agentic.variant("tab-closed", change="Close the sign-in tab without doing anything.")
+@agentic.variant(
+    "popup-blocked",
+    change="The browser blocks the new tab the dashboard opens.",
+    sign_in="google",
+)
+@agentic.variant(
+    "tab-closed",
+    change="Close the sign-in tab without doing anything.",
+    sign_in="google",
+)
 @agentic.variant(
     "chat-tab-stale",
     change="""
         Start a sign-in from a chat's sign-in prompt, then let that chat's session end before
-        approving.
+        approving. If the sign-in goes on all the same, approve it: it must finish, and then the
+        checks on an interruption do not apply.
     """,
     known_issues="#30350",
 )
@@ -57,7 +67,10 @@ def test_err_login_abandon(tester):
         Within 30 s of the interruption (or of the code expiring), the dashboard says what happened
         in plain words.
     """)
-    tester.check('A "Start over" or "Try again" button is one click and starts a fresh attempt.')
+    tester.check("""
+        A "Start over" or "Try again" button is one click and starts a fresh attempt. After a
+        cancelled browser sign-in, a new code that the dashboard shows by itself counts as that.
+    """)
     tester.check("""
         The second attempt succeeds and nothing from the first one lingers (no old link still
         clickable).

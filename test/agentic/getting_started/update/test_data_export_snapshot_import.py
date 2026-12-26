@@ -110,7 +110,8 @@ def test_install_data_export_snapshot_import(tester):
     """)
 
     tester.look_for("""
-        Whether the exported zip contains anything that looks like a credential or token.
+        Whether the exported zip holds anything that looks like a credential or token. Name the file
+        and never the value.
     """)
     tester.look_for("Whether the snapshot names a bundle path and its size when it succeeds.")
     tester.look_for("Whether the restore reports each paused job and disabled hook by name.")

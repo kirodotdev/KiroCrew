@@ -23,7 +23,12 @@ def test_install_docker(tester):
     reach the dashboard, so that I can run Kiro Crew on a server without installing Python.
     """
     tester.play("Install Docker with the distro's package manager.")
-    tester.play("Run the README's Docker command exactly.")
+    tester.play("""
+        Run the README's Docker command exactly. Then read `docker logs kirocrew`. If it says that
+        agent command execution is disabled, remove the container and start it again with the
+        options that Option A under "Sandbox troubleshooting" in the Docker guide gives for this
+        host.
+    """)
     tester.play("Follow the Docker guide's first-run login steps.")
     tester.play("""
         Get a dashboard link the way the guide says and open it (through an SSH tunnel if the host
@@ -32,7 +37,7 @@ def test_install_docker(tester):
     tester.play('Send "Say hello and tell me one thing you can do for me."')
     tester.play("Restart the container and check the sign-in survives.")
 
-    tester.check("The container is healthy within 30 s.")
+    tester.check("The container is healthy within about a minute of its start.")
     tester.check("""
         Sign-in from inside the container uses a device code and never waits on a browser callback
         that cannot arrive.

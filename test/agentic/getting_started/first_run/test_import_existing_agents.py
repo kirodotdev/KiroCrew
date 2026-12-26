@@ -16,7 +16,10 @@ from kiroagentic import agentic
 )
 @agentic.variant(
     "replay-from-settings",
-    change="Skip the import at first run, then run it later from Settings → Imports.",
+    change="""
+        Skip the import at first run, then run it later from Settings → General (Import from another
+        agent).
+    """,
 )
 def test_firstrun_import_existing_agents(tester):
     """First run imports what I set up in other agents
@@ -35,7 +38,9 @@ def test_firstrun_import_existing_agents(tester):
     """)
     tester.play("Import everything it offers, then finish the rest of the first-run screens.")
     tester.play("""
-        Check in the dashboard that the imported items are there (MCP servers, steering, skills).
+        Check in the dashboard that the imported items are there (MCP servers in Customize → MCP
+        Servers, instructions as lessons in Settings → Memory, skills in Customize → Skills). The
+        MCP servers arrive switched off: turn them on there and start a new chat.
     """)
     tester.play('Ask the agent "Which MCP servers do you have?"')
 
@@ -49,7 +54,8 @@ def test_firstrun_import_existing_agents(tester):
     """)
     tester.check("If saving the import fails, the user can still leave the screen and continue.")
     tester.check("""
-        Imported items show up where the screen said, and the agent can use the imported MCP server.
+        Imported items show up where the screen said, and the agent can use an imported MCP server
+        once the user has turned it on.
     """)
 
     tester.look_for("Items found but not offered, and whether the screen says why.")

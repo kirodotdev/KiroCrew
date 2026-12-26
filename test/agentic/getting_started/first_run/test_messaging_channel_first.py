@@ -38,8 +38,10 @@ from ...presets import linux_and_mac
     change="""
         Never open the dashboard. Follow the Slack setup guide's manifest path in a terminal
         (`kirocrew manifest --url`, then `kirocrew setup --slack`), start the gateway, and send the
-        two messages in Slack. The terminal steps must be enough on their own, and `kirocrew doctor`
-        must agree that Slack is connected.
+        two messages in Slack. The operator pastes the two tokens when setup asks, because the
+        terminal shows them: do not copy them, and never type one into a command. The terminal steps
+        must be enough on their own, and `kirocrew doctor` must show the tokens, the owner and the
+        workspace with ✅ under Slack Integration.
     """,
 )
 @agentic.variant(
@@ -56,11 +58,12 @@ from ...presets import linux_and_mac
 @agentic.variant(
     "docker-env-tokens",
     change="""
-        A server install with no dashboard at all. Start the Docker image the way the Docker guide
-        says, passing the Slack bot token, app token and owner member ID as the environment
-        variables its Configuration table names, sign the agent in as its first-run setup says, and
-        send the two messages in Slack. The container log and Slack must make it clear when the
-        channel is connected.
+        A server install with no dashboard at all. The operator puts the Slack bot token, app token
+        and owner member ID in a file, under the names the Docker guide's Configuration table gives.
+        Do not open it, and never type a token into a command. Start the Docker image the way the
+        Docker guide says, with that file as its `--env-file`, sign the agent in as its first-run
+        setup says, and send the two messages in Slack. The container log and Slack must make it
+        clear when the channel is connected.
     """,
     machines=["ubuntu-24.04-server"],
 )
@@ -68,8 +71,10 @@ from ...presets import linux_and_mac
     "private-channel-and-old-install",
     change="""
         After connecting, invite the bot to a private channel and track that channel from the Slack
-        page; a message there must reach the agent. Then connect a Slack app installed from an older
-        manifest that lacks a newer scope: the Slack page must show a scope warning.
+        page; a message there that mentions the bot must reach the agent (with the default manifest
+        it does not hear the others). Then connect a Slack app installed from an older manifest that
+        lacks a newer scope, and turn on Code channels under Slack Code on the Slack page: Update
+        your Slack app must read "Needs update" and say that the app is missing permissions.
     """,
     known_issues="#3217 #3224 #3336",
 )
@@ -84,18 +89,21 @@ from ...presets import linux_and_mac
 @agentic.variant(
     "edit-tokens-in-env-file",
     change="""
-        With Telegram and Slack both connected, edit the Telegram token in $KIROCREW_HOME/.env (swap
-        to a second test bot's token). Telegram must reconnect with no restart. Edit the Slack token
-        the same way: the log must say to run kirocrew restart.
+        With Telegram and Slack both connected, the operator puts the token of a second test bot in
+        place of the Telegram one in the `.env` of the data folder. Do not open that file, and never
+        type a token into a command. Telegram must reconnect with no restart. The operator changes
+        the Slack bot token the same way: the log must name the setting that changed, not its value,
+        and say to click Reconnect or run `kirocrew restart`.
     """,
     known_issues="#23836",
 )
 @agentic.variant(
     "bad-token-and-no-owner",
     change="""
-        Save a Slack bot token with one character changed, then open the System page: the Slack
-        badge must show not connected. Then set both valid tokens but leave the owner member ID
-        empty, and open System → Services: the Slack row must say why it is not connected (no
+        Do this in place of the main steps. On the Slack page, save a bot token with one character
+        changed: the page must refuse it and name the bot token. Open System → Services: the Slack
+        row must say that it is not connected. Then save both valid tokens with the owner member ID
+        left empty and press Reconnect. Now the Slack row must also say why it is not connected (no
         owner).
     """,
     known_issues="#2637 #30492",
@@ -114,17 +122,21 @@ from ...presets import linux_and_mac
     change="""
         Run the main steps, then also do these. Step 1: Look at the Settings tab list and note the
         name of the tab that holds Slack. Step 2: Reload the Slack page after saving and look at
-        each secret field; then open $KIROCREW_HOME/.env in a text viewer. Step 3: In the Slack
-        direct message, ask for a task that needs several tools, for example "Look at the files in
-        my home folder, count them by type, and give me a table." Step 4: Open the dashboard within
+        each secret field. Do not open the `.env` of the data folder. Run this line, which prints
+        each name in it and whether it holds a reference or a plain value, and say only that:
+        `awk -F= '/^[A-Z_]+=/ {print $1, (/=.?secret:/ ? "ref" : "plain")}' ~/.kiro/crew/.env`
+        Step 3: In the Slack direct message, ask for a task that needs several tools, for example
+        "Look at the files in my home folder, count them by type, and give me a table." Step 4: Turn
+        on Show Slack conversations in the session list on the Slack page. Open the dashboard within
         30 s of a new Slack message, watch the Slack conversation while the agent answers the next
         Slack message, then close the tab, send one more Slack message and open the dashboard again.
-        Check 1: The Settings tab is named "Messaging Channels". Check 2: After reload every Slack
-        secret is write-only (masked); .env holds a secret:// reference, not the token. Check 3: The
-        tool-heavy reply stays one Slack message: tool steps fold into a step card and only the
-        final answer is posted. Check 4: The Slack conversation shows in the dashboard within 30 s
-        with the Slack brand mark, the transcript streams live in order, and after the tab was
-        closed the new Slack message brings the conversation back.
+        Check 1: The Settings tab is named
+        "Messaging Channels". Check 2: After reload every Slack secret is write-only (masked), and
+        SLACK_BOT_TOKEN and SLACK_APP_TOKEN both say ref. Check 3: The tool-heavy reply stays
+        one Slack message: tool steps fold into a step card and only the final answer is posted.
+        Check 4: The Slack conversation shows in the dashboard within 30 s with the Slack brand
+        mark, the transcript streams live in order, and after the tab was closed the new Slack
+        message brings the conversation back.
     """,
     known_issues="#808 #1112 #1366 #1539 #9153 #9260 #12626 #19239 #22785 #22820",
 )
@@ -151,8 +163,8 @@ def test_firstrun_messaging_channel_first(tester):
     """)
     tester.play('In the same direct message, send "What did I just ask you?"')
     tester.play("""
-        Now open the dashboard chat for the first time. Look for the Slack conversation, and go
-        through any first-run screens it shows.
+        Now open the dashboard chat for the first time. Look for the Slack conversation in the
+        session list and in History, and go through any first-run screens it shows.
     """)
 
     tester.check("""
@@ -169,7 +181,8 @@ def test_firstrun_messaging_channel_first(tester):
     """)
     tester.check("The follow-up reply shows the agent kept the conversation.")
     tester.check("""
-        Opening the dashboard afterwards shows the Slack conversation or says where it is, and the
+        Opening the dashboard afterwards, the Slack conversation is in History and search (the
+        session list shows it only once Show Slack conversations in the session list is on), and the
         first-run screens appear once and do not treat the user as if they had never talked to the
         agent.
     """)
@@ -179,8 +192,9 @@ def test_firstrun_messaging_channel_first(tester):
     """)
 
     tester.look_for("""
-        Today the Slack page can say "Tokens are saved but not yet active. Restart the gateway to
-        connect." - check whether the dashboard offers that restart or sends the user to a terminal.
+        The Slack page can say "Tokens are saved but not yet active. Click Reconnect to connect." -
+        check whether Reconnect connects without a restart, or something sends the user to a
+        terminal.
     """)
     tester.look_for("""
         The Slack guide says setting the owner member ID invalidates existing dashboard sessions;

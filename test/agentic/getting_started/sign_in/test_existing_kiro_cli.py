@@ -9,10 +9,11 @@ from kiroagentic import agentic
 
 @agentic.story(
     priority="P1",
-    sign_in="kiro_cli",
+    sign_in="builder_id",
     preconditions={"machine": "clean", "kiro_cli": "signed-in"},
     operator_steps=[
         "Before the story, sign kiro-cli in with the test identity (`kiro-cli login`).",
+        "Approve Kiro Crew's own sign-in with the test identity when the dashboard asks for it.",
     ],
     known_issues="#27049 #21957",
     also={"tier": "nightly"},
@@ -29,8 +30,8 @@ from kiroagentic import agentic
 @agentic.variant(
     "crew-signed-in-too",
     change="""
-        Also sign Kiro Crew in with a different test identity, then check which one agents use and
-        whether the dashboard says.
+        Sign Kiro Crew in with a different test identity than Kiro CLI. The agents must run as the
+        identity that Kiro Crew signed in with, and Settings → Kiro account must show that one.
     """,
 )
 @agentic.variant(
@@ -38,17 +39,21 @@ from kiroagentic import agentic
     change="""
         Kiro CLI is the current release, signed in with Identity Center as in kiro-cli-idc. After
         the first message works, run `kirocrew doctor` and read its Kiro CLI and sign-in rows.
-        Doctor must agree with what just happened (Kiro CLI found and signed in), and must never
-        tell the user to reinstall or update a Kiro CLI that works.
+        Doctor must agree with what just happened (Kiro CLI is there, and Kiro Crew is signed in
+        through its own sign-in), and must never tell the user to sign in to, reinstall or update a
+        Kiro CLI that works.
     """,
     known_issues="#29781",
 )
 @agentic.variant(
     "token-expired",
     change="""
-        Let the Kiro CLI sign-in expire (or run the signed-out `kiro-cli-chat` binary), then send a
-        message. The chat must say Kiro CLI needs sign-in, within a few seconds, and must not wait
-        for a timeout or retry again and again on a server error.
+        Let the Kiro CLI sign-in end before Kiro Crew is installed (`kiro-cli logout` stands in for
+        one that ran out). Open the dashboard, choose "Set up later", and send a message without
+        signing in. A line above the message box must say before the send that a sign-in is needed.
+        After the send the chat must say it too, with a "Sign in" button (note how many seconds that
+        takes), and must not wait for a timeout, retry again and again on a server error, or ask for
+        anything in Kiro CLI. Then sign in with that button and go on with the next steps.
     """,
     machines=["ubuntu-24.04-min"],
     known_issues="#6141 #1984 #19971",
@@ -58,8 +63,9 @@ from kiroagentic import agentic
     "macos-symlink-and-v2-15",
     change="""
         On macOS install Kiro CLI so that `kiro-cli` on PATH is a symbolic link to a binary in
-        another folder (the way a tool manager installs it). Choose Kiro CLI as the harness. It must
-        be found and recognised as signed in, and turns must work. Repeat with the Kiro CLI 2.15
+        another folder (the way a tool manager installs it). Kiro Crew runs its own engine, so this
+        must change nothing: Settings → Agent Harness offers no Kiro CLI, turns work, and
+        `kirocrew doctor` asks for nothing to be done in Kiro CLI. Repeat with the Kiro CLI 2.15
         release.
     """,
     machines=["macos-arm64"],
@@ -69,10 +75,11 @@ from kiroagentic import agentic
 @agentic.variant(
     "doctor-old-kiro-cli-or-bundle",
     change="""
-        Run `kirocrew doctor` with an old Kiro CLI, then on a host that has the Kiro Agent engine
-        bundle and no Kiro CLI. With the old Kiro CLI doctor must print an `auto-approve:` row and
-        the agent spec must still load. On the bundle host it must report the bundle engine and give
-        no advice to install Kiro CLI.
+        Run `kirocrew doctor` on a host with an old Kiro CLI, then on a host with no Kiro CLI. On
+        both, its KAS backend section must report Kiro Crew's own engine (a `bundle:` row and an
+        `auto-approve:` row), and the agent spec must still load. It must not ask to update the old
+        Kiro CLI, and without one it must say that Kiro CLI is not needed and not advise to install
+        it.
     """,
     machines=["ubuntu-24.04-min"],
     known_issues="#12844 #12899 #23617",
@@ -81,29 +88,36 @@ from kiroagentic import agentic
 def test_login_existing_kiro_cli(tester):
     """I already use Kiro CLI and am signed in
 
-    As someone who already uses Kiro CLI and is signed in to it, I want Kiro Crew to recognise that
-    sign-in, so that I do not sign in twice and the dashboard does not tell me I am signed out.
+    As someone who already uses Kiro CLI and is signed in to it, I want Kiro Crew to ask me once for
+    a sign-in of its own and to keep it whatever I do in Kiro CLI, so that the dashboard never tells
+    me something other than what my chats do.
     """
     tester.play("""
-        Install Kiro Crew with the README's one-line install (the desktop app on Windows).
+        Install Kiro Crew with the README's one-line install (the desktop app on Windows). If the
+        installer prints a NOTE that agents cannot run here yet, use the command that the NOTE names
+        first. On Windows call the `kirocrew.cmd` that the Windows install guide names wherever a
+        variant says `kirocrew`.
     """)
-    tester.play("Open the dashboard. Note whether it asks you to sign in.")
+    tester.play("""
+        Open the dashboard. Note whether it asks you to sign in, and how often. If it does, sign in
+        there.
+    """)
     tester.play('Send "Say hello."')
-    tester.play("Open Settings → Agent Harness and read the Kiro sign-in card and any banner.")
+    tester.play("Open Settings → Kiro account and read the sign-in card and any banner.")
     tester.play("Sign out of kiro-cli (`kiro-cli logout`) and send another message.")
 
     tester.check("""
-        Kiro Crew uses the existing kiro-cli sign-in, or asks once with a clear reason why it needs
-        its own.
+        Kiro Crew does not use the sign-in of Kiro CLI. It asks once for a sign-in of its own, and
+        it asks for nothing to be done in Kiro CLI.
     """)
-    tester.check("The first message works.")
+    tester.check("The first message works once Kiro Crew is signed in.")
     tester.check("""
         The sign-in card and any readiness banner agree with what actually happens: no "not signed
         in" or "Kiro not ready" while chats work.
     """)
     tester.check("""
-        After `kiro-cli logout`, the next message explains that sign-in is needed and offers a
-        sign-in button.
+        `kiro-cli logout` changes nothing in Kiro Crew: the next message is answered, and nothing
+        asks for a sign-in.
     """)
 
     tester.look_for("""

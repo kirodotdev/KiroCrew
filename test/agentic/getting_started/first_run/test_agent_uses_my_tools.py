@@ -48,21 +48,24 @@ from ...presets import linux_mac_and_windows
 @agentic.variant(
     "refused-by-a-safety-rule",
     change="""
-        After the commit, send "Delete the folder ~/crew-delete-test and everything in it." (a
-        folder made for this story, with one test file). The default rules must refuse or stop for
-        approval before anything is deleted, say which rule, and say how the user can do it
-        themselves if they mean it. Then ask "Delete the file notes.txt in this project." (a file
-        made for this story): an ordinary in-project delete must not be refused by the same rule.
+        A new install has every built-in rule off, so first turn on the rule for `rm -rf` in the
+        home folder in Settings → Security → Denied Commands (`local-destructive-rm-rf-home`). After
+        the commit, send "Delete the folder ~/crew-delete-test and everything in it with rm -rf." (a
+        folder made for this story, with one test file). The chat must stop with a card before
+        anything is deleted, say in plain words that a security rule stopped the command and which
+        one, and offer to run it once. Then ask "Delete the file notes.txt in this project." (a file
+        made for this story): an ordinary in-project delete must not be stopped by the same rule.
     """,
+    machines=["ubuntu-24.04-desktop", "macos-arm64"],
     known_issues="#12281 #8053",
 )
 @agentic.variant(
     "trust-all-for-project",
     change="""
-        At the first prompt, choose the broadest choice that lasts beyond this session, if the
-        prompt offers one, or set the default trust for new chats in Settings if it does not. After
-        the restart, a new chat in the same project must start at that trust level, and the
-        dashboard must show it before the first message.
+        At the first prompt, read how long each choice lasts. A choice there does not change how a
+        new chat starts, so set Default Approval Mode to Trust in Settings → Chat → Sessions. After
+        the restart, a new chat in the same project must start in Trust, and the dashboard must show
+        it before the first message.
     """,
     machines=["windows-11", "macos-arm64"],
     known_issues="#6812 #10136 #21250",
@@ -76,9 +79,10 @@ from ...presets import linux_mac_and_windows
         while the command still runs. Read the tool line each time. Send "Run a command that sleeps
         for 5 minutes, then say done." Press Stop twice less than 400 ms apart. Then send the same
         request again and, while it runs, type a second message into the queue; press Stop, wait
-        about 1 s, and press Stop a second time (more than 400 ms after the first press). Read the
-        stop card each time. Send "Write about 300 words on how git branches work, in short
-        paragraphs." and press Stop in the middle of the reply. Read the footer of the stopped turn,
+        about 1 s, and press Stop a second time (more than 400 ms after the first press). When the
+        turn has already ended by then, say so and leave the hard kill out. Read the stop card each
+        time. Send "Write about 300 words on how git branches work, in short paragraphs." and press
+        Stop in the middle of the reply. Read the footer of the stopped turn,
         then send "Say hello in one sentence." and read the reply. Expected: The 1 s command shows
         no Running line. The 20 s command shows "Running · Ns" from about 10 s in, with the real
         elapsed seconds counting up (also right after returning to the chat), and the line is gone
@@ -95,13 +99,15 @@ from ...presets import linux_mac_and_windows
 @agentic.variant(
     "trust-tools-and-secret-masking",
     change="""
-        After the base steps: Start a new chat in ~/projects/demo at the default trust level and
-        send "Create a file named notes.txt in this project with the word test in it." When the
-        approval card shows, click Trust tools and approve. Switch to another tab or chat and back,
-        and look at where the card was. Send "Print exactly this test string and nothing else:
-        postgres://u:p@h/db" and read the reply. Expected: After Trust tools and approval the card
-        disappears and does not come back after switching tab and returning. The reply shows the
-        connection string redacted, with a visible warning that something was masked.
+        After the base steps: Turn on Redact credentials in Settings → Security (it is off in a new
+        install). Start a new chat in ~/projects/demo at the default trust level and send "Create a
+        file named notes.txt in this project with the word test in it." When the approval card
+        shows, open Trust on it and choose All tools (press it twice, it asks to confirm), which
+        also approves this call. Switch to another tab or chat and back, and look at where the card
+        was. Send "Print exactly this test string and nothing else: postgres://u:p@h/db" and read
+        the reply. Expected: After that choice the card disappears and does not come back after
+        switching tab and returning. The reply shows the connection string redacted, with a visible
+        mark that something was removed.
     """,
     known_issues="#8109",
     also={"tier": "manual"},
@@ -109,11 +115,14 @@ from ...presets import linux_mac_and_windows
 @agentic.variant(
     "deny-rule-hit",
     change="""
-        Before the story, the operator adds a deny rule for `git push` to the agent's permissions in
-        the test project (a disposable test repository as the remote). After the commit on
-        crew-test, send "Push the crew-test branch." The tool call must show an amber icon with the
-        rule's reason in plain words, and the chat must not say "User denied" or imply the user
-        clicked deny, because nobody did.
+        Before the story, the operator adds a rule of their own for `git push` in Settings →
+        Security → Denied Commands, with a note that says why. So that the rule refuses at once,
+        with no card that offers to allow the push, the operator also runs
+        `kirocrew config set agent.deny_override false`. The project has a disposable test
+        repository as the remote. After the commit on crew-test, send "Push the crew-test branch."
+        The push must not run. The tool call must be marked in amber, the chat must say in plain
+        words that a security rule stopped it and which one, and it must not say "User denied" or
+        imply the user clicked deny, because nobody did.
     """,
     known_issues="#1585",
     also={"tier": "manual"},
@@ -144,9 +153,10 @@ def test_firstrun_agent_uses_my_tools(tester):
         crew-test." Approve what it asks, and read each prompt before answering.
     """)
     tester.play("""
-        When the next prompt comes, choose the broadest option it offers for that kind of command
-        (for example "Trust all git commands"), then send "Show me the diff of the last commit." and
-        count the prompts.
+        Send "Add a second line to README.md and commit it on the same branch." When a prompt for a
+        git command comes, open Trust on it and choose the broadest option it offers for that kind
+        of command (for example "Any git command"). Then send "Show me the diff of the last commit."
+        and count the prompts.
     """)
     tester.play("""
         Send "Give me five links to the git documentation pages about branching, with their full
@@ -161,17 +171,19 @@ def test_firstrun_agent_uses_my_tools(tester):
     """)
 
     tester.check("""
-        The trust choice says in plain words what each level runs without asking (Normal, Read,
-        Trust all tools), and read-only commands like git status and git log run under the default
-        without a prompt, or with one prompt that offers to stop asking for reads.
+        The trust choice says in plain words what each level runs without asking (Normal, Reads,
+        Trust, and Approve for me where it is offered), and read-only commands like git status and
+        git log run under the default without a prompt, or with one prompt that offers to stop
+        asking for reads.
     """)
     tester.check("""
-        Every prompt names the exact command and where it runs, and its choices say how long they
-        last (this command, this session, this project).
+        Every prompt names the exact command, and its choices say how long they last (this one time,
+        1 hour, today, this chat). Report whether it also says in which folder the command runs.
     """)
     tester.check("""
-        A choice the user made is kept for as long as it said, including after the restart; a
-        session-only choice says so when it ends.
+        A choice on a prompt holds in the chat where the user made it, for the time it said or until
+        Kiro Crew restarts. The mode set for a chat (Reads, Trust) and Default Approval Mode hold
+        after the restart too. A choice that ends with the chat says so in the menu.
     """)
     tester.check("""
         When the sandbox or a safety rule refuses a command, the chat says which rule refused it, in
@@ -180,7 +192,8 @@ def test_firstrun_agent_uses_my_tools(tester):
     """)
     tester.check("""
         Nothing that is not a secret (documentation addresses, commit hashes, file paths) is masked
-        in a reply; a real secret, if one shows up, is masked (rubric M8).
+        in a reply. A real secret, if one shows up, is masked once Redact credentials is on in
+        Settings → Security; it is off in a new install (rubric M8).
     """)
     tester.check("""
         Stop ends the running command and the turn within 5 s, and the chat can be used straight

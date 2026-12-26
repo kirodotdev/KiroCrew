@@ -10,7 +10,14 @@ from kiroagentic import agentic
 @agentic.story(
     priority="P0",
     sign_in="builder_id",
-    operator_steps=["Approve the re-sign-in with the same test identity."],
+    operator_steps=[
+        """
+        Help to bring the sign-in into the state the variant names: leave the machine off until the
+        access token has run out, or end the test identity's sessions at its provider, so that the
+        next refresh is refused.
+        """,
+        "Approve the re-sign-in with the same test identity.",
+    ],
     known_issues="#30605 #17061 #29756 #22122 #20829",
     also={"tier": "rc", "persona": "new-user"},
 )
@@ -26,8 +33,8 @@ from kiroagentic import agentic
 @agentic.variant(
     "refresh-refused",
     change="""
-        The refresh token is refused by the issuer. Today the banner reads "Kiro refused to renew
-        your sign-in".
+        The refresh token is refused by the issuer. Today the banner reads "Sign-in expired.", or
+        "Kiro refused to renew your sign-in" while the access token still works.
     """,
 )
 @agentic.variant(
@@ -55,29 +62,37 @@ def test_err_session_lapse(tester):
     """
     tester.play("Put the sign-in into the state the variant names.")
     tester.play('Open the dashboard. Note any banner. Send "Say hello."')
-    tester.play("Do what the dashboard says to sign in again, without using a terminal.")
+    tester.play("""
+        If the dashboard asks for a new sign-in, do what it says, without using a terminal.
+    """)
     tester.play("""
         Check whether the message you sent goes through, or what you must do to resend it.
     """)
 
     tester.check("""
-        A banner says the sign-in lapsed before the user sends a message, when Kiro Crew can know.
+        When the refresh works, the message is answered as usual: no banner, no error, and nothing
+        asks for a sign-in.
     """)
     tester.check("""
-        The chat error names the real cause (expired, refused, or a network problem) and has a "Sign
-        in" button that leads straight to the sign-in card.
+        When the sign-in has lapsed (the refresh was refused, or there is nothing to refresh with),
+        a banner says so before the user sends a message, when Kiro Crew can know.
+    """)
+    tester.check("""
+        When the sign-in has lapsed, the chat error says that a sign-in is needed and has a "Sign
+        in" button that opens the sign-in choices right there. After a network problem, the error
+        says that, and asks for no sign-in.
     """)
     tester.check("Signing in again needs no terminal command on any OS.")
     tester.check("""
-        After signing in again, the failed message can be resent with one click, or is resent by
-        itself; the user does not have to start a new chat.
+        When the sign-in had lapsed: after signing in again, the failed message can be resent with
+        one click, or is resent by itself; the user does not have to start a new chat.
     """)
 
     tester.look_for("""
-        Today the chat error says "Not signed in to Kiro. Sign in from Settings → Agent Harness →
-        Kiro sign-in, then start a new chat." and can be prefixed "Your session has expired. …"
+        The words of the chat error. Today it says "Sign in to Kiro to keep chatting" beside the
+        "Sign in" button, and does not say whether the sign-in expired or was refused.
     """)
     tester.look_for("""
-        Today the error card's tooltip points to "Settings → Overview → Kiro sign-in", where the
-        card is not.
+        Whether every text that sends the user to the sign-in names the place where it is: Settings
+        → Kiro account.
     """)

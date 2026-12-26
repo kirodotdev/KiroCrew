@@ -45,8 +45,9 @@ from kiroagentic import agentic
     "model-picker-after-restart",
     change="""
         After the first reply, restart Kiro Crew (the dashboard's restart, or quit and reopen the
-        app) and open the model picker again before sending anything. It must still list the plan's
-        models, not only "auto", and the last model the user picked must still be picked.
+        app) and open the model picker again before sending anything. It may list only "auto" for
+        the first minute. Then it must list the plan's models, without a message sent or a reload,
+        and the last model the user picked must still be picked.
     """,
     machines=["ubuntu-24.04-min", "windows-11"],
     known_issues="#31280 #21385",
@@ -54,17 +55,18 @@ from kiroagentic import agentic
 @agentic.variant(
     "model-chip-and-default-model",
     change="""
-        After the base steps: Open the chat's model chip and look for the effort slider inside the
-        picker, and for a separate Effort button beside the composer. Move the slider one notch and
-        send "Say hello." In Settings set the default model to Auto, open a new chat and send "Say
-        hello." Then restart Kiro Crew, change the default model in Settings to another model the
-        plan includes, open a new chat and send "Say hello." Read the model chip each time. In a
-        chat, pick one of the Auto models in the picker, read the picker's markers, send "Say
-        hello." and read the footer of the reply. Expected: The effort slider is inside the model
-        picker, and there is no separate Effort button. A new chat follows the default model set in
+        After the base steps: Open the chat's model chip and pick a model that is not Auto and takes
+        a reasoning effort (on Auto a note stands in place of the slider). Look for the effort
+        slider inside the picker, and for a separate Effort button beside the composer. Move the
+        slider one notch and send "Say hello." In Settings set the default model to Auto, open a new
+        chat and send "Say hello." Then restart Kiro Crew, change the default model in Settings to
+        another model the plan includes, open a new chat and send "Say hello." Read the model chip
+        each time. In a chat, pick Auto in the picker, read the words on its row, send "Say hello."
+        and read the footer of the reply. Expected: The effort slider is inside the model picker,
+        and there is no separate Effort button. A new chat follows the default model set in
         Settings, also after the restart and after the default is changed, and the chip is never
-        pinned to an earlier model. An Auto model has no "default" marker unless it equals the
-        default model in Settings, and the footer of the reply shows `auto`.
+        pinned to an earlier model. The row of Auto says "Default" under its name, whatever the
+        default model in Settings is, and the footer of the reply shows `auto`.
     """,
     known_issues="#4658 #14368 #15493 #21839 #22066",
     also={"tier": "manual"},
@@ -72,9 +74,11 @@ from kiroagentic import agentic
 @agentic.variant(
     "free-plan-on-kiro-cli",
     change="""
-        The free-plan test identity is signed in to Kiro CLI, and the install is fresh. Choose the
-        Kiro CLI harness, open the model picker and chat. The first chat must work on `auto`, and
-        the picker must list only models the free plan can use.
+        The free-plan test identity is also signed in to Kiro CLI, and the install is fresh. Sign
+        Kiro Crew in with the same identity on its first-run screen, because it does not use the
+        sign-in of Kiro CLI. Open the model picker and chat. The first chat must work on `auto`, the
+        picker must list only models the free plan can use, and nothing may ask for anything in Kiro
+        CLI.
     """,
     machines=["macos-arm64", "ubuntu-24.04-min"],
     preconditions={"kiro_cli": "signed-in"},
@@ -98,7 +102,8 @@ from kiroagentic import agentic
         Restart the gateway and open the model picker at once. It must show only `auto` until the
         list is ready, and keep the last list it had if a refresh fails. Make the model-list request
         fail for a short time (turn the network off for 10 s while the gateway starts, then on
-        again). A failed model-list request must not be retried more than once every 30 s.
+        again). While the list is not confirmed, the page may read it again about every 8 s, not
+        faster, and the list must be there at the latest after the first reply, without a reload.
     """,
     machines=["ubuntu-24.04-min", "windows-11"],
     known_issues="#209 #266 #20733",

@@ -135,9 +135,11 @@ def test_install_doctor_reports(tester):
     """)
     tester.play("""
         Install again on a clean copy of the host with `--channel insider` (the install guide shows
-        the form). Put a fake token-shaped string such as `sk-test-0000-not-real` into the shell
-        environment and into a note in config.json, then run `kirocrew doctor --bundle` and open the
-        file it makes.
+        the form; on Windows take the insider desktop app) and start the gateway once. With an
+        editor add this line at the end of `gateway.log` in the data home: `Authorization: Bearer
+        not-a-real-token-0000`. Run `kirocrew doctor --bundle` and unpack the zip into a new folder.
+        Run `grep -rc not-a-real-token-0000 <that folder>` and `grep -rc REDACTED <that folder>`
+        (`Select-String` on Windows). Say only the counts, and do not quote the bundle.
     """)
 
     tester.check("""
@@ -173,8 +175,9 @@ def test_install_doctor_reports(tester):
         row that reports the low `TasksMax`.
     """)
     tester.check("""
-        The bundle's pre-filled report says channel "insider" and the right version, and the fake
-        token string is replaced by a redaction marker everywhere in it.
+        The report link that the bundle command prints says channel "insider" and the right version.
+        The made-up token is in no file of the bundle (every count is 0), and its copy of
+        `gateway.log` has the redaction marker.
     """)
 
     tester.look_for("""

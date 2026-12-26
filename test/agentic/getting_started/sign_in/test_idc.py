@@ -38,7 +38,8 @@ from kiroagentic import agentic
     "cli",
     change="""
         Sign in with `kirocrew kas login --provider idc --start-url … --region …` instead of the
-        dashboard.
+        dashboard. There is no form then, so leave out the check on it. On Windows with the desktop
+        app call the `kirocrew.cmd` that the Windows install guide names.
     """,
 )
 def test_login_idc(tester):
@@ -49,7 +50,8 @@ def test_login_idc(tester):
     """
     tester.play("Open the dashboard and find where to sign in.")
     tester.play("""
-        Choose "Continue with company SSO". Enter the test start URL and, if asked, its region.
+        Choose "Company SSO — I have an …awsapps.com/start URL". Enter the test start URL and, if
+        asked, its region.
     """)
     tester.play("Open the link the dashboard shows and hand approval to the operator.")
     tester.play("""
@@ -65,7 +67,8 @@ def test_login_idc(tester):
         After approval, the dashboard shows the account and the Identity Center portal it came from.
     """)
     tester.check("""
-        If the user has access to more than one Kiro profile, they are asked which one to use.
+        If the user has access to more than one Kiro profile, the dashboard asks which one to use.
+        `kirocrew kas login` does not ask: it names the profile that it took.
     """)
     tester.check("The first chat works and uses the company subscription.")
 

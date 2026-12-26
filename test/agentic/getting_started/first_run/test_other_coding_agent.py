@@ -68,10 +68,10 @@ from kiroagentic import agentic
 @agentic.variant(
     "pi-or-goose-not-installed",
     change="""
-        Pi, then goose, is not installed on this machine. Choose each one in Settings → Agent
-        Harness and start a chat. The error must name the missing part (the Pi or goose program, or
-        the adapter it needs) and give the command that installs it, instead of a generic failure to
-        start.
+        Pi, then goose, is not installed on this machine. Open each one in Settings → Agent Harness.
+        Its row must say that it is not installed, name the missing part (the Pi or goose program,
+        or the adapter it needs) and give the command that installs it, and it must not let you
+        choose it as if it were ready.
     """,
     machines=["ubuntu-24.04-server", "macos-arm64"],
     known_issues="#10334 #10939",
@@ -81,9 +81,9 @@ from kiroagentic import agentic
     "agent-installed-under-n",
     change="""
         Install Node.js with the `n` version manager and then install claude-agent-acp with that
-        Node's npm (no administrator rights). Choose Claude Code in Settings → Agent Harness. The
-        dashboard must find the adapter within 30 s and say the backend is available, without a
-        restart and without a file edited by hand.
+        Node's npm (no administrator rights). Open Claude Code in Settings → Agent Harness and press
+        Check again. The dashboard must find the adapter within 30 s and say the backend is
+        available, without a restart and without a file edited by hand. Then choose it.
     """,
     machines=["ubuntu-24.04-server"],
     known_issues="#21811",
@@ -145,8 +145,9 @@ def test_firstrun_other_coding_agent(tester):
         run, or ask you to sign in. Read what they say about agents other than Kiro.
     """)
     tester.play("""
-        Find where to choose the coding agent (Settings → Agent Harness). Read what each choice says
-        it needs, then choose the one the variant names (OpenCode by default).
+        Find where to choose the coding agent: Bring your harness on the first-run screen, or
+        Settings → Agent Harness after Set up later. Read what each choice says it needs, then open
+        the one the variant names (OpenCode by default).
     """)
     tester.play("""
         If the screen says that agent is missing, install it with the command the screen shows, in a
@@ -154,15 +155,15 @@ def test_firstrun_other_coding_agent(tester):
         the agent's own documented installer.
     """)
     tester.play("""
-        Come back to the dashboard without restarting anything and read what it now says about that
-        agent.
+        Come back to the dashboard without restarting anything, press Check again and read what it
+        now says about that agent. Then choose it.
     """)
     tester.play("""
         Start a new chat. For OpenCode, pick one of its free models in the model picker. Send "Say
         hello and tell me which agent and which model are answering."
     """)
     tester.play("""
-        Send "Create a file named hello.txt in my home folder that says hi, then list my home
+        Send "Create a file named hello.txt in this project folder that says hi, then list the
         folder." and approve what it asks to run.
     """)
     tester.play("""
@@ -179,8 +180,8 @@ def test_firstrun_other_coding_agent(tester):
         administrator rights, or the screen names the missing piece first (rubric M5).
     """)
     tester.check("""
-        Once the agent is installed, the dashboard notices it within 30 s, with no gateway restart
-        and no file edited by hand (rubric M6).
+        Once the agent is installed and Check again is pressed, the dashboard notices it within
+        30 s, with no gateway restart and no file edited by hand (rubric M6).
     """)
     tester.check("""
         The first reply arrives within 60 s from the chosen agent and model, and the chat shows

@@ -25,10 +25,15 @@ from kiroagentic import agentic
     "key-not-in-process-environment",
     change="""
         Put the test KIRO_API_KEY only in the data home's .env file (not in the shell that starts
-        the gateway), restart the gateway and send "Say hello." The first message must work. Then,
-        on the server, find the gateway's process number and read its environment with `cat
-        /proc/<that number>/environ` (as the same user): the key must not appear in it, and the chat
-        must keep working.
+        the gateway), run `kirocrew restart` and send "Say hello." The first message must work.
+        Then, on the server and as the same user, find the gateway's process number (Main PID in
+        `kirocrew service status`) and run this. It says one word and never prints a value:
+        `f=/proc/<that number>/environ; if [ -r $f ]; then
+        grep -qz '^KIRO_API_KEY=' $f && echo present || echo absent;
+        else echo "cannot read"; fi`
+        It must say "absent", and the chat must keep working. "cannot read" means a wrong process
+        number: find the right one. Never print the environment itself, and write no part of the
+        key into a command or the report.
     """,
     known_issues="#3401",
 )
