@@ -1334,9 +1334,13 @@ async def test_a_grant_stopped_while_its_conversation_was_made_leaves_none(
 async def test_a_grant_stopped_before_a_later_turn_keeps_the_callers_conversation(
     client, held, monkeypatch
 ) -> None:
+    kept = client.app[CONVERSATIONS_KEY]
+    # Both turns read one time, so the record is compared on what the refused turn
+    # writes to it and not on the second each turn ran in.
+    now = time.time()
+    monkeypatch.setattr(kept, "clock", lambda: now)
     response, first = await _ask_remote(client)
     assert response.status == 200, first
-    kept = client.app[CONVERSATIONS_KEY]
     (record,) = kept._dir().glob("conv_*")
     before = record.read_bytes()
     audit = turn_tests.responses._audit
