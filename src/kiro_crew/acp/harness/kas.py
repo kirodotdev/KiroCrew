@@ -775,13 +775,17 @@ class KasHarness(MembershipHarness):
                     # session. Added before the held limits so they cover these too.
                     from kiro_crew.channel_host.bot_grant import bot_chat_spec
 
-                    spec = bot_chat_spec(spec, session_key)
+                    # Elsewhere it gets the servers added to its Bot (``bot_chat_own_servers``).
+                    spec = bot_chat_spec(spec, session_key, own_servers=True)
                 else:
                     # A Bot's own chat on another agent (the reserved default member,
                     # a Bot bound to an agent of the owner's own) still answers the
                     # channels given to it; any other session's spec is unchanged.
+                    from kiro_crew.bot_chat_own_servers import forget
                     from kiro_crew.channel_host.bot_grant import granted_chat_spec
 
+                    # What a Bot gave this chat before it changed its agent is not its.
+                    forget(session_key)
                     spec = granted_chat_spec(spec, session_key)
                 # A child a Bot started runs under the Bot's identity: its held
                 # limits ask here too (the worker's are applied in its own merge).
@@ -912,6 +916,14 @@ class KasHarness(MembershipHarness):
                 # is withdrawn from the session-level array as a muted one is.
                 stubbed = frozenset(stubbed) - {MATE_SERVER}
                 withdrawn = frozenset(withdrawn) | {MATE_SERVER}
+            from kiro_crew.bot_chat_own_servers import own_names
+
+            own_stubs = own_names(session_key) & frozenset(stubbed)
+            if own_stubs:
+                # A stub named like a server this chat got from its Bot runs another
+                # definition: the Bot's entry is declared, the stub withdrawn.
+                stubbed = frozenset(stubbed) - own_stubs
+                withdrawn = frozenset(withdrawn) | own_stubs
             if member_dispatch:
                 # The member's dashboard server arrives as a session-level entry
                 # too, so it joins the subtraction set for the same reason: an

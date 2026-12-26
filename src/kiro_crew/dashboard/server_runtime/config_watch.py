@@ -508,6 +508,16 @@ def _register_config_watch(
 
         await bot_chat_app_tools.on_preview_change(state, change)
 
+    def _reload_own_server_chats(change: ConfigChange) -> None:
+        # Switching the preview gives a Bot's chats outside its own thread the servers
+        # added to the Bot, or takes them away. So does a change of the Bots themselves:
+        # such a chat outlives a Bot deleted here or from the command line.
+        from kiro_crew.bot_chat_own_servers import PREVIEW
+        from kiro_crew.dashboard.crewmate_worker_reload import schedule_reload_own_server_chats
+
+        if change.touched(f"dashboard.feature_previews.{PREVIEW}", "agents"):
+            schedule_reload_own_server_chats(state)
+
     async def _revoke_execution_denied_bot_chats(change: ConfigChange) -> None:
         # Closing blanket third-party trust or removing a per-app grant removes
         # execution admission for apps that relied on it.  Bot chats that are
@@ -600,6 +610,12 @@ def _register_config_watch(
             "dashboard.feature_previews",
             callback=_reconcile_bot_chat_app_tools,
             name="dashboard.bot_chat_app_tools",
+        ),
+        live.subscribe(
+            "dashboard.feature_previews",
+            "agents",
+            callback=_reload_own_server_chats,
+            name="dashboard.bot_chat_own_servers",
         ),
         live.subscribe(
             "agent.apps_allow_third_party",

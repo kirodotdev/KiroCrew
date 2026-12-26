@@ -300,6 +300,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.artifacts-via-crew-api': ['crew api data', 'read pages through the crew api', 'artifact versions via api', 'artifact comments via api', 'owner api reads'],
   'developer.let-installed-apps-chat-with-your-bots': ['installed app crew api', 'apps call the crew api', 'app grant', 'app crew api token', 'apps use v1 api'],
   'developer.app-tools-in-bot-chats': ['app tools for bots', 'apps in bot chats', 'bot app tools'],
+  'developer.a-bot-s-mcp-servers-in-its-other-chats': ['bot mcp tools in chat', 'bot tools missing in a chat', 'mcp server added to a bot', 'agent picker bot tools'],
   'developer.ask-kiro-crew': ['desktop agent', 'ask app', 'panel over my apps', 'voice control my mac', 'menu bar ask'],
   'developer.automations-tab': ['all triggers', 'automations', 'what runs on its own', 'loops and monitors', 'heartbeat tasks', 'webhook callbacks'],
   'developer.artifact-deploy': ['deploy an artifact', 'publish artifact', 'host artifact on aws', 'share artifact publicly'],

@@ -392,7 +392,10 @@ from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and im
 )
 from conftest_resets_artifacts import _forget_artifact_creation_marks  # noqa: E402,F401
 from conftest_resets_aws_vend import _fresh_aws_vend_state  # noqa: E402,F401
-from conftest_resets_bot_chat import _fresh_bot_chat_app_tools_state  # noqa: E402,F401
+from conftest_resets_bot_chat import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_bot_chat_own_servers,
+    _fresh_bot_chat_app_tools_state,
+)
 from conftest_resets_bot_messaging import _forget_running_bot_messaging  # noqa: E402,F401
 from conftest_resets_bot_wake import _reset_grant_wake_slots  # noqa: E402,F401
 from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -721,6 +724,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _reset_channel_handler_threads,
     _reset_code_channel_audience,
     _reset_code_channel_senders,
+    _reset_code_channel_store,
     _reset_conductor_thread_notices,
     _reset_options_control_state,
     _reset_permission_cards,

@@ -853,6 +853,28 @@ async def _session_start_budget(self: AcpRuntime) -> float:
     return self._session_start_timeout
 
 
+async def _bot_chat_settings_lag(harness_state: Any, spec: Any, session_key: str) -> bool:
+    """Whether a Bot chat's seeded settings lack a deny rule *spec* needs, so none of its
+    servers may start. Recorded here for the next start, which picks up the new seed."""
+    if not hasattr(harness_state, "_worker_settings_lag"):
+        return False
+    # Off the loop: recorded_durable takes a cross-process lock.
+    if not await asyncio.to_thread(harness_state._worker_settings_lag, spec):
+        return False
+    from kiro_crew.bot_chat_app_tools import mark_seed_lag_reproject
+    from kiro_crew.bot_chat_own_servers import forget
+
+    logger.warning(
+        "bot chat tools: withholding array for %s -- seeded deny rules lag the projection (a "
+        "preview or the Bot's file changed between seed and array build); next start picks up "
+        "the updated seed",
+        session_key,
+    )
+    mark_seed_lag_reproject(session_key)
+    forget(session_key)
+    return True
+
+
 async def _mirrored_session_mcp(
     self: AcpRuntime,
     agent: str | None,
@@ -1059,13 +1081,21 @@ async def _mirrored_session_mcp(
     )
 
     if carries_app_tools(active_agent, session_key, self.acp_backend):
+        from kiro_crew.bot_chat_own_servers import own_names
+
         # Off the loop: preview_on reads config.json on a cache miss.
         if not await asyncio.to_thread(preview_on):
+            # A server this chat got from its Bot needs its deny rules in force, as an
+            # app's does below; with neither in the array the check has nothing to hold.
+            if own_names(session_key) and await _bot_chat_settings_lag(
+                harness_state, projection.agent_spec, session_key
+            ):
+                spec_dropped = (*spec_dropped, *seed_lag_dropped(servers))
+                servers = []
             # Preview is off: this session carries no app servers. The projection
             # may have added some while the preview was still on, so they leave the
             # outgoing array first, and the record is settled from what is left:
             # the record always names exactly the array this session is handed.
-            # Seed-lag enforcement is NOT run here: no app server is delivered.
             # The drop is the preview's, not the harness's, so the aliases stay out
             # of the permanent _UNMOUNTED and a preview turned back on reloads them.
             dropped = [
@@ -1079,25 +1109,10 @@ async def _mirrored_session_mcp(
             note_transient_drops(session_key, dropped)
             await asyncio.to_thread(record_mounted, session_key, mounted_names(servers))
         else:
-            # App-tools projection only when the preview is on.  Seed-lag check
-            # only here too — no server is delivered when preview is off.
-            if harness_state is not None and hasattr(harness_state, "_worker_settings_lag"):
-                if await asyncio.to_thread(  # recorded_durable takes a cross-process lock
-                    harness_state._worker_settings_lag,  # type: ignore[union-attr]
-                    projection.agent_spec,
-                ):
-                    logger.warning(
-                        "bot chat app tools: withholding array for %s -- seeded deny rules lag "
-                        "the projection (preview enabled between seed and array build); "
-                        "next start picks up the updated seed",
-                        session_key,
-                    )
-                    from kiro_crew.bot_chat_app_tools import mark_seed_lag_reproject
-
-                    mark_seed_lag_reproject(session_key)
-                    # Failed on the report, as the AcpClient twin records it.
-                    spec_dropped = (*spec_dropped, *seed_lag_dropped(servers))
-                    servers = []
+            if await _bot_chat_settings_lag(harness_state, projection.agent_spec, session_key):
+                # Failed on the report, as the AcpClient twin records it.
+                spec_dropped = (*spec_dropped, *seed_lag_dropped(servers))
+                servers = []
             # Settle the app-server record from the array this session is handed, as the
             # AcpClient path does (``bot_chat_app_tools.record_mounted``).
             from kiro_crew.bot_chat_app_tools import check_and_filter_projection

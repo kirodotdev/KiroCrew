@@ -228,11 +228,14 @@ async def api_member_capabilities(request: web.Request) -> web.Response:
                     # A crewmate that owns its file: its running workers mount
                     # what it approves, so they are reloaded onto the new file
                     # (``crewmate_worker_reload``; a busy one at its turn end).
+                    # So are the chats that start those servers themselves.
                     from kiro_crew.dashboard.crewmate_worker_reload import (
+                        schedule_reload_own_server_chats,
                         schedule_reload_workers,
                     )
 
                     schedule_reload_workers(request.app["state"], name)
+                    schedule_reload_own_server_chats(request.app["state"])
                 from kiro_crew.sel import sel
 
                 sel().log_api_access(

@@ -932,16 +932,31 @@ _CONDUCTOR_ELSEWHERE_DELEGATION = (
     "longer work to your worker; that is an option for them, never a step they\n"
     "must take.\n"
 )
+# The same while the chat may start the servers added to the bot itself (the
+# ``bot_chat_own_servers`` preview). Which ones it has is in its tool list and the
+# ``[WORKER MCP]`` block, so this text does not depend on how a start went.
+_CONDUCTOR_OWN_SERVERS_DELEGATION = _CONDUCTOR_ELSEWHERE_DELEGATION.replace(
+    "Abilities added to\n" "you reach only your worker, so they are not available here. When",
+    "MCP servers\n"
+    "added to you run in this chat when it can apply their limits: use the ones in\n"
+    "your tool list. Your other added abilities reach only your worker. When",
+)
 
 
 def subagent_section(
-    prompt: str, *, conductor: bool, own_thread: bool = True, forbidden: bool = False
+    prompt: str,
+    *,
+    conductor: bool,
+    own_thread: bool = True,
+    own_servers: bool = False,
+    forbidden: bool = False,
 ) -> str:
     """*prompt* with its marked sub-agent span resolved for one agent.
 
     Every agent but a crewmate's conductor keeps the span word for word and loses
     only the markers. The conductor gets :data:`_CONDUCTOR_DELEGATION` in its own
-    thread and :data:`_CONDUCTOR_ELSEWHERE_DELEGATION` anywhere else. A sub-agent
+    thread and :data:`_CONDUCTOR_ELSEWHERE_DELEGATION` anywhere else
+    (:data:`_CONDUCTOR_OWN_SERVERS_DELEGATION` with *own_servers*). A sub-agent
     whose spawn told it not to create agents (*forbidden*, ``_SYSTEM_PREFIX``) gets
     no span: it goes with the line break after its end marker, so the lines around
     it read as if the file had none. The caller leaves *forbidden* off for the
@@ -958,7 +973,9 @@ def subagent_section(
             return ""
         if not conductor:
             return section
-        return _CONDUCTOR_DELEGATION if own_thread else _CONDUCTOR_ELSEWHERE_DELEGATION
+        if own_thread:
+            return _CONDUCTOR_DELEGATION
+        return _CONDUCTOR_OWN_SERVERS_DELEGATION if own_servers else _CONDUCTOR_ELSEWHERE_DELEGATION
 
     return _SUBAGENTS_SPAN.sub(_resolve, prompt)
 

@@ -1,8 +1,9 @@
 """App tools in a Bot's own chat: the servers an app offers, on the Bots its owner ticked.
 
 A Bot's chat runs on the shared ``kirocrew-mate-conductor``, which mounts only the
-platform servers (``mate_worker.conductor_mcp_servers``). This module is the one
-exception, recorded in the ``docs/decisions`` entry
+platform servers (``mate_worker.conductor_mcp_servers``). This module is the
+exception for a Bot's own thread (``bot_chat_own_servers`` is the one for its other
+chats), recorded in the ``docs/decisions`` entry
 ``bot-chats-may-mount-owner-approved-app-servers``,
 which supersedes the conductor rules for app tool servers only. It adds nothing unless ALL hold:
 

@@ -126,6 +126,13 @@ GATEWAY_NOTICE_MEMBER_REBIND_KEPT_AGENT = "member_rebind_kept_agent"
 # (``member_harness_notice``). ``notice_args``: ``bot``, ``bot_harness`` (where
 # the Bot's own chat runs) and ``chat_harness`` (where this chat stays).
 GATEWAY_NOTICE_MEMBER_HARNESS_ELSEWHERE = "member_harness_elsewhere"
+# A chat that runs a Bot outside its own thread and starts none of the MCP servers added
+# to it (``bot_chat_servers_notice``), by reason. ``notice_args``: ``bot``, and
+# ``harness`` for the first.
+GATEWAY_NOTICE_BOT_CHAT_SERVERS_HARNESS = "bot_chat_servers_harness"
+GATEWAY_NOTICE_BOT_CHAT_SERVERS_LIMITS = "bot_chat_servers_limits"
+GATEWAY_NOTICE_BOT_CHAT_SERVERS_UNCONFIRMED = "bot_chat_servers_unconfirmed"
+GATEWAY_NOTICE_BOT_CHAT_SERVERS_UNREADABLE = "bot_chat_servers_unreadable"
 # A new KAS chat whose agent, the user's own file, lists no tools
 # (``agent_no_tools_notice``). ``notice_args``: ``agent``.
 GATEWAY_NOTICE_AGENT_NO_TOOLS = "agent_no_tools"

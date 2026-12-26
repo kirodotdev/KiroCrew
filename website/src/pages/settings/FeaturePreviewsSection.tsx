@@ -16,7 +16,7 @@ import { api } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BACKGROUND_COMPACTION, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BACKGROUND_COMPACTION, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_CHAT_OWN_SERVERS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -99,6 +99,7 @@ function previewFlagLabel(flag: string): string {
   switch (flag) {
     case PREVIEW_ARTIFACT_DEPLOY: return i18nT('pages.developer.featurePreviewsTab.artifact_deploy')
     case PREVIEW_BOT_CHAT_APP_TOOLS: return i18nT('pages.developer.featurePreviewsTab.bot_chat_app_tools')
+    case PREVIEW_BOT_CHAT_OWN_SERVERS: return i18nT('pages.developer.featurePreviewsTab.bot_chat_own_servers')
     case PREVIEW_EXPLORE: return i18nT('pages.developer.featurePreviewsTab.explore')
     case PREVIEW_CREW_OAUTH: return i18nT('pages.developer.featurePreviewsTab.crew_oauth')
     case PREVIEW_BOT_MESSAGING: return i18nT('pages.developer.featurePreviewsTab.bot_messaging')
@@ -285,6 +286,7 @@ export function FeaturePreviewsSection() {
   const sessionHarness = usePreviewFlag(PREVIEW_SESSION_HARNESS)
   const connectedComputers = usePreviewFlag(PREVIEW_CONNECTED_COMPUTERS)
   const botChatAppTools = usePreviewFlag(PREVIEW_BOT_CHAT_APP_TOOLS)
+  const botChatOwnServers = usePreviewFlag(PREVIEW_BOT_CHAT_OWN_SERVERS)
   const explore = usePreviewFlag(PREVIEW_EXPLORE)
   const crewOauth = usePreviewFlag(PREVIEW_CREW_OAUTH)
   // Bot messaging: its one switch, the events it needs included.
@@ -856,6 +858,17 @@ export function FeaturePreviewsSection() {
             hint={i18nT('pages.developer.featurePreviewsTab.bot_chat_app_tools_desc')}
             checked={botChatAppTools}
             onChange={v => setPreviewFlag(PREVIEW_BOT_CHAT_APP_TOOLS, v)}
+          />
+        )}
+        {/* A Bot's MCP servers in its other chats (`bot_chat_own_servers`): a gateway
+            switch read at each session start (`kiro_crew.bot_chat_own_servers`), and a
+            change reloads the chats it reaches. NO ingress button: nothing to open. */}
+        {!previewsOff && (
+          <SettingsToggle
+            label={i18nT('pages.developer.featurePreviewsTab.bot_chat_own_servers')}
+            hint={i18nT('pages.developer.featurePreviewsTab.bot_chat_own_servers_desc')}
+            checked={botChatOwnServers}
+            onChange={v => setPreviewFlag(PREVIEW_BOT_CHAT_OWN_SERVERS, v)}
           />
         )}
         {/* Connected computers (`connected_computers`): read by this gateway's

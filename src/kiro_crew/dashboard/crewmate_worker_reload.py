@@ -18,16 +18,22 @@ ends (:func:`note_turn_end`, from ``chat_turn.queue_cycle._end_turn_tail``): a
 few short tries, each re-checking that it is idle, since the turn end itself
 runs while the turn still holds the slot, and that the reload is still owed, so
 one owed reload runs once however many turn ends start a try.
+
+A chat that runs a Bot outside its own thread starts the servers added to the Bot
+behind a preview (``bot_chat_own_servers``). :func:`reload_own_server_chats` reloads
+those chats the same way when their servers change or the preview is switched.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Coroutine
+from typing import Any, TypeVar
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 #: The state attribute holding the slot keys owed a reload once they are idle.
 #: Kept on the state, not the slot: ``_ChatSlot`` declares ``__slots__``.
@@ -204,11 +210,17 @@ def schedule_reload_workers(
     """:func:`reload_workers` as a task, so the route that changed the file answers first."""
     if state is None or not member:
         return None
+    return _spawn(state, reload_workers(state, member, notice=notice))
+
+
+def _spawn(state: Any, work: Coroutine[Any, Any, _T]) -> "asyncio.Task[_T] | None":
+    """Run *work* as a task *state* holds until it is done; ``None`` with no running loop."""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
+        work.close()
         return None
-    task = loop.create_task(reload_workers(state, member, notice=notice))
+    task = loop.create_task(work)
     tasks = getattr(state, "_crewmate_reload_tasks", None)
     if not isinstance(tasks, set):
         tasks = set()
@@ -216,6 +228,47 @@ def schedule_reload_workers(
     tasks.add(task)
     task.add_done_callback(tasks.discard)
     return task
+
+
+_CHAT_NOTICE = (
+    "Session reloaded because the MCP servers this chat gets from its Bot changed. "
+    "The conversation is kept."
+)
+
+
+async def reload_own_server_chats(state: Any) -> dict[str, str]:
+    """Reload each live chat whose servers from its Bot are not the ones it runs with.
+
+    Only chats that run a Bot outside its own thread, on a harness that starts those
+    servers; one whose servers are unchanged keeps its process. Returns
+    ``{slot key: outcome}``. Never raises.
+    """
+    from kiro_crew import bot_chat_own_servers as own
+    from kiro_crew.agent_sdk.capabilities import capabilities_of
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    out: dict[str, str] = {}
+    for slot in list(getattr(state, "_slots", {}).values()):
+        try:
+            key = effective_session_key(slot)
+            if not own.is_own_chat_key(key):
+                continue
+            provider = state.sessions.get_provider(key)
+            if provider is not None and not own.carries_limits(capabilities_of(provider).backend):
+                continue
+            if not await asyncio.to_thread(own.changed, key):
+                continue
+        except Exception:  # noqa: BLE001 - one unreadable chat must not stop the others
+            logger.debug("Bot reload: %r unreadable", getattr(slot, "key", ""), exc_info=True)
+            continue
+        out[slot.key] = await reload_if_idle(state, slot, notice=_CHAT_NOTICE)
+    return out
+
+
+def schedule_reload_own_server_chats(state: Any) -> "asyncio.Task[dict[str, str]] | None":
+    """:func:`reload_own_server_chats` as a task, so the route or applier that saw the
+    change goes on first."""
+    return None if state is None else _spawn(state, reload_own_server_chats(state))
 
 
 async def _retry(state: Any, slot: Any) -> None:
@@ -238,16 +291,5 @@ async def _retry(state: Any, slot: Any) -> None:
 
 def note_turn_end(state: Any, slot: Any) -> None:
     """At a top-level turn end: run a reload this slot owes once it is idle. Never raises."""
-    if not is_owed(state, slot):
-        return
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return
-    task = loop.create_task(_retry(state, slot))
-    tasks = getattr(state, "_crewmate_reload_tasks", None)
-    if not isinstance(tasks, set):
-        tasks = set()
-        state._crewmate_reload_tasks = tasks
-    tasks.add(task)
-    task.add_done_callback(tasks.discard)
+    if is_owed(state, slot):
+        _spawn(state, _retry(state, slot))

@@ -1492,10 +1492,13 @@ def _render_contract(
     # a session, so every render of the block agrees. A sub-agent told not to
     # create agents gets no span.
     if _sections.SUBAGENTS_BEGIN in agent_prompt or _sections.SUBAGENTS_END in agent_prompt:
+        from kiro_crew.bot_chat_own_servers import applies
+
         agent_prompt = _sections.subagent_section(
             agent_prompt,
             conductor=agent == MATE_CONDUCTOR_AGENT,
             own_thread=is_member_session_key(session_key),
+            own_servers=agent == MATE_CONDUCTOR_AGENT and applies(session_key),
             forbidden=spawns_forbidden,
         )
     # A KAS chat whose agent mounts the engine's own sub-agent tool: the one

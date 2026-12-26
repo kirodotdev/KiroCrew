@@ -35,7 +35,9 @@ to custom agents, needs an explicit owner decision.
   block naming the worker's MCP servers with one short description each
   (`src/kiro_crew/context_assembly/worker_mcp.py`). That is text only: no
   mount, grant or tool schema reaches the conductor. A Bot's own chat gets the
-  same block for its worker.
+  same block for its worker. A dashboard chat that runs a Bot outside its own
+  thread starts the Bot's servers itself while the `bot_chat_own_servers` preview
+  is on; the block then names those, or says why there are none.
 - **Skills.** `_conductor_spec` maps the skills its prompt names
   (`goal-conductor`, `dashboard`, `widgets`, `living-ui`, `artifacts`) with
   `skill_resources.map_prompt_skills`. A mapped agent loads only its mapped

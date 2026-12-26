@@ -89,6 +89,27 @@ def _reset_code_channel_audience():
 
 
 @per_test_guard
+def _reset_code_channel_store():
+    """Start each test with no code-channel store loaded.
+
+    ``kiro_crew.slack.code_channels.store`` keeps one store for the process, bound to the
+    data home of its first reader, so one test's rows, or its unreadable file, would answer
+    for the next test's home.
+    """
+
+    def clear() -> None:
+        module = sys.modules.get("kiro_crew.slack.code_channels.store")
+        if module is not None:
+            module._STORE = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_code_channel_senders():
     """Forget the dispatch exemption's Slack-author records and Stop marks.
 

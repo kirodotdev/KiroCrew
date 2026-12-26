@@ -94,7 +94,12 @@ def crewmate_worker_switch_off_spec(
 
 
 def _crewmate_conductor_spec(
-    agent: str | None, spec: dict[str, Any] | None, session_key: str
+    agent: str | None,
+    spec: dict[str, Any] | None,
+    session_key: str,
+    *,
+    own_servers: bool = False,
+    starts: bool = True,
 ) -> dict[str, Any] | None:
     """*spec*, or for a Bot's own chat the conductor spec built for that session.
 
@@ -105,16 +110,24 @@ def _crewmate_conductor_spec(
     the channel servers granted to it (``channel_host.bot_grant``). A Bot's own chat
     on any other agent but the worker's gets its channel servers alone
     (``bot_grant.granted_chat_spec``), since the app servers' decision covers the
-    conductor only. No session key or no spec keeps *spec*. Never narrows.
+    conductor only. A dashboard chat that runs a Bot elsewhere gets the servers added to
+    that Bot, on a host that holds them to their limits (*own_servers*; *starts* as
+    ``bot_grant.bot_chat_spec`` takes it). No session key or no spec keeps *spec*.
+    Never narrows.
     """
     from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
 
+    if agent != MATE_CONDUCTOR_AGENT and session_key and starts:
+        # An empty chat can change its agent: what a Bot gave it is not this start's.
+        from kiro_crew.bot_chat_own_servers import forget
+
+        forget(session_key)
     if agent == MATE_WORKER_AGENT or not session_key or not isinstance(spec, dict):
         return spec
     from kiro_crew.channel_host.bot_grant import bot_chat_spec, granted_chat_spec
 
     if agent == MATE_CONDUCTOR_AGENT:
-        return bot_chat_spec(spec, session_key)
+        return bot_chat_spec(spec, session_key, own_servers=own_servers, starts=starts)
     return granted_chat_spec(spec, session_key)
 
 
@@ -159,6 +172,7 @@ def crewmate_worker_deny_rules(
         worker_mcp_tool_limits_honoured=backend in ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS,
         worker_native_tool_limits_honoured=backend in ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS,
         bot_app_tools_carried=carries_app_tools(agent, session_key, backend),
+        starts=False,
     )
     return worker_deny_rules(projection.disabled_tools, projection.agent_spec)
 

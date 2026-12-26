@@ -241,6 +241,10 @@ def test_the_capabilities_route_schedules_the_reload(monkeypatch):
         "kiro_crew.dashboard.crewmate_worker_reload.schedule_reload_workers",
         lambda state, member: scheduled.append(member),
     )
+    chats: list[object] = []
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.crewmate_worker_reload.schedule_reload_own_server_chats", chats.append
+    )
 
     async def go():
         app = web.Application()
@@ -255,6 +259,7 @@ def test_the_capabilities_route_schedules_the_reload(monkeypatch):
 
     asyncio.run(go())
     assert scheduled == ["scout"]
+    assert len(chats) == 1  # the Bot's chats that start its servers themselves
 
 
 # ── an applied capabilities card wakes its crewmate ──

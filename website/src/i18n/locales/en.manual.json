@@ -11862,6 +11862,8 @@
         "remote_dispatch_connect": "Connect machines in <0>Settings › Remote Crew</0>.",
         "bot_chat_app_tools": "App tools in bot chats",
         "bot_chat_app_tools_desc": "Apps you allow add their tools to a bot's chat, and each call follows the bot's approval setting. Untick a bot on the app's page to stop it.",
+        "bot_chat_own_servers": "A bot's MCP servers in its other chats",
+        "bot_chat_own_servers_desc": "A chat you start with a bot from the agent picker or a folder uses the MCP servers added to that bot, within their limits. Works on Kiro Agent and Claude Code.",
         "crew_reply_status": "Worker status under the reply",
         "crew_reply_status_desc": "One line under a conductor's latest reply says what its workers are doing. Click it to open Workers.",
         "first_run_cards": "Three starter cards on a new chat",

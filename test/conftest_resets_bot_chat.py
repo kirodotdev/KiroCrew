@@ -1,4 +1,5 @@
-"""Per-test resets of process-global ``kiro_crew.bot_chat_app_tools`` state.
+"""Per-test resets of process-global ``kiro_crew.bot_chat_app_tools`` and
+``kiro_crew.bot_chat_own_servers`` state.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -81,3 +82,23 @@ def _fresh_bot_chat_app_tools_state(_floor_monkeypatch):
         _cancel_bot_chat_close_timers(module)
         for value in originals:
             value.clear()
+
+
+@per_test_guard
+def _forget_bot_chat_own_servers():
+    """Start each test with no record of what a Bot's chat was started with.
+
+    ``kiro_crew.bot_chat_own_servers`` keeps it by session key, and tests reuse keys, so
+    a start in one test would answer for a chat of the next.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.bot_chat_own_servers")
+        if module is not None:
+            module._STARTED.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

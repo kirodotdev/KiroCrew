@@ -12872,6 +12872,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.bot_chat_own_servers",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: bot_chat_own_servers",
+      "help": "Turn on the 'bot_chat_own_servers' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.bot_messaging",
       "kind": "core",
       "type": "boolean",

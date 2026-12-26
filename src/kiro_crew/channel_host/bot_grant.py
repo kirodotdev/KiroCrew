@@ -301,9 +301,21 @@ def granted_chat_spec(spec: dict[str, Any], session_key: str) -> dict[str, Any]:
     return home_chat_spec(granted, session_key)
 
 
-def bot_chat_spec(spec: dict[str, Any], session_key: str) -> dict[str, Any]:
-    """A Bot's own chat spec on the shared conductor: the app servers its owner turned
-    on, then its channel servers (:func:`granted_chat_spec`)."""
+def bot_chat_spec(
+    spec: dict[str, Any], session_key: str, *, own_servers: bool = False, starts: bool = True
+) -> dict[str, Any]:
+    """A Bot chat's spec on the shared conductor.
+
+    Its own thread gets the app servers its owner turned on, then its channel servers
+    (:func:`granted_chat_spec`). A dashboard chat that runs the Bot elsewhere gets the
+    servers added to the Bot instead (``bot_chat_own_servers``; nothing with its preview
+    off), where the harness holds them to their limits (*own_servers*). *starts* is False
+    for a pass that only reads the spec.
+    """
     from kiro_crew.bot_chat_app_tools import conductor_session_spec
 
+    if own_servers:
+        from kiro_crew.bot_chat_own_servers import with_own_servers
+
+        spec = with_own_servers(spec, session_key, starts=starts)
     return granted_chat_spec(conductor_session_spec(spec, session_key), session_key)

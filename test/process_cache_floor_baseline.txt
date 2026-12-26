@@ -716,7 +716,6 @@ slack/code_channels/status.py::_approvals
 slack/code_channels/status.py::_held
 slack/code_channels/status.py::_slack_provider
 slack/code_channels/status.py::_status_locks
-slack/code_channels/store.py::_STORE
 slack/code_channels/surface.py::_slack_provider
 slack/code_channels/surface.py::_stopped_at
 slack/code_channels/surface.py::_turn_started_at

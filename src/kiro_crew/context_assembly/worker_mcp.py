@@ -25,6 +25,9 @@ Rules the block is held to:
   reads as an instruction is dropped; the list sits inside a per-block nonce.
 * **A Bot never recites the names** to its users; the block says so, and it is
   stored nowhere (no transcript row, no chat message).
+* **A Bot's chat outside its own thread has no worker.** While it may start the Bot's
+  servers itself (the ``bot_chat_own_servers`` preview), the block names the ones it
+  started, or says why it started none.
 
 Builder state read and written: ``_worker_mcp_told`` and ``_worker_mcp_lock``.
 """
@@ -70,6 +73,10 @@ _PLAIN_RULES = (
 _BOT_RULES = (
     "These are your worker's abilities, not this chat's. When the ask needs one, "
     "hand it to your worker; never say it is missing, and never list these names to the user."
+)
+
+_OWN_RULES = (
+    "These are this chat's own tools: call them here, and never list these names to the user."
 )
 
 
@@ -128,8 +135,11 @@ def worker_servers(spec: dict[str, Any]) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(rows))
 
 
-def render(servers: tuple[tuple[str, str], ...], *, bot: bool) -> str:
-    """The block for *servers*, or ``""`` when there are none."""
+def render(servers: tuple[tuple[str, str], ...], *, bot: bool, own: bool = False) -> str:
+    """The block for *servers*, or ``""`` when there are none.
+
+    *own*: the chat started them itself (``bot_chat_own_servers``).
+    """
     if not servers:
         return ""
     nonce = secrets.token_hex(4)
@@ -144,12 +154,28 @@ def render(servers: tuple[tuple[str, str], ...], *, bot: bool) -> str:
     if len(servers) > ROW_CAP:
         lines.append(f"(and {len(servers) - ROW_CAP} more)")
     who = "Your worker" if bot else "A `kirocrew-worker` you dispatch"
+    rules = _BOT_RULES if bot else _PLAIN_RULES
+    if own:
+        who, rules = "This chat", _OWN_RULES
     return (
         f"{WORKER_MCP_HEADER} {who} can use these MCP servers; {_DATA}\n"
         f"<<<BEGIN_WORKER_MCP_{nonce}>>>\n" + "\n".join(lines) + "\n"
         f"<<<END_WORKER_MCP_{nonce}>>>\n"
-        f"{_BOT_RULES if bot else _PLAIN_RULES}\n\n"
+        f"{rules}\n\n"
     )
+
+
+def _own_servers(session_key: str, agent: str | None) -> tuple[dict[str, Any], str] | None:
+    """``(spec of the servers it started, why it started none)`` of a Bot's chat that may
+    start them itself, else ``None``. Blocking (the preview reads the config when cold)."""
+    from kiro_crew import bot_chat_own_servers as own
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
+
+    if agent != MATE_CONDUCTOR_AGENT or not own.applies(session_key):
+        return None
+    found = own.started(session_key)
+    spec = {"mcpServers": found.servers, "tools": list(found.tools)}
+    return spec, own.WHY_TEXT.get(found.why, "")
 
 
 def _worker_spec(agent: str | None, member: str) -> tuple[dict[str, Any] | None, bool]:
@@ -203,7 +229,8 @@ def turn_block(
         with self._worker_mcp_lock:
             self._worker_mcp_told.pop(key, None)
     try:
-        spec, bot = _worker_spec(agent, member)
+        own = _own_servers(session_key, agent)
+        spec, bot = (own[0], True) if own is not None else _worker_spec(agent, member)
         servers = worker_servers(spec) if spec is not None else ()
     except Exception:  # noqa: BLE001 - a block is never worth a failed turn
         logger.debug("worker MCP servers unreadable for %s", session_key, exc_info=True)
@@ -211,19 +238,23 @@ def turn_block(
     if spec is None:
         return ""
     # A digest, so a record's size does not grow with the worker's inventory.
-    digest = hashlib.sha256(repr(servers).encode("utf-8")).hexdigest()
+    why = own[1] if own is not None else ""
+    told_rows: object = servers if own is None else ("own", servers, why)
+    digest = hashlib.sha256(repr(told_rows).encode("utf-8")).hexdigest()
     with self._worker_mcp_lock:
         told = self._worker_mcp_told.get(key)
-        if told is not None and told[0] == digest and (told[1] or not servers):
+        if told is not None and told[0] == digest and (told[1] or not (servers or why)):
             self._worker_mcp_told.move_to_end(key)
             return ""
         # (rows, False) until a settle says the prompt landed. An empty list
         # sends nothing but is remembered, so a server added later is told.
-        self._worker_mcp_told[key] = (digest, not servers)
+        self._worker_mcp_told[key] = (digest, not (servers or why))
         self._worker_mcp_told.move_to_end(key)
         while len(self._worker_mcp_told) > _TOLD_SESSIONS:
             self._worker_mcp_told.popitem(last=False)
-    return render(servers, bot=bot)
+    if why:
+        return f"{WORKER_MCP_HEADER} The MCP servers added to you are not in this chat: {why}.\n\n"
+    return render(servers, bot=bot, own=own is not None)
 
 
 def settle(self: ContextBuilder, session_key: str | None, *, landed: bool) -> None:

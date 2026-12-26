@@ -1581,6 +1581,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # this slot (chat_turn/agent_started.py); set again by every turn, so the
     # agent.agent_started_turns switch applies from the next one.
     _watch_agent_turns(state, slot, client, loaded_cfg)
+    from kiro_crew.dashboard.bot_chat_servers_notice import surface_servers_notice
+
+    await surface_servers_notice(state, slot, session_key, client)
     # An observe turn sent no prompt: its session's live turn is the one KAS
     # started itself, so a steer would land inside Kiro Agent's own turn.
     # The steer path reads this and queues the message as the next turn.

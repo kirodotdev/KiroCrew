@@ -1049,6 +1049,20 @@ def _put(home, monkeypatch, template: dict) -> list[str]:
     return scheduled
 
 
+def test_adding_a_plain_server_reloads_the_chats_that_start_it(home, monkeypatch):
+    """A new hand-off gives a worker the server; a chat that starts the Bot's servers
+    itself (``bot_chat_own_servers``) has no such moment, so it is reloaded."""
+    from kiro_crew.dashboard import crewmate_worker_reload as reload_mod
+
+    user, _mates = home
+    (user / "x.json").write_text(json.dumps({}), encoding="utf-8")
+    chats: list[object] = []
+    monkeypatch.setattr(reload_mod, "schedule_reload_own_server_chats", chats.append)
+    server = {"mcpServers": {"notes": {"command": "notes"}}, "tools": ["@notes"]}
+    assert _put(home, monkeypatch, {"name": "x", "prompt": "", **server}) == []
+    assert len(chats) == 1
+
+
 def test_adding_a_deny_reloads_the_crewmates_idle_worker(home, monkeypatch):
     """A live KAS worker keeps the batch it registered; the add reloads it onto
     the file, so its next turn runs under the new deny."""

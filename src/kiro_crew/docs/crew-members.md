@@ -586,7 +586,14 @@ anywhere else (from the agent picker in chat or on the welcome screen, as a chat
 folder's default agent, or in a channel bound to it, such as a Slack channel)
 runs on its memory and workspace but has no worker and no sub-agents, so the bot
 does that work in the chat itself. Abilities added to the bot are not available
-there, because they reach only its worker. A scheduled turn runs on its worker,
+there, because they reach only its worker. The MCP servers among them are the
+exception while the **A bot's MCP servers in its other chats** feature preview is
+on: a chat from the agent picker or a chat folder, on Kiro Agent or Claude Code,
+starts them itself, with the limits you set on them. If it cannot, the chat says
+why in one line. The usual reasons: the bot has hooks, permission rules, tool
+settings, a switched-off built-in tool or only some tools of a server picked, the
+chat's harness cannot apply the limits, or the chat is an incognito or temporary
+one. A scheduled turn runs on its worker,
 so it cannot message other sessions; its result comes back to the bot's thread
 as a worker report. That report is the run's delivery, so the result is not
 also posted to your Slack DM; give the job a `channel` when it should post to

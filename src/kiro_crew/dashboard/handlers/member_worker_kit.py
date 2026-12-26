@@ -71,14 +71,20 @@ async def api_member_worker_kit(request: web.Request) -> web.Response:
         # reaches the Bot's overlay, or the answer says a restart is needed.
         result = await save_and_refresh_overlays(_add)
         await agent_folders.announce_written(request.app["state"])
+        from kiro_crew.dashboard.crewmate_worker_reload import (
+            schedule_reload_own_server_chats,
+            schedule_reload_workers,
+        )
+
+        # A chat that starts the Bot's servers itself has no later hand-off to pick a
+        # new one up, so any copied server reaches it by a reload.
+        schedule_reload_own_server_chats(request.app["state"])
         if policy_changed or routed:
             # A live worker keeps the KAS permission batch it registered and the
             # servers it mounted, so it is reloaded onto the file, as the
             # capabilities save reloads it, after a new restriction or a copied
             # gateway-routed server (``crewmate_worker_reload``; a busy one at its
             # turn end).
-            from kiro_crew.dashboard.crewmate_worker_reload import schedule_reload_workers
-
             schedule_reload_workers(request.app["state"], name)
         return web.json_response(result)
     except WorkerKitError as exc:

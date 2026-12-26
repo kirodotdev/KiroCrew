@@ -100,6 +100,7 @@ from kiro_crew.acp.session_mcp_crewmate import (
     crewmate_worker_switch_off_spec,
 )
 from kiro_crew.acp.session_mcp_env_refs import expand_entry_env, with_app_policy_markers
+from kiro_crew.acp.session_mcp_projection_value import SessionMcpProjection
 from kiro_crew.acp.session_mcp_restricted import session_mcp_restricted_servers
 from kiro_crew.acp.session_mcp_settings_read import (  # noqa: F401 -- re-exported
     _NATIVE_NAMED_PATH_CHARS,
@@ -121,7 +122,10 @@ from kiro_crew.acp.session_mcp_switch_offs import (  # noqa: F401 -- re-exported
     _with_restrictions,
     session_mcp_disabled_servers,
 )
-from kiro_crew.acp.session_mcp_tools_allowlist import ToolsAllowlist, _tools_allowlist
+from kiro_crew.acp.session_mcp_tools_allowlist import (  # noqa: F401 -- re-exported
+    ToolsAllowlist,
+    _tools_allowlist,
+)
 from kiro_crew.agent import (
     _mcp_registry_mode,
     ensure_agent_materialized,
@@ -915,45 +919,6 @@ def _registry_mode() -> bool:
         return True
 
 
-class SessionMcpProjection(NamedTuple):
-    """Everything a backend derives from the agent spec, from ONE parse of it."""
-
-    #: The translated ``mcpServers`` array (:func:`session_mcp_servers`).
-    servers: list[dict[str, Any]]
-    #: Servers whose per-tool narrowing forces withholding them
-    #: (:func:`session_mcp_restricted_servers`).
-    restricted: frozenset[str]
-    #: Every ``(server, tool)`` the spec switches off, no server exempt
-    #: (:func:`session_mcp_disabled_tools`).
-    disabled_tools: frozenset[tuple[str, str]]
-    #: Servers switched off WHOLE by ``disabled: true``
-    #: (:func:`session_mcp_disabled_servers`). Separate from ``restricted`` because
-    #: no backend has a per-call form for it, so nothing may mount one.
-    disabled_servers: frozenset[str]
-    #: The ``tools`` allowlist the translated half was filtered by, so a caller
-    #: appending elements of its own (pooled stubs) can hold them to the same one.
-    #: Its ``muted`` adds the servers the agent's own exclusions withhold whole, kept
-    #: out of ``disabled_servers``, which KAS's member paths read too.
-    allowlist: ToolsAllowlist
-    #: The ``agent.DerivedSpecSnapshot`` the spec above was verified against, or
-    #: ``None`` for an agent that mirrors nothing. The array IS where an array-backed
-    #: host consumes the spec, so the caller re-verifies THIS after ``session/new`` /
-    #: ``session/load`` -- one snapshot per consumed load.
-    derived_spec_snapshot: Any = None
-    #: Whether the spec declares ``"tools": []`` -- an explicit, empty list, not a
-    #: missing key (which means "no restriction stated", the ordinary default). The
-    #: allowlist above already reduces both to "mount nothing", which answers the
-    #: MCP-array question; this answers a different one an ``AcpClient`` session
-    #: asks of the SAME parse: does this agent claim zero tools at all, including
-    #: the harness's own native ones the array has no opinion on. See
-    #: ``AcpClient._spec_zero_tools``.
-    zero_tools: bool = False
-    agent_spec: dict[str, Any] | None = None
-    #: ``(server, reason code)`` per spec server :attr:`servers` leaves out; a mute only
-    #: when it is a ``disabled`` switch, since the agent's own exclusions are not one.
-    withheld: tuple[tuple[str, str], ...] = ()
-
-
 def session_mcp_projection(
     agent: str | None,
     *,
@@ -967,6 +932,7 @@ def session_mcp_projection(
     default_crew_servers: bool = False,
     session_control_mounted: bool | None = None,
     bot_app_tools_carried: bool = False,
+    starts: bool = True,
 ) -> SessionMcpProjection:
     """The array, the withhold set AND the per-tool restrictions, from ONE parse.
 
@@ -994,6 +960,8 @@ def session_mcp_projection(
     session control, for a crewmate's worker whose conducting kit must follow that
     mount (``mate_worker.worker_session_spec``'s *mounted*); ``None`` reads the switch.
 
+    *starts* is False for a pass that hands the session no server (its deny rules).
+
     Blocking (parses the spec and the global settings file once each), so callers
     run it off the event loop.
     """
@@ -1015,7 +983,9 @@ def session_mcp_projection(
     # A Bot's own chat gets its extra servers (channels; app servers on the conductor)
     # only on a host that carries a per-session spec (*bot_app_tools_carried*).
     if bot_app_tools_carried:
-        spec = _crewmate_conductor_spec(agent, spec, session_key)
+        spec = _crewmate_conductor_spec(
+            agent, spec, session_key, own_servers=worker_mcp_tool_limits_honoured, starts=starts
+        )
     settings = _global_settings()
     disabled_tools = session_mcp_disabled_tools(
         agent, work_dir=work_dir, spec=spec, settings=settings
@@ -1035,11 +1005,16 @@ def session_mcp_projection(
         ),
     )
     withheld = disabled_servers | opted_out
+    # A pooled stub named like a server this chat got from its Bot runs another definition
+    # (the user's own config), so the Bot's entry is mounted and the stub is not.
+    from kiro_crew.bot_chat_own_servers import own_names
+
+    own = own_names(session_key) if bot_app_tools_carried and starts else frozenset()
     spec_tools = spec.get("tools") if isinstance(spec, dict) else None
     held: dict[str, str] = {}
     servers = session_mcp_servers(
         agent,
-        stub_server_names=stub_server_names,
+        stub_server_names=frozenset(stub_server_names) - own if own else stub_server_names,
         work_dir=work_dir,
         spec=spec,
         muted=withheld,
@@ -1050,7 +1025,7 @@ def session_mcp_projection(
         restricted=session_mcp_restricted_servers(disabled_tools),
         disabled_tools=disabled_tools,
         disabled_servers=disabled_servers,
-        allowlist=_tools_allowlist(spec)._replace(muted=withheld),
+        allowlist=_tools_allowlist(spec)._replace(muted=withheld | own),
         derived_spec_snapshot=snapshot,
         zero_tools=isinstance(spec_tools, list) and not spec_tools,
         agent_spec=spec,

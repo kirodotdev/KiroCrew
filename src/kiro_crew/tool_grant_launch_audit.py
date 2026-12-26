@@ -282,7 +282,8 @@ def _definition_sources(
     ``None`` stands for a settings file that exists but was refused or could not
     be parsed (:func:`_servers_in`), or a Bot worker spec that could not be built.
     For the Crew Bot worker base with a *session_key*, the agent's spec is that
-    session's merged worker spec (:func:`_worker_servers`).
+    session's merged worker spec (:func:`_worker_servers`). A Bot's chat outside its own
+    thread also reads the servers it started with (``bot_chat_own_servers.started``).
 
     shortcut: an agent spec that exists but cannot be read reads as no spec,
     because ``load_agent_spec`` reports a missing spec and a broken one alike;
@@ -293,9 +294,14 @@ def _definition_sources(
     agents_dir = kiro_agents_dir()
     project = Path(work_dir) if work_dir and os.path.isabs(work_dir) else None
     safe = bool(agent) and "/" not in agent and "\\" not in agent and ".." not in agent
-    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
 
     sources: list[dict[str, Any] | None] = []
+    if agent == MATE_CONDUCTOR_AGENT and session_key:
+        # A Bot's chat outside its own thread: the servers it got from its Bot.
+        from kiro_crew.bot_chat_own_servers import started
+
+        sources.append(started(session_key).servers)
     if agent == MATE_WORKER_AGENT and session_key:
         sources.append(_worker_servers(session_key))
     elif safe:

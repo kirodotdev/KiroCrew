@@ -71,6 +71,10 @@ export const PREVIEW_CONNECTED_COMPUTERS = `${PREVIEW_FLAG_PREFIX}connected-comp
  *  app's servers in its own chat. Gateway-side toggle; per-app tick on the app page. */
 export const PREVIEW_BOT_CHAT_APP_TOOLS = `${PREVIEW_FLAG_PREFIX}bot-chat-app-tools`
 
+/** A Bot's MCP servers in its other chats (`bot_chat_own_servers`): a chat that runs a
+ *  Bot outside its own thread starts the servers added to the Bot. Gateway-side toggle. */
+export const PREVIEW_BOT_CHAT_OWN_SERVERS = `${PREVIEW_FLAG_PREFIX}bot-chat-own-servers`
+
 /**
  * Artifact Deploy (`/deploy`): publishing an artifact to a public HTTPS URL in
  * the operator's own AWS account.
@@ -383,6 +387,7 @@ export const PREVIEW_ASK_KIRO_CREW = `${PREVIEW_FLAG_PREFIX}ask-kiro-crew`
  */
 export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_BOT_CHAT_APP_TOOLS,
+  PREVIEW_BOT_CHAT_OWN_SERVERS,
   PREVIEW_CONNECTED_COMPUTERS,
   PREVIEW_ARTIFACT_DEPLOY,
   PREVIEW_REMOTE_CREW_CHAT,

@@ -83,6 +83,7 @@ which restates what a member's DM session carries in its context.
 | `src/kiro_crew/dashboard/agent_admin/` | Crew CRUD on `/api/agents` (`crew_records.py`, `crew_update.py`, `crew_removal.py`), the roster row serializer (`roster.py`), the Custom agents tab's detail, fork, publish and reset (`agent_detail.py`, `fork_publish.py`, `template_lineage.py`) and the default-agent write (`default_agent.py`) |
 | `src/kiro_crew/dashboard/handlers/agent_catalog.py` | Read-only `/api/agents/catalog` execution choices, with separate member and template namespaces, plus conductor mode's `crew_mode_agent` and `conductor_agents` |
 | `src/kiro_crew/crew_mode.py` | Conductor mode's facts: the configured conductor (`agent.crew_mode_agent`), the one conductor set (every conductor runs conductor mode, `conductor_agents`), the stamp that marks a chat as conductor mode, the known roots and the persisted lineage, which slot rows are conductor mode roots and which are their workers (`stamp_rows`), and the session list's view (`list_view`) |
+| `src/kiro_crew/bot_chat_own_servers.py` + `dashboard/bot_chat_servers_notice.py` | The MCP servers a Bot's owner added to it, in a dashboard chat that runs the Bot outside its own thread (preview `bot_chat_own_servers`), and the one line such a chat gives when it starts none of them |
 | `src/kiro_crew/dashboard/mate_user_actions.py` + `handlers/mate_terminal_run.py` + `dashboard/terminal_run_output.py` + `dashboard/terminal_run_wake.py` | What the user did with a Bot's card or Run in terminal command, as one queued `[User action]` line on that Bot's own thread, and what a run printed, to that thread or as context for a turn started in any other chat ("The user's answer reaches the Bot"); the route is `POST /api/chat/slots/{slot}/terminal-run` |
 | `src/kiro_crew/dashboard/handlers/crew_workers.py` | A conductor mode root's or a Bot thread's worker list (`GET /api/chat/slots/{slot}/crew-workers`), its timeline (`GET .../crew-timeline`) and the person's steer into one worker (`POST .../crew-workers/{worker}/steer`), owner only. The steer names its sender (the request's server-derived author; the owner gate admits a Shared Crew teammate too) on its row, its `steer_push` frame and its queue entry, which the drained row and `queue_pop` frame read, as a send from the worker's own composer does |
 | `src/kiro_crew/dashboard/handlers/crew_worker_status.py` | A worker's status in that list (approval, question card, running turn, idle, closed) and its side panel group, from real signals only |
@@ -5716,7 +5717,9 @@ parts:
   the chat, added abilities are not available there, and mention the Bot's own
   thread only as an option. A member key
   keeps `_CONDUCTOR_DELEGATION`, which points at `[HOW YOU WORK]` and
-  `[CREW MEMBER OPERATING MODE]` (`test/test_context_subagent_block.py`).
+  `[CREW MEMBER OPERATING MODE]` (`test/test_context_subagent_block.py`). With the
+  `bot_chat_own_servers` preview on, such a dashboard chat may start the Bot's own MCP
+  servers ("A Bot's servers in its other chats" below).
   Its tool set is fixed by the
   gateway, whatever servers the user has: `mcpServers` keeps only the platform
   servers Crew launches (`mate_worker.conductor_mcp_servers`, the keys of
@@ -8211,6 +8214,57 @@ The user adds or removes worker capabilities by hand in the Bot's advanced
 settings (`/api/agents/{member}/capabilities` through `mate_capabilities.put`,
 and the custom agent template through `/api/agents/{member}/worker-kit`).
 `test/test_crewmate_capabilities_always_on.py` pins the path above.
+
+#### A Bot's servers in its other chats
+
+Behind the `bot_chat_own_servers` feature preview (off by default, always off on LTS),
+a dashboard chat that runs a Bot outside its own thread, from the agent picker or as a
+folder's default agent, starts the MCP servers the Bot's file adds
+(`bot_chat_own_servers.py`). With the preview off nothing changes: what the chat is
+started with, its prompt and what is on disk stay the same.
+
+- **One merge.** `bot_grant.bot_chat_spec` calls `with_own_servers`, which runs the
+  worker's own merge (`mate_worker.resolve_worker_spec`) over the chat's spec and takes
+  from it the added servers and the `tools`, `allowedTools` and `excludedTools`
+  references to them. So a switched-off tool, an approval the owner took away and a
+  held limit apply as on the worker, and the chat's own servers, prompt, skills and
+  limits stay as they are. On claude the switched-off tools ride the seed's deny rules
+  (`crewmate_worker_deny_rules`), which also keep the limits of a server the session
+  still runs with, and a seed that lacks one holds the servers back
+  (`_worker_settings_lag`), whatever the app-tools preview says.
+- **Which chats.** Only a session keyed `dashboard:chat-<n>[-<ts>]` whose record is a
+  `member` selection on the conductor with no app, and only when the gateway's own word
+  on that chat (`execution_context.source_vouch_agrees`: its memory, else the sealed copy
+  in `_durable_vouch`) names the same Bot and store. A chat can write its own record,
+  never that word, so a record that names another Bot adds nothing, and neither does a
+  chat the gateway does not vouch for, such as an incognito or temporary one. A Bot with
+  no private memory has no id on the record, so its chats get none and say nothing. The
+  Bot's own thread, Slack, a Slack code channel's session, Discord, agent channels, app
+  chats and side chats never get them.
+- **Which harnesses.** `ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS` (KAS and claude), the
+  ones that hold an MCP server to its limits. On any other the chat runs as before.
+- **None rather than wider.** A Bot whose file sets hooks, `permissions` or
+  `toolsSettings`, excludes a built-in tool or a pattern, or picks single tools of a
+  server gets none of its servers in such a chat, and neither does one whose server has
+  tools switched off by a pattern in the user's own MCP settings.
+- **Nothing else starts.** `strictMcpConfig` stays on for the conductor, so no server of
+  the harness's own config or the folder's `.mcp.json` starts. A pooled stub with the
+  name of one of the Bot's servers wraps the user's own server of that name, so it is
+  left out and the Bot's entry is mounted. App servers (`app:server`) stay with the
+  `bot_chat_app_tools` preview. Each chat starts its own copy of each server.
+- **The chat says why.** Turn admission adds one `notice` row per reason
+  (`dashboard/bot_chat_servers_notice.py`, tokens `bot_chat_servers_*`), and the
+  `[WORKER MCP]` block names the chat's own servers, or the reason, to the agent.
+- **A change reloads these chats.** `crewmate_worker_reload.reload_own_server_chats`
+  compares what each was started with (`started`) with what a start would give it now,
+  after a capabilities save, an added ability, a change of `agents` in the config (a
+  deleted Bot) and a switch of the preview: an idle chat is reloaded at once, a busy one
+  when its turn ends, the conversation kept. Until then a server taken off the Bot still
+  answers in that chat, as it does in a worker.
+- **"Always allow"** in such a chat binds to the server the chat started
+  (`tool_grant_launch_audit`).
+
+`test/test_bot_chat_own_servers.py` pins each of these.
 
 ## Selection: the `select_crew` contract
 

@@ -557,6 +557,9 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
         from kiro_crew.bot_chat_app_tools import mark_seed_lag_reproject
 
         mark_seed_lag_reproject(self._session_key or "")
+        from kiro_crew.bot_chat_own_servers import forget
+
+        forget(self._session_key or "")
         # Failed, not withheld, on the report: a new session writes the settings again.
         self._mcp_lag_dropped = seed_lag_dropped(out)
         _record_bot_chat_mounts(self, [])

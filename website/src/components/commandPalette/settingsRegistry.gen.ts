@@ -2778,6 +2778,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "settingId": "connections.remember-mcp-sign-ins-across-sessions"
   },
   {
+    "id": "developer.a-bot-s-mcp-servers-in-its-other-chats",
+    "label": "A bot's MCP servers in its other chats",
+    "labelKey": "pages.developer.featurePreviewsTab.bot_chat_own_servers",
+    "hint": "A chat you start with a bot from the agent picker or a folder uses the MCP servers added to that bot, within their limits. Works on Kiro Agent and Claude Code.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.acp-runtime-sharing",
     "label": "ACP runtime sharing",
     "labelKey": "pages.developer.featurePreviewsTab.chat_runtime_sharing",
