@@ -406,12 +406,17 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     # Before this pick's first write: an All chats press in flight yields to it.
     from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
 
-    # A teammate's pick ends at its next fence once their access ends or the chat closes.
-    still = (
-        (lambda: teammate_still_acting(request, slot))
-        if owner_set and _shared_crew_teammate(request)
-        else None
-    )
+    # A teammate's pick ends at its next fence once their access ends, whatever chat it
+    # is in; one made in a session also ends once the chat closes or stops being one.
+    still: Callable[[], bool] | None = None
+    if _shared_crew_teammate(request):
+        from kiro_crew.shared_crew.turn_sender import sender_of, still_admitted
+
+        still = (
+            (lambda: teammate_still_acting(request, slot))
+            if owner_set
+            else (lambda: still_admitted(sender_of(request)))
+        )
     undo_pick = mode_scope.begin_pick(state, slot, own=owner_set, still=still)
     answer = await mode_scope.before_pick(
         state,
@@ -451,6 +456,13 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         if still is not None and not still():
             return teammate_access_ended()
     return answer
+
+
+def _not_waiting() -> web.Response:
+    return web.json_response(
+        {"ok": False, "error": "the approval is no longer waiting", "code": "approval_not_waiting"},
+        status=409,
+    )
 
 
 async def apply_approval_mode(
@@ -548,7 +560,10 @@ async def apply_approval_mode(
         # deactivate() writes a SEL event, so it is offloaded exactly like the
         # sibling activate() — never run on the gateway loop. Safe after
         # the resolution above: every branch mutates the captured slot, never
-        # re-indexing state._slots.
+        # re-indexing state._slots. A pick past its fence (a newer one, a teammate
+        # whose access ended) ends nothing either.
+        if still_live is not None and not still_live():
+            return _not_waiting()
         await asyncio.to_thread(safety_override().deactivate, "dashboard")
 
     if still_live is not None and mode != "yolo" and not still_live():

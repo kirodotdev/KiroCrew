@@ -405,14 +405,10 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
     from kiro_crew.dashboard.handlers._shared import _run_of_key
     from kiro_crew.messaging import owner_grants
 
-    # Read before the handler awaits anything, as the spawn route reads it.
+    # The caller's authority, read before the handler awaits anything, as the spawn route
+    # reads it. The run it applies to is read once it is admitted, below.
     keeps_following = deny_override.steer_keeps_following(request, state)
-    steered = (getattr(state.subagents, "_agents", None) or {}).get(agent_id)
-    followup_follows = deny_override.asked_work_follows(
-        request,
-        state,
-        run_follows=answering_mode.run_follows(steered),
-    )
+    turn_asks = request.get("internal_auth") is True
     from kiro_crew.shared_crew import turn_sender
 
     # The teammates the run already rests on, and those who ask for this.
@@ -474,6 +470,20 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
         not_noted = await deny_override.note_or_refusal(state, request, agent_id, arrived=asking)
         if not_noted is not None:
             return not_noted
+        if state.subagents.get(agent_id) is not target:
+            # The note is of the run read above: text for another one under this id would
+            # reach it unnoted.
+            return web.json_response(
+                {"error": "the run changed while the steer waited", "code": "run_changed"},
+                status=409,
+            )
+    # Bound to the live run noted above (``None``: nothing takes the text, refused below).
+    steered = (getattr(state.subagents, "_agents", None) or {}).get(agent_id)
+    if steered is not target:
+        steered = None
+    # A turn's ask follows as the turn does; the owner's keeps what the run has
+    # (``deny_override.asked_work_follows``).
+    followup_follows = keeps_following and (turn_asks or answering_mode.run_follows(steered))
     if mode == "follow_up":
         # Only the asker's: the dispatch adds whoever the run rests on by then
         # (``turn_sender.of_follow_ups``), so a steer refused meanwhile adds nobody.
@@ -486,13 +496,20 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             # it: it follows the chat's mode only while each teammate is admitted, and
             # not at all for an asker who does not keep it.
             token = turn_sender.run_steered(steered, asking, stops_following=not keeps_following)
-        ok, detail = await state.subagents.steer_run(agent_id, message)
+        try:
+            ok, detail = await state.subagents.steer_run(agent_id, message)
+        except BaseException:
+            if token is not None:
+                turn_sender.run_steer_settled(steered, token)  # may have reached it
+            raise
         if token is not None and not ok and detail.startswith(turn_sender.RUN_STEER_NOT_DELIVERED):
             # Refused before the run saw any of it: it changes nothing. A provider that
             # raised or answered no may still have it, so that steer stands.
             # shortcut: the chat's list keeps the teammate, so after a restart its
             # continuations ask; upgrade only if that question proves common.
             turn_sender.run_steer_refused(steered, token)
+        elif token is not None:
+            turn_sender.run_steer_settled(steered, token)
     if not ok:
         if detail == "not_found":
             native = _native_child_refusal(state, agent_id)
@@ -936,21 +953,26 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
     from kiro_crew.shared_crew.admission_entry import admit_subagent
 
     try:
+        # The note before the admission: no await sits between admitting the child
+        # and handing it to ``_retry_failed_run``, so a cancel cannot leave it charged.
+        not_noted = await deny_override.note_or_refusal(
+            state, request, agent_id, arrived=retry_asking
+        )
+        if not_noted is not None:
+            return not_noted
         # Inside the claim-settling ``finally``: an admission that raises (an
         # unreadable task store) started nothing, so the claim is released.
         child_admission = await admit_subagent(request, state, old.parent_session_key or "")
         if child_admission.rejected:
             return child_admission.refusal_response()
+        if not deny_override.teammate_still_acting(request):
+            # Access ended while the admission waited: the child it admitted never starts.
+            await child_admission.abandon()
+            return deny_override.teammate_access_ended()
         follows = keeps_following and answering_mode.run_follows(old)
         from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 
         retry_senders = merge_senders(getattr(old, "_spawn_senders", ()), retry_asking)
-        not_noted = await deny_override.note_or_refusal(
-            state, request, agent_id, arrived=retry_asking
-        )
-        if not_noted is not None:
-            await child_admission.abandon()  # the child it admitted never starts
-            return not_noted
         with deny_override.spawn_mode(state, follows, retry_senders):
             return await _retry_failed_run(state, agent_id, old, admission=child_admission)
     finally:

@@ -247,8 +247,8 @@ async def test_a_dropped_entry_or_one_named_by_id_asks(records) -> None:
 async def test_only_an_unreadable_list_asks_where_nothing_is_named(
     records, setup, _floor_monkeypatch
 ) -> None:
-    """A list that cannot be read may hold a teammate, so it asks. No record, no chat or a
-    record missing on the way name no list at all: as on main."""
+    """A list or a run record that cannot be read, or one missing on the way, may hide a
+    teammate, so it asks. A chat that names no list at all is as on main."""
     chat = _chat(creator=owner_principal())
     _wrote(chat, owner_principal())
     slots = [chat]
@@ -266,7 +266,7 @@ async def test_only_an_unreadable_list_asks_where_nothing_is_named(
         _floor_monkeypatch.setattr(participants, "ordered", broken)
     else:
         records("r0", parent_session="subagent:gone", conversation_key="")
-    assert await _continued(_state(*slots)) is (setup != "unreadable-list")
+    assert await _continued(_state(*slots)) is (setup == "no-chat")
 
 
 @pytest.mark.asyncio
@@ -276,7 +276,7 @@ async def test_only_an_unreadable_list_asks_where_nothing_is_named(
         ("owner-only", True),
         ("empty", True),
         ("no-chat", True),
-        ("unreadable-record", True),
+        ("unreadable-record", False),
         ("teammate-listed", False),
     ],
 )
@@ -301,7 +301,10 @@ async def test_with_the_preview_off_only_a_list_naming_a_teammate_asks(
     state = _state() if setup == "no-chat" else _state(chat)
     assert await _continued(state) is keeps
     queued = admission_surface._take_spawn_senders(state.subagents, "q", True, "", KEY)
-    assert queued == (() if keeps else turn_sender.UNNAMED)
+    # A chat this process does not hold is unknown to a queued member: only a
+    # continuation reads its saved list (off the loop).
+    unknown = setup in ("teammate-listed", "no-chat")
+    assert queued == (turn_sender.UNNAMED if unknown else ())
     assert deny_override.teammate_wrote_in_slot(state, chat) is (setup == "teammate-listed")
 
 
@@ -778,10 +781,33 @@ async def test_a_person_named_by_id_next_to_the_owners_tailscale_login_asks(
 
 
 def _allowed_logins(monkeypatch, logins: tuple[str, ...]) -> None:
-    """The config's ``dashboard.tailscale.allowed_logins``, as the gateway reads it."""
-    from kiro_crew.shared_crew import turn_sender as ts
+    """The config's ``dashboard.tailscale.allowed_logins``, as the gateway holds it: in the
+    config watcher's snapshot."""
+    from kiro_crew.config import live
 
-    monkeypatch.setattr(ts, "_config_allowed_logins", lambda: logins)
+    tailscale = SimpleNamespace(allowed_logins=list(logins))
+    cfg = SimpleNamespace(dashboard=SimpleNamespace(tailscale=tailscale))
+    monkeypatch.setattr(live, "snapshot", lambda: cfg)
+
+
+def test_the_owners_tailscale_login_is_read_from_memory(_floor_monkeypatch, monkeypatch) -> None:
+    """The turn check runs on the event loop: it reads the watcher's snapshot, never the
+    config files, so a stalled config mount stalls no chat."""
+    from kiro_crew.config import load_memo
+    from kiro_crew.config.loader_config import KiroCrewConfig
+    from kiro_crew.shared_crew.contracts import Provenance
+    from kiro_crew.shared_crew.identity import tailnet_principal
+
+    def no_file(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("read the config files on the loop")
+
+    monkeypatch.setenv("KIROCREW_SHARED_CREW_PREVIEW", "0")
+    monkeypatch.setattr(load_memo, "memoized", no_file)
+    monkeypatch.setattr(KiroCrewConfig, "load", no_file)
+    _allowed_logins(monkeypatch, ("owner@example.com",))
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, tailnet_principal("owner@example.com", "phone", Provenance.TAILSCALE_SERVE))
+    assert turn_sender.may_hold_teammates(chat, owner_principal().id) is False
 
 
 @pytest.mark.asyncio
@@ -1369,16 +1395,362 @@ def test_an_unreadable_entry_is_still_counted_after_the_next_save() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_tool_grant_from_a_teammate_whose_access_ended_writes_nothing(monkeypatch) -> None:
+async def test_a_tool_grant_revoked_while_it_waits_for_the_file_lock_writes_nothing(
+    tmp_path, monkeypatch
+) -> None:
     """The one grant writer (a card's Always allow, the Settings list) asks the recheck
-    under the config lock."""
+    under the config file's lock, after the wait another process's lock costs it."""
+    from kiro_crew.config import loader
     from kiro_crew.dashboard import always_allow_tool
 
-    written: list[str] = []
-    monkeypatch.setattr(always_allow_tool, "write_grant", lambda ref, **_k: written.append(ref))
+    path = tmp_path / "config.json"
+    path.write_text("{}", encoding="utf-8")
+    real = loader.update_config_locked
+
+    def revoked_while_waiting(*args: Any, **kwargs: Any) -> Any:
+        ssm_invites._cache.pop(TEAMMATE_INVITE, None)  # type: ignore[union-attr]
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(loader, "config_path", lambda: path)
+    monkeypatch.setattr(loader, "update_config_locked", revoked_while_waiting)
     req = _Req(_state())
     publish_teammate(req)
-    ssm_invites._cache.pop(TEAMMATE_INVITE)  # type: ignore[union-attr]
     resp = await always_allow_tool.save_grant(req, "@srv/tool", add=True, operation="x")
     assert resp is not None and resp.status == 403
-    assert written == []
+    assert "@srv/tool" not in path.read_text(encoding="utf-8")
+
+
+def _a_pending_move(monkeypatch) -> list[dict]:
+    """The old-YOLO move recorded and not run yet; returns what the disk is given."""
+    from kiro_crew import kept_grants
+    from kiro_crew.dashboard import yolo_migration
+
+    disk: list[dict] = []
+
+    def commit(_rec, _kind, body, **kw):
+        disk.append(body() or {})
+        kw["publish"]()
+        return True
+
+    monkeypatch.setattr(kept_grants, "boot_verdict", lambda: "")
+    monkeypatch.setattr(kept_grants, "read_record", lambda *_a: {"apply": True, "notice": False})
+    monkeypatch.setattr(kept_grants, "commit_then_publish", commit)
+    for name, value in (("_cached", None), ("_pressed", False), ("_drop_unsaved", False)):
+        monkeypatch.setattr(yolo_migration, name, value)
+    return disk
+
+
+@pytest.mark.parametrize("refused", [True, False], ids=["refused", "saved"])
+def test_a_save_refused_after_the_drop_puts_the_old_yolo_move_back(monkeypatch, refused) -> None:
+    """A teammate's save refused after it dropped the move leaves the move as it was;
+    a save that landed keeps it dropped."""
+    from kiro_crew.dashboard import yolo_migration
+
+    _a_pending_move(monkeypatch)
+    undo: list = []
+    assert yolo_migration.cancel(still=lambda: True, undo=undo) is True
+    assert yolo_migration.pending() is False
+    if refused:
+        assert yolo_migration.restore(undo) is True
+    assert yolo_migration.pending() is refused
+    assert yolo_migration._pressed is not refused
+
+
+def test_a_dropped_move_changed_since_is_not_put_back(monkeypatch) -> None:
+    """Another press (or a mark, a dismiss) after the drop is newer: it stands."""
+    from kiro_crew.dashboard import yolo_migration
+
+    _a_pending_move(monkeypatch)
+    undo: list = []
+    assert yolo_migration.cancel(still=lambda: True, undo=undo) is True
+    assert yolo_migration.cancel() is True  # the owner's own press meanwhile
+    assert yolo_migration.restore(undo) is False
+    assert yolo_migration.pending() is False
+
+
+def test_a_refused_press_drops_no_old_yolo_move(monkeypatch) -> None:
+    """The old-YOLO move's drop asks a teammate's recheck under its own lock: a press
+    refused there leaves the move as it was."""
+    from kiro_crew.dashboard import yolo_migration
+
+    wrote: list[bool] = []
+    monkeypatch.setattr(yolo_migration, "_read", lambda: {"apply": True, "notice": True})
+    monkeypatch.setattr(yolo_migration, "_write_held", lambda *a: wrote.append(a) or True)
+    monkeypatch.setattr(yolo_migration, "_pressed", False)
+    assert yolo_migration.cancel(still=lambda: False) is None
+    assert wrote == [] and yolo_migration._pressed is False
+    assert yolo_migration.cancel(still=lambda: True) is True
+    assert wrote == [(False, False)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(60)
+async def test_a_retry_cancelled_while_noting_its_sender_admits_no_child(
+    world, monkeypatch  # noqa: F811
+) -> None:
+    """The note is saved before the child is admitted: a cancel while it is saved leaves
+    no admitted child charged to the parent's initiator."""
+    import asyncio
+
+    from kiro_crew.dashboard.messaging_api.run_control import api_spawn_retry
+    from kiro_crew.shared_crew import admission_entry
+
+    _owners_chat(world)
+    run = await _spawn(world)
+    run.error, run.done = "boom", True
+    admitted: list[str] = []
+
+    async def admit(*_a: Any, **_k: Any) -> Any:
+        admitted.append("child")
+        return SimpleNamespace(rejected=False, abandon=_no_refusal)
+
+    async def cancelled(*_a: Any, **_k: Any) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(admission_entry, "admit_subagent", admit)
+    monkeypatch.setattr(deny_override, "note_or_refusal", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await api_spawn_retry(_teammates_request(world, run.id))
+    assert admitted == []
+
+
+def test_a_steer_that_does_not_keep_authority_ends_earlier_yeses_even_off_the_mode() -> None:
+    """A run that already stopped following its chat still has its earlier one-time yeses
+    ended by a teammate's steer, so a redirected run asks for the same call again."""
+    from unittest.mock import MagicMock
+
+    late = MagicMock()
+    run = SimpleNamespace(_deny_follows_chat_mode=False, _late_approvals=late)
+    turn_sender.run_steered(run, (TEAMMATE_SENDER,), stops_following=True)
+    late.note_redirected.assert_called_once_with()
+    turn_sender.run_steered(run, (), stops_following=False)
+    late.note_redirected.assert_called_once_with()  # the owner's own steer keeps them
+
+
+def test_settled_steers_fold_into_the_runs_state_and_leave_no_record() -> None:
+    """Only a steer still being delivered keeps a record: what a long run holds does not
+    grow with the steers it took, and a later refusal takes back only its own."""
+    run = SimpleNamespace(_deny_follows_chat_mode=True, _spawn_senders=())
+    for _ in range(50):
+        turn_sender.run_steer_settled(
+            run, turn_sender.run_steered(run, (TEAMMATE_SENDER,), stops_following=False)
+        )
+    assert run._steer_holds == {} and run._pre_steer is None
+    assert run._spawn_senders == (TEAMMATE_SENDER,)
+    open_one = turn_sender.run_steered(run, ("ssm:other",), stops_following=True)
+    stopping = turn_sender.run_steered(run, (), stops_following=True)
+    turn_sender.run_steer_settled(run, stopping)
+    turn_sender.run_steer_refused(run, open_one)
+    assert run._steer_holds == {} and run._deny_follows_chat_mode is False
+    assert run._spawn_senders == (TEAMMATE_SENDER,)
+
+
+def test_settled_chat_steers_fold_into_the_turns_marks_and_leave_no_record() -> None:
+    """The same for a chat's running turn: a steer past refusal, or one no teammate
+    wrote, keeps no record once no steer before it is still open."""
+    slot = SimpleNamespace(
+        _turn_owner_sent=True,
+        _turn_teammate_sent=False,
+        _turn_teammate_who=(),
+        _turn_contributors=(),
+    )
+    for _ in range(50):
+        token = turn_sender.steer_reached(slot, (TEAMMATE_SENDER,), keeps_rights=True)
+        turn_sender.steer_settled(slot, token)
+        assert turn_sender.steer_reached(slot, (), keeps_rights=False) is None
+    assert slot._turn_steer_holds == {} and slot._turn_pre_steer is None
+    assert slot._turn_owner_sent is False and slot._turn_contributors == (TEAMMATE_SENDER,)
+    first = turn_sender.steer_reached(slot, ("ssm:other",), keeps_rights=True)
+    later = turn_sender.steer_reached(slot, (TEAMMATE_SENDER,), keeps_rights=True)
+    turn_sender.steer_settled(slot, later)
+    assert len(slot._turn_steer_holds) == 2  # held in order behind the open one
+    turn_sender.steer_refused(slot, first)
+    assert slot._turn_steer_holds == {} and slot._turn_pre_steer is None
+    assert slot._turn_teammate_sent is True
+    assert slot._turn_teammate_who == (TEAMMATE_SENDER,)
+    assert slot._turn_contributors == (TEAMMATE_SENDER,)
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(60)
+async def test_a_run_that_starts_while_the_steer_reads_its_body_gets_its_sender(
+    world, monkeypatch  # noqa: F811
+) -> None:
+    """A queued run that starts while the route awaits the body is the run the steer is
+    noted on and delivered to: it rests on the teammate and stops following the chat."""
+    from kiro_crew.dashboard.messaging_api.run_control import api_spawn_steer
+
+    _owners_chat(world)
+    run = await _spawn(world)
+    run.done = False
+    run._deny_follows_chat_mode = True
+    agents = world.subagents._agents
+    agents.pop(run.id)
+    req = _teammates_request(world, run.id, message="this", mode="interrupt")
+    body = req._body
+
+    async def starts_now() -> Any:
+        agents[run.id] = run  # the pump starts it during the await
+        return body
+
+    async def steered(_agent_id: str, _message: str) -> tuple[bool, str]:
+        return True, ""
+
+    req.json = starts_now  # type: ignore[method-assign]
+    monkeypatch.setattr(world.subagents, "steer_run", steered)
+    resp = await api_spawn_steer(req)
+    assert resp.status == 200, resp.text
+    assert TEAMMATE_SENDER in run._spawn_senders
+    assert run._deny_follows_chat_mode is False
+
+
+@pytest.mark.parametrize(
+    "dropped",
+    [
+        {"dropped_ids": ["not an id"]},
+        {"dropped_ids": "not a list"},
+        {"dropped_more": -1},
+        {"dropped_more": "3"},
+        {"dropped_ids": None},
+        {"dropped_more": None},
+        {"dropped_more": False},
+        {"dropped_more": 0.0},
+    ],
+    ids=[
+        "unreadable-id",
+        "no-list",
+        "negative-count",
+        "text-count",
+        "null-list",
+        "null-count",
+        "false-count",
+        "float-count",
+    ],
+)
+def test_a_dropped_record_that_cannot_be_read_still_counts_someone(dropped) -> None:
+    """The only record of a contributor may be the dropped one: unreadable, it reads as
+    someone unknown, and the next save keeps that, never an empty history."""
+    restored = SimpleNamespace(key=KEY)
+    participants.restore_from_metadata(restored, {"participants": {"entries": [], **dropped}})
+    assert participants.dropped(restored) >= 1
+    assert turn_sender.may_hold_teammates(restored) is True
+    again = SimpleNamespace(key=KEY)
+    participants.restore_from_metadata(
+        again, {"participants": participants.metadata_value(restored)}
+    )
+    assert participants.dropped(again) >= 1
+
+
+@pytest.mark.asyncio
+async def test_an_unread_history_is_unknown_and_read_again(records, monkeypatch) -> None:
+    """A run record or a saved list that cannot be read asks and is not kept: the next
+    continuation reads it again, and a list it can read then decides."""
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, owner_principal())
+    meta = {"participants": participants.metadata_value(chat)}
+    state = _state()
+    state.conversation_log = _Log(meta, readable=False)
+    records("r0", parent_session=KEY, conversation_key="")
+    assert await deny_override.continuation_senders_known(state, "r0") is False
+    assert "subagent:r0" not in state.subagents.__dict__.get("_conversation_senders", {})
+    state.conversation_log = _Log(meta)
+    assert await deny_override.continuation_senders_known(state, "r0") is True
+
+    def unreadable(*_a: Any) -> Any:
+        raise OSError("record unreadable")
+
+    monkeypatch.setattr(deny_override, "_chats_of_run", unreadable)
+    assert await deny_override.continuation_senders_known(state, "r1") is False
+    assert "subagent:r1" not in state.subagents.__dict__["_conversation_senders"]
+
+
+def test_a_queued_member_restored_for_a_closed_chat_asks_and_is_not_born_here() -> None:
+    """A restart's queued member of a chat this process does not hold rests on words
+    nobody here can name, and its conversation is read again on a continuation."""
+    from kiro_crew.subagent_parts.admission_surface import _take_spawn_senders
+
+    state = _state()
+    manager = SimpleNamespace(spawn_dashboard_state=state, _agents={})
+    taken = _take_spawn_senders(manager, "m1", True, "", KEY)  # type: ignore[arg-type]
+    assert taken == turn_sender.UNNAMED
+    assert "subagent:m1" not in manager.__dict__.get("_conversations_born", {})
+    owners = _chat(creator=owner_principal())
+    _wrote(owners, owner_principal())
+    live = _state(owners)
+    manager = SimpleNamespace(spawn_dashboard_state=live, _agents={})
+    assert _take_spawn_senders(manager, "m2", True, "", KEY) == ()  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_a_run_record_that_cannot_be_read_is_unknown(records) -> None:
+    """The real record reader answers nothing for a damaged record: that ancestry is
+    unknown, so it asks and is not kept."""
+    records("r0", raw="{not json")
+    state = _state()
+    assert await deny_override.continuation_senders_known(state, "r0") is False
+    assert "subagent:r0" not in state.subagents.__dict__.get("_conversation_senders", {})
+
+
+def test_an_open_steer_holds_back_no_settled_one_of_a_run() -> None:
+    """A run's state is the same in any order: a settled steer folds away even behind
+    one still open, so one stuck delivery does not keep the rest."""
+    run = SimpleNamespace(_deny_follows_chat_mode=True, _spawn_senders=())
+    stuck = turn_sender.run_steered(run, ("ssm:other",), stops_following=False)
+    for _ in range(20):
+        turn_sender.run_steer_settled(
+            run, turn_sender.run_steered(run, (TEAMMATE_SENDER,), stops_following=False)
+        )
+    assert list(run._steer_holds) == [stuck]
+    turn_sender.run_steer_refused(run, stuck)
+    assert run._steer_holds == {} and run._spawn_senders == (TEAMMATE_SENDER,)
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(60)
+async def test_a_steer_cancelled_mid_delivery_leaves_no_open_record(
+    world, monkeypatch  # noqa: F811
+) -> None:
+    """Cancelled while the text is written, the steer may have reached the run: it stands,
+    and is not kept as open."""
+    import asyncio
+
+    from kiro_crew.dashboard.messaging_api.run_control import api_spawn_steer
+
+    _owners_chat(world)
+    run = await _spawn(world)
+    run.done = False
+
+    async def cancelled(*_a: Any) -> Any:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(world.subagents, "steer_run", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await api_spawn_steer(_teammates_request(world, run.id, message="x", mode="interrupt"))
+    assert not run._steer_holds and TEAMMATE_SENDER in run._spawn_senders
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(60)
+async def test_a_retry_whose_access_ends_during_admission_starts_nothing(
+    world, monkeypatch  # noqa: F811
+) -> None:
+    """Revoked while fair admission waits: the admitted child is given back, nothing starts."""
+    from kiro_crew.dashboard.messaging_api.run_control import api_spawn_retry
+    from kiro_crew.shared_crew import admission_entry
+
+    _owners_chat(world)
+    run = await _spawn(world)
+    run.error, run.done = "boom", True
+    abandoned: list[bool] = []
+
+    async def give_back() -> None:
+        abandoned.append(True)
+
+    async def admit(*_a: Any, **_k: Any) -> Any:
+        ssm_invites._cache.pop(TEAMMATE_INVITE, None)  # type: ignore[union-attr]
+        return SimpleNamespace(rejected=False, abandon=give_back)
+
+    monkeypatch.setattr(admission_entry, "admit_subagent", admit)
+    monkeypatch.setattr(deny_override, "note_or_refusal", _no_refusal)
+    resp = await api_spawn_retry(_teammates_request(world, run.id))
+    assert resp.status == 403 and abandoned == [True]

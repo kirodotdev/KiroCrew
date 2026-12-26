@@ -295,8 +295,8 @@ async def answer_question(
 ) -> None:
     """Answer a held question with one offered option or the person's own words, or dismiss it.
 
-    *still*, a teammate's answer's recheck, is asked after the audit's wait, before the
-    answer is sent: False puts the question back as it was and sends nothing.
+    *still*, a teammate's answer's recheck, is asked under the runtime's write lock: False
+    sends nothing and leaves the question waiting as it was, logged as not sent.
 
     The answer goes back on the question's own request: the picked option
     (KAS hands its label to the step as the answer) or, dismissed, "no
@@ -313,24 +313,47 @@ async def answer_question(
             result = question.answer_result(answers or {})
         except ValueError as exc:
             raise KasWorkflowError(str(exc).capitalize() + ".") from exc
-    self._questions.pop(key, None)
-    self.revision += 1
-    self._retire(key)
-    # The person's answer, as the chat path records one (dismissed: decline).
-    await self._audit_question(
-        question.claim,
-        "decline" if dismiss else "accept",
-        "person",
-        (question.workflow_id, question.node_id),
-    )
-    if still is not None and not still():
-        self._questions[key] = question
+    # One answer per question at a time: a second one waits for no audit of its own.
+    if key in self._answering:
+        raise KasWorkflowError("That question is already being answered.")
+    self._answering.add(key)
+    try:
+        await _answer_held_question(self, key, question, result, dismiss, owners, still)
+    finally:
+        self._answering.discard(key)
+
+
+async def _answer_held_question(
+    self: KasWorkflowRouter,
+    key: str,
+    question: Any,
+    result: dict[str, Any],
+    dismiss: bool,
+    owners: bool,
+    still: Callable[[], bool] | None,
+) -> None:
+    """:func:`answer_question` once the answer is built and this press holds the key."""
+    owner = (question.workflow_id, question.node_id)
+    # The person's answer, as the chat path records one (dismissed: decline). The
+    # question stays waiting, its notice with it, until the answer is written.
+    await self._audit_question(question.claim, "decline" if dismiss else "accept", "person", owner)
+    if self._questions.get(key) is not question:
+        raise KasWorkflowError("That question is no longer waiting.")
+    try:
+        sent = await self._send(question.claim, result, still=still)
+    except _r_answers.AccessEnded:
+        await self._audit_question(question.claim, "not_sent", "access_ended", owner)
+        raise KasWorkflowError(ACCESS_ENDED) from None
+    if self._questions.get(key) is question:
+        self._questions.pop(key, None)
         self.revision += 1
-        raise KasWorkflowError(ACCESS_ENDED)
-    if not (owners or dismiss):
-        _r_gate._note_outside(self, question.workflow_id)
-    if not await self._send(question.claim, result):
+        self._retire(key)
+    if not sent:
+        await self._audit_question(question.claim, "not_sent", "session_gone", owner)
         raise KasWorkflowError("The step's Kiro Agent session is gone; nothing was answered.")
+    if not (owners or dismiss):
+        # Once the answer is written: a refused one changes nothing.
+        _r_gate._note_outside(self, question.workflow_id)
 
 
 #: The step statuses whose session can still run a turn: running, or parked.

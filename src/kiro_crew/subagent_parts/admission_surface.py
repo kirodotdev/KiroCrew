@@ -1021,23 +1021,26 @@ def _take_spawn_senders(
     a continuation everyone the conversation's earlier runs rested on: it runs their words
     again (``turn_sender.of_conversation``). A queued member this process kept nothing for
     (a restart) rests on words nobody here can name where a teammate may have written in
-    the chat *parent_session_key*, its spawn tree's root session
-    (``deny_override.teammate_wrote_in``)."""
+    the chat *parent_session_key*, its spawn tree's root session, or where that chat is
+    not held here to read (``deny_override.teammate_may_have_written_in``); its
+    conversation is not marked as born here, so a continuation reads the chat again."""
     from kiro_crew.shared_crew.turn_sender import UNNAMED, merge, of_conversation
 
+    restored = False
     if not queued:
         from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
 
         taken = SPAWN_SENDERS.get()
     else:
         carried = (self.__dict__.get("_queued_spawn_senders") or {}).pop(agent_id, None)
-        if carried is None:
-            from kiro_crew.dashboard.deny_override import teammate_wrote_in
+        restored = carried is None
+        if restored:
+            from kiro_crew.dashboard.deny_override import teammate_may_have_written_in
 
             state = getattr(self, "spawn_dashboard_state", None)
-            carried = UNNAMED if teammate_wrote_in(state, parent_session_key) else ()
+            carried = UNNAMED if teammate_may_have_written_in(state, parent_session_key) else ()
         taken = carried
-    if not conversation_key:
+    if not conversation_key and not (queued and restored):
         # A conversation that starts in this process: it holds all of it.
         born = self.__dict__.setdefault("_conversations_born", {})
         born[f"subagent:{agent_id}"] = True

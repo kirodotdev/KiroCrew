@@ -66,11 +66,13 @@ __all__ = [
     "rights_hold",
     "row_noted_at_end",
     "run_steer_refused",
+    "run_steer_settled",
     "run_steered",
     "sender_of",
     "start_turn",
     "steer_reached",
     "steer_refused",
+    "steer_settled",
     "still_admitted",
 ]
 
@@ -213,8 +215,10 @@ def reached(slot: Any, senders: object) -> None:
         slot._turn_pre_steer = (*pre[:3], merge(pre[3], senders))
 
 
-def _holds(obj: Any, name: str) -> dict[object, tuple[Any, ...]]:
-    """The steers into *obj* not refused so far, oldest first, each with what it asked."""
+def _holds(obj: Any, name: str) -> dict[object, list[Any]]:
+    """The steers into *obj* whose delivery is still open, oldest first, each with what it
+    asked and whether it settled (a later open one keeps it held, in order). A settled
+    prefix folds into the state before the first open one (:func:`_fold_settled`)."""
     held = getattr(obj, name, None)
     if not isinstance(held, dict):
         held = {}
@@ -241,36 +245,73 @@ def steer_reached(slot: Any, sender: object, *, keeps_rights: bool) -> object | 
             merge(getattr(slot, "_turn_contributors", ())),
         )
     token = object()
-    holds[token] = (sender, keeps_rights)
+    holds[token] = [sender, keeps_rights, False]
     _steers_apply(slot, holds)
-    return token if sender else None
+    if not sender:
+        steer_settled(slot, token)  # no refusal takes it back
+        return None
+    return token
 
 
-def _steers_apply(slot: Any, holds: dict[object, tuple[Any, ...]]) -> None:
-    """The turn's marks as its state before the first steer and each steer still standing,
-    in order, make them."""
-    pre = getattr(slot, "_turn_pre_steer", None)
-    if pre is None:
+def _steer_onto(marks: tuple[Any, ...], sender: Senders, keeps: bool) -> tuple[Any, ...]:
+    """The turn's marks *marks* once the steer of *sender* (*keeps* its rights) stands."""
+    _owner, _teammate, who, contributors = marks
+    return (False, keeps, merge(who, sender) if keeps else NO_SENDER, merge(contributors, sender))
+
+
+def _steers_apply(slot: Any, holds: dict[object, list[Any]]) -> None:
+    """The turn's marks as its state before the first open steer and each steer held
+    since, in order, make them."""
+    marks = getattr(slot, "_turn_pre_steer", None)
+    if marks is None:
         return
-    owner, teammate, who, contributors = pre
-    for sender, keeps in holds.values():
-        who = merge(who, sender) if keeps else NO_SENDER
-        owner, teammate = False, keeps
-        contributors = merge(contributors, sender)
-    slot._turn_owner_sent, slot._turn_teammate_sent = owner, teammate
-    slot._turn_teammate_who, slot._turn_contributors = who, contributors
+    for sender, keeps, _settled in holds.values():
+        marks = _steer_onto(marks, sender, keeps)
+    slot._turn_owner_sent, slot._turn_teammate_sent = marks[0], marks[1]
+    slot._turn_teammate_who, slot._turn_contributors = marks[2], marks[3]
+
+
+def _fold_settled(
+    obj: Any, holds: dict[object, list[Any]], pre_name: str, onto: Any, *, ordered: bool = True
+) -> None:
+    """Fold the settled steers into *obj*'s state before the first open steer
+    (*pre_name*), by *onto*, and keep only the rest: what is held grows with the steers
+    still being delivered, never with the steers a turn or run took. *ordered* (a chat
+    turn's marks, which the last steer decides) folds only those before the first open
+    one; a run's state is the same in any order, so every settled one folds."""
+    pre = getattr(obj, pre_name, None)
+    for token, entry in list(holds.items()):
+        if pre is None:
+            break
+        if not entry[2]:
+            if ordered:
+                break
+            continue
+        pre = onto(pre, entry[0], entry[1])
+        del holds[token]
+    setattr(obj, pre_name, pre if holds else None)
+
+
+def steer_settled(slot: Any, token: object | None) -> None:
+    """The steer *token* names is past refusal (delivered, or possibly so): it stands for
+    the rest of the turn and leaves the record of open steers."""
+    holds = _holds(slot, "_turn_steer_holds")
+    entry = holds.get(token) if token is not None else None
+    if entry is None:
+        return
+    entry[2] = True
+    _fold_settled(slot, holds, "_turn_pre_steer", _steer_onto)
 
 
 def steer_refused(slot: Any, token: object | None) -> None:
     """Take back the steer *token* names, refused before any of it reached the turn: the
-    turn's marks are as its state before the first steer and the steers still standing
+    turn's marks are as its state before the first open steer and the steers held since
     make them, a workflow's end it read since included (:func:`reached`)."""
     holds = _holds(slot, "_turn_steer_holds")
     if token is None or holds.pop(token, None) is None:
         return
     _steers_apply(slot, holds)
-    if not holds:
-        slot._turn_pre_steer = None
+    _fold_settled(slot, holds, "_turn_pre_steer", _steer_onto)
 
 
 def of_retry(slot: Any, user_origin: object) -> Senders:
@@ -376,20 +417,31 @@ RUN_STEER_NOT_DELIVERED = (
 def run_steered(info: Any, senders: object, *, stops_following: bool = False) -> object:
     """A text *senders* asked for is being steered into the sub-agent run *info*: the run
     rests on them too from now, as soon as the text may reach it, and it stops following
-    the chat's mode when the asker does not keep it (*stops_following*). Returns the
-    steer's token for :func:`run_steer_refused`."""
+    the chat's mode when the asker does not keep it (*stops_following*). Such a steer
+    also ends every yes to a call the run asked for before it, even where the run stopped
+    following already (``LateApprovals.note_redirected``). Returns the steer's token for
+    :func:`run_steer_refused` or :func:`run_steer_settled`."""
     senders = merge(senders)
+    if stops_following:
+        late = getattr(info, "_late_approvals", None)
+        if late is not None:
+            late.note_redirected()
     holds = _holds(info, "_steer_holds")
     current = merge(getattr(info, "_spawn_senders", ()))
     if not holds:
         info._pre_steer = (current, getattr(info, "_deny_follows_chat_mode", None))
     token = object()
-    holds[token] = (senders, stops_following)
+    holds[token] = [senders, stops_following, False]
     _run_steers_apply(info, holds)
     return token
 
 
-def _run_steers_apply(info: Any, holds: dict[object, tuple[Any, ...]]) -> None:
+def _run_steer_onto(pre: tuple[Any, ...], senders: Senders, stops: bool) -> tuple[Any, ...]:
+    """The run's state *pre* once the steer of *senders* (*stops* its following) stands."""
+    return (merge(pre[0], senders), False if stops else pre[1])
+
+
+def _run_steers_apply(info: Any, holds: dict[object, list[Any]]) -> None:
     """The run's senders and flag as its state before the first steer and each steer still
     standing make them."""
     pre = getattr(info, "_pre_steer", None)
@@ -411,6 +463,18 @@ def run_steer_refused(info: Any, token: object) -> None:
     if holds.pop(token, None) is None:
         return
     _run_steers_apply(info, holds)
+    _fold_settled(info, holds, "_pre_steer", _run_steer_onto, ordered=False)
+
+
+def run_steer_settled(info: Any, token: object) -> None:
+    """The steer *token* names is past refusal: it stands, and leaves the run's record of
+    open steers."""
+    holds = _holds(info, "_steer_holds")
+    entry = holds.get(token)
+    if entry is None:
+        return
+    entry[2] = True
+    _fold_settled(info, holds, "_pre_steer", _run_steer_onto, ordered=False)
 
 
 def of_follow_ups(info: Any, messages: Any) -> Senders:
@@ -610,15 +674,16 @@ def _tailnet_login(person: Any) -> str:
 def _config_allowed_logins() -> tuple[str, ...]:
     """``dashboard.tailscale.allowed_logins``, lowercase: the logins the gateway lets in
     over Tailscale with the preview off, read where the server reads them
-    (``server._resolve_tailnet_trust``). Raises when the config cannot be read."""
-    from kiro_crew.config.load_memo import memoized
-    from kiro_crew.config.loader_config import KiroCrewConfig
+    (``server._resolve_tailnet_trust``). From the config watcher's in-memory snapshot,
+    which it loads off the event loop: this runs on it, so it reads no file. Raises when
+    no snapshot is held (no watcher runs), which asks."""
+    from kiro_crew.config import live
 
-    def derive(cfg: Any) -> tuple[str, ...]:
-        logins = cfg.dashboard.tailscale.allowed_logins or ()
-        return tuple(str(x).strip().lower() for x in logins if str(x).strip())
-
-    return memoized("turn_sender.allowed_logins", KiroCrewConfig.load, derive)
+    cfg = live.snapshot()
+    if cfg is None:
+        raise LookupError("no config snapshot is held")
+    logins = cfg.dashboard.tailscale.allowed_logins or ()
+    return tuple(str(x).strip().lower() for x in logins if str(x).strip())
 
 
 def of_conversation(agents: Any, conversation_key: str, kept: Any = None) -> Senders:

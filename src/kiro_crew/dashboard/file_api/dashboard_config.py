@@ -753,8 +753,9 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             """A teammate's save whose access ended (or session closed) since it was admitted."""
             return bool(default_writer) and not teammate_still_acting(request, admitted_slot)
 
-        if _teammate_ended():
-            return teammate_access_ended()
+        # Asked only under the locks the writes below take (the move's, the config's).
+        # What a teammate's save dropped of the old-YOLO move, put back if it is refused.
+        move_undo: list = []
         if "default_approval_mode" in updates:
             # Newer than an old-YOLO move still waiting for the chats: dropped under
             # the All chats lock the move runs under, so the move either finished
@@ -762,9 +763,16 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             from kiro_crew.dashboard import mode_scope, yolo_migration
 
             async with mode_scope._all_chats_lock(request.app["state"]):
-                if _teammate_ended():
-                    return teammate_access_ended()
-                move_dropped = await asyncio.to_thread(yolo_migration.cancel)
+                # A teammate's recheck, asked under the move's own lock: a save refused
+                # here drops nothing.
+                fence = (
+                    {"still": lambda: not _teammate_ended(), "undo": move_undo}
+                    if default_writer
+                    else {}
+                )
+                move_dropped = await asyncio.to_thread(yolo_migration.cancel, **fence)
+            if move_dropped is None:
+                return teammate_access_ended()
             if not move_dropped:
                 _sel().log_tool_invocation(
                     session_key="dashboard",
@@ -843,15 +851,29 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
         # False once a refused directory sync leaves the replaced file's survival
         # across a power loss unconfirmed.
         synced = True
+        durable = "default_approval_mode" in updates
+        # Set in the worker once the file is replaced: a cancel after that is of a
+        # change in force, not of a write that never landed.
+        committed = False
+        saved_body: dict = body if isinstance(body, dict) else {}
+
+        def _write_and_audit() -> None:
+            nonlocal committed
+            update_config_locked(mutate=_apply_dashboard_updates, fsync=durable)
+            if ended_at_write:
+                return
+            committed = True
+            # In the worker, with the write: a cancel of the handler from here on
+            # still leaves the teammate's committed change under their name.
+            if durable and default_writer:
+                audit_teammate_default(
+                    default_writer, str(updates["default_approval_mode"]), saved_body
+                )
+
         try:
             async with _get_config_lock():
-                durable = "default_approval_mode" in updates
-                await asyncio.to_thread(
-                    update_config_locked, mutate=_apply_dashboard_updates, fsync=durable
-                )
-                if ended_at_write:
-                    return teammate_access_ended()
-                if durable:
+                await asyncio.to_thread(_write_and_audit)
+                if durable and not ended_at_write:
                     try:
                         await asyncio.to_thread(
                             lambda: fsync_dir(_lock_target(config_path()).parent)
@@ -871,12 +893,13 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             # the write -- so the authorized attempt would vanish from the SEL
             # chain. Log a failure outcome, then re-raise so cancellation still
             # propagates. Mirrors the load guard above; both satisfy the
-            # backend-security-controls audit contract.
+            # backend-security-controls audit contract. A file already replaced is
+            # a change in force whose directory sync is unconfirmed.
             _sel().log_tool_invocation(
                 session_key="dashboard",
                 tool_name="dashboard_config_write",
-                outcome="failure",
-                error="request_cancelled",
+                outcome="success" if committed else "failure",
+                error="request_cancelled_sync_unconfirmed" if committed else "request_cancelled",
             )
             raise
         except PendingEditBlocksSave:
@@ -921,8 +944,16 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 },
                 status=500,
             )
-        if "default_approval_mode" in updates and default_writer:
-            audit_teammate_default(default_writer, str(updates["default_approval_mode"]), body)
+        if ended_at_write:
+            if move_undo:
+                # Under the lock the move was dropped under, once the config lock is
+                # released: no lock order is reversed.
+                from kiro_crew.dashboard import mode_scope as _scope
+                from kiro_crew.dashboard import yolo_migration as _move
+
+                async with _scope._all_chats_lock(request.app["state"]):
+                    await asyncio.to_thread(_move.restore, move_undo)
+            return teammate_access_ended()
         if synced:
             _sel().log_tool_invocation(
                 session_key="dashboard", tool_name="dashboard_config_write", outcome="success"

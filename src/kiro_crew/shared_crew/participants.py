@@ -196,8 +196,9 @@ def restore_from_metadata(slot: Any, meta: Mapping[str, Any]) -> None:
 
     An absent or unreadable value reads as nobody: a session written before this
     field draws no initials until someone writes in it again. Each entry that is there
-    but cannot be read (or the whole value, when it is no object) counts as one more
-    dropped person (:func:`dropped`), so the next save keeps it and a restart's check of
+    but cannot be read (or the whole value, when it is no object), and each dropped id or
+    count that cannot be read, counts as one more dropped person (:func:`dropped`), so
+    the next save keeps it and a restart's check of
     who wrote (``turn_sender.may_hold_teammates``) never reads it as an empty list.
     """
     raw = meta.get("participants")
@@ -214,9 +215,15 @@ def restore_from_metadata(slot: Any, meta: Mapping[str, Any]) -> None:
             entries[entry["principal"]["id"]] = entry
         else:
             unread += 1
+    # The dropped record too: an id that cannot be read, a list that is no list, or a
+    # count that is no count each stands for at least one more person, never for none.
     raw_ids = stored.get("dropped_ids")
     candidates = raw_ids if isinstance(raw_ids, list) else []
-    ids = list(dict.fromkeys(i for i in candidates if _is_id(i) and i not in entries))[
-        :MAX_DROPPED_IDS
-    ]
-    _store(slot, list(entries.values()), ids, _count(stored.get("dropped_more")) + unread)
+    unread += int("dropped_ids" in stored and not isinstance(raw_ids, list))
+    unread += sum(1 for i in candidates if not _is_id(i))
+    named = list(dict.fromkeys(i for i in candidates if _is_id(i) and i not in entries))
+    ids = named[:MAX_DROPPED_IDS]
+    raw_more = stored.get("dropped_more")
+    zero = type(raw_more) is int and raw_more == 0
+    more = _count(raw_more) + int("dropped_more" in stored and not zero and not _count(raw_more))
+    _store(slot, list(entries.values()), ids, more + len(named) - len(ids) + unread)

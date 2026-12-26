@@ -851,9 +851,10 @@ class SubagentInfo:
     # (``turn_sender.Senders``), read with the flag above: the run follows the chat's mode
     # only while each is still admitted (``answering_mode.run_senders_admitted``).
     _spawn_senders: tuple[str, ...] = ()
-    # The steers into this run not refused so far, and its flag above before the first
-    # (``turn_sender.run_steered``): a refused one takes back only what it changed.
-    _steer_holds: dict[object, tuple[tuple[str, ...], bool]] | None = None
+    # The steers into this run whose delivery is still open, and its senders and flag
+    # above before the first (``turn_sender.run_steered``): a refused one takes back only
+    # what it changed; a settled one folds into that state.
+    _steer_holds: dict[object, list[Any]] | None = None
     _pre_steer: tuple[tuple[str, ...], bool | None] | None = None
     # Whether a non-owner's channel turn started, continued or steered this run or one
     # above it (``messaging.owner_grants``): the owner's YOLO, the room's Trust and the

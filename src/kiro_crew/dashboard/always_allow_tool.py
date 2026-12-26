@@ -271,7 +271,17 @@ def _launch_map(data: dict) -> dict:
     return bindings
 
 
-def write_grant(ref: str, *, add: bool, launches: tuple[str, ...] = ()) -> None:
+class AccessEnded(Exception):
+    """:func:`write_grant`'s *still* said no under the config file's lock: nothing written."""
+
+
+def write_grant(
+    ref: str,
+    *,
+    add: bool,
+    launches: tuple[str, ...] = (),
+    still: Callable[[], bool] | None = None,
+) -> None:
     """Add or remove the exact entry *ref* in ``config.json`` (blocking I/O).
 
     An added grant is bound to *launches* (the launch ids its server had when it
@@ -282,12 +292,20 @@ def write_grant(ref: str, *, add: bool, launches: tuple[str, ...] = ()) -> None:
     Under the config file's lock, through ``update_config_locked``, which endorses
     the bytes it publishes; a file with a pending outside edit is refused by that
     writer (``PendingEditBlocksSave``). Run under the dashboard's config lock.
+    *still*, a teammate's recheck, is asked under the file's lock right before the
+    write: False writes nothing and raises :class:`AccessEnded`.
     """
     if not is_tool_grant(ref):
         raise GrantRefused("invalid_ref", "not a single MCP tool")
     from kiro_crew.config.loader import config_path, update_config_locked
 
+    ended = False
+
     def _mutate(data: dict) -> dict | None:
+        nonlocal ended
+        if still is not None and not still():
+            ended = True
+            return None
         entries = _grant_list(data)
         bindings = _launch_map(data)
         folded = ref.lower()
@@ -329,6 +347,8 @@ def write_grant(ref: str, *, add: bool, launches: tuple[str, ...] = ()) -> None:
         return data
 
     update_config_locked(config_path(), mutate=_mutate)
+    if ended:
+        raise AccessEnded
 
 
 def list_grants() -> list[str]:
@@ -391,12 +411,19 @@ async def save_grant(
     from kiro_crew.dashboard.handlers.core import _hot_apply_after_write
 
     async with _get_config_lock():
-        # The caller's gate ran before the waits that led here (the card's refusal read,
-        # this lock): a teammate whose access ended meanwhile writes nothing.
-        if not teammate_still_acting(request):
-            return teammate_access_ended()
         try:
-            await asyncio.to_thread(write_grant, ref, add=add, launches=launches)
+            # The caller's gate ran before the waits that led here (the card's refusal
+            # read, both config locks): a teammate whose access ended meanwhile writes
+            # nothing, asked under the file's lock.
+            await asyncio.to_thread(
+                write_grant,
+                ref,
+                add=add,
+                launches=launches,
+                still=lambda: teammate_still_acting(request),
+            )
+        except AccessEnded:
+            return teammate_access_ended()
         except PendingEditBlocksSave as exc:
             return refuse(request, operation, exc.code, str(exc), 409, ref=ref)
         except GrantRefused as exc:

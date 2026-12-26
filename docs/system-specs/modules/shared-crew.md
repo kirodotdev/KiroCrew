@@ -978,7 +978,12 @@ read up the run records (`deny_override.continuation_senders_known`); the list i
 `turn_sender.may_hold_teammates`: someone there besides the owner, an entry or an id,
 or a list that cannot be read, and it asks. The owner is every id
 `owner.owner_principal_ids` names, and with the preview off also a Tailscale login
-`dashboard.tailscale.allowed_logins` names, which is how main lets the owner in then.
+`dashboard.tailscale.allowed_logins` names, which is how main lets the owner in then,
+read from the config watcher's in-memory snapshot (no snapshot asks). A run record that
+cannot be read or is gone, or a closed chat's saved list that cannot be read, is unknown: it asks, is not kept, and is
+read again on the next continuation. A queued member a restart brings back for a chat
+this process does not hold rests on `turn_sender.UNNAMED`, and its conversation is not
+marked as started here.
 Every path that brings a teammate's words to a run with no row of theirs in its chat adds
 them to that list, and saves it, before delivery (`deny_override.note_asking`: a run's
 steer, follow-up, retry and continuation, a spawn by API (from a workflow step, in the
@@ -996,10 +1001,21 @@ change before the effect (a Kiro Workflows start: the chat still open, no Pause 
 new-chat default save, a chat's own pick and Approve for me, the one tool-grant writer a
 card's "Always allow this tool" and the Settings list share, a card's answer, a new chat's
 seed, the Kiro Workflows router's answer to an approval or a question) asks
-`deny_override.teammate_still_acting` at the write: their
+`deny_override.teammate_still_acting` at the write, under the writer's own lock (the
+config file's for a grant and the new-chat default, the old-YOLO move's for its drop,
+the runtime's write lock for a Kiro Workflows answer, whose prompt stays held until the
+answer is written and whose non-delivery is logged against the same request; a save
+refused after it dropped the old-YOLO move puts the move back under the All chats lock,
+unless something changed it since, `yolo_migration.restore`): their
 access is live and the session they act from is still open and one; a pick asks it in
-its own fence (`mode_scope.begin_pick`'s `still`). A saved participants entry that cannot
-be read counts as one more dropped person, which the next save keeps. A sender with no entry in the list is added by the principal id
+its own fence (`mode_scope.begin_pick`'s `still`), and a teammate's pick outside a
+session asks their admission there. A committed new-chat default or All chats press is
+audited by the worker that wrote it, so a cancel after the write keeps the record. A
+saved participants entry, dropped id or dropped count that cannot be read counts as one
+more dropped person, which the next save keeps. A retry saves its note before it admits
+the child it starts. A steer into a run is noted on, and delivered to, the run the route
+reads once the note is saved (409 `run_changed` if another holds the id by then), and a
+steer that does not keep authority ends every earlier yes to a call the run asked for. A sender with no entry in the list is added by the principal id
 `turn_sender.sender_of`'s `provider:subject` keys (`turn_sender.note_senders`), which the
 byline counts in its "+N"; past the list's 32 entries and 256 kept ids
 (`participants.MAX_PARTICIPANTS`, `MAX_DROPPED_IDS`) a sender adds to its plain count,
@@ -1017,7 +1033,7 @@ mode after a restart.
 |---|---|---|---|
 | turn, queue entry, retry | `turn_is_owners`, `turn_follows_chat_mode` | next call | queue read back takes no mode; where a teammate wrote it rests on `turn_sender.UNNAMED`, never admitted |
 | steer | `contributors_admitted` | next call | ends with the turn |
-| refused steer, into a turn or a run | takes back only its own senders and mode change (`turn_sender.steer_refused`, `run_steer_refused`); one the client may still run counts as reached | nothing to end | nothing kept |
+| refused steer, into a turn or a run | takes back only its own senders and mode change (`turn_sender.steer_refused`, `run_steer_refused`); one the client may still run counts as reached; a steer past refusal folds into the turn's or run's state (`steer_settled`, `run_steer_settled`), so only open deliveries are held | nothing to end | nothing kept |
 | Continue, Regenerate of a row | the row's senders (`turn_sender.of_rows`, `of_row`) on the new turn | next call | the row's `teammateWords` mark with nobody named: rests on `UNNAMED`, no mode |
 | sub-agent, its follow-ups, steers, retries | `answering_mode.run_follows` | stored policy re-derived | flag not kept: no mode |
 | sub-agent continuation, a follow-up after a steer | the asker's, the run's senders at dispatch and its conversation's, a dismissed run's included (`of_follow_ups`, `of_conversation`); kept whether or not the run follows | stored policy re-derived | the chat's participants list: someone besides the owner, or unreadable, no mode; no list or no chat as on main |

@@ -828,7 +828,7 @@ async def _press_plan(state, *, teammate: bool, monkeypatch) -> list[str]:
     monkeypatch.setattr(mode_scope.chat_yolo, "scope", lambda: mode_scope.chat_yolo.SCOPE_OFF)
     monkeypatch.setattr("kiro_crew.approval_mode_policy.session_mode_permitted", lambda _m: True)
     monkeypatch.setattr("kiro_crew.config.loader.overlay_pins", lambda *_a: False)
-    monkeypatch.setattr(yolo_migration, "cancel", lambda: True)
+    monkeypatch.setattr(yolo_migration, "cancel", lambda **_k: True)
     monkeypatch.setattr(mode_scope, "save_widening", AsyncMock(return_value=True))
     monkeypatch.setattr(mode_scope, "_write_default", _write)
     monkeypatch.setattr(mode_scope, "apply_all_chats", _apply)
@@ -1089,7 +1089,7 @@ async def test_a_teammates_all_chats_press_revoked_while_it_waits_writes_nothing
     monkeypatch.setattr(mode_scope.chat_yolo, "scope", lambda: mode_scope.chat_yolo.SCOPE_OFF)
     monkeypatch.setattr("kiro_crew.approval_mode_policy.session_mode_permitted", lambda _m: True)
     monkeypatch.setattr("kiro_crew.config.loader.overlay_pins", lambda *_a: False)
-    monkeypatch.setattr(yolo_migration, "cancel", lambda: True)
+    monkeypatch.setattr(yolo_migration, "cancel", lambda **_k: True)
     monkeypatch.setattr(mode_scope, "_write_default", _write)
     lock = mode_scope._all_chats_lock(state)
     await lock.acquire()
@@ -1174,14 +1174,14 @@ async def test_a_teammates_all_chats_press_revoked_while_it_plans_writes_nothing
     async def _body(_request):
         return {"mode": mode, "slot": "s1"}, None
 
-    def _cancel_then_revoke() -> bool:
+    def _cancel_then_revoke(still=None) -> bool:
         ssm_invites._cache.pop(TEAMMATE_INVITE, None)  # type: ignore[union-attr]
         return True
 
     wrote: list[str] = []
     applied: list[str] = []
 
-    async def _write(m, still=None, expected=None):
+    async def _write(m, still=None, expected=None, audit=None):
         if still is None or still():
             wrote.append(m)
             return True
@@ -1256,3 +1256,139 @@ def test_a_steer_ends_the_runs_following_and_notes_the_late_redirect() -> None:
     assert info._deny_follows_chat_mode is False
     assert info._pre_steer == (("ssm:x",), False)
     assert redirected == [True]
+
+
+def _cancelled_sync(*_a, **_k):
+    raise asyncio.CancelledError  # gateway shutdown, after the file was replaced
+
+
+@pytest.mark.asyncio
+async def test_a_teammates_default_save_cancelled_after_the_write_keeps_its_audit(
+    tmp_path, monkeypatch
+) -> None:
+    """The attributed record belongs to the write that landed: a cancel during the
+    directory sync, after the file is replaced, still names the teammate."""
+    from kiro_crew.dashboard.handlers import files as files_mod
+
+    path = tmp_path / "config.json"
+    path.write_text("{}", encoding="utf-8")
+    state = _make_state(tmp_path)
+    state.get_or_create_slot("s1")
+    app = _as_teammate(state)
+    app.router.add_put("/api/dashboard/config-test", files_mod.api_dashboard_config)
+    monkeypatch.setattr(files_mod, "fsync_dir", _cancelled_sync)
+    audits: list[dict] = []
+    sel = MagicMock()
+    sel.log_api_access.side_effect = lambda **kw: audits.append(kw)
+    with (
+        patch("kiro_crew.config.loader.config_path", return_value=path),
+        patch("kiro_crew.sel.sel", return_value=sel),
+    ):
+        async with TestClient(TestServer(app)) as client:
+            try:
+                await client.put(
+                    "/api/dashboard/config-test",
+                    json={"default_approval_mode": "trust", "slot": "s1"},
+                )
+            except Exception:  # noqa: BLE001 -- the cancelled handler answers nothing
+                pass
+    assert '"trust"' in path.read_text(encoding="utf-8")
+    (audit,) = [a for a in audits if a["operation"] == "default_approval_mode:trust"]
+    assert audit["caller"] == f"dashboard:default_approval_mode:{TEAMMATE_SUBJECT}"
+
+
+@pytest.mark.asyncio
+async def test_an_all_chats_default_cancelled_after_the_write_keeps_its_audit(
+    tmp_path, monkeypatch
+) -> None:
+    """The press's record is made by the writer once the file is replaced, so a cancel
+    during the directory sync still leaves it."""
+    from kiro_crew import atomic_write
+    from kiro_crew.dashboard import mode_scope
+
+    path = tmp_path / "config.json"
+    path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(atomic_write, "fsync_dir", _cancelled_sync)
+    recorded: list[str] = []
+    with (
+        patch("kiro_crew.config.loader.config_path", return_value=path),
+        patch("kiro_crew.config.loader_locations.config_path", return_value=path),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await mode_scope._write_default("trust", audit=lambda: recorded.append("trust"))
+    assert recorded == ["trust"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["trust", "normal"])
+async def test_a_teammates_pick_revoked_while_its_body_is_read_changes_nothing(
+    tmp_path, monkeypatch, mode
+) -> None:
+    """Revoked during the body read, the pick is no owner's pick and no admitted one:
+    it ends at its first fence, so neither Trust nor the chat's mode is written."""
+    from kiro_crew.dashboard import chat_handlers
+    from kiro_crew.shared_crew import ssm_invites
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    slot._trust = mode == "normal"
+    real = chat_handlers.read_bounded_json
+
+    async def _revoked_while_read(request):
+        ssm_invites._cache.pop(TEAMMATE_INVITE, None)  # type: ignore[union-attr]
+        return await real(request)
+
+    monkeypatch.setattr(chat_handlers, "read_bounded_json", _revoked_while_read)
+    async with TestClient(TestServer(_as_teammate(state))) as client:
+        resp = await client.post("/api/chat/mode", json={"mode": mode, "slot": "s1"})
+    assert resp.status == 403, await resp.text()
+    assert slot._trust is (mode == "normal")
+
+
+@pytest.mark.asyncio
+async def test_a_teammates_default_save_refused_after_the_drop_puts_the_move_back(
+    tmp_path, monkeypatch
+) -> None:
+    """Revoked between the old-YOLO move's drop and the config write: 403, the default
+    unchanged, and the move pending again as it was."""
+    from kiro_crew import kept_grants
+    from kiro_crew.dashboard import yolo_migration
+    from kiro_crew.dashboard.handlers import agents as agents_mod
+    from kiro_crew.dashboard.handlers import files as files_mod
+    from kiro_crew.shared_crew import ssm_invites
+
+    def commit(_rec, _kind, _body, **kw):
+        kw["publish"]()
+        return True
+
+    monkeypatch.setattr(kept_grants, "boot_verdict", lambda: "")
+    monkeypatch.setattr(kept_grants, "read_record", lambda *_a: {"apply": True, "notice": False})
+    monkeypatch.setattr(kept_grants, "commit_then_publish", commit)
+    for name, value in (("_cached", None), ("_pressed", False), ("_drop_unsaved", False)):
+        monkeypatch.setattr(yolo_migration, name, value)
+    path = tmp_path / "config.json"
+    path.write_text("{}", encoding="utf-8")
+    state = _make_state(tmp_path)
+    state.get_or_create_slot("s1")
+    app = _as_teammate(state)
+    app.router.add_put("/api/dashboard/config-test", files_mod.api_dashboard_config)
+    real_lock = agents_mod._get_config_lock
+
+    class _RevokingLock:
+        async def __aenter__(self):
+            ssm_invites._cache.pop(TEAMMATE_INVITE, None)  # type: ignore[union-attr]
+            return await real_lock().__aenter__()
+
+        async def __aexit__(self, *exc):
+            return await real_lock().__aexit__(*exc)
+
+    monkeypatch.setattr(agents_mod, "_get_config_lock", lambda: _RevokingLock())
+    with patch("kiro_crew.config.loader.config_path", return_value=path):
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.put(
+                "/api/dashboard/config-test", json={"default_approval_mode": "trust", "slot": "s1"}
+            )
+    assert resp.status == 403
+    assert "default_approval_mode" not in path.read_text(encoding="utf-8")
+    assert yolo_migration.pending() is True

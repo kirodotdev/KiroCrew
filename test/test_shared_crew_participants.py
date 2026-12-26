@@ -139,7 +139,8 @@ def test_a_stored_dropped_id_outside_the_id_grammar_is_not_kept():
             }
         },
     )
-    assert parts.dropped(slot) == 1
+    # The two it cannot read each still stand for someone.
+    assert parts.dropped(slot) == 3
     assert parts.metadata_value(slot)["dropped_ids"] == [CAROL.id]
 
 
@@ -268,7 +269,8 @@ def test_an_unreadable_or_non_person_stored_entry_names_nobody_and_counts_one_dr
         },
     )
     assert sorted(_ids(slot)) == sorted([BOB.id, ALICE.id, CAROL.id])
-    assert parts.dropped(slot) == 3
+    # Three entries, plus a dropped list and a count it cannot read.
+    assert parts.dropped(slot) == 5
     parts.restore_from_metadata(slot, {"participants": ["a", "list"]})
     assert parts.ordered(slot) == []
     assert parts.dropped(slot) == 1

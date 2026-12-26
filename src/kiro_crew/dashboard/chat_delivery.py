@@ -907,6 +907,10 @@ async def steer_into_running_turn(
         # A stdin stall with the child alive: the steer frame may already be in
         # the turn. Re-sending it as a fresh message could act on it twice.
         possibly_delivered = getattr(exc, "ambiguous_delivery", False) is True
+    except BaseException:
+        # Cancelled mid-write: it may have reached the turn, and no refusal follows.
+        turn_sender.steer_settled(slot, senders_undo)
+        raise
     finally:
         slot._steer_rpc_in_flight.discard(message)
     if held_key and loss_prone and not steered and not possibly_delivered:
@@ -989,6 +993,7 @@ async def steer_into_running_turn(
             "steer for slot %s was requeued and drained during the RPC; row already " "persisted",
             slot.key,
         )
+        turn_sender.steer_settled(slot, senders_undo)  # it ran
         # No entry: the drain already STARTED a turn with this text, and
         # that turn recorded its own `message/received`. Writing `message/queued`
         # now would place the queued fact AFTER the received fact that supersedes
@@ -1002,6 +1007,9 @@ async def steer_into_running_turn(
     queued_id = _queued_entry_id(slot, delivery_id)
     queued = bool(queued_id)
     stopped = int(getattr(slot, "_stop_generation", 0) or 0) != stop_gen
+    if not (still_registered and not steered and not possibly_delivered):
+        # Past refusal: only the branch below takes a steer back.
+        turn_sender.steer_settled(slot, senders_undo)
 
     if still_registered:
         if not steered and possibly_delivered:
@@ -1026,6 +1034,8 @@ async def steer_into_running_turn(
                 and (wire_message or "").strip() in unresolved
             ):
                 turn_sender.steer_refused(slot, senders_undo)
+            else:
+                turn_sender.steer_settled(slot, senders_undo)
             slot._steer_delivery_ids.pop(message, None)
             slot._steer_send_ids.pop(message, None)
             slot._steer_user_origin.pop(message, None)

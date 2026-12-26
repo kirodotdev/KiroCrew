@@ -58,6 +58,8 @@ def press(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def _write_default(mode, **kw):
         seen.defaults.append(mode)
         seen.expected = kw.get("expected")
+        if seen.written is not None and kw.get("audit") is not None:
+            kw["audit"]()
         return seen.written
 
     monkeypatch.setattr(mode_scope, "_write_default", _write_default)

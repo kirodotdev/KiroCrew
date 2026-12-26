@@ -1075,12 +1075,22 @@ def chat_slot_of(state: Any, session_key: str) -> Any:
         return None
 
 
-def teammate_wrote_in(state: Any, session_key: str) -> bool:
-    """:func:`teammate_wrote_in_slot` for the chat showing *session_key*, a sub-agent's
-    session read up through the live runs that spawned it."""
-    return teammate_wrote_in_slot(
-        state, chat_slot_of(state, _live_chat_session(state, session_key))
-    )
+def teammate_may_have_written_in(state: Any, session_key: str) -> bool:
+    """:func:`teammate_wrote_in_slot` for the chat showing *session_key* (a sub-agent's
+    session read up through the live runs that spawned it) where this process holds it;
+    True (unknown, so it asks) for a dashboard chat it does not hold, whose saved list
+    only an off-loop read could tell (:func:`continuation_senders_known` makes that
+    read). Never raises."""
+    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+
+    chat = _live_chat_session(state, session_key)
+    slot = chat_slot_of(state, chat)
+    if slot is not None:
+        return teammate_wrote_in_slot(state, slot)
+    try:
+        return bool(chat) and bool(dashboard_slot_key(chat))
+    except Exception:  # noqa: BLE001 -- unread asks
+        return True
 
 
 def _live_chat_session(state: Any, session_key: str) -> str:
@@ -1120,8 +1130,8 @@ def _run_origin(state: Any, session_key: str) -> str:
 def _chats_of_run(agents: Any, run_id: str) -> set[str]:
     """The sessions that started the spawn trees of run *run_id* and of its conversation's
     first run, each read up through every sub-agent that spawned it, from the live run, or
-    its record when this process holds none; ``""`` among them for one not found on the
-    way. BLOCKING (record reads)."""
+    its record when this process holds none. Raises ``LookupError`` for a record that
+    cannot be read: the ancestry is unknown, never empty. BLOCKING (record reads)."""
     from kiro_crew.subagent_persistence import read_state
 
     def link(run: str) -> tuple[str, str]:
@@ -1131,7 +1141,10 @@ def _chats_of_run(agents: Any, run_id: str) -> set[str]:
                 str(getattr(live, "parent_session_key", "") or ""),
                 str(getattr(live, "conversation_key", "") or ""),
             )
-        record = read_state(run) or {}
+        record = read_state(run)
+        if record is None:
+            # Unreadable or gone: unknown, never an empty ancestry.
+            raise LookupError(f"run record {run} cannot be read")
         return str(record.get("parent_session") or ""), str(record.get("conversation_key") or "")
 
     def chat(run: str) -> str:
@@ -1320,10 +1333,10 @@ async def note_asking(
     return saved
 
 
-def _saved_list_names_someone(state: Any, session_key: str) -> bool:
+def _saved_list_names_someone(state: Any, session_key: str) -> bool | None:
     """:func:`teammate_wrote_in_slot` for the chat *session_key* that has no live slot,
-    read from its saved metadata line as a reopen reads it; True for a line that cannot
-    be read, False for no line. BLOCKING."""
+    read from its saved metadata line as a reopen reads it; ``None`` (unknown) for a line
+    that cannot be read, False for no line. BLOCKING."""
     from types import SimpleNamespace
 
     from kiro_crew.shared_crew import participants
@@ -1335,9 +1348,9 @@ def _saved_list_names_someone(state: Any, session_key: str) -> bool:
         meta, readable = log.get_metadata_status(session_key)
     except Exception:  # noqa: BLE001 -- unread asks
         logger.warning("could not read the saved chat %s", session_key, exc_info=True)
-        return True
+        return None
     if not readable:
-        return True
+        return None
     if not meta:
         return False
     saved = SimpleNamespace(key=session_key)
@@ -1353,8 +1366,9 @@ async def continuation_senders_known(state: Any, conv_id: str) -> bool:
     (``turn_sender.of_conversation``). One that comes through a restart is known only by
     the saved list of the chat that started it, open or closed: where that names a
     teammate (:func:`teammate_wrote_in_slot`), it rests on words nobody here can name, so
-    it follows no mode and asks. No chat, or a record that cannot be read, is as on main:
-    a teammate's words for a run with no chat were refused (:func:`note_asking`).
+    it follows no mode and asks. No chat is as on main: a teammate's words for a run with
+    no chat were refused (:func:`note_asking`). A run record or a saved list that cannot
+    be read is unknown: it asks, is not kept, and is read again on the next continuation.
     """
     import asyncio
 
@@ -1371,17 +1385,22 @@ async def continuation_senders_known(state: Any, conv_id: str) -> bool:
     if key not in kept and key not in born:
         try:
             chats = await asyncio.to_thread(_chats_of_run, {}, conv_id)
-        except Exception:  # noqa: BLE001 -- no chat known: as on main
+        except Exception:  # noqa: BLE001 -- unknown: asks, and is read again next time
             logger.warning("could not read the record of %s", key, exc_info=True)
-            chats = {""}
-        held = False
+            return False
+        held: bool | None = False
         for chat in chats:
             slot = chat_slot_of(state, _live_chat_session(state, chat))
             if slot is not None:
-                held = held or teammate_wrote_in_slot(state, slot)
+                named: bool | None = teammate_wrote_in_slot(state, slot)
             elif chat:
                 # A closed chat: its saved list, read as a reopen would read it.
-                held = held or await asyncio.to_thread(_saved_list_names_someone, state, chat)
+                named = await asyncio.to_thread(_saved_list_names_someone, state, chat)
+            else:
+                named = False
+            held = True if (held or named) else (None if named is None else held)
+        if held is None:
+            return False  # an unread list: unknown, so not kept
         turn_sender.remember_conversation(kept, key, turn_sender.UNNAMED if held else (), born)
     return not any(k in turn_sender.UNNAMED for k in kept.get(key, ()))
 

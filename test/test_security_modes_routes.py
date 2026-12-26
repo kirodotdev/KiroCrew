@@ -98,8 +98,10 @@ def route(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(approval_mode_policy, "session_mode_permitted", lambda _m: True)
     seen = SimpleNamespace(defaults=[], applied=[])
 
-    async def _write_default(mode):
+    async def _write_default(mode, audit=None, **_kw):
         seen.defaults.append(mode)
+        if audit is not None:
+            audit()  # the press's record, made by the writer once the file is replaced
         return True
 
     async def _apply(state, mode, pressed=None, pressed_seen=None, *, plan=None, **_kw):
@@ -273,8 +275,10 @@ class TestARefusedDirectorySyncIsNotAFailedSave:
     async def test_the_all_chats_default_says_not_saved_and_goes_on(
         self, route: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        async def _landed_unsynced(mode):
+        async def _landed_unsynced(mode, audit=None, **_kw):
             route.defaults.append(mode)
+            if audit is not None:
+                audit()
             return False
 
         monkeypatch.setattr(mode_scope, "_write_default", _landed_unsynced)
@@ -1446,7 +1450,8 @@ class TestTheOldYoloMove:
         disk_ok = True
         answer = await mode_scope._press_off(state, None)
         assert answer.status == 200
-        mode_scope._write_default.assert_awaited_once_with("off")
+        mode_scope._write_default.assert_awaited_once()
+        assert mode_scope._write_default.await_args.args == ("off",)
 
     @pytest.mark.asyncio
     async def test_an_off_after_boot_failed_to_drop_the_move_retries_the_drop(

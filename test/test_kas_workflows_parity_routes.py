@@ -1746,3 +1746,58 @@ async def test_a_question_whose_answerer_lost_access_meanwhile_stays_held(kas):
         await kas.router.answer_question(key, {"tc-9": "Postgres"}, still=lambda: False)
     assert rt.responses == []
     assert [q["key"] for q in kas.router.questions()] == [key]
+
+
+@pytest.mark.parametrize("prompt", ["approval", "question"])
+async def test_access_that_ends_while_the_answer_waits_for_the_write_sends_nothing(kas, prompt):
+    """The recheck runs under the runtime's write lock: access that ends while the answer
+    waits there sends nothing, and the prompt stays held for the owner to decide."""
+    rt = driven(kas.router, parallel_state())
+    name_chat_session(kas.router, "chat-1", "acp-parent")
+    kas.router._step_runtime["sa"] = kas.router._run_runtime["w1"]
+    request = _permission_request() if prompt == "approval" else question_request()
+    kas.router.sink_for(rt).on_step_request(16, "sa", "session/request_permission", request)
+    held = kas.router.approvals if prompt == "approval" else kas.router.questions
+    await async_wait_until(held, timeout=FALLBACK_TIMEOUT_SECS)
+    key = held()[0]["key"]
+    admitted = [True]
+    real = rt.send_response
+
+    async def revoked_at_the_lock(request_id, result, *, withdrawal_check=None):
+        admitted[0] = False  # the revoke lands while the write waits for its lock
+        return await real(request_id, result, withdrawal_check=withdrawal_check)
+
+    rt.send_response = revoked_at_the_lock
+    with pytest.raises(router_mod.KasWorkflowError):
+        if prompt == "approval":
+            await kas.router.answer(key, "yes", still=lambda: admitted[0])
+        else:
+            await kas.router.answer_question(key, {"tc-9": "Postgres"}, still=lambda: admitted[0])
+    assert rt.responses == []
+    assert [p["key"] for p in held()] == [key]
+
+
+async def test_a_teammates_refused_question_answer_changes_no_step_state(kas, monkeypatch):
+    """Refused at the write, an outside answer notes nothing on the run (its mode and
+    step grants stay); a second answer meanwhile is refused, not audited twice."""
+    from kiro_crew.kas_workflows import router_gate
+
+    noted: list[str] = []
+    monkeypatch.setattr(router_gate, "_note_outside", lambda _r, wf: noted.append(wf))
+    rt = driven(kas.router, parallel_state())
+    name_chat_session(kas.router, "chat-1", "acp-parent")
+    kas.router._step_runtime["sa"] = kas.router._run_runtime["w1"]
+    kas.router.sink_for(rt).on_step_request(
+        17, "sa", "session/request_permission", question_request()
+    )
+    await async_wait_until(kas.router.questions, timeout=FALLBACK_TIMEOUT_SECS)
+    key = kas.router.questions()[0]["key"]
+    kas.router._answering.add(key)
+    with pytest.raises(router_mod.KasWorkflowError, match="already being answered"):
+        await kas.router.answer_question(key, {"tc-9": "Postgres"}, owners=False)
+    kas.router._answering.discard(key)
+    with pytest.raises(router_mod.KasWorkflowError):
+        await kas.router.answer_question(
+            key, {"tc-9": "Postgres"}, owners=False, still=lambda: False
+        )
+    assert noted == [] and rt.responses == []

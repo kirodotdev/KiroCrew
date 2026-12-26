@@ -854,6 +854,7 @@ class KasWorkflowRouter:
     _step_refusal = _r_gate._step_refusal
     _recheck_refusal = _r_gate._recheck_refusal
     _audit_person_answer = _r_gate._audit_person_answer
+    _audit_not_sent = _r_gate._audit_not_sent
     _current_mode = _r_gate._current_mode
     _record_step_grant = _r_gate._record_step_grant
     _withdraw_session_asks = _r_answers._withdraw_session_asks
@@ -1010,8 +1011,8 @@ class KasWorkflowRouter:
         """Answer a held approval with one of the options it offered. A held limit's yes is
         kept for the chat's session (``router_gate._remember_limits``) only from a press that
         may give a *standing* answer (``session_approvals.owners_press``). *still*, a
-        teammate's press's recheck, is asked after the answer's waits, before anything is
-        recorded or sent: False leaves the approval held."""
+        teammate's press's recheck, is asked under the runtime's write lock: False sends
+        nothing and leaves the approval held, logged as not sent."""
         if key in self._answering:
             raise KasWorkflowError("That approval is already being answered.")
         self._answering.add(key)
@@ -1084,18 +1085,31 @@ class KasWorkflowRouter:
             raise KasWorkflowError("The answer could not be logged, so it was not sent.") from exc
         if self._pending.get(key) is not approval:
             raise KasWorkflowError("That approval is no longer waiting.")
-        if still is not None and not still():
-            raise KasWorkflowError(ACCESS_ENDED)
-        if kind == "allow_always" and not approval.is_plan and approval.grant_key:
+        try:
+            sent = await self._send(
+                approval.claim,
+                {"outcome": {"outcome": "selected", "optionId": sent_id}},
+                still=still,
+            )
+        except _r_answers.AccessEnded:
+            # Held as it was, its notice included; the row above is followed by this one.
+            await self._audit_not_sent(
+                approval.claim, approval.workflow_id, _rid(approval.node_id), "access_ended"
+            )
+            raise KasWorkflowError(ACCESS_ENDED) from None
+        if not sent:
+            await self._audit_not_sent(
+                approval.claim, approval.workflow_id, _rid(approval.node_id), "session_gone"
+            )
+        if sent and kind == "allow_always" and not approval.is_plan and approval.grant_key:
             self._record_step_grant(approval.session_id, approval.grant_key)
-        _r_gate._remember_limits(self, approval, limits)
-        self._pending.pop(key, None)
-        self._decided_under.pop(key, None)
-        self.revision += 1
-        self._retire(key)
-        sent = await self._send(
-            approval.claim, {"outcome": {"outcome": "selected", "optionId": sent_id}}
-        )
+        if sent:
+            _r_gate._remember_limits(self, approval, limits)
+        if self._pending.get(key) is approval:
+            self._pending.pop(key, None)
+            self._decided_under.pop(key, None)
+            self.revision += 1
+            self._retire(key)
         if not sent:
             raise KasWorkflowError("The step's Kiro Agent session is gone; nothing was answered.")
 
