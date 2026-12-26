@@ -842,6 +842,24 @@ class SessionAllocationService:
         except AttributeError:
             return None
 
+    def get_pid_identity(self, key: str) -> tuple[int, str | None] | None:
+        """Return ``(pid, spawn_start_token)`` snapshotted from the session's client."""
+        session = self._sessions.get(self._owner._fold_key(key))
+        if not session:
+            return None
+        try:
+            client = session.provider.client
+            pid = client._pid
+        except AttributeError:
+            return None
+        if not isinstance(pid, int):
+            return None
+        token = getattr(client, "_spawn_start_token", None)
+        if not isinstance(token, str) or not token:
+            fallback = getattr(client, "_start_time", None)
+            token = fallback if isinstance(fallback, str) and fallback else None
+        return pid, token
+
     # Companion and run runtimes, the parent-sharing decision and the runtimes' process
     # rows: ``kiro_crew.session_allocation_parts.companions``.
     get_subagent_runtime = _sa_companions.get_subagent_runtime

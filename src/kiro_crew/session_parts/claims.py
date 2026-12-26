@@ -312,6 +312,11 @@ def get_pid(self: SessionManager, key: str) -> int | None:
     return self._allocation_boundary().get_pid(key)
 
 
+def get_pid_identity(self: SessionManager, key: str) -> tuple[int, str | None] | None:
+    """Return ``(pid, spawn_start_token)`` for a folded session key."""
+    return self._allocation_boundary().get_pid_identity(key)
+
+
 async def _reacquire_and_validate(
     self: SessionManager,
     key: str,
