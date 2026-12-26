@@ -6761,7 +6761,8 @@
         "response_spill_threshold_bytes": 262144,
         "resource_subscriptions": {
           "enabled": false,
-          "max_pinned_backends": 16
+          "max_pinned_backends": 16,
+          "remote_enabled": false
         }
       }
     },
@@ -7264,7 +7265,8 @@
       "enumValues": null,
       "defaultValue": {
         "enabled": false,
-        "max_pinned_backends": 16
+        "max_pinned_backends": 16,
+        "remote_enabled": false
       }
     },
     {
@@ -7295,6 +7297,21 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 16
+    },
+    {
+      "path": "mcp_gateway.resource_subscriptions.remote_enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Remote Server Subscriptions",
+      "help": "Also let a session subscribe on a remote (url) MCP server, not only on servers the gateway runs. Kiro Crew then holds one connection per server and sign-in, and presents, in this order, a bearer from this build's sign-in provider for that url, or one the server entry's own headersHelper prints (run in the sandbox stdio MCP servers run in; on POSIX hosts only, never on Windows), renewed when it expires; it never uses the chats' own sign-in. A server with neither is refused (not_signed_in). Needs Resource Subscriptions on, and at least one stdio MCP server routed through the gateway: remote subscriptions run in the service the gateway's broker starts. Takes effect after a restart; a subscribe made after turning it off is refused at once. Default False -- opt-in.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
     },
     {
       "path": "mcp",

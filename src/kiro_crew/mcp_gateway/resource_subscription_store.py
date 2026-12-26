@@ -31,9 +31,14 @@ logger = logging.getLogger(__name__)
 
 STORE_DIR_LEAF = "mcp-resource-subscriptions"
 STORE_LEAF = "subscriptions.json"
+#: Remote (url) records, beside :data:`STORE_LEAF`: a build that predates them
+#: rewrites that file from the rows it can read, and never touches this one.
+REMOTE_STORE_LEAF = "remote-subscriptions.json"
 #: Largest serialized Register or initialize container retained in one record.
 RETAINED_CONTAINER_MAX_BYTES = 256 * 1024
 _VERSION = 1
+#: :attr:`HolderRecord.transport` of a remote Streamable HTTP server (§4.11).
+TRANSPORT_HTTP = "http"
 
 
 def serialized_container_size(value: dict[str, Any]) -> int:
@@ -120,18 +125,62 @@ class HolderRecord:
     paused_uris: dict[str, str] = field(default_factory=dict)
     #: Per subscribed URI: its id, instruction and wake budget.
     subscriptions: dict[str, SubscriptionMeta] = field(default_factory=dict)
+    #: ``"http"`` for a remote Streamable HTTP server (§4.11), empty for a stdio
+    #: one. A remote record has no ``register`` or ``initialize`` on disk, so an
+    #: older build skips it as malformed rather than register it as a stub.
+    transport: str = ""
+    #: The remote server's url; empty for a stdio record.
+    url: str = ""
+    #: For a remote record, the agent and work directory its entry was resolved
+    #: for: a restore checks the session still has that entry before dialing.
+    agent: str = ""
+    work_dir: str = ""
+    #: For a remote record, the session engine its entry was read for (it picks
+    #: the spec a restore reads the entry from while the session is idle).
+    backend: str = ""
+    #: For a remote record, the sign-in its link presents (``sign_in_key``: an edition
+    #: provider's name, or a digest of the entry's ``headersHelper`` and owner). A
+    #: name, never a credential.
+    sign_in: str = ""
+    #: For a remote record, per SEP-3415 event key in ``uris``: its latest cursor
+    #: and the event ids already delivered, so a restart replays none of them.
+    event_state: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: In memory only, never stored: the session's url entry its subscribe was
+    #: admitted with, so the holder it starts vouches with it from the first read.
+    admitted_entry: Any = field(default=None, compare=False, repr=False)
+    #: In memory only, never stored: why a running service left this remote record
+    #: unstarted at its restore (§4.11). Listed as paused; a later restore asks again.
+    dormant_reason: str = field(default="", compare=False)
+
+    @property
+    def remote(self) -> bool:
+        return self.transport == TRANSPORT_HTTP
 
     @property
     def key(self) -> tuple[str, str]:
         return (self.session_key, self.server)
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        doc: dict[str, Any] = {
             "session_key": self.session_key,
             "channel_id": self.channel_id,
             "server": self.server,
-            "register": self.register,
-            "initialize": self.initialize,
+        }
+        if self.remote:
+            doc.update(
+                transport=self.transport,
+                url=self.url,
+                agent=self.agent,
+                work_dir=self.work_dir,
+                backend=self.backend,
+                sign_in=self.sign_in,
+            )
+            events = {u: s for u, s in self.event_state.items() if u in self.uris}
+            if events:
+                doc["event_state"] = events
+        else:
+            doc.update(register=self.register, initialize=self.initialize)
+        return doc | {
             "uris": list(self.uris),
             "private_backend": self.private_backend,
             "paused_reason": self.paused_reason,
@@ -148,7 +197,21 @@ class HolderRecord:
             return None
         if not raw.get("session_key") or not raw.get("server"):
             return None
-        register, initialize = raw.get("register"), raw.get("initialize")
+        transport, url = raw.get("transport", ""), raw.get("url", "")
+        agent, work_dir = raw.get("agent", ""), raw.get("work_dir", "")
+        sign_in, backend = raw.get("sign_in", ""), raw.get("backend", "")
+        register: Any = {}
+        initialize: Any = {}
+        if transport == TRANSPORT_HTTP:
+            if not isinstance(url, str) or not url:
+                return None
+            if not all(isinstance(v, str) for v in (agent, work_dir, sign_in, backend)):
+                return None
+        elif transport:
+            return None
+        else:
+            register, initialize, url = raw.get("register"), raw.get("initialize"), ""
+            agent, work_dir, sign_in, backend = "", "", "", ""
         uris, paused_uris = raw.get("uris", []), raw.get("paused_uris", {})
         if not isinstance(register, dict) or not isinstance(initialize, dict):
             return None
@@ -175,7 +238,55 @@ class HolderRecord:
                 u: r for u, r in paused_uris.items() if isinstance(u, str) and isinstance(r, str)
             },
             subscriptions=metas,
+            transport=transport,
+            url=url,
+            agent=agent,
+            work_dir=work_dir,
+            backend=backend,
+            sign_in=sign_in,
+            event_state=_event_state(raw.get("event_state")) if transport else {},
         )
+
+
+def merge_records(
+    main: list[HolderRecord], remote: list[HolderRecord], *, where: str = ""
+) -> list[HolderRecord]:
+    """The stdio file's rows (*main*) and the remote file's rows as one list.
+
+    A remote row the stdio file still holds (written before the split) gives way
+    to the remote file's. A stdio row and a remote row under one session and
+    server (a rollback, then a stdio subscribe on that name) raise
+    :class:`StoreUnreadable`: both stay on disk until one is removed.
+    """
+    keys = {r.key for r in remote}
+    clash = sorted(
+        {
+            _log_safe_identifier(f"{r.session_key} {r.server}")
+            for r in main
+            if not r.remote and r.key in keys
+        }
+    )
+    if clash:
+        raise StoreUnreadable(
+            f"{where}: {', '.join(clash)} has both a stdio subscription and a remote one "
+            f"in {REMOTE_STORE_LEAF}; remove one of them"
+        )
+    return [r for r in main if r.key not in keys] + remote
+
+
+#: The two files' rows as a call read them (stdio, remote), for :meth:`_write_split`.
+_Rows = tuple[list[dict[str, Any]], list[dict[str, Any]]]
+
+
+def _rows(main: list[HolderRecord], remote: list[HolderRecord]) -> _Rows:
+    return [r.to_json() for r in main], [r.to_json() for r in remote]
+
+
+def _event_state(raw: Any) -> dict[str, dict[str, Any]]:
+    """The stored event state, dropping any entry that is not a string key and an object."""
+    if not isinstance(raw, dict):
+        return {}
+    return {u: s for u, s in raw.items() if isinstance(u, str) and isinstance(s, dict)}
 
 
 class ResourceSubscriptionStore:
@@ -183,6 +294,7 @@ class ResourceSubscriptionStore:
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.remote_path = path.with_name(REMOTE_STORE_LEAF)
 
     @contextmanager
     def _locked(self, deadline: float | None = None) -> Iterator[None]:
@@ -202,45 +314,84 @@ class ResourceSubscriptionStore:
                 yield
 
     def _read(self) -> list[HolderRecord]:
+        return merge_records(*self._files(), where=str(self.path))
+
+    def _files(self) -> tuple[list[HolderRecord], list[HolderRecord]]:
+        """The rows of the stdio file and of the remote file, as each holds them."""
+        return self._read_file(self.path), self._read_file(self.remote_path)
+
+    def _read_file(self, path: Path) -> list[HolderRecord]:
         try:
-            raw = self.path.read_bytes()
+            raw = path.read_bytes()
         except FileNotFoundError:
             return []
         except OSError as exc:
-            raise StoreUnreadable(f"{self.path}: {exc}") from exc
+            raise StoreUnreadable(f"{path}: {exc}") from exc
         try:
             doc = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise StoreUnreadable(f"{self.path}: {exc}") from exc
+            raise StoreUnreadable(f"{path}: {exc}") from exc
         if not isinstance(doc, dict) or not isinstance(doc.get("holders"), list):
-            raise StoreUnreadable(f"{self.path}: not a subscription store")
+            raise StoreUnreadable(f"{path}: not a subscription store")
         records = []
         for entry in doc["holders"]:
             record = HolderRecord.from_json(entry)
             if record is None:
                 logger.warning(
                     "resource subscriptions: dropping a malformed entry in %s",
-                    _log_safe_identifier(str(self.path)),
+                    _log_safe_identifier(str(path)),
                 )
                 continue
             records.append(record)
         return records
 
-    def _write(self, records: list[HolderRecord]) -> None:
+    def _write(self, records: list[HolderRecord], before: _Rows) -> None:
+        """Write *records*, rewriting only a file whose rows differ from *before*
+        (the two files as this call read them): a change to one transport's records
+        is one atomic write and never touches the other file.
+
+        A missing stdio file is created first (it is where the store is found, and
+        it holds nothing yet), so a first remote record is the last write. The
+        remote file goes before a stdio rewrite, so a remote row the stdio file
+        still holds is in the remote file before the stdio file drops it.
+        """
+        self._write_split(
+            [r for r in records if not r.remote], [r for r in records if r.remote], before
+        )
+
+    def _write_split(
+        self, main: list[HolderRecord], remote: list[HolderRecord], before: _Rows
+    ) -> None:
+        now = _rows(main, remote)
+        main_changed = now[0] != before[0]
+        if not self._exists(self.path):
+            self._write_file(self.path, main)
+            main_changed = False
+        if now[1] != before[1]:
+            self._write_file(self.remote_path, remote)
+        if main_changed:
+            self._write_file(self.path, main)
+
+    def _write_file(self, path: Path, records: list[HolderRecord]) -> None:
         doc = {"version": _VERSION, "holders": [r.to_json() for r in records]}
         atomic_write(
-            self.path, json.dumps(doc, indent=2).encode("utf-8"), fsync=True, restrict_to_owner=True
+            path, json.dumps(doc, indent=2).encode("utf-8"), fsync=True, restrict_to_owner=True
         )
+
+    @staticmethod
+    def _exists(path: Path) -> bool:
+        """Whether *path* exists; any other stat error counts as there (the read says)."""
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return True
 
     def _absent(self) -> bool:
         """Whether no store file exists; any other stat error is left to the read."""
-        try:
-            self.path.stat()
-        except FileNotFoundError:
-            return True
-        except OSError:
-            return False
-        return False
+        return not self._exists(self.path) and not self._exists(self.remote_path)
 
     def load(self) -> list[HolderRecord]:
         # No file means nothing to read; taking the lock would create its
@@ -253,9 +404,19 @@ class ResourceSubscriptionStore:
     def put(self, record: HolderRecord, *, deadline: float | None = None) -> None:
         """Insert or replace the entry for ``record.key``; see :meth:`_locked` for *deadline*."""
         with self._locked(deadline):
-            records = [r for r in self._read() if r.key != record.key]
+            files = self._files()
+            before = _rows(*files)
+            merged = merge_records(*files, where=str(self.path))
+            if any(r.key == record.key and r.remote != record.remote for r in merged):
+                # Its row would move between the two files, which is not one atomic
+                # write: the saved one is removed first (the service refuses it).
+                raise StoreUnreadable(
+                    f"{self.path}: {record.server!r} is saved for this session on another "
+                    "transport; remove that subscription first"
+                )
+            records = [r for r in merged if r.key != record.key]
             records.append(record)
-            self._write(records)
+            self._write(records, before)
 
     def remove(self, session_key: str, server: str = "", *, deadline: float | None = None) -> int:
         """Drop one session's entry for *server*, or all of its entries.
@@ -266,15 +427,20 @@ class ResourceSubscriptionStore:
             # As in :meth:`load`: nothing stored, so no lock and no sidecar file.
             return 0
         with self._locked(deadline):
-            records = self._read()
-            kept = [
-                r
-                for r in records
-                if not (r.session_key == session_key and (not server or r.server == server))
-            ]
-            if len(kept) != len(records):
-                self._write(kept)
-            return len(records) - len(kept)
+            # Each file on its own, so a session can be retired even while a stdio
+            # and a remote row clash under one name (that clash fails a load).
+            main, remote = self._files()
+            before = _rows(main, remote)
+
+            def gone(r: HolderRecord) -> bool:
+                return r.session_key == session_key and (not server or r.server == server)
+
+            removed = {r.key for r in (*main, *remote) if gone(r)}
+            if removed:
+                self._write_split(
+                    [r for r in main if not gone(r)], [r for r in remote if not gone(r)], before
+                )
+            return len(removed)
 
     def remove_subscription(self, subscription_id: str) -> bool:
         """Drop the one subscription *subscription_id* names, from whichever entry holds it.
@@ -286,20 +452,38 @@ class ResourceSubscriptionStore:
         if not subscription_id or self._absent():
             return False
         with self._locked():
-            records = self._read()
-            for record in records:
-                uri = next(
-                    (u for u, meta in record.subscriptions.items() if meta.id == subscription_id),
-                    None,
-                )
-                if uri is None:
-                    continue
-                record.subscriptions.pop(uri)
-                record.uris = [u for u in record.uris if u != uri]
-                record.paused_uris.pop(uri, None)
-                kept = [r for r in records if r is not record]
-                if record.uris or record.paused_uris:
-                    kept.append(record)
-                self._write(kept)
-                return True
+            # Found in the file that holds it and changed there alone, so an id is
+            # removed even while a stdio and a remote row clash under one name.
+            main, remote = self._files()
+            before = _rows(main, remote)
+            for records in (remote, main):
+                for record in records:
+                    uri = next(
+                        (
+                            u
+                            for u, meta in record.subscriptions.items()
+                            if meta.id == subscription_id
+                        ),
+                        None,
+                    )
+                    if uri is None:
+                        continue
+                    record.subscriptions.pop(uri)
+                    record.uris = [u for u in record.uris if u != uri]
+                    record.paused_uris.pop(uri, None)
+                    kept = [r for r in records if r is not record]
+                    if record.uris or record.paused_uris:
+                        kept.append(record)
+                    if records is remote:
+                        # A copy of it the stdio file still holds (a move cut short)
+                        # goes first, or a restart would read it back; a stdio row
+                        # under the same name is its own subscription and stays.
+                        unshadowed = [r for r in main if not (r.remote and r.key == record.key)]
+                        if len(unshadowed) != len(main):
+                            self._write_file(self.path, unshadowed)
+                            main, before = unshadowed, (_rows(unshadowed, [])[0], before[1])
+                        self._write_split(main, kept, before)
+                    else:
+                        self._write_split(kept, remote, before)
+                    return True
             return False
