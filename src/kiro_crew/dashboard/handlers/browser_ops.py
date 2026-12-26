@@ -138,8 +138,8 @@ from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.handlers import browser_windows
 from kiro_crew.dashboard.handlers.browser_op_pin import pin_to_judged_browser
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
+from kiro_crew.dashboard.handlers.browser_session_key import session_key_refusal
 from kiro_crew.dashboard.handlers.governance_reads import read_permitted
-from kiro_crew.dashboard.session_key_match import session_key_mismatch
 from kiro_crew.dashboard.state import _normalize_slot_key
 
 logger = logging.getLogger(__name__)
@@ -155,26 +155,6 @@ def _sel():
     from kiro_crew.dashboard import handlers
 
     return handlers.sel()
-
-
-async def session_key_refusal(request: web.Request, session_key: str) -> web.Response | None:
-    """403 when the body's *session_key* is not the request's ``X-Session-Key``.
-
-    The ``browser`` tool sends the same key in both, or ``anonymous:<pid>`` and no
-    header from a run with no dashboard session (``mcp_tools/browser.py``).
-    """
-    declared = request.headers.get("X-Session-Key", "")
-    mismatch = session_key_mismatch(declared, session_key, unresolved_prefix="anonymous:")
-    if not mismatch:
-        return None
-    from kiro_crew.sel import sel_is_warm
-
-    # A warm log only enqueues; a cold one starts on a worker, off the event loop.
-    if sel_is_warm():
-        _audit(request, "denied", mismatch)
-    else:
-        await asyncio.to_thread(_audit, request, "denied", mismatch)
-    return web.json_response({"error": mismatch, "code": "session_key_mismatch"}, status=403)
 
 
 def _audit(request: web.Request, outcome: str, error: str = "") -> None:

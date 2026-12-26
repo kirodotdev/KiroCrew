@@ -239,7 +239,8 @@ async def _tick(hub: LiveHub, key: str, ask: qa.QuickAsk) -> None:
 
 async def api_browser_ask_poll(request: web.Request) -> web.Response:
     """POST /api/browser/ask/poll -- ``{session_key, ask_id}`` -> ``{done, outcome?}``."""
-    from kiro_crew.dashboard.handlers.browser_ops import live_session_key, session_key_refusal
+    from kiro_crew.dashboard.handlers.browser_ops import live_session_key
+    from kiro_crew.dashboard.handlers.browser_session_key import session_key_refusal
 
     if request.get("internal_auth") is not True:
         return web.json_response({"error": "loopback only", "code": "loopback_only"}, status=403)

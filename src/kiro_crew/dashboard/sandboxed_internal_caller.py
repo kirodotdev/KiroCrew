@@ -157,7 +157,7 @@ async def chat_send_refusal(request: web.Request) -> web.Response | None:
     attested session. ``None`` lets the send go on, as an agent-origin send."""
     if await attested_session(request):
         return None
-    _audit(request, "", "names no attested session; not a host process")
+    await audit(request, "", "names no attested session; not a host process")
     return session_required()
 
 
@@ -202,7 +202,6 @@ async def chat_target_refusal(
     except Exception:  # noqa: BLE001 - a prewarm failure must not fail the send
         pass
     await prewarm_app_reach(state)
-    await prewarm_enabled_check()
     # The fence verdict reads the config record: resolved once here, off the loop,
     # and passed to both judgements so the delivery check reads no file.
     from kiro_crew.dashboard.session_control_parts.caller_access import (
@@ -215,6 +214,9 @@ async def chat_target_refusal(
         _caller_is_ownership_fenced, state, caller_key
     )
     request[PEER_FENCED_KEY] = fenced
+    # The last await before the synchronous gate, so a config saved during the awaits
+    # above is read here, off the loop, and not by ``session_control_enabled`` on it.
+    await prewarm_enabled_check()
     try:
         authorize_target(
             state,
@@ -399,7 +401,7 @@ async def own_slot_route_refusal(
         return None
     session = await attested_session(request)
     if not session:
-        _audit(request, "", "names no attested session; not a host process")
+        await audit(request, "", "names no attested session; not a host process")
         return session_required()
     name = request.match_info.get(slot_param, "") if slot_param else ""
     state = request.app.get("state")
@@ -407,7 +409,7 @@ async def own_slot_route_refusal(
     if person_only or slot_param is None:
         if _cron_opened(session, slot, state):
             return None
-        _audit(request, session, "a person-only route")
+        await audit(request, session, "a person-only route")
         return not_own_session()
     if slot is not None and effective_session_key(slot) == session:
         request[OWN_SESSION_KEY] = session
@@ -422,7 +424,7 @@ async def own_slot_route_refusal(
         request[OWN_SESSION_KEY] = effective_session_key(slot)
         request[OWN_CREATOR_KEY] = creator
         return None
-    _audit(request, session, "not the caller's own session")
+    await audit(request, session, "not the caller's own session")
     return not_own_session()
 
 
@@ -447,6 +449,13 @@ def rebound_refusal(request: Any, target_key: str, slot: Any = None) -> web.Resp
         return None
     _audit_soon(request, pinned, "the slot was rebound to another session")
     return not_own_session()
+
+
+async def audit_late_rebind(request: Any) -> None:
+    """The ``denied`` row for a request held to its own slot whose slot was rebound
+    after admission, on a refusal the route answers itself (a late ``session_changed``)."""
+    if pinned := request.get(OWN_SESSION_KEY):
+        await audit(request, pinned, "the session changed while linking")
 
 
 def not_own_session() -> web.Response:

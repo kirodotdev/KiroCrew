@@ -608,6 +608,9 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
     # The claim is written for the session this link was judged for: a binder that
     # rebound the slot during the awaits above is refused before anything is written.
     if effective_session_key(slot) != session_key:
+        from kiro_crew.dashboard.sandboxed_internal_caller import audit_late_rebind
+
+        await audit_late_rebind(request)
         return web.json_response(
             {"error": "the session changed while linking", "code": "session_changed"},
             status=409,

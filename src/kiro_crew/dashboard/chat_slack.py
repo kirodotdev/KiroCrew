@@ -1133,15 +1133,18 @@ async def api_chat_slot_slack_link(request: web.Request) -> web.Response:
     # A sandboxed caller admitted on its own slot is held to that session here, after
     # the body read: a slot rebound meanwhile is refused (``rebound_refusal``).
     from kiro_crew.dashboard.chat_utils import effective_session_key as _effective_key
-    from kiro_crew.dashboard.sandboxed_internal_caller import OWN_SESSION_KEY, rebound_refusal
+    from kiro_crew.dashboard.sandboxed_internal_caller import (
+        OWN_SESSION_KEY,
+        audit,
+        audit_late_rebind,
+        rebound_refusal,
+    )
 
     if (rebound := rebound_refusal(request, _effective_key(slot), slot)) is not None:
         return rebound
     if existing_thread and request.get(OWN_SESSION_KEY):
         # Joining an existing thread is the person's redirect flow; from a sandboxed
         # agent it would take the thread from the chat it belongs to.
-        from kiro_crew.dashboard.sandboxed_internal_caller import audit
-
         await audit(request, request[OWN_SESSION_KEY], "joining an existing Slack thread")
         return web.json_response(
             {"error": "owner authorization required", "code": "owner_only"}, status=403
@@ -1158,6 +1161,8 @@ async def api_chat_slot_slack_link(request: web.Request) -> web.Response:
             reply_ts=reply_ts,
         )
     except SlackLinkError as exc:
+        if exc.code == "session_changed":
+            await audit_late_rebind(request)
         if exc.agent:
             return web.json_response(
                 {"error": exc.message, "code": exc.code, "agent": exc.agent}, status=exc.status

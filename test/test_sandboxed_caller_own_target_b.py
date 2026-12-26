@@ -540,3 +540,104 @@ async def test_deny_a_mint_the_session_map_bound_to_a_channel_conversation(tmp_p
     assert _code(sic.minted_channel_refusal(req, slot, BOB)) == "owner_only"
     plain = state.get_or_create_slot("fresh")
     assert sic.minted_channel_refusal(req, plain, BOB) is None
+
+
+# ── Review round on 69b532d598cf ──
+
+
+@pytest.mark.parametrize("header,code", [(BOB, "owner_only"), ("", "session_required")])
+async def test_a_denied_link_audits_off_the_loop_when_the_log_is_cold(
+    tmp_path, monkeypatch, header, code
+) -> None:
+    """A cold audit log starts on a worker, never on the gateway loop (R1-3)."""
+    import threading
+
+    state = _make_state(tmp_path)
+    state.get_or_create_slot("s1")
+    monkeypatch.setattr("kiro_crew.sel.sel_is_warm", lambda: False)
+    threads: list[threading.Thread] = []
+    monkeypatch.setattr(sic, "_audit", lambda *a, **k: threads.append(threading.current_thread()))
+    req = _req(header=header, state=state, match_info={"slot": "s1"})
+    route = "/api/chat/slots/{slot}/slack-link"
+    assert _code(await sic.own_slot_route_refusal(req, "POST", route, "slot")) == code
+    assert threads and all(t is not threading.main_thread() for t in threads)
+
+
+async def test_peer_admission_prewarms_the_config_last_before_the_gate(
+    tmp_path, monkeypatch, _gate
+) -> None:
+    """A config saved during the fence read is read by the prewarm, off the loop,
+    not by ``authorize_target`` on it (R1-4)."""
+    from kiro_crew.dashboard import session_control as sc
+
+    order: list[str] = []
+    monkeypatch.setattr(sc, "caller_slot_key", lambda state, session: "bob-slot")
+    monkeypatch.setattr(
+        sc, "_caller_is_ownership_fenced", lambda state, key: order.append("fence") or False
+    )
+    monkeypatch.setattr(
+        sc, "prewarm_enabled_check", AsyncMock(side_effect=lambda: order.append("prewarm"))
+    )
+    state = _make_state(tmp_path)
+    state.get_or_create_slot("s1")
+    await sic.chat_target_refusal(_req(header=BOB, state=state), "s1", BOB)
+    assert _gate.calls and order == ["fence", "prewarm"]
+
+
+def _sic_rows(monkeypatch) -> list[tuple]:
+    rows: list[tuple] = []
+    monkeypatch.setattr(
+        sic,
+        "_audit",
+        lambda request, session, error="", **kw: rows.append(
+            (session, kw.get("outcome", "denied"), error)
+        ),
+    )
+    return rows
+
+
+async def test_a_slack_link_refused_on_a_late_rebind_is_audited(tmp_path, monkeypatch) -> None:
+    """The ``session_changed`` 409 after admission leaves a denied row (R1-6)."""
+    from kiro_crew.dashboard import chat_slack
+
+    rows = _sic_rows(monkeypatch)
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    own = effective_session_key(slot)
+
+    async def rebound(*_a, **_kw):
+        raise chat_slack.SlackLinkError(409, "session_changed", "the session changed")
+
+    monkeypatch.setattr(chat_slack, "link_slot_to_slack", rebound)
+    req = _req(header=own, state=state, match_info={"slot": "s1"})
+    req[sic.OWN_SESSION_KEY] = own
+    resp = await chat_slack.api_chat_slot_slack_link(req)
+    assert (resp.status, _code(resp)) == (409, "session_changed")
+    assert (own, "denied", "the session changed while linking") in rows
+
+
+async def test_a_mirror_link_refused_on_a_late_rebind_is_audited(tmp_path, monkeypatch) -> None:
+    """The mirror route's own ``session_changed`` 409 leaves a denied row (R1-6)."""
+    from chat_mirror_helpers import _fake_transport, _prep
+
+    from kiro_crew.dashboard import chat_mirror
+
+    rows = _sic_rows(monkeypatch)
+    state = _prep(tmp_path, monkeypatch)
+    slot = state.get_slot("s1")
+    own = effective_session_key(slot)
+    transport = _fake_transport()
+
+    async def resolve_then_rebind(target_id):
+        slot.linked_session_key = "cron:j1"  # a binder adopted the slot meanwhile
+        return ("123", None)
+
+    transport.resolve_configured_target = resolve_then_rebind
+    state.register_channel_transport(transport)
+    monkeypatch.setattr(chat_mirror, "_resolve_channel_target", lambda *a, **k: (None, transport))
+    req = _req(header=own, state=state, match_info={"slot": "s1"})
+    req[sic.OWN_SESSION_KEY] = own
+    req._read_bytes = json.dumps({"channel_type": "telegram", "target_id": "user:123"}).encode()
+    resp = await chat_mirror.api_chat_slot_mirror_link(req)
+    assert (resp.status, _code(resp)) == (409, "session_changed")
+    assert (own, "denied", "the session changed while linking") in rows
