@@ -18,7 +18,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import AsyncIterator, Callable, MutableMapping, Set
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, MutableMapping, Set
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -403,8 +403,11 @@ class _ProviderBgSession:
             if prompt_gate is not None:
                 stream_kwargs["prompt_gate"] = prompt_gate
             await leave_unanswered_prompt(self._sess.provider)
-            async for event in self._sess.provider.stream(message, **stream_kwargs):
-                yield event
+            # aclosing(): a close of this stream closes the provider's, which holds its turn.
+            turn = self._sess.provider.stream(message, **stream_kwargs)
+            async with contextlib.aclosing(cast("AsyncGenerator[AcpEvent, None]", turn)) as events:
+                async for event in events:
+                    yield event
         finally:
             self._release()
 
