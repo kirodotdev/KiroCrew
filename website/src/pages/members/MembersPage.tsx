@@ -83,7 +83,6 @@ import { FACE_FLIGHT_EASE, FACE_FLIGHT_SECS, MembersPageProfileCard, useMembersP
 import { MembersPageRosterColumn, useMembersPageRosterView } from './MembersPageRoster'
 import { MembersPageSidePanel, useMembersPageSidePanel } from './MembersPageSidePanel'
 import { MembersPageThreadColumn, useMembersPageThread, useMembersPageThreadView } from './MembersPageThread'
-import { useBotHomeStream } from './botMessaging/BotHomeStream'
 import { HiddenWhileChannelOpen } from './botMessaging/BotMessagingColumn'
 import { requestedMateProfileTab, requestedMateSetting, wantsMateSessions } from '../../lib/crewMode'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
@@ -570,9 +569,8 @@ export default function MembersPage() {
     setSearchParams, profile, setProfile, liveSlots, slotsLoaded, active, activeMemberName,
   })
   const { runInTerminalScope } = sidePanel
-  const home = useBotHomeStream(active?.slug ?? '')
   const appPanel = useMembersPageAppPanel({
-    slot: thread.confirmedSlot, hold: home.transcript || home.pending, openApp: sidePanel.tabsCtl.openApp, reveal: sidePanel.revealPanelAfterOpen,
+    slot: thread.confirmedSlot, openApp: sidePanel.tabsCtl.openApp, reveal: sidePanel.revealPanelAfterOpen,
   })
   // Desktop: a two-finger trackpad swipe moves the same side panel the phone
   // drag above does -- left reveals the Dashboard tab, right hides the panel.

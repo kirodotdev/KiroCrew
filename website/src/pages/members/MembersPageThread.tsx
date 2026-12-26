@@ -73,8 +73,7 @@ import { slotRowByKey } from '../../store/slotIndex'
 import { showsSubagentWork } from '../chat/sessionLane'
 import { CREW_GROUP_LABEL_KEY, isWakeOf } from '../../lib/crewWorkers'
 import { BotMessagingColumn } from './botMessaging/BotMessagingColumn'
-import { BotHomeOpenFailed, BotHomeStream, TranscriptReadOnlyBar, useBotHomeStream } from './botMessaging/BotHomeStream'
-import { botMessagingView, useOpenChannel, useOwnChatEndsOnBotSwitch } from './botMessaging/useBotMessaging'
+import { useOpenChannel } from './botMessaging/useBotMessaging'
 import { useMoveToBackgroundShortcut } from '../chat/backgroundTasks/moveAllToBackground'
 
 /** The notice for a refused Fresh start, by the route's refusal code: queued
@@ -558,18 +557,6 @@ export function useMembersPageThreadView({
   // A bot messaging channel open over the column covers the thread too.
   const channelCovers = useOpenChannel() !== null
   const threadShown = pageVisible && !createOpen && !relayCovered && !channelCovers
-  // The Bot's own chat is read only while it is on screen: its chat, or its
-  // Working transcript. The home stream does not draw the chat's rows (errors,
-  // replies with no post to pair with), so viewing it reads nothing there; the
-  // home channel keeps its own read mark. The loader shows nothing either.
-  // shortcut: so the chat's dot stays lit after a turn the home stream showed;
-  // the client cannot tell which chat rows the stream presented (#57097).
-  const homeStream = useBotHomeStream(active?.slug ?? '')
-  // A chat that stood in for a home channel stays this visit only: the next
-  // visit of the page opens each home channel as usual.
-  useEffect(() => () => botMessagingView.endVisit(), [])
-  useOwnChatEndsOnBotSwitch(active?.slug)
-  const workingChatShown = threadShown && !homeStream.pending && (!homeStream.channel || homeStream.transcript)
   // What the PANE may count as seen: the thread is shown AND nothing floats
   // over the chat. An overlay side panel (full width on a phone, a desktop overlay
   // under its scrim), a floating Profile card and the phone roster drawer all
@@ -586,21 +573,21 @@ export function useMembersPageThreadView({
     // thread earlier (locally clean) while another window's badge is still
     // lit, and a visible view here retires that too. Throttled per slot by
     // the relay module; watermarked at the slot's newest known message ts.
-    if (activeSlot && workingChatShown) {
+    if (activeSlot && threadShown) {
       if (activeSlotUnread) {
         dispatch(markSlotRead(activeSlot))
         void dispatch(confirmOrphanUnread(activeSlot))
       }
       emitSlotRead(activeSlot, activeSlotLastTs)
     }
-  }, [activeSlot, activeSlotUnread, workingChatShown, activeSlotLastTs, dispatch])
+  }, [activeSlot, activeSlotUnread, threadShown, activeSlotLastTs, dispatch])
   // Tell the unread-marker which thread is on screen, for exactly as long as
   // it is: registered while the thread is mounted AND this window is visible
   // and focused, retired on switch, hide, blur and unmount. A hidden window's
   // open thread therefore badges like any other slot, and the read effect
   // above drains it on reveal -- same visibility bar for both directions.
   useEffect(() => {
-    if (!activeSlot || !workingChatShown) return
+    if (!activeSlot || !threadShown) return
     setViewedThreadSlot(activeSlot)
     return () => {
       // Like switchSlot, flush before retiring the view so its trailing read
@@ -608,7 +595,7 @@ export function useMembersPageThreadView({
       flushSlotRead(activeSlot)
       clearViewedThreadSlot(activeSlot)
     }
-  }, [activeSlot, workingChatShown])
+  }, [activeSlot, threadShown])
 
   // Presence for return summaries is visible-mount based, not focus based.
   // The unread registry above keeps its stricter focused-window rule.
@@ -685,9 +672,6 @@ export function MembersPageThreadColumn({
   const { t } = useTranslation()
   // A bot messaging channel open with no Bot picked still needs the column on a phone.
   const channelOpen = useOpenChannel() !== null
-  // Bot messaging on: the stream under the header is the Bot's home channel,
-  // or its own chat read only while the Working transcript switch is on.
-  const home = useBotHomeStream(active?.slug ?? '')
   const { rosterQuery, loaded, loadError, members } = rosterRead
   const { crewAgentsQuery, closeCrewEditor, openCrewDangerZone, profileRegistryQuery } = crewEditing
   const { teamsNoticeShown, dismissTeamsNotice, activeTeam, setTeamDialog } = teamsRead
@@ -722,7 +706,7 @@ export function MembersPageThreadColumn({
     threadsFlagRetrying, threadsOn, threadsQuery, threadHooks, actionError, setActionError, actionInfo,
     openFileGuarded, openFolderGuarded, openSessionGuarded, closedSessionActions, openBotCapabilities,
   } = sidePanel
-  const { headerInset, betweenHeaderH, betweenHeaderRef, pillActivity } = threadView
+  const { headerInset, betweenHeaderH, betweenHeaderRef } = threadView
   // Opening the picked Bot's chat is a request the page makes and repeats when
   // the gateway is back, so while the ConnectionBanner is up the column says it is opening.
   const threadOpenFailure = activeThreadFailed && !threadOutcome?.ownerOnly
@@ -732,13 +716,8 @@ export function MembersPageThreadColumn({
   // The thread answers the move-to-background chord on its dictation key's
   // terms (`pushToTalk` below): its pane is not `focused`, and the Crew
   // composer has no stop key, so neither answers it there.
-  // Not over the read-only Working transcript, which moves nothing.
-  useMoveToBackgroundShortcut(activeSlot && threadView.chatUncovered && !sidePanel.panelSessionFocused && !home.transcript ? activeSlot : null)
-  const { patrol, isNeedsYou } = rosterSignals
-  // The Bot's turn waits on an approval or a question: the home stream says so,
-  // and its line opens the Working transcript at the card.
-  // shortcut: approvals do not post in the channel as cards; upgrade when they do.
-  const homeNeedsYou = !!active && !!home.channel && isNeedsYou(active)
+  useMoveToBackgroundShortcut(activeSlot && threadView.chatUncovered && !sidePanel.panelSessionFocused ? activeSlot : null)
+  const { patrol } = rosterSignals
   const { openMember, openArtifactInThread } = navigation
   const { closeTeamView, teamMembers } = teamView
   // Import from file on the empty roster's hero (the switcher is not shown yet).
@@ -955,8 +934,6 @@ export function MembersPageThreadColumn({
                     pads nothing, and the pane takes the inset. */}
                 <div style={{ paddingTop: betweenHeaderH > 0 ? headerInset : 0 }}>
                 <div ref={betweenHeaderRef} className="flex flex-col">
-                {/* A failed home open (not a missing route): the Bot's own chat shows below, said here. */}
-                {(home.error || home.ready) && active && <BotHomeOpenFailed bot={active.slug} error={home.error} ready={home.ready} onRetry={home.retry} />}
                 {/* The roster is folded into the switcher while a DM is open, so
                     every roster-only failure also needs a visible copy above the
                     thread. When the roster is pinned back on desktop its own copy
@@ -1254,11 +1231,6 @@ export function MembersPageThreadColumn({
                     data-entrance-veiled={entranceOnStage ? '' : undefined}
                   >
                     <ErrorBoundary>
-                      {home.pending ? (
-                        <div className="flex h-full items-center justify-center text-[12px] text-muted">{t('pages.membersPage.opening_thread')}</div>
-                      ) : home.channel && !home.transcript ? (
-                        <BotHomeStream key={home.channel} bot={active.slug} slotKey={activeSlot} channelId={home.channel} topInset={betweenHeaderH > 0 ? 0 : headerInset} activity={pillActivity} covered={!threadView.chatUncovered} needsYou={homeNeedsYou} />
-                      ) : (<>
                       {/* Same reading measure as the main chat transcript — the
                           pane resolves the user's Content width setting itself
                           (transcript and composer both). The DM column is the
@@ -1272,9 +1244,6 @@ export function MembersPageThreadColumn({
                         slotKey={activeSlot}
                         agentLocked
                         composerInput={CrewComposer}
-                        // The Working transcript is a read-only debug view.
-                        readOnly={home.transcript}
-                        readOnlyFooter={<TranscriptReadOnlyBar />}
                         frameless
                         followContentWidth
                         // The DM is this page's main composer, so it owns the
@@ -1325,7 +1294,6 @@ export function MembersPageThreadColumn({
                         appSessionControls
                       />
                       </ClosedSessionCtx.Provider>
-                      </>)}
                     </ErrorBoundary>
                   </div>
                 ) : (
