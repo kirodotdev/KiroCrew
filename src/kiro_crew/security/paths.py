@@ -1554,6 +1554,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _HOME_TARGETS_TTL_COST_RATIO,
         _HOME_TARGETS_TTL_MAX_SECS,
         _HOME_TARGETS_TTL_SECS,
+        _NAMES_OPEN_IN_EITHER_UNICODE_FORM,
         _OVERRIDE_ROOT_ENVS,
         _PROFILE_FOLDER_ENVS,
         _TTL_COST_RATIO_DEFAULT,
@@ -1585,6 +1586,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _rebuild_targets_bounded,
         _report_expiry_pin,
         _resolved_root_key,
+        _with_both_unicode_forms,
         caller_canonicalised,
     )
     from kiro_crew.security.paths_wsl_profiles import (  # noqa: F401
