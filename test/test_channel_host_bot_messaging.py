@@ -42,13 +42,15 @@ def _event(channel: str, n: int) -> dict[str, Any]:
 
 
 class TestSetting:
-    def test_its_one_preview_turns_it_on_and_is_off_by_default(self) -> None:
+    def test_its_one_preview_is_on_by_default_and_turns_it_off(self) -> None:
         from kiro_crew.config.sections import FEATURE_PREVIEW_FLAGS
 
         assert bot_messaging.PREVIEW_NAME in FEATURE_PREVIEW_FLAGS
         cfg = KiroCrewConfig()
-        assert bot_messaging.preview_on(cfg) is False
+        assert bot_messaging.preview_on(cfg) is True  # a fresh install: on
         assert "bot_messaging" not in KiroCrewConfig().to_dict()  # no setting of its own
+        cfg.dashboard.feature_previews = {"bot_messaging": False}
+        assert bot_messaging.preview_on(cfg) is False  # the owner's false turns it off
         cfg.dashboard.feature_previews = {"bot_messaging": "yes"}
         assert bot_messaging.preview_on(cfg) is False  # only an exact True
         cfg.dashboard.feature_previews = {"slack_v2": True, "mcp_events": True}
@@ -125,9 +127,9 @@ class TestSetting:
             raise AssertionError("nothing starts while bot messaging is off")
 
         monkeypatch.setattr(bot_messaging, "server_python", never)
-        orch = SimpleNamespace(
-            _cfg=KiroCrewConfig(), _channel_host_task=None, _bot_messaging_task=None
-        )
+        cfg = KiroCrewConfig()
+        cfg.dashboard.feature_previews = {"bot_messaging": False}
+        orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, _bot_messaging_task=None)
         await boot.start_channel_host(orch, lambda name: True)
         assert orch._bot_messaging_task is None and bot_messaging.running() is None
 
@@ -167,7 +169,7 @@ class TestSetting:
         cfg = KiroCrewConfig()
         cfg.dashboard.feature_previews = dict(ON)
         orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, _bot_messaging_task=None)
-        await bot_messaging_boot.start_bot_messaging(orch, lambda name: True)
+        await bot_messaging_boot.start_bot_messaging(orch)
         await finished(orch._bot_messaging_task, "bot messaging's failed start")
         chat = bot_messaging.running()
         assert chat is not None and chat.install.state == bot_messaging.FAILED
@@ -177,55 +179,8 @@ class TestSetting:
         assert "ValueError" in str(refused.value) and "starting" not in str(refused.value)
         await boot.stop_channel_host(orch)
 
-    @pytest.mark.asyncio
-    async def test_a_policy_denial_reads_as_started_on_so_no_restart_is_asked(self) -> None:
-        # The switch was read on; the policy refused the server. A restart would
-        # change nothing, so /api/status reports the switch, not whether it runs.
-        from kiro_crew.dashboard import handlers_system
-
-        cfg = KiroCrewConfig()
-        cfg.dashboard.feature_previews = dict(ON)
-        orch = SimpleNamespace(_cfg=cfg, _bot_messaging_task=None)
-        await bot_messaging_boot.start_bot_messaging(orch, lambda name: False)
-        assert bot_messaging.running() is None
-        assert handlers_system._bot_messaging_at_start() is True
-
-    @pytest.mark.asyncio
-    async def test_a_policy_denial_says_so_not_that_a_restart_applies_it(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from kiro_crew.dashboard import crew_api_bot_messaging as api
-
-        cfg = KiroCrewConfig()
-        cfg.dashboard.feature_previews = dict(ON)
-        orch = SimpleNamespace(_cfg=cfg, _bot_messaging_task=None)
-        await bot_messaging_boot.start_bot_messaging(orch, lambda name: False)
-        with pytest.raises(api._Refused) as refused:
-            api._chat()
-        assert str(refused.value) == bot_messaging.POLICY_REFUSED
-        assert "restart" not in str(refused.value)
-        # Allowed at the next start: the refusal is gone with it.
-        await bot_messaging_boot.start_bot_messaging(
-            SimpleNamespace(_cfg=KiroCrewConfig(), _bot_messaging_task=None), lambda name: True
-        )
-        assert bot_messaging.not_started() is None
-
-    def test_the_dashboard_knows_the_policy_refusal_by_these_words(self) -> None:
-        # The dashboard tells a policy refusal from a failed read by its message,
-        # so the two copies of the sentence must stay the same.
-        hook = (
-            Path(__file__).resolve().parents[1]
-            / "website/src/pages/members/botMessaging/useBotMessaging.ts"
-        )
-        assert f"export const POLICY_REFUSED = '{bot_messaging.POLICY_REFUSED}'" in hook.read_text(
-            encoding="utf-8"
-        )
-
-    def test_the_dashboard_knows_the_not_running_answer_by_these_words(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_dashboard_knows_the_not_running_answer_by_these_words(self) -> None:
         # The Bot page keeps the Bot's chat, with no Retry, on this answer.
-        monkeypatch.setattr(bot_messaging, "_NOT_STARTED", None)
         hook = (
             Path(__file__).resolve().parents[1]
             / "website/src/pages/members/botMessaging/useBotMessaging.ts"
@@ -234,14 +189,6 @@ class TestSetting:
             f"export const NOT_RUNNING = '{bot_messaging.not_running_message()}'"
             in hook.read_text(encoding="utf-8")
         )
-
-    @pytest.mark.asyncio
-    async def test_a_policy_that_denies_it_starts_nothing(self) -> None:
-        cfg = KiroCrewConfig()
-        cfg.dashboard.feature_previews = dict(ON)
-        orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, _bot_messaging_task=None)
-        await boot.start_channel_host(orch, lambda name: name != bot_messaging.SERVER)
-        assert orch._bot_messaging_task is None and bot_messaging.running() is None
 
     def test_the_server_runs_on_the_gateway_s_interpreter_unless_overridden(
         self, monkeypatch: pytest.MonkeyPatch

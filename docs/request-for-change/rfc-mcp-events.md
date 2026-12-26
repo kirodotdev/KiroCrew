@@ -142,9 +142,11 @@ Not a goal:
 - Webhook delivery. Kiro Crew listens on loopback, and webhook needs a public
   HTTPS receiver. An event type that offers only webhook cannot be subscribed to
   in the first version (§9, question 1).
-- A token borrowed from a harness's own OAuth store, or a credential header
-  from a server's config. A remote server over HTTP is reached only through a
-  Crew-owned Connection (§4.1).
+- A credential header from a server's config. A remote server over HTTP is
+  reached through a Crew-owned Connection (§4.1), or, for a `url` entry the
+  session's own agent spec names, through the remote resource holder with the
+  credential §11 sets out. A harness's own OAuth sign-in is still never
+  borrowed (§11.2).
 - Kiro Crew as an Events server, so that other clients subscribe to its
   sessions. That is a separate RFC.
 - Handing `events/*` to the agent's harness. Subscribing is a Kiro Crew tool
@@ -166,6 +168,7 @@ server) pair with at least one event subscription.
 |---|---|---|
 | stdio, fronted by the gateway | A gateway holder of its own | `ResourceHolder`'s registration, inline caller, `initialize` replay, ping and reconnect (resource RFC §4.1 to §4.3 and §4.10). Phase 1 moves that connection part out of `ResourceHolder` so both services use it unchanged. |
 | Remote (Streamable HTTP), a Crew-owned Connection only | An HTTP holder in the Kiro Crew server process | A client at protocol `2026-07-28` that sends every request through the Connection proxy, which adds the bearer, vets and pins the URL and refuses redirects (below) |
+| Remote (Streamable HTTP), a `url` entry of the session's own agent spec (§11) | The remote resource holder in the Kiro Crew server process | The resource subscriptions RFC §4.11 holder; its bearer comes from an edition's sign-in provider or the entry's own `headersHelper`, never a Connection or an engine's grant (§11.2) |
 
 A session with a resource and an event subscription on one server has two
 holders on one pooled backend. The pinned-backend cap counts backends, not
@@ -198,9 +201,14 @@ credential header from a server's config (the `has_credential_header` test in
 refused at subscribe with `needs_connection`. A remote server behind a local
 stdio bridge is a stdio server here, and its events use the bridge's own
 credential, the one its tool calls already use through the gateway.
+§11 (amendment, 2026-12-25) adds a second remote route: a `url` entry the
+session's own agent spec names is held by the remote resource holder, with the
+credential §11.2 sets out, instead of being refused `needs_connection`.
 
 The HTTP holder never holds the Connection's bearer. It sends every request
-through `crew_oauth_proxy.py`, which stays the only place the bearer is added.
+through `crew_oauth_proxy.py`, which stays the only place a Connection's bearer
+is added. The remote resource holder of §11 is not a Connection holder: it
+presents the bearer §11.2 sets out, and no Connection bearer passes through it.
 Phase 4 changes the proxy in four ways:
 
 - **Holders get their own table and admission.** A holder is registered for
@@ -586,7 +594,9 @@ file, and the config key and the tools are new.
   over HTTP are delivered only through a Crew-owned Connection. Kiro Crew never borrows a
   token from a harness's own OAuth store: that would act with a credential
   Kiro Crew was never granted. It never sends a credential header from a
-  server's config either.
+  server's config either. §11 amends this for the remote resource holder
+  route only: the credential order, who sees it, refresh and revocation are
+  in §11.2 and §11.3.
 - **Event requests take the tool-call approval, not a path around it.** Every
   subscription, on any server, needs the person's approval through the same
   permission gate a tool call to that server goes through, and a rule that
@@ -652,7 +662,7 @@ The five questions this RFC opened with were settled in maintainer review on
 | Question | Settled |
 |---|---|
 | 1. Webhook delivery | Out of this RFC. A later RFC adds it through the webhook RFC's ingress if a real event type needs it. |
-| 2. A token from a harness's own OAuth store | Never borrowed. A remote server over HTTP is reached only through a Crew-owned Connection, and every subscription takes the tool-call approval (§4.1, §7). |
+| 2. A token from a harness's own OAuth store | Never borrowed. A remote server over HTTP is reached only through a Crew-owned Connection, and every subscription takes the tool-call approval (§4.1, §7). Amended 2026-12-25 for the remote resource holder route (§11): still never borrowed; the holder presents only a bearer an edition mints for the exact endpoint (for Kiro Files, a Files session minted from the person's Kiro sign-in). Accepted in part by maintainer bolichen97 on 2026-12-25 ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/59224#issuecomment-8073069830)), with the §7 rule kept. |
 | 3. Defaults | 48 wakes per subscription key and 960 per session per UTC day, a 10 s poll floor and 5 occurrences per wake. §4.6 says what happens to events past the limit. The 24-hour `maxAgeMs` was not raised in review and stays as §4.4 sets it. |
 | 4. List changes | Refreshing the list at subscribe is enough for the first version. |
 | 5. The event buffer | Event wakes move onto it when the webhook RFC lands, as resource wakes plan to. |
@@ -693,3 +703,239 @@ the second server copy are then removed. A follow-up PR under
 [#41363](https://github.com/kirodotdev/KiroCrew/issues/41363) does that once the
 Kiro Agent events update is tested.
 
+## 11. Amendment (2026-12-25): remote MCP sign-in without OAuth, and events on the remote resource holder
+
+Status: accepted in part by maintainer bolichen97 on 2026-12-25
+([sign-off](https://github.com/kirodotdev/KiroCrew/pull/59224#issuecomment-8073069830)):
+the Kiro sign-in route is accepted, with the §7 rule kept. It changes §3, §4.1 (the
+route table and the bearer rule above name this route) and §9 question 2
+for the remote resource holder route only (§7 applies unchanged), and the sign-in parts of
+section 4.11 of the resource subscriptions RFC (section 11.5). It sets how Kiro
+Crew signs in to a remote (`url`) MCP server with a credential it already holds, for
+the holder and for a session's engine alike. Every other route keeps the rules
+above. Implementation:
+[#58859](https://github.com/kirodotdev/KiroCrew/pull/58859) (events on the
+holder) and [#59220](https://github.com/kirodotdev/KiroCrew/pull/59220) (sign-in
+`headersHelper` for a session's engine), both stacked on
+[#58519](https://github.com/kirodotdev/KiroCrew/pull/58519), the remote resource
+holder of [#58498](https://github.com/kirodotdev/KiroCrew/pull/58498).
+
+### 11.1 Route
+
+The remote resource holder of
+[#58498](https://github.com/kirodotdev/KiroCrew/pull/58498) (§4.11 of the
+resource subscriptions RFC) also holds event subscriptions. An event key is a
+subscription URI `mcp-event:<name>?<sorted JSON arguments>` on a `url` entry the
+calling session's own agent spec names, admitted by the same checks as a resource
+URI (§4.11.4 there: the session's effective MCP element, `remote_enabled`, the
+transport and URL vetting, a sign-in). The holder opens one `events/stream` per
+key on the link's MCP session, keeps the cursor, the last 256 delivered
+`eventId`s and a count of delivered events on the subscription record (sessions
+sharing a key resume from the one with the lower count), and wakes through the
+same listener and `resource_wakes` dispatcher as resource updates. A server that does not declare
+`io.modelcontextprotocol/events`, or whose `events/list` offers no push delivery
+for the name, is refused at subscribe.
+
+The subscription is created by the session's own `resource_subscribe` call, a
+Kiro Crew tool call under the session's permission policy like every other.
+There is no second approval card: the credential below acts only as the person
+the session already acts as, for a server the session's own spec already names,
+and the holder sends only `initialize`, `ping`, `events/list`, `events/stream`,
+`resources/*` and `notifications/cancelled`. It never calls a tool.
+
+§7 still applies on this route: a rule that denies a server's tools denies its
+events. When the person has switched off any of the server's tools for the
+session (`disabledTools`, in the agent spec or the global MCP settings), the
+server's events cannot be subscribed into that session: the subscribe is refused
+`denied` and nothing is sent to the server, whichever sign-in (§11.2) would
+serve it. The same check runs when a live subscription is read again and when a
+stored one is restored, so switching a tool off after subscribing ends the
+subscription and keeps a restart from resuming it. Also refused: denying
+`resource_subscribe` to the session, a `tools` allowlist or switch-off that
+leaves the server out of the session's effective MCP array, or `remote_enabled`
+off.
+
+This section builds on §4.11 of the resource subscriptions RFC, which is the
+amendment in [#58498](https://github.com/kirodotdev/KiroCrew/pull/58498) and is
+not on main yet; §4.11.3 to §4.11.5 cited below are that text. Both amendments
+land before their implementation PRs.
+
+### 11.2 Credential
+
+Owner ruling (2026-12-25, by the deployment owner, @chenmingwei23): the hosted Kiro Files MCP must work in Kiro Crew with
+no OAuth consent step, using the sign-in the person already has; the engine's
+OAuth stays the fallback for the engine.
+
+**What the holder presents.** The remote resource holder never borrows a
+session engine's OAuth grant from the KAS grant vault. Its bearer for a url's
+exact endpoint comes from, in this order:
+
+1. an edition's provider, reached through the `PlatformContext.remote_sign_in`
+   seam: a `RemoteSignInProvider` whose `provider_for(url)` answers a
+   `SignInProvider(name, mint)` or `None` (`kiro_crew.mcp_gateway.remote_sign_in`;
+   the public core's default answers `None`);
+2. the url entry's own `headersHelper`, under the rules below;
+
+and otherwise the subscribe is refused `not_signed_in`. Endpoints match on
+`url_key`: scheme and host case-folded, port, path and query exact.
+
+**The entry's `headersHelper` in the holder.** The helper is an argv list, or a
+string run as `/bin/sh -c <string>`. The holder runs it on POSIX hosts only; on
+Windows it runs no helper (an edition provider still serves), because its spawn
+there cannot yet own the helper's whole process tree. These rules bind it:
+
+- **Launch.** It runs only through the gateway's sandboxed launcher for stdio MCP
+  servers (the same wrap, cgroup scope and inherited-channel-credential scrub a
+  stdio server gets), in the checkout of the session whose spec names the entry
+  (a checkout that is gone means the helper does not run), with stdin closed. Its environment is a short allowlist of the process's own
+  variables (`PATH`, `HOME`, locale and the like) less every sensitive prefix,
+  plus `KIROCREW_MCP_TARGET_URL` set to the url, so a helper can refuse a server
+  it does not serve. A user-manager scope launcher gets the runtime-directory and
+  session-bus variables it needs, unset again before the helper runs. It never gets the gateway's own environment, Kiro Crew's
+  sign-in, a Kiro or KAS token or another session's variables. Where a sandbox
+  applies and cannot be built, the helper does not run, and there is no bearer.
+  It is never a raw exec or a shell from the gateway itself.
+- **Who defines it.** It is read only from the calling session's effective MCP
+  element, the same config sources whose stdio entries that session launches, and
+  read again at every mint. `resource_subscribe` names a server and a URI only, so
+  a subscription can never add or change a helper, a url or a command.
+- **Scope.** Its bearer is sent only to that entry's url (`url_key`), which is
+  https or loopback http; a helper on an entry for another url never mints for
+  this one. The holder follows no redirects, and sends no other header the helper
+  prints.
+- **Output.** Stdout is capped at 16 KiB and read only as a JSON object of
+  headers; `Authorization: Bearer <token>` is the bearer. The run may take 10 s.
+  A non-zero exit, a larger or malformed answer, no bearer, or a timeout gives no
+  bearer: fail closed. Nothing the helper prints is logged.
+- **Storage.** The bearer lives only in the link's memory, never on the
+  subscription record, a snapshot, the ledger, a reason or a `repr`, and goes with
+  the link.
+- **Sharing.** Sign-in keys carry their source (`edition:<provider name>` or
+  `helper:<digest>`), so no provider name can make the helper mint instead. A
+  helper-signed link, its reader and its pin are keyed by the url and a digest of
+  the helper's argv with the agent and checkout it runs for, also
+  stored on the subscription record. Two helpers, or one helper for two owners,
+  never share a link. Every session's entry on the link is read again at each
+  connect and ping; one whose entry is gone or names another sign-in leaves the
+  link (its holder pauses `sign_in_required`), is refused a new URI on it, and
+  restores dormant. The link presents a bearer only while a session on it still
+  names that very helper. An edition provider lookup that fails is retried; it
+  never makes the holder fall back to the helper.
+- **Process.** The helper runs in a process group of its own; a timeout, an
+  oversize answer or a cancel kills the whole group, so a pipeline's children
+  do not outlive it, and the final wait is bounded.
+- **Admission.** The reader a subscribe checks its sign-in with is the live
+  link's when one exists; otherwise it is held for at most 60 s (its own timer
+  drops it; 16 at most)
+  until the holder that subscribe starts takes it over, so a refused subscribe
+  keeps no bearer behind.
+- **Reruns.** After a `401` the helper runs once more, as below.
+
+- The holder mints on its first read and keeps the bearer until it expires, when
+  it mints again. After a `401` it mints one fresh bearer and retries once; a
+  fresh bearer refused again pauses the link `sign_in_required`. A mint that
+  fails (raises) is a sign-in that cannot be had right now: the bearer is
+  withheld, and the link backs off and asks again rather than pausing.
+- For Kiro Files the bearer is a **Files session minted from the person's Kiro
+  sign-in**: the `session_token` that `POST /v1/session` on that Files service
+  answers (request headers `authorization: Bearer <Kiro token>`, `tokentype`
+  `SSO_OIDC` or `EXTERNAL_IDP`, `x-kiro-profile-arn`), the same session the
+  bundled `kiro-files` CLI mints. The raw Kiro token is never sent to the MCP
+  server. One minted session may serve many MCP sessions of that person. The
+  provider is the internal edition's, and serves only that stage's hosted `/mcp`.
+- **Where the tokens go is pinned.** The provider is bound to its endpoint in the
+  edition's code; the mint origin and the `/mcp` origin come from that fixed
+  list (`https`, exact scheme, host and port), never from the subscription url
+  or the server entry. The mint request does not follow redirects: a `3xx` is a
+  failed mint. A failed mint never logs the response body or any header.
+
+**A session's engine.** A `url` entry that names a runnable `headersHelper` (an
+argv list, or a string run as `/bin/sh -c <string>` as Claude-format `.mcp.json`
+files write it; a string is ignored on Windows) reaches the server from the
+engine through the KAS header bridge, never with a header on the engine wire.
+`kas_http_bridge` runs the helper before its first request and once more after a
+`401`, then retries the request once; a second `401` is answered as the error.
+`headersHelper` is withheld from the engine wire like `headers`. For the engine
+the helper runs in the session's own process tree, and the bridge's rules hold:
+no redirects, headers kept to the url's origin. An entry with no helper is
+signed in by the engine's own OAuth, which the holder never reads.
+
+**Choosing the entry at boot.** The edition writes the entry. For Kiro Files,
+the internal edition's config converge at gateway boot writes
+`{url, headersHelper}` when a Kiro sign-in exists and `{url}` (engine OAuth)
+when it does not. A sign-in or sign-out takes effect at the next gateway boot.
+The holder asks the edition provider first either way, then the entry's helper.
+
+A credential header from a server's config is never sent by the holder
+(`headers` entries are refused).
+
+### 11.3 Who sees it, refresh, revocation
+
+- The holder's minted bearer lives only in the Kiro Crew
+  server process, in the link that uses it. It is never written to the
+  subscription record or a launch snapshot, never logged or put in a reason, and
+  never shown to a session. The engine's bearer lives only in the bridge of that
+  session's process tree. Both hide the token in `repr`.
+- One minted session per person may serve many MCP sessions; links are shared
+  per (url, sign-in) as §4.11.3 there says, so a hosted per-person session cap
+  (8 on Kiro Files) counts each link once.
+- Signing out of Kiro (or out of Kiro Files) ends the provider's sign-in at once:
+  the edition's provider drops its cached minted session and Kiro Crew closes
+  every link that presents it, so no link keeps using it until it expires. A link
+  opened again pauses `sign_in_required`. Revoking the Files session server-side
+  surfaces as `401` and the single re-mint above.
+- The kill switches of §7 still stop every such subscription.
+
+### 11.4 Implementation
+
+- [#58519](https://github.com/kirodotdev/KiroCrew/pull/58519): the holder, the
+  `PlatformContext.remote_sign_in` seam with its public default (no provider),
+  the generic `headersHelper` provider run through the sandboxed stdio launcher,
+  and the holder's use of both (§11.2), with no vault read. Its red-first tests:
+  a helper entry subscribes and an entry without one is `not_signed_in`; the
+  helper runs under the launcher with a Crew secret variable absent; it is never
+  started unwrapped where a sandbox applies; a helper on another url mints
+  nothing; oversize, malformed, failed and slow helpers give no bearer and
+  nothing they print is logged; two helpers for one url never share a link; a
+  session whose helper changed leaves the shared link; a timed-out pipeline
+  helper takes its children with it; a refused subscribe keeps no reader past
+  its window; and `resource_subscribe` cannot name a helper, url or command.
+- [#58859](https://github.com/kirodotdev/KiroCrew/pull/58859): the event client
+  on the holder (§11.1), with the method allowlist enforced in the holder's
+  request path (`ALLOWED_METHODS` in `resource_holder_http.py`).
+- [#59220](https://github.com/kirodotdev/KiroCrew/pull/59220): `headersHelper` on
+  the KAS bridge for a session's engine (the engine side only).
+- The Kiro Files provider itself (the `/v1/session` mint and its origin list) is
+  the internal edition's `RemoteSignInProvider`. Its
+  red-first tests: a Crew with only the Kiro sign-in connects and subscribes with
+  no prompt; no token in logs; OAuth when signed out; a url whose origin is not
+  the registered one never gets the minted session or the Kiro token; a `3xx`
+  answer to the mint is a failure; and signing out closes every link that
+  presented the minted session.
+- The server side that accepts the minted session on hosted `/mcp` belongs to
+  the Kiro Files service.
+
+### 11.5 What this replaces in section 4.11 of the resource subscriptions RFC
+
+Section 4.11 of `rfc-mcp-resource-subscriptions.md`
+([#58498](https://github.com/kirodotdev/KiroCrew/pull/58498)) was written when the
+holder read the engine's grant. Where it says so, this section governs:
+
+- **4.11.5 Sign-in** is replaced by section 11.2 above. The holder reads no KAS
+  grant vault entry (`kas_tokens_entry_names`, `McpGrantStore.get`) and never an
+  engine's OAuth tokens. Its bearer comes only from an edition provider on the
+  `PlatformContext.remote_sign_in` seam or from the entry's own `headersHelper`;
+  with neither the subscribe is refused `not_signed_in`. "The holder never
+  refreshes" still holds: a provider or helper mints a fresh bearer, and no
+  refresh token is ever presented. Entries with `headers` stay refused.
+- **4.11.3**: a link is keyed by the normalized url and the sign-in key of
+  section 11.2 (the edition provider's name, or the helper digest), not a vault
+  entry name. Sessions share a link only when they present that same sign-in.
+- **4.11.4**, item 1: a session on any engine may have a url entry; no engine
+  keeps a sign-in the holder reads. Item 4: `not_signed_in` when neither an
+  edition provider nor the entry's `headersHelper` gives a bearer. The `401` row:
+  one fresh mint and one retry, then pause `sign_in_required`, not a vault read.
+  A session whose entry now names another sign-in is refused a new URI on the
+  live holder, and its holder leaves the link.
+- The `not_signed_in` row of the refusal table: no edition provider and no
+  `headersHelper` for the url.

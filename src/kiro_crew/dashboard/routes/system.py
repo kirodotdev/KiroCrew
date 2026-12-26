@@ -19,12 +19,13 @@ from kiro_crew.apps.builtin_unavailable import record_unavailable_builtin
 from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.apps.routes import register_app_routes
 from kiro_crew.constants import env_flag_enabled
-from kiro_crew.dashboard import app_token_denials, handlers
+from kiro_crew.dashboard import app_token_denials, handlers, handlers_hosts_attach
 from kiro_crew.dashboard.handlers import agent_plugins_list
 from kiro_crew.dashboard.handlers import automations as automations_handlers
 from kiro_crew.dashboard.handlers import gateway_cutover as gateway_cutover_handlers
 from kiro_crew.dashboard.handlers import redaction as redaction_handlers
 from kiro_crew.dashboard.handlers import restart_gate as restart_gate_handlers
+from kiro_crew.dashboard.handlers import webhook_connections
 from kiro_crew.dashboard.handlers.deny_scope_route import api_denied_commands_scope
 from kiro_crew.dashboard.handlers.remote_control import (
     api_remote_control_get,
@@ -38,7 +39,7 @@ from kiro_crew.dashboard.handlers.soft_confirm_rows import (
     api_soft_confirm_toggle,
 )
 from kiro_crew.dashboard.handlers.tunnel import api_tunnel_status
-from kiro_crew.dashboard.token_auth_paths import AGENT_HOOK_STATUS_PATH
+from kiro_crew.dashboard.token_auth_paths import AGENT_HOOK_STATUS_PATH, SEND_HOOK_PATH
 from kiro_crew.edition_locks import local_enable_locked
 
 _log = logging.getLogger(__name__)
@@ -168,6 +169,20 @@ def register(app: web.Application) -> None:
     # (handlers/gateway_cutover.py). The cutover is the machine owner's alone; the
     # other two answer only an app token holding the route's exact entry.
     gateway_cutover_handlers.register(app)
+    # Attach a machine the owner already has for an app, list, check and detach it
+    # (dashboard/handlers_hosts_attach.py): the machine owner's own session alone.
+    handlers_hosts_attach.register(app)
+    # The one step of an owner action card (dashboard/handlers/owner_actions.py): it runs
+    # only as a step of that card, which the change-card hook admits for the owner alone.
+    from kiro_crew.dashboard.handlers import owner_actions as owner_action_routes
+
+    app.router.add_post("/api/owner-actions/perform", owner_action_routes.api_owner_action_perform)
+    # Standing grants: listed and ended on the app's page, made only by a grant card.
+    app.router.add_get("/api/owner-actions/grants", owner_action_routes.api_owner_action_grants)
+    app.router.add_post("/api/owner-actions/grants", owner_action_routes.api_owner_action_grant)
+    app.router.add_post(
+        "/api/owner-actions/grants/revoke", owner_action_routes.api_owner_action_revoke
+    )
     # Only expose the simulation endpoint in dev/debug environments. Both are local
     # developer switches, which an LTS build ignores (RFC D3).
     _is_dev_env = os.environ.get("KIROCREW_HOME", "").endswith("-dev")
@@ -274,6 +289,12 @@ def register(app: web.Application) -> None:
     app.router.add_post(
         "/api/security/config-pending/{leaf}/discard", handlers.api_config_pending_discard
     )
+    # Put back the settings from before something else took Bots out of config.json:
+    # machine owner only, never reachable by an agent or MCP tool (handlers/bots_missing.py).
+    app.router.add_get("/api/security/bots-missing", handlers.api_bots_missing)
+    app.router.add_post("/api/security/bots-missing/put-back", handlers.api_bots_missing_put_back)
+    app.router.add_post("/api/security/bots-missing/undo", handlers.api_bots_missing_undo)
+    app.router.add_post("/api/security/bots-missing/keep", handlers.api_bots_missing_keep)
     # Per-app third-party execution grants (Settings > Security opt-IN). The
     # blanket flag is a PUT on a fixed sub-path; grant/revoke are POST/DELETE on
     # {name}, so the two never collide on method+path.
@@ -424,6 +445,7 @@ def register(app: web.Application) -> None:
     # Webhook hooks (external triggers)
     app.router.add_post("/api/hooks/agent", handlers.api_hooks_agent)
     app.router.add_get(AGENT_HOOK_STATUS_PATH, handlers.api_hooks_agent_status)
+    app.router.add_post(SEND_HOOK_PATH, webhook_connections.api_hooks_send)
 
     # App Platform
     register_app_routes(app)

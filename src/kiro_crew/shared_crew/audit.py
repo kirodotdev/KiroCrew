@@ -96,6 +96,8 @@ EXTRA_WORKLOAD_REF = "workload_identity_ref"
 EXTRA_TRIGGER = "trigger"
 EXTRA_MEMORY_CHANGE = "memory_change"
 EXTRA_DISPLAY_CHANGE = "display_change"
+#: The ``extra`` keys a ``start_now`` record keeps in its event (no free text).
+START_NOW_EXTRA = ("over", "in_use", "max", "code", "forced", "caller", "memory", "cause", "queue")
 
 
 def _unattended_trigger(initiator: Principal, session_key: str) -> dict[str, Any] | None:
@@ -181,6 +183,11 @@ def security_event(record: ActionRecord) -> Any:
             **(
                 {EXTRA_DISPLAY_CHANGE: record.extra[EXTRA_DISPLAY_CHANGE]}
                 if EXTRA_DISPLAY_CHANGE in record.extra
+                else {}
+            ),
+            **(
+                {k: record.extra[k] for k in START_NOW_EXTRA if k in record.extra}
+                if record.action_type is ActionType.START_NOW
                 else {}
             ),
         },

@@ -254,17 +254,17 @@ class World:
         return io.BytesIO(self.archive if self.archive_body is None else self.archive_body)
 
 
-def drop_wheel_copy(world: World, *, freeze: bool = True) -> None:
+def drop_wheel_copy(world: World, *, freeze: bool = True, **more: Any) -> None:
     """Delete the fixture app's wheel package and keep its pin row.
 
     That is what a release ships once it deletes a pinned app's wheel copy: the row
-    then carries the copy's ``deletedCopy`` (``adoption_pin.py freeze``), which
-    *freeze* False leaves out. The wheel root stays, empty, as the one manifest source.
+    then carries the copy's ``deletedCopy`` (``adoption_pin.py freeze``), with *more* in
+    it, which *freeze* False leaves out. The wheel root stays, empty, as the one manifest source.
     """
     if freeze:
         from kiro_crew.apps.builtin_adoption_baseline import freeze_deleted_copy
 
-        frozen = freeze_deleted_copy(world.wheel)
+        frozen = {**freeze_deleted_copy(world.wheel), **more}
         table = pins_mod._PINS_PATH
         document = json.loads(table.read_text(encoding="utf-8"))
         for row in document["pins"]:

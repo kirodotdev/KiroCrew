@@ -207,7 +207,8 @@ recreate the container as above, and it starts on the new image.
      kernel-verified unix socket) **plus** a filesystem secret, so they are
      unreachable through the published port by construction.
   4. **Self-authenticating routes** — inbound webhooks
-     (`POST /api/hooks/agent`, `GET /api/hooks/agent/status`,
+     (`POST /api/hooks/send`, `POST /api/hooks/agent`,
+     `GET /api/hooks/agent/status`,
      `POST /api/messaging/teams`), the connection OAuth callback
      (`GET /api/connections/oauth/callback`), and the HMAC-token frame
      documents (`/sandbox-doc/`, `/app-frame/`, `/app-frame-fetch/`) skip the

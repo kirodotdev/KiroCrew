@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_KAS,
     ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS,
-    ADVERTISED_PROMPT_TYPE,
+    advertises_prompt,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
@@ -219,12 +219,7 @@ async def _is_advertised_prompt(
     provider = state.sessions.get_provider(session_key)
     if provider is None or await state.sessions.is_provider_alive(session_key) is not True:
         return False
-    name = first_word[1:]
-    return any(
-        row.get("type") == ADVERTISED_PROMPT_TYPE
-        and name in (row.get("name"), row.get("original_name"))
-        for row in provider.advertised_commands()
-    )
+    return advertises_prompt(provider.advertised_commands(), first_word[1:])
 
 
 async def _answer_slash_without_channel(
@@ -793,6 +788,15 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _directive_channel_origin=_directive_channel_origin,
                     _directive_source_channels=getattr(turn, "_directive_source_channels", ()),
                     _card_origin=turn._card_origin,
+                    # Whose turn it is, for its cards and their late answers
+                    # (``approval_opener``): the nested turn is the same request.
+                    _directive_owner_origin=turn._directive_owner_origin,
+                    _directive_teammate_origin=turn._directive_teammate_origin,
+                    _live_sender_key=turn._vouched_sender,
+                    _outside_text=turn._outside_text,
+                    _turn_provenance_restored=turn._turn_provenance_restored,
+                    _approval_opener=turn._approval_opener,
+                    _mirror_reply_only=turn._mirror_reply_only,
                     _prompt_on_channel=turn._prompt_on_channel,
                     _slack_voice=turn._slack_voice,
                     _turn_actor=_turn_actor,

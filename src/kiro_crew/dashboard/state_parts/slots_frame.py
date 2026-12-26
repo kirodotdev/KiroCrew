@@ -19,6 +19,7 @@ and writes the state's own fields and calls its siblings through ``self``.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import threading
@@ -1015,6 +1016,19 @@ def _build_slot_links(
     return links, False, "", "", ("", "")
 
 
+#: The Bot-slot check of the slots pass running now (``_build_rows``), taken once for it.
+_PASS_BOT_CHECK: contextvars.ContextVar[Callable[[Any], bool] | None] = contextvars.ContextVar(
+    "slots_pass_bot_check", default=None
+)
+
+
+def _is_teammate_session(slot: _ChatSlot) -> bool:
+    # Imported here: deny_override imports dashboard state helpers.
+    from kiro_crew.dashboard.deny_override import is_teammate_session
+
+    return is_teammate_session(slot, is_bot=_PASS_BOT_CHECK.get())
+
+
 def serialize_slot(
     self: DashboardState,
     slot: _ChatSlot,
@@ -1045,6 +1059,11 @@ def serialize_slot(
             "slack_linked": slack_linked,
             "slack_channel": slack_channel,
             "slack_thread_ts": slack_thread_ts,
+            # Whether a Shared Crew teammate holds the owner's approval controls
+            # here (``deny_override.is_teammate_session``): the picker draws the
+            # All chats pills, the per-chat YOLO row and the tip for a teammate
+            # only where the server would accept the press.
+            "teammate_session": _is_teammate_session(slot),
         }
     )
     # Present only while a "continue when the usage limit resets" wait is armed on
@@ -1220,7 +1239,15 @@ def _build_rows(
     # Per-slot row memos for this pass; their global key parts are read here,
     # once, BEFORE any row is built (see ``slot_row_memo``).
     memo_ctx = _row_memo_context(self)
+    from kiro_crew.dashboard.background_tasks import bot_slot_check
+
+    try:
+        pass_bot_check: Callable[[Any], bool] | None = bot_slot_check()
+    except Exception:  # noqa: BLE001 -- a facade read error: each row asks is_bot_slot
+        logger.debug("slots pass: bot_slot_check failed; per-row check", exc_info=True)
+        pass_bot_check = None
     memo_token = ROW_MEMO.set(memo_ctx)
+    bot_token = _PASS_BOT_CHECK.set(pass_bot_check)
     try:
         for s in slots:
             if s.key in under_construction or s.key in ready or self._slots.get(s.key) is not s:
@@ -1245,6 +1272,7 @@ def _build_rows(
             yield
     finally:
         ROW_MEMO.reset(memo_token)
+        _PASS_BOT_CHECK.reset(bot_token)
     if memo_ctx is not None and logger.isEnabledFor(logging.DEBUG):
         logger.debug("slot row memo pass: %s", dict(sorted(memo_ctx.counts.items())))
 

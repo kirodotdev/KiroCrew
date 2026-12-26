@@ -446,8 +446,8 @@ async def _handle_profiles_get(_request: web.Request) -> web.Response:
         # this endpoint feeds a profile picker, and both readers hide their
         # section on an empty list, so a field for the difference would ship with
         # no consumer. Narrowing `None` here is still required -- iterating it
-        # raised TypeError. The distinction an operator acts on lives on the
-        # aws-control profile routes, which answer 503 or 501 instead.
+        # raised TypeError. The distinction an operator acts on is
+        # what ``ctx.aws_profiles.discover`` tells an app.
         "available": [_redact_text(str(n))
                       for n in (discovered or []) if n not in registered],
     })

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -25,7 +26,12 @@ from token_auth_helpers import (  # noqa: F401 -- the autouse fixture registers 
 )
 
 from kiro_crew import platform_compat
-from kiro_crew.dashboard import create_rate_limit, crew_api_auth, crew_api_entry_grants
+from kiro_crew.dashboard import (
+    create_rate_limit,
+    crew_api_auth,
+    crew_api_entry_grants,
+    crew_api_grant_requests,
+)
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard import local_authorization_entry as entry
 from kiro_crew.dashboard.token_auth import token_auth_middleware
@@ -845,3 +851,32 @@ def test_an_entry_grant_that_lists_chats_has_its_stream_prepared_when_made(
     )
     assert log.prepared(listing["grant_id"])
     assert not log.prepared(other["grant_id"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", GRANTS),
+        ("POST", f"{GRANTS}/g1/renew"),
+        ("PATCH", f"{GRANTS}/g1"),
+        ("POST", "/v1/crew/owner/grant-requests/r1/decision"),
+    ],
+)
+async def test_a_body_nested_too_deep_for_the_parser_is_400(
+    monkeypatch, gateway, method, path
+) -> None:
+    # Python 3.10 and 3.11 raise this within the size limit; later versions parse deeper.
+    deep = SimpleNamespace(loads=Mock(side_effect=RecursionError))
+    monkeypatch.setattr(crew_api_grant_requests, "json", deep)
+    resp = await _send(
+        gateway,
+        path,
+        entry=False,
+        method=method,
+        headers={**_bearer(_session_token(OWNER)), "Content-Type": "application/json"},
+        data=b"[" * 4000,
+    )
+    assert resp.status == 400
+    assert (await resp.json())["error"]["code"] == "invalid_request"
+    deep.loads.assert_called_once()

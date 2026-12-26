@@ -651,6 +651,63 @@ custom-rules:
           run 51430066434, four PRs). Block after the self-signal (`while
           True: time.sleep(1)`) or use `signal.raise_signal`
           (testing-conventions § Rules, a stand-in that signals itself).
+      26. A test whose fixture builds a repository with the `git` on `PATH`
+          while the code under test runs `platform_compat.trusted_git_bin()`,
+          and whose verdict turns on what only a newer git does
+          (`GIT_NO_LAZY_FETCH`, read from 2.45; `--no-lazy-fetch`, from 2.44; a partial
+          clone's `cat-file` printing `missing`). On the macOS runner the
+          fixture's git is Homebrew 2.56 and the code's is `/usr/bin/git`,
+          Apple Git, older than 2.45, so the test reds on every macOS shard
+          alone while Linux and `main` stay green (#57516's eight
+          `test_cloud_host_pod_job.py` cases, `[] == ['f0.txt']`, run
+          51845236892, ten PRs). Add a case that runs the code through an
+          older-git stand-in, so Linux sees the macOS path: for the variable, a
+          wrapper that unsets `GIT_NO_LAZY_FETCH` before it execs git; for the
+          flag, one that exits 129 with `unknown option: --no-lazy-fetch` on
+          stderr, as a git before 2.44 does. Pinning the resolver to the fixture's git
+          to turn macOS green is not the fix (testing-conventions § What the
+          host lends the suite, the fixture's git and the code's git).
+      27. A `monkeypatch.setattr` (or a fixture's) that pins a host trait
+          (`sys.platform`, a runner or backend probe such as `pod_runner`),
+          while the code under test runs in a new interpreter the test starts
+          (`python -c`, a Python `subprocess`, a re-exec, a `spawn` start
+          method) that imports the module again.
+          The patch stays in the pytest worker, so the child reads the real
+          host: green on Linux, red on every macOS shard (#57516's `_on_host`
+          in `test_host_pod_driver.py`, `pod_runner` read `launchd` in the
+          child, nine tests on shards 15 and 16, run 51864304156, fixed in
+          #59580). Put the pin into the child itself (its script, its env or
+          a file it reads) (testing-conventions § What the host lends the
+          suite, a fixture's patch does not reach a child process).
+      28. A test listener (`socket.listen(n)` on an `AF_UNIX` or TCP socket
+          that the test never `accept()`s) with a backlog smaller than the
+          number of connects the code under test makes while it is open.
+          A full backlog is `EAGAIN` on Linux and `ECONNREFUSED` on macOS,
+          so a probe that counts the first is green on Linux and red on
+          every macOS shard (#59552's `_Listening` in
+          `test_connected_computers_cov_protected.py` used `listen(1)`, and
+          the second probe in `test_a_runtime_bus_socket_is_enough` raised
+          "no session bus", six pull requests, run 51897699644). Give the
+          listener a backlog above the probe count, or accept each connect
+          (testing-conventions § What the host lends the suite, a socket
+          nobody accepts on fills up).
+      29. A real loopback port that stands in for "nothing listens" (a socket
+          bound and never `listen()`ed, or a port picked, closed and handed
+          on) in a test whose code under test reads a connect refusal
+          differently from a timeout or another transport error.
+          Linux refuses a bound, non-listening port at once; macOS drops the
+          SYN and the connect waits for its timeout, so the test is green on
+          Linux and red on every macOS shard (#59487's `no_gateway` in
+          `test_browser_lost_reply.py`: `browser` read the timeout as "the
+          outcome is unknown" instead of "is Kiro Crew running?", six cases,
+          Nightly run 51906845058). A freed port can be taken by another
+          xdist worker (D9). Raise the refusal at the seam the code calls
+          (`urllib.error.URLError(ConnectionRefusedError())` from the patched
+          opener), as the test injects its timeout. Do not flag a held port
+          where a timeout gives the same verdict as a refusal (a short
+          "is it up" probe) (testing-conventions § What the host lends the
+          suite, a port that is bound but not listening is refused only on
+          Linux).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
@@ -1290,7 +1347,12 @@ custom-rules:
 
       Still findings (flag these as usual; they are defects, not limits):
       - A grant that reaches a caller the decision does not name: a Shared
-        Crew teammate's turn, a turn a Dashboard card's reply, an app or an
+        Crew teammate's turn (except that, while Shared Crew roles are off, an
+        admitted Shared Crew teammate's turn in a session counts as the
+        owner's turn; a session is a plain dashboard chat or a conductor chat,
+        never a Bot's chat), by
+        docs/decisions/2026-12-22-shared-crew-teammates-get-the-owners-permission-settings.md,
+        a turn a Dashboard card's reply, an app or an
         untrusted channel sender opened (`_card_origin`), a sub-agent such a
         turn started, or an app-bound slot. One exception, by
         docs/decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md:
@@ -1449,12 +1511,14 @@ custom-rules:
       - "scripts/**"
       - ".github/workflows/**"
     rule: |
-      Kiro Crew accepts no new built-in app. The set that still ships is CLOSED
-      and is being EMPTIED: every app, first-party included, lives in a
+      Kiro Crew accepts no new built-in app. The set is CLOSED
+      and almost EMPTY: every app, first-party included, lives in a
       dedicated GitHub repository listed in the official registry
       (kirodotdev/KiroCrewApps, what the App Store's Discover page lists; the
-      catalog repo holds data only, never app code). The existing built-ins
-      move out under #26967
+      catalog repo holds data only, never app code). The 20 former built-ins
+      have moved out under #26967; core still holds the workflows folder and
+      the desktop windows of Crew Companion and Mochi (website/src/apps/ and
+      website/electron/)
       (docs/decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md).
       A built-in rides the wheel: it grows every user's install footprint,
       cannot be uninstalled (only disabled), and couples the app's release and
@@ -2280,6 +2344,48 @@ custom-rules:
       line deleted because its route gained an entry or was removed; a diff
       that touches these files and adds or re-paths no route.
 
+  - id: teammate-security-rules-live-in-one-table
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/shared_crew/**/*.py"
+      - "src/kiro_crew/dashboard/**/*.py"
+      - "src/kiro_crew/**/routes*.py"
+      - "website/src/**/*.ts"
+      - "website/src/**/*.tsx"
+    rule: |
+      On a Shared Crew a teammate has the owner's rights. The exceptions are
+      the rows of `OWNER_RULES` in
+      `src/kiro_crew/shared_crew/teammate_rules.py`, each for one of two
+      reasons: SECURITY (a security setting: who reaches the Crew, what an
+      agent may do, credentials, the code or account the host runs with,
+      exporting or importing the whole Crew) or IRREVERSIBLE (it destroys
+      something of the owner's that nothing here can restore). The gate
+      applies the table to every request. How a feature adds a permission:
+      docs/system-specs/modules/shared-crew.md, "Adding a feature that needs
+      a permission".
+
+      - FLAG a new check that refuses a teammate, or a new list of
+        owner-only paths or keys, written in a handler, a middleware or a
+        page instead of a row in the table.
+      - FLAG a new row that fits neither reason. A change that can be undone
+        or set up again is a teammate's too.
+      - FLAG a new route or config key that is a security setting, or that
+        destroys the owner's work for good, when no row covers it. Name the
+        route and the reason. Check aliases and the `/v1/crew` path of an
+        action that already has a row.
+      - FLAG a removed or narrowed row when the pull request does not say why
+        the action is no longer a security setting or can now be restored.
+      - FLAG a dashboard control for an action in the table that a teammate
+        can press and is then refused. It reads `useOwnerOnlyAction` or sits
+        in `<OwnerOnly>`.
+
+      Allowed (do NOT flag): a `held_in` row's own handler refusing a
+      teammate; the paths `kiro_relay.limits` refuses every remote caller;
+      whose turn it is and what that turn may do (the
+      `yolo-and-trust-stay-unbound` rule); a check that existed before the
+      diff and that the diff does not widen. Do NOT ask for a row on an
+      action because it is important or costs money.
+
   - id: a-wheel-install-job-pins-its-python
     blocking: false
     file-patterns:
@@ -2380,6 +2486,82 @@ custom-rules:
       `test_one_git_call_runs_its_hook_scan_under_the_sandbox`);
       tests in `test_git_config_hooks.py` and `test_worktree_create.py`;
       tests that run plain git.
+  - id: a-later-review-round-only-shrinks-the-list
+    blocking: true
+    file-patterns:
+      - ".github/scripts/review_rounds.py"
+      - ".github/scripts/review-round.sh"
+      - ".github/scripts/gpt-discovery.sh"
+      - ".github/review-prompts/gpt-*.md"
+      - ".github/review-prompts/opus-*.md"
+      - ".github/workflows/codex-review.yml"
+      - ".github/workflows/fork-gpt-review.yml"
+      - ".github/workflows/claude-review.yml"
+      - ".github/workflows/fork-opus-review.yml"
+      - ".github/workflows/design-review.yml"
+      - ".github/workflows/fork-design-review.yml"
+      - ".github/workflows/first-principles-review.yml"
+      - ".github/workflows/fork-first-principles-review.yml"
+    rule: |
+      One review run finds only part of the defects in a change. A lane that
+      reads the whole diff again on every push draws a new sample each time,
+      so a pull request never ends. The GPT and Opus lanes therefore keep an
+      open list, the Design and First Principles lanes keep the head they
+      passed, and `review_rounds.py` decides what a later round may still
+      block on. See "Review rounds" in docs/ci/ci-and-reviews.md.
+
+      - FLAG a change that lets a later round block on a new item in code the
+        author did not change since the last review, outside the dangerous
+        classes in `is_dangerous`.
+      - FLAG a change that raises `ROUND_LIMIT`, or that lets an ordinary item
+        block after it while the author is changing the item's file.
+      - FLAG a change that lets the adjudicator downgrade a finding anchored to
+        a `blocking: true` rule before review `WEIGH_RULES_FROM`, or that lets
+        a prompt decide when that is.
+      - FLAG a change that moves this decision from the script into a prompt.
+        A prompt asks; only the script keeps the list from growing.
+      - FLAG a change that closes an open item because a comment says `fixed`,
+        without the reviewer opening the code.
+      - FLAG a change that caps how many items a GPT or Opus review reports. A
+        later round does not look for an item that was held back.
+      - FLAG a change that makes GPT or Opus read the whole diff again because
+        the title or the description was edited.
+      - FLAG a change that runs a Design or First Principles model again after
+        a pass while the goal is the same and the change since the judged head
+        is within `stay_limit`, or that measures that change from the last push.
+      - FLAG a change that releases a fenced finding without an adjudicator
+        `FLAG` naming it and a footer that adds up, or that releases one on a
+        fork pull request.
+      - FLAG a change that carries a `BLOCK` to a later push, or that makes a
+        maintainer state one Design or First Principles decision again while
+        the goal and `stay_limit` still hold.
+      - FLAG a change that reads the memory line from anywhere but the second
+        line of the lane's own bot-authored comment, or that takes the scripts
+        or the prompts from the pull request instead of the base commit.
+
+      Allowed (do NOT flag): a missing or unreadable memory line leading to a
+      full first review; the fallback for a base commit without the scripts.
+  - id: reviews-read-recorded-decisions-from-the-base
+    blocking: true
+    file-patterns:
+      - ".github/scripts/project_memory.py"
+      - ".github/scripts/review-round.sh"
+      - ".github/review-prompts/project-memory.md"
+      - ".github/workflows/*review*.yml"
+    rule: |
+      `project_memory.py` picks the recorded decisions and running projects near
+      a change, and the GPT finder and its adjudicator get them. See
+      "Project memory" in docs/ci/ci-and-reviews.md.
+
+      - FLAG a change that takes a record, the script or the guide from the pull
+        request instead of the base commit. A pull request that can write its
+        own record can switch off the finding against it.
+      - FLAG a change that lets a record settle a finding the adjudication
+        fence withholds (security, a crash, data loss, a removed guard).
+      - FLAG a change that shows a `draft` as a decision, or an entry that a
+        newer one names on its `Supersedes:` line without that newer one, in the
+        list or in the RFC status list of First Principles (`--linked`).
+      - FLAG a change that makes a review fail because the list is missing.
   - id: an-agent-record-quotes-the-persons-permission
     blocking: true
     file-patterns:

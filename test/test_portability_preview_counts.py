@@ -2,7 +2,8 @@
 
 Each case builds an archive by hand, reads ``validate_import_zip``'s counts, then runs
 ``apply_import_zip(mode="merge")`` into an empty home and counts what it wrote. The two
-must agree, whatever the manifest says.
+must agree, whatever the manifest says. A Merge holds back every skill, so the skills are
+counted from a Replace of the same archive.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ def _archive(
 
 
 def _written(home: Path) -> dict[str, int]:
-    """What a Merge left in *home*, counted the way the preview names it."""
+    """What an import left in *home*, counted the way the preview names it."""
 
     def files(tree: str) -> list[Path]:
         root = home / tree
@@ -63,14 +64,24 @@ def _written(home: Path) -> dict[str, int]:
     }
 
 
+def _imported(tmp_path, monkeypatch, zip_path: Path, mode: str) -> dict[str, int]:
+    home = tmp_path / f"home-{mode}"
+    home.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    apply_import_zip(zip_path, mode=mode)
+    return _written(home)
+
+
 def _preview_and_merge(tmp_path, monkeypatch, zip_path: Path) -> tuple[dict, dict]:
     ok, error, manifest = validate_import_zip(zip_path)
     assert ok, error
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("KIROCREW_HOME", str(home))
-    apply_import_zip(zip_path, mode="merge")
-    return manifest["contents"], _written(home)
+    preview = manifest["contents"]
+    written = _imported(tmp_path, monkeypatch, zip_path, "merge")
+    assert written["skill_count"] == 0
+    if "skill_count" in preview:  # a memory bundle carries none, and has no Replace
+        replaced = _imported(tmp_path, monkeypatch, zip_path, "replace")
+        written["skill_count"] = replaced["skill_count"]
+    return preview, written
 
 
 def _assert_match(

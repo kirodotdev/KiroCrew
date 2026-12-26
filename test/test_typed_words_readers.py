@@ -207,6 +207,12 @@ READERS: dict[str, Reader] = {
     "src/kiro_crew/dashboard/chat_turn/turn_failures.py::_on_auth_required": Reader(
         {"_message_is_typed": 2}, 0, _PUT_BACK
     ),
+    "src/kiro_crew/dashboard/chat_turn/turn_settle.py::_refusal_echo_texts": Reader(
+        {"user_typed_message": 2},
+        0,
+        "compares the person's message with the final reply only to skip an echo in "
+        "a shadow log; it grants nothing",
+    ),
     "src/kiro_crew/dashboard/chat_turn/turn_locals.py::_ChatTurn.__init__": Reader(
         {"_carried_user_segment": 1, "_message_is_typed": 1},
         0,

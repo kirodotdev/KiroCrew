@@ -59,8 +59,8 @@ from kiro_crew.dashboard.session_directive_apply import (
     REFUSAL_WAKE_LOOP_ID_META_KEY,
 )
 from kiro_crew.dashboard.slot_queue_repository import (
+    APPROVAL_OPENER_KEY,
     RECOVERY_SENDER_KEY,
-    REPORT_AGENT_KEY,
     RESTORED_QUEUE_KEY,
     RESTORED_SEND_CHOSEN_KEY,
     batch_live_sender,
@@ -72,12 +72,11 @@ from kiro_crew.dashboard.state import (
     _displaying_slot,
 )
 from kiro_crew.history_schema import DELAYED_DELIVERY_META_KEY, HUMAN_TURN_META_KEY
+from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from contextlib import AbstractContextManager
 
-    from kiro_crew.cron_turn_agents import report_turn_note
     from kiro_crew.dashboard.chat_runner import (
         _PARKED_FOR_MEMORY,
         COMMANDS_OFF_META_KEY,
@@ -120,7 +119,6 @@ if TYPE_CHECKING:
         _requeued_steer_row,
         _retire_superseded_steer_row,
     )
-    from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
 
 
@@ -570,60 +568,6 @@ _RECOVERED_WAKE_KEY = "_recovered_wake"
 _RESTORED_RETRY_KEY = "_restored_retry"
 
 
-def stamp_reported_agent(slot: _ChatSlot, queue_id: str, agent: str | None) -> None:
-    """Mark the queued entry *queue_id* with the *agent* its turn reports as
-    (``cron_turn_agents.report_agent_of``), under :data:`REPORT_AGENT_KEY`; ``None`` for
-    one that is no report to a scheduled job.
-    """
-    if agent is None:
-        return
-    for entry in slot._queue:
-        if entry.get("id") == queue_id:
-            entry[REPORT_AGENT_KEY] = agent
-            return
-
-
-def reported_agent(entries: "tuple[dict, ...]") -> str | None:
-    """The agent a turn drained from *entries* reports to a scheduled job as, ``""`` for a
-    report of a job with no agent name, ``None`` for any other turn.
-
-    Only a turn drained from one sub-agent delivery entry has one: a person's or an
-    app's message never carries the key, an edit removes it, and a delivery never
-    merges.
-    """
-    if len(entries) != 1 or entries[0].get("kind") not in SUBAGENT_DELIVERY_KINDS:
-        return None
-    agent = entries[0].get(REPORT_AGENT_KEY)
-    return agent if isinstance(agent, str) else None
-
-
-def turn_reported_agent(turn: _ChatTurn) -> str | None:
-    """The agent *turn* reports as (:func:`reported_agent`), or ``None``.
-
-    None once another sender's words were put in front of its prompt or reached it
-    while it ran (``_carries_others_words``). A cold start's history replay counts,
-    as it can hold a stopped request; gateway notices do not.
-    """
-    if turn._carries_others_words:
-        return None
-    return reported_agent(turn._queued_entries)
-
-
-def turn_report_note(turn: _ChatTurn) -> AbstractContextManager[None]:
-    """The note *turn* holds while it streams (``cron_turn_agents.report_turn_note``).
-
-    It names :func:`turn_reported_agent`. When other words reach the turn and end
-    it, the turn carries them from then on, so a retry of it reports as no agent.
-    """
-
-    def _words_arrived() -> None:
-        turn._carries_others_words = True
-
-    return report_turn_note(
-        turn.slot.key, turn.session_key, turn_reported_agent(turn), on_words=_words_arrived
-    )
-
-
 def idle_slot_admits_drain(state: DashboardState, slot: _ChatSlot) -> bool:
     """Whether an injector may start the queued head of an idle *slot* now.
 
@@ -789,10 +733,10 @@ async def _start_next_queued_turn(
         _arm_parked_queue_drain(state, slot, notice=True)
         return False
 
-    # A card whose parked Shared Crew work a person stopped never runs. This
-    # is the only await in the drain that suspends, so it comes before the
-    # sweep below: every decision from there to the dequeue reads the slot as
-    # it is at the pop.
+    # A card whose parked Shared Crew work a person stopped never runs. This and
+    # the read after it are the only awaits in the drain that suspend, so they come
+    # before the sweep below: every decision from there to the dequeue reads the
+    # slot as it is at the pop.
     from kiro_crew.shared_crew.admission_entry import queued_work_ids
     from kiro_crew.shared_crew.admission_gate import installed_service
 
@@ -803,6 +747,17 @@ async def _start_next_queued_turn(
             if work_ids and await service._cancelled_parked(work_ids) is not None:
                 slot.queue_remove_by_id(item["id"])
                 state.broadcast_ws("queue_pop", {"slot": slot.key, "queue_id": item["id"]})
+
+    # What the store says of the webhook connections the queue names, for the two
+    # sweeps below. Read last, so access cut during the probes above is seen. A turn
+    # another drain started while the file was read runs first: this queue drains at
+    # its end.
+    from kiro_crew.dashboard import webhook_queue
+
+    task_before = slot.task
+    connections = await webhook_queue.read_connections(slot)
+    if connections and (slot.task is not task_before or slot.is_closing):
+        return False
 
     # Queued app text cannot be re-admitted on an ordinary reopened slot.
     # Automatic drains have no HTTP caller: settle the refused card with the
@@ -831,6 +786,7 @@ async def _start_next_queued_turn(
     # purge, the dequeue itself — must see only entries that may still deliver.
     _drop_stale_admissions(state, slot, selected_id=required_queue_id)
     _drop_stale_resource_wakes(state, slot)
+    webhook_queue.drop_ended(state, slot, connections)
     # The sweep may have dropped that recovery, leaving a new turn at the head.
     if (
         predecessor_actor
@@ -920,6 +876,7 @@ async def _start_next_queued_turn(
     # sweep, so this last synchronous point before the dequeue checks the wakes again,
     # and with them a health notice whose child ended or resumed while it waited.
     _drop_stale_resource_wakes(state, slot)
+    webhook_queue.drop_ended(state, slot, connections)
     _drop_stale_health_notices(state, slot)
     if not slot._queue:
         return False
@@ -1125,6 +1082,9 @@ async def _start_next_queued_turn(
                 slot.key,
                 exc_info=True,
             )
+    from kiro_crew.dashboard import approval_opener
+
+    approval_opener.narrow_queued(slot, consumed)
     directive_user_origin = bool(consumed) and all(
         item.get("_directive_user_origin") is True for item in consumed
     )
@@ -1139,6 +1099,20 @@ async def _start_next_queued_turn(
     # owner's would otherwise run them under the owner's crew-read authority.
     directive_owner_origin = bool(consumed) and all(
         item.get("_directive_owner_origin") is True for item in consumed
+    )
+    # A batch of the owner's and teammates' words holds the owner's turn rights in a
+    # session (``turn_entry`` adopts it): every entry is one or the other, and the
+    # turn names every teammate whose words it runs, each checked at every tool call.
+    directive_teammate_origin = (
+        merge_senders(*(item.get("_directive_teammate_origin") for item in consumed))
+        if bool(consumed)
+        and not directive_owner_origin
+        and all(
+            item.get("_directive_owner_origin") is True
+            or bool(merge_senders(item.get("_directive_teammate_origin")))
+            for item in consumed
+        )
+        else ()
     )
     if slot._stopping and not is_system_injection:
         slot.append(
@@ -1588,6 +1562,8 @@ async def _start_next_queued_turn(
     # Start and mirror plumbing too, read per entry below; neither says anything about the row.
     _drained_meta.pop(START_BACKGROUND_META_KEY, None)
     _drained_meta.pop(MIRROR_REPLY_ONLY_META_KEY, None)
+    _drained_meta.pop(webhook_queue.CONNECTION_META_KEY, None)
+    _drained_meta.pop(webhook_queue.ADMITTED_META_KEY, None)
     if "quote" in _drained_meta:
         # The row's quote record follows the row's text: as typed only when
         # every consumed entry is the human's own (`deliver_as_typed`), else
@@ -1692,7 +1668,11 @@ async def _start_next_queued_turn(
         _drained_meta[RESTORED_TURN_META_KEY] = True
     responsive_chat.stamp_turn_began(slot, consumed)
     current_row = responsive_chat.reusable_row(slot, consumed, next_msg)
-    if current_row is None:
+    if current_row is not None:
+        from kiro_crew.dashboard.external_turns import free_waiting_rows
+
+        free_waiting_rows(slot, consumed, current_row)
+    else:
         if row_role == "user" and "relay" in _drained_meta:
             _drained_meta[DELAYED_DELIVERY_META_KEY] = True
         if is_automation_steer:
@@ -1781,6 +1761,9 @@ async def _start_next_queued_turn(
         _run_kwargs["_directive_source_channels"] = _source_channels
     if _live_sender := batch_live_sender(consumed):
         _run_kwargs["_live_sender_key"] = _live_sender
+    # A late approval answers the turn it was passed on to alone, so never a batch.
+    if len(consumed) == 1 and (_opener := consumed[0].get(APPROVAL_OPENER_KEY)):
+        _run_kwargs["_approval_opener"] = _opener
     if any(responsive_chat.priority_entry(item) for item in consumed):
         _run_kwargs["_responsive_human"] = True
         _run_kwargs["_responsive_protected"] = any(
@@ -1914,6 +1897,7 @@ async def _start_next_queued_turn(
     # this turn's own call, so it ends with this dispatch (``turn_entry`` adopts
     # it only for a user-sent opener).
     _run_kwargs["_directive_owner_origin"] = directive_owner_origin
+    _run_kwargs["_directive_teammate_origin"] = directive_teammate_origin
     from kiro_crew.tracing import steps as trace_steps
     from kiro_crew.tracing import subagents as trace_subagents
     from kiro_crew.tracing import workflows as trace_workflows

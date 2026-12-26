@@ -29,6 +29,8 @@ import { AGENT_SANDBOX_HIGHLIGHT_ANCHOR, DEFAULT_CREWMATE_HIGHLIGHT_ANCHOR, DESK
  * another one. `settingHighlightAliases.test.ts` pins it over every key.
  */
 const LEGACY_ID_EXACT: Record<string, string> = {
+  // The preview switch became the one switch for every webhook on Settings > Webhooks.
+  'developer.webhooks': 'webhooks.accept-webhooks',
   'voice.aws-profile': 'voice.aws-profile-transcribe',
   'voice.aws-region': 'voice.aws-region-transcribe',
   'voice.aws-profile-2': 'voice.aws-profile-amazon-polly',
@@ -109,6 +111,7 @@ const LEGACY_ID_EXACT: Record<string, string> = {
   'developer.kas-background-jobs': 'chat.move-long-commands-to-the-background-automatically',
   'developer.kiro-agent-background-jobs': 'chat.move-long-commands-to-the-background-automatically',
   'developer.move-long-commands-to-the-background-automatically': 'chat.move-long-commands-to-the-background-automatically',
+  'developer.summarize-long-kiro-agent-chats-ahead-of-time': 'chat.compact-long-chats-in-the-background',
   'developer.kas-sub-agents': 'developer.kiro-agent-sub-agents',
 }
 

@@ -27,6 +27,9 @@ from kiro_crew.apps.pods_grant import GRANT_FAMILY as PODS_GRANT_FAMILY
 from kiro_crew.apps.pull_requests_grant import GRANT_FAMILY as PULL_REQUESTS_GRANT_FAMILY
 from kiro_crew.apps.slack_grant import GRANT_FAMILY as SLACK_GRANT_FAMILY
 from kiro_crew.apps.unattended_grant import GRANT_FAMILY as UNATTENDED_GRANT_FAMILY
+from kiro_crew.apps.webhook_connections_grant import (
+    GRANT_FAMILY as WEBHOOK_CONNECTIONS_GRANT_FAMILY,
+)
 from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
@@ -105,8 +108,8 @@ _LEFT_TO_ANOTHER_READING: dict[str, str] = {
 #:   for the owner's approval on the app's page (``app_agent_tools.ceiling_entries``);
 #: - ``workflows``: held to the copy's list by :func:`widening_refusal`, its approval
 #:   read at each start (``workflows_sdk``);
-#: - ``members``, ``slack`` and ``pullRequests``: the flag held to the copy's, the
-#:   approval read on every call; on a built-in it is the copy's own
+#: - ``members``, ``slack``, ``pullRequests`` and ``webhookConnections``: the flag held to
+#:   the copy's, the approval read on every call; on a built-in it is the copy's own
 #:   (``manager.builtin_approved_grants``);
 #: - ``unattended``, ``pods`` and ``hosts``: the flag held to the copy's, the approval read
 #:   before every unattended task and on every ``ctx.pods`` and ``ctx.hosts`` call
@@ -133,6 +136,7 @@ ADOPTION_CARRIED_FAMILIES = (
     PODS_GRANT_FAMILY,
     PULL_REQUESTS_GRANT_FAMILY,
     HOSTS_GRANT_FAMILY,
+    WEBHOOK_CONNECTIONS_GRANT_FAMILY,
 )
 
 #: The carried families only the owner approves, even on a built-in: a built-in's copy

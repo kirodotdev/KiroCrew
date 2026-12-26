@@ -165,8 +165,6 @@ describe('RadioChipGroup — behaviour', () => {
  * `aria-pressed` and are not listed.
  */
 const CONVERTED = [
-  'apps/aws-control/DrivePageFileDialogs.tsx',
-  'apps/aws-control/DrivePageLibrary.tsx',
   'apps/crew-companion/PanelViews.tsx',
   'components/workflows/WorkflowsRuns.tsx',
   'components/FileRenderers.tsx',

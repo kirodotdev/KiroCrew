@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         _body_err_code,
         _probe_persisted_session,
         _sel,
+        _slack_post_sender,
         binary_content_is_flagged,
         config_loader,
         effective_session_key,
@@ -30,7 +31,7 @@ if TYPE_CHECKING:
         redaction_seams,
         redaction_switch,
         refuses,
-        safe_read_file_bytes,
+        safe_read_file_bytes_nolink,
         upload_destination,
         wide_content_is_flagged,
     )
@@ -249,8 +250,18 @@ def _gate_upload_file(
             None,
             None,
         )
+
+    root = allowed_outbox if resolved.is_relative_to(allowed_outbox) else allowed_workspace
     try:
-        raw = safe_read_file_bytes(str(resolved))
+        # The opened descriptor must still lie under the root checked above, so a
+        # file swapped for a link after that check is judged where it really is. A
+        # hardlinked file is admitted as before: its bytes get the same scans below.
+        raw = safe_read_file_bytes_nolink(
+            str(resolved),
+            str(root),
+            within_root_is_canonical=True,
+            admit_hardlinked=lambda _path, _data: True,
+        )
     except FileTooLargeError as e:
         _audit_denial(f"file_too_large: {e}")
         return (
@@ -433,6 +444,12 @@ async def api_slack_upload_file(request: web.Request) -> web.Response:
     # free of both the Slack handler's config dependency and the ``dashboard``
     # package ``messaging.upload_gate`` may not import.
     session_key = request.headers.get("X-Session-Key", "").strip()
+    # Asked once, before the destination: the code-channel rung below needs it, and
+    # so does the post record. Asking it after resolve_slack would add an await
+    # between that function's tracked-channel answer and the upload.
+    caller_attested = await asyncio.to_thread(
+        upload_destination.code_channel_caller_attested, request, session_key
+    )
     destination = await upload_destination.resolve_slack(
         state,
         slack,
@@ -446,9 +463,7 @@ async def api_slack_upload_file(request: web.Request) -> web.Response:
     if (
         isinstance(destination, upload_destination.SlackTarget)
         and destination.workdir
-        and not await asyncio.to_thread(
-            upload_destination.code_channel_caller_attested, request, session_key
-        )
+        and not caller_attested
     ):
         # The rung authorizes by the caller's session: a declared key the
         # transport does not attest names somebody else's code channel.
@@ -529,14 +544,18 @@ async def api_slack_upload_file(request: web.Request) -> web.Response:
         # Every rung uploads the bytes the gate scanned (the code-channel rung
         # also matched them to the session's source), never the path, which any
         # session can rewrite after the check.
-        await slack.upload_file(
-            destination.channel,
-            destination.thread_ts,
-            raw,
-            filename,
-            filename,
-            initial_comment=initial_comment,
-        )
+        # Recorded under the session the transport attests, else unknown, as the
+        # send-message leg records it; an app's upload is the app's own.
+        attested = caller_attested and not request.get("app")
+        with _slack_post_sender(session_key if attested else ""):
+            await slack.upload_file(
+                destination.channel,
+                destination.thread_ts,
+                raw,
+                filename,
+                filename,
+                initial_comment=initial_comment,
+            )
         _audit_file_send(
             leg="slack",
             outcome="completed",

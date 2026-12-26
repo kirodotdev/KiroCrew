@@ -3005,8 +3005,11 @@ compaction restart. A Side Chat or reply thread opened on an incognito or tempor
 chat starts its own session with `include_memory=False`, so it gets the same envelope;
 the Side Chat's binding carries that restriction, so a side session kept from before
 the parent was tightened is destroyed and cold-started (a thread cold-starts every
-turn). Not covered: a live chat tightened to incognito or temporary while its claude
-session runs, which keeps the envelope it started with until its next `session/new`.
+turn). A chat that others read (`is_shared_session_key`: a group's on Webex, Feishu or
+WhatsApp, or a channel guest's) gets the same envelope on every start and never takes a
+warm-pool child, so what the owner's own chats saved for a project stays out of it. Not
+covered: a live chat tightened to incognito or temporary while its claude session runs,
+which keeps the envelope it started with until its next `session/new`.
 Contract tests: `test_claude_auto_memory_envelope.py`.
 
 ### `/clear` is answered by the dashboard

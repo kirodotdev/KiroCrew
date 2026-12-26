@@ -58,6 +58,7 @@ from kiro_crew.discord.transport_dispatch_model_picker import (
 from kiro_crew.messaging.dispatch import inbound_permitted
 from kiro_crew.messaging.identity import channel_inbound_permitted, channel_outbound_permitted
 from kiro_crew.messaging.transport import InboundMessage
+from kiro_crew.row_cut import cut_text
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 
@@ -746,7 +747,7 @@ def _quoted_message_turn(target: "DiscordTargetMessage") -> str:
     else:
         kind = ""
     author = f" from <@{target.author_id}>{kind}" if target.author_id else kind
-    body, _ = redact_exfiltration_urls(target.text[:_QUOTE_MAX_CHARS])
+    body, _ = redact_exfiltration_urls(cut_text(target.text, _QUOTE_MAX_CHARS))
     body, _ = redact_credentials(body)
     # Every quoted line is indented four columns, which the prompt builder reads
     # as literal text (``image_refs.mask_literal_spans``): a path in the quote
