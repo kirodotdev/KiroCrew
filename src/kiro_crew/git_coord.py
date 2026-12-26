@@ -20,7 +20,7 @@ try:  # Windows-only module; absent on POSIX.
 except ImportError:  # pragma: no cover - POSIX
     msvcrt = None  # type: ignore[assignment]
 
-from kiro_crew import git_coord_output, platform_compat
+from kiro_crew import git_coord_nested, git_coord_output, platform_compat
 from kiro_crew.git_worktree_scope import git_path_output
 from kiro_crew.sandbox import (
     create_subprocess_limited,
@@ -482,11 +482,12 @@ async def commit_step(run: Project, step: Task) -> str:
 
     No-op (returns "") when the run has no git workspace, or when ``work_dir``
     is not the run's own worktree (see :func:`_git_runs_in_own_worktree`).
-    A commit that raises sets ``step.uncommitted_work`` while the worktree
-    holds changes. ``git add -A`` stages all that git does not ignore, so a
-    commit that succeeds, or finds nothing to commit, clears every mark, the run's
-    ``keep_worktree`` too.
-    One commit of a run runs at a time (:data:`_COMMIT_LOCKS`).
+    A commit that raises sets ``step.uncommitted_work`` and ``step.commit_failed``
+    while the worktree holds changes. ``git add -A`` stages all that git does not ignore, so a
+    commit that succeeds, or finds nothing to commit, clears the run's
+    ``keep_worktree`` and every step's mark, unless the branch then holds a nested
+    repository only as a pointer (``git_coord_nested.holds_a_nested_repo_pointer``), which keeps
+    the step marks but clears every ``commit_failed``. One commit of a run runs at a time (:data:`_COMMIT_LOCKS`).
     """
     if not _git_runs_in_own_worktree(run):
         return ""
@@ -499,7 +500,7 @@ async def _commit_in_turn(run: Project, step: Task) -> str:
     step.commit_sha = ""
     # ``keep_worktree``: an error told the user that work no commit took is in this folder.
     step.commit_carries_passed_work = run.keep_worktree or any(
-        t.uncommitted_work and t.status is TaskStatus.PASSED for t in run.tasks if t is not step
+        t.commit_failed and t.status is TaskStatus.PASSED for t in run.tasks if t is not step
     )
     try:
         await _git_effect(run.work_dir, "add", "-A")
@@ -508,10 +509,17 @@ async def _commit_in_turn(run: Project, step: Task) -> str:
         if head_tree != idx_tree:
             await _git_effect(run.work_dir, "commit", "-m", f"step {step.index}: {step.title}")
     except Exception:
-        step.uncommitted_work = await _worktree_has_changes(run)
+        step.uncommitted_work = step.commit_failed = await _worktree_has_changes(run)
         raise
+    # The branch can hold a nested repository only as a pointer, so its files stay
+    # marked as this step's, every passed step's and any step's already marked (one
+    # still in review) while a commit holds one.
+    pointer_only = await git_coord_nested.holds_a_nested_repo_pointer(run.work_dir, _git)
     for task in run.tasks:
-        task.uncommitted_work = False
+        task.uncommitted_work = pointer_only and (
+            task is step or task.status is TaskStatus.PASSED or task.uncommitted_work
+        )
+        task.commit_failed = False
     run.keep_worktree = False
     if head_tree == idx_tree:
         return ""
@@ -850,7 +858,11 @@ async def _worktree_has_changes(run: Project) -> bool:
 
 
 def keeps_worktree(run: Project) -> bool:
-    """True when the run's worktree holds a passed step's work that no commit took.
+    """True when the run's worktree holds what no commit of the run took.
+
+    That is a passed step whose commit failed, or a nested repository the branch holds
+    only as a pointer or, in a folder the repository ignores, not at all
+    (``git_coord_nested.holds_a_nested_repo_pointer``).
 
     :func:`finalize` keeps such a worktree, and the completion notice
     (``task_reporter.format_completion_summary``) names it as the folder.

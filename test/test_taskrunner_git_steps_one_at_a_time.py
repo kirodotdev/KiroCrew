@@ -697,7 +697,7 @@ async def test_a_re_run_back_at_the_files_the_step_began_with_is_reviewed(
     step = Step(index=1, title="write b", description="b.txt")
     run = await _git_run(tmp_path, step)
     earlier = Step(index=2, title="write a", description="a.txt", status=StepStatus.PASSED)
-    earlier.uncommitted_work = True
+    earlier.uncommitted_work = earlier.commit_failed = True
     run.tasks.append(earlier)
     (Path(run.work_dir) / "a.txt").write_text("made")
     turns: list[int] = []

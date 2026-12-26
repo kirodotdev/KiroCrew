@@ -173,7 +173,8 @@ async def test_the_notice_names_the_kept_folder_and_says_the_work_is_uncommitted
     assert named in lines, done[0]
     at = lines.index(named)
     assert lines[at + 1 : at + 3] == [
-        "Not committed: a step's commit failed, so its work is only in this folder",
+        "Worktree kept: it holds a step's uncommitted work or a nested git repository,"
+        " which the branch does not",
         f"Branch: `{run.branch_name}` (checked out in that folder)",
     ]
     assert (Path(run.worktree_path) / "cart.py").is_file()
@@ -405,14 +406,39 @@ def test_the_mark_survives_a_restart_and_is_left_out_when_unset(tmp_path: Path) 
     run.tasks = _two_steps()
     for step in run.tasks:
         step.status = StepStatus.PASSED
-    run.tasks[0].uncommitted_work = True
+    run.tasks[0].uncommitted_work = run.tasks[0].commit_failed = True
     runner._runs[run.task_id] = run
     runner._persist_runs()
 
     rows = json.loads(runner._runs_path().read_text(encoding="utf-8"))
     details = rows[0]["task_details"]
     assert details[0].get("uncommitted_work") is True
-    assert "uncommitted_work" not in details[1]
+    assert "uncommitted_work" not in details[1] and "commit_failed" not in details[1]
+    assert details[0].get("commit_failed") is True
     reloaded = TaskRunner(sessions=MagicMock(), auto_test=False, work_dir=tmp_path)
     reloaded._load_runs()
     assert [t.uncommitted_work for t in reloaded._runs["kept"].tasks] == [True, False]
+    assert [t.commit_failed for t in reloaded._runs["kept"].tasks] == [True, False]
+
+
+def test_a_row_saved_before_the_failed_commit_flag_reads_its_mark_as_a_failed_commit(
+    tmp_path: Path,
+) -> None:
+    """A nested repository's mark is saved with the flag off, so it stays a mark only."""
+    runner = TaskRunner(sessions=MagicMock(), auto_test=False, work_dir=tmp_path)
+    run = TaskRun(spec_path="", spec_content="s", task_id="kept", status="paused")
+    run.tasks = _two_steps()
+    for step in run.tasks:
+        step.status = StepStatus.PASSED
+        step.uncommitted_work = True
+    runner._runs[run.task_id] = run
+    runner._persist_runs()
+
+    path = runner._runs_path()
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    assert [d["commit_failed"] for d in rows[0]["task_details"]] == [False, False]
+    del rows[0]["task_details"][0]["commit_failed"]
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    reloaded = TaskRunner(sessions=MagicMock(), auto_test=False, work_dir=tmp_path)
+    reloaded._load_runs()
+    assert [t.commit_failed for t in reloaded._runs["kept"].tasks] == [True, False]

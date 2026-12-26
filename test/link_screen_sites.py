@@ -191,6 +191,8 @@ DECLARED_SITES = frozenset(
         ("frontend.py", "_point_static_dist_at"),
         ("frontend.py", "_sweep_staged_locked"),
         ("frontend.py", "ensure_dev_dist_symlink"),
+        ("git_coord_nested.py", "_any_folder_holds_files"),
+        ("git_coord_nested.py", "_any_holds_a_git_entry"),
         ("github_runner.py", "windows_link_hop_dirs"),
         ("history.py", "ConversationLog.delete_memory_consolidation_session"),
         ("history_archive_text.py", "finish_staged_archives"),

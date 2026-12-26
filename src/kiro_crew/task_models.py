@@ -105,8 +105,13 @@ class Task:
     start_sha: str = ""
     # The files at that point, uncommitted ones included (git_coord.snapshot). In memory only.
     start_tree: str = ""
+    # Set when the step's commit failed while the worktree held changes, and cleared by
+    # the run's next commit that succeeds or finds nothing to commit. Unlike
+    # ``uncommitted_work``, a nested repository the branch holds only as a pointer
+    # never sets it: that repository's files reach no commit of the run.
+    commit_failed: bool = False
     # That commit also took files of an earlier step that no commit had taken yet (a passed
-    # step's ``uncommitted_work``, or ``Project.keep_worktree``), so git_coord.revert_step
+    # step's ``commit_failed``, or ``Project.keep_worktree``), so git_coord.revert_step
     # leaves it. In memory only.
     commit_carries_passed_work: bool = False
 
