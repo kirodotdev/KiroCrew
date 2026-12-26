@@ -42,13 +42,28 @@ _STUB_MESSAGE = _STUB.replace(f"range({_LINES})", "range(3)").replace("exit(3)",
 _STUB_BULK = _STUB.replace(f"range({_LINES})", "range(1)").replace("f'line {i:05d}'", "'x' * 2**20")
 #: The message stand-in, naming the UTF-8 mode of the interpreter that runs the CLI.
 _STUB_MODE = _STUB_MESSAGE.replace("write('note')", "write(f'utf8_mode={sys.flags.utf8_mode} ')")
+#: A stand-in CLI for a stream that is lost, under the whole entry or under ``run_cli`` alone. The
+#: entry's port check, a ``run_cli`` of its own, already spares a command a stderr gone by then.
+_STUB_ENTRY = (
+    "import sys\nfrom kiro_crew import _bootstrap\ndef cli():\n    {body}\n"
+    "_bootstrap._import_cli = lambda: cli\nsys.argv[0] = 'kirocrew'\n_bootstrap.main()\n"
+)
+_STUB_RUN = (
+    "import sys\nfrom kiro_crew import _bootstrap\ndef cli():\n    {body}\n"
+    "_bootstrap.run_cli(cli)\n"
+)
+#: The console script with its one argument as the body: the real CLI, not a stand-in.
+_REAL_CLI = _SCRIPT.replace("sys.argv[0] = 'kirocrew'", "sys.argv = ['kirocrew', '{body}']")
+_ERR_BODY = "print('answer'); print('bad', file=sys.stderr); sys.exit(1)"
 #: Ahead of a case's code, a restart that cannot exec: there is no such interpreter.
 _NO_EXEC = "import sys; sys.executable = '/nonexistent/python'\n"
 _NOT_A_NUMBER = ("is not a valid integer", "numeric")
 _OUT_OF_RANGE = ("is outside the valid port range 1-65535", "bindable")
 
 #: name -> argv, KIROCREW_PORT, reader: ``read`` reads to the end, ``first`` one line then leaves
-#: (``| head -1``), ``gone`` left before the start, and ``both`` is ``gone`` with stderr (``2>&1``).
+#: (``| head -1``), ``gone`` left before the start, ``both`` is ``gone`` with stderr (``2>&1``),
+#: ``err`` is stderr's reader alone gone, ``closed`` starts with no stdout at all (``>&-``), and
+#: ``closed-err`` is ``closed`` with stderr's reader gone.
 _CASES: dict[str, tuple[list[str], str | None, str]] = {
     "module-abc": (["-m", "kiro_crew", "status"], "abc", "read"),
     "module-empty": (["-m", "kiro_crew", "status"], "", "read"),
@@ -66,7 +81,28 @@ _CASES: dict[str, tuple[list[str], str | None, str]] = {
     "stub-message": (["-c", _STUB_MESSAGE, "status"], None, "gone"),
     "stub-bulk": (["-c", _STUB_BULK, "status"], None, "gone"),
     "stub-read": (["-c", _STUB, "status"], "65535", "read"),
+    "stub-err": (["-c", _STUB_RUN.format(body=_ERR_BODY)], None, "err"),
 }
+#: name -> the stand-in, its body, reader, exit status. POSIX only: Windows has no ``>&-``, and
+#: there a stderr that has not failed a write is not asked whether its reader left.
+_STATUS_CASES: dict[str, tuple[str, str, str, int]] = {
+    "closed-printed": (_STUB_ENTRY, "print('answer')", "closed", 1),
+    "closed-printed-exit-0": (_STUB_ENTRY, "print('answer'); sys.exit(0)", "closed", 1),
+    "closed-printed-exit-3": (_STUB_ENTRY, "print('answer'); sys.exit(3)", "closed", 3),
+    "closed-silent": (_STUB_ENTRY, "pass", "closed", 0),
+    # argparse sends help to stderr when sys.stdout is None; the stand-in counts it as lost.
+    "closed-help": (_REAL_CLI, "--help", "closed", 1),
+    "closed-err-printed": (_STUB_ENTRY, "print('answer')", "closed-err", 1),
+    "err-entry": (_STUB_ENTRY, _ERR_BODY, "err", 1),
+    "err-usage": (_STUB_RUN, "import argparse; argparse.ArgumentParser().error('bad')", "err", 2),
+    "err-message": (_STUB_RUN, "sys.exit('stop')", "err", 1),
+    "err-silent": (_STUB_RUN, "print('answer')", "err", 0),
+}
+if sys.platform != "win32":
+    _CASES.update(
+        (name, (["-c", stub.format(body=body), "status"], None, reader))
+        for name, (stub, body, reader, _) in _STATUS_CASES.items()
+    )
 #: Under the C locale with UTF-8 mode off an entry restarts itself in UTF-8 mode first, unless the
 #: exec fails (``no-exec``). Linux only: macOS file names are always UTF-8; Windows never restarts.
 _RESTART_ENV = {"LC_ALL": "C", "PYTHONUTF8": "0"}
@@ -91,11 +127,16 @@ for case in cases:
         read_end, out = os.pipe()
         os.close(read_end)
         err = out if reader == "both" else err
+    if reader in ("err", "closed-err"):
+        read_end, err = os.pipe()
+        os.close(read_end)
+    argv = [sys.executable, *case["argv"]]
+    if reader in ("closed", "closed-err"):
+        argv = ["/bin/sh", "-c", 'exec "$@" >&-', "sh", *argv]
     started = time.monotonic()
-    proc = subprocess.Popen([sys.executable, *case["argv"]], env={**os.environ, **case["env"]},
-                            stdout=out, stderr=err)
-    if out != subprocess.PIPE:
-        os.close(out)
+    proc = subprocess.Popen(argv, env={**os.environ, **case["env"]}, stdout=out, stderr=err)
+    for end in {out, err} - {subprocess.PIPE}:
+        os.close(end)
     killer = threading.Timer(max(deadline - started, 0.0), proc.kill)
     killer.start()
     if reader == "first":
@@ -170,7 +211,10 @@ def test_either_entry_gives_an_unusable_port_the_plain_refusal(verdicts, case, r
     ], verdict
 
 
-@pytest.mark.parametrize("case", [n for n, (*_, reader) in _CASES.items() if reader != "read"])
+@pytest.mark.parametrize(
+    "case",
+    [n for n, (*_, reader) in _CASES.items() if reader != "read" and n not in _STATUS_CASES],
+)
 def test_a_reader_that_leaves_ends_the_command_quietly_with_141(verdicts, case) -> None:
     """128 + SIGPIPE, as a shell reports it, on every OS, and module-help-gone's padded port
     reaches the CLI. A ``both`` case's stderr is the closed pipe too: its status is all it shows."""
@@ -200,3 +244,21 @@ def test_a_reader_that_reads_to_the_end_gets_all_of_it_and_the_exit_status(verdi
     verdict = verdicts["stub-read"]
     assert (verdict["rc"], verdict["err"]) == (3, "note"), verdict
     assert verdict["out"].splitlines() == [f"line {i:05d}" for i in range(_LINES)]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the cases are POSIX shell redirections")
+@pytest.mark.parametrize("case", _STATUS_CASES)
+def test_a_lost_stream_leaves_a_status_that_says_what_happened(verdicts, case) -> None:
+    """A success whose output a closed stdout lost is a failure; one that printed nothing is not.
+    A gone stderr reader keeps the command's own status, not CPython's 120 for a failed flush."""
+    verdict, (_, body, reader, status) = verdicts[case], _STATUS_CASES[case]
+    assert verdict["rc"] == status, verdict
+    note = "kirocrew: stdout is closed, so the output was lost"
+    noted = (reader, status) == ("closed", 1)
+    assert verdict["err"].splitlines() == ([note] if noted else []), verdict
+    arrives = reader == "err" and "answer" in body
+    assert verdict["out"].splitlines() == (["answer"] if arrives else []), verdict
+
+
+def test_a_stderr_reader_that_left_does_not_cost_stdout_its_output(verdicts) -> None:
+    assert verdicts["stub-err"]["out"].splitlines() == ["answer"], verdicts["stub-err"]

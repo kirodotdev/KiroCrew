@@ -295,7 +295,7 @@ def test_a_broken_pipe_ends_quietly_only_when_stdouts_own_reader_left(
     os.close(err_fd)
     assert (tmp_path / "err").read_bytes() == b"kept"
     # A retry that goes through spares stderr Windows' no-byte write, which a reader may end on.
-    assert err.fileno.called == (sys.platform == "win32" and reader_left and fails == 2)
+    assert err.fileno.called == (sys.platform == "win32" and fails == 2)
     if not reader_left:
         assert os.read(read_end, 64) == printed.encode()
         os.close(read_end)

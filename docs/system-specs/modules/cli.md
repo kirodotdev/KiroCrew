@@ -216,6 +216,8 @@ The exception is an unusable `KIROCREW_PORT` (not an integer, or outside 1-65535
 
 `_bootstrap.run_cli` runs the port refusal, the bare `--version` answer and the CLI. A write there that fails as the reader left (`kirocrew doctor | head -1`) ends quietly with exit 141 (128 + SIGPIPE), no signal handler, if stdout's own flush fails too or `poll()` says its reader left (on Windows a no-byte write alone decides): stdout, and stderr if that holds for it, go to `os.devnull`. On Windows stderr gets that no-byte write only if a second flush of it fails too, as a reader still there may take it as the end.
 
+If only stderr's reader left, stdout keeps its output and stderr goes to `os.devnull`: one gone before the command starts, or a command that reached its exit, keeps the command's own status, and a stderr write that fails midway ends it with 141. On Windows that holds only once a write to stderr has failed. Started with stdout closed (`>&-`, not Windows), a command that printed something and would have succeeded says on stderr that the output was lost and exits 1; one that printed nothing, or failed, keeps its status.
+
 ## Gateway mise environment
 
 Before starting services, `cli_server._gateway()` calls `env.activate_mise()`.
