@@ -24,6 +24,8 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/themes/{slug}", handlers.api_theme_detail)
     app.router.add_put("/api/themes/{slug}", handlers.api_theme_detail)
     app.router.add_delete("/api/themes/{slug}", handlers.api_theme_detail)
+    # Re-install an installed pack from the source its install recorded.
+    app.router.add_post("/api/themes/{slug}/refresh", handlers.api_themes_refresh)
     # Installed-theme asset serving (L1/L2)
     app.router.add_get("/api/theme/{slug}/assets/{path:.+}", handlers.api_theme_asset)
     app.router.add_get("/api/theme/{slug}/overlay/{id}", handlers.api_theme_overlay)
