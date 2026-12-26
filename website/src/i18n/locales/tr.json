@@ -11455,7 +11455,8 @@
         "workflow_no_reply": "Kiro Agent bu sohbette iş akışına yanıt vermedi.",
         "terminal_output_not_queued_full": "Ajanın ihtiyacı varsa komutun çıktısını mesajına yapıştır.",
         "terminal_output_not_queued_secret": "Ajanın ihtiyacı varsa çıktıyı kendin yapıştır. Bir parola ya da anahtara benziyordu.",
-        "program_wake_failed": "Bu bot, programınızın isteğinde (ref: {{ref}}) başarısız oldu ve yeniden denemeyecek. Botun şimdiye kadar ne yaptığını kontrol edin, ardından programınızın isteği yeniden göndermesini sağlayın."
+        "program_wake_failed": "Bu bot, programınızın isteğinde (ref: {{ref}}) başarısız oldu ve yeniden denemeyecek. Botun şimdiye kadar ne yaptığını kontrol edin, ardından programınızın isteği yeniden göndermesini sağlayın.",
+        "webhook_message_waiting": "Webhook ayarları okunamadığı için bir webhook mesajı bekliyor. Ayarlar yeniden okunabildiğinde çalışır."
       },
       "initialPrompt": {
         "copied": "Kopyalandı",
@@ -21746,7 +21747,8 @@
         "error_bot_gone": "Bu Bot açılamadı. Başka bir Bot seçin.",
         "error_agent_gone": "Bu ajan yüklü değil. Başka bir ajan seçin.",
         "error_expired": "Bu bağlantının süresi doldu. Yenisini oluşturun.",
-        "error_removed": "Bu bağlantı kaldırılmış."
+        "error_removed": "Bu bağlantı kaldırılmış.",
+        "still_needed": "Hâlâ gerekli: {{name}}"
       },
       "weixinPanel": {
         "allowed_user_ids": "İzin verilen kullanıcı kimlikleri",
@@ -21855,15 +21857,19 @@
         "last_check_failed": "Son kontrol başarısız oldu",
         "paused_needs_access": "Oturum açmanız veya izin vermeniz gerekiyor",
         "paused_target_gone": "Sohbeti, Bot'u veya ajanı artık yok",
-        "paused_kept_failing": "Kontrolleri sürekli başarısız oldu",
+        "paused_by_hand": "Elle duraklatıldı",
+        "paused_after_failures": "Hatalardan sonra duraklatıldı",
+        "failed_not_found": "Kontrol edilecek şey bulunamadı",
+        "failed_invalid": "Ayarları çalışmıyor",
+        "failed_rate_limited": "Hizmet yavaşlamamızı istedi",
         "delete": "Sil",
         "delete_confirm": "“{{name}}” silinsin mi?",
         "could_not_read": "İzlemeleriniz okunamadı. Ağ geçidinin çalıştığını kontrol edin",
         "could_not_create": "İzleme oluşturulamadı",
         "test_failed": "Test başarısız oldu",
-        "already_there": "Zaten vardı, ajanı uyandırmaz: {{total}}",
-        "there_now": "Şu anda bulunan: {{total}}",
-        "new_since": "Son kontrolden beri yeni: {{total}}",
+        "already_there": "Zaten vardı: {{total}}",
+        "new_items": "Yeni: {{total}}",
+        "partial": "Bazı eski açık istekler izlenmiyor. Bunlardan birindeki ilk değişiklik ajanı uyandırmaz.",
         "what": "Ne izlensin",
         "wake": "Kim uyandırılsın",
         "to": "Uyandırır: {{name}}",

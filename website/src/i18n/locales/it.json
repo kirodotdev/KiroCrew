@@ -10964,7 +10964,8 @@
         "resource_wake_budget_paused": "L’abbonamento alla risorsa {{subscription}} su {{server}} ha raggiunto i suoi {{limit}} risvegli per il {{day}} (UTC) ed è in pausa fino al prossimo giorno UTC. Gli aggiornamenti nel frattempo vengono riuniti in un unico risveglio dopo la pausa.",
         "terminal_output_not_queued_full": "Incolla l'output del comando nel tuo messaggio se l'agente ne ha bisogno.",
         "terminal_output_not_queued_secret": "Incolla tu l'output se l'agente ne ha bisogno. Sembrava una password o una chiave.",
-        "program_wake_failed": "Questo bot non è riuscito a completare la richiesta del tuo programma (ref: {{ref}}) e non riproverà. Controlla cosa ha già fatto, poi fai inviare di nuovo la richiesta dal tuo programma."
+        "program_wake_failed": "Questo bot non è riuscito a completare la richiesta del tuo programma (ref: {{ref}}) e non riproverà. Controlla cosa ha già fatto, poi fai inviare di nuovo la richiesta dal tuo programma.",
+        "webhook_message_waiting": "Un messaggio webhook è in attesa perché non è possibile leggere le impostazioni dei webhook. Verrà eseguito quando saranno di nuovo leggibili."
       },
       "turnBlock": {
         "earlier_step_many": "{{count}} passaggi precedenti",
@@ -20581,7 +20582,8 @@
         "error_bot_gone": "Impossibile aprire quel Bot. Scegli un altro Bot.",
         "error_agent_gone": "Quell'agente non è installato. Scegli un altro agente.",
         "error_expired": "Questa connessione è scaduta. Creane una nuova.",
-        "error_removed": "Questa connessione è stata rimossa."
+        "error_removed": "Questa connessione è stata rimossa.",
+        "still_needed": "Manca ancora: {{name}}"
       },
       "connectionsPanel": {
         "sign_ins_title": "Accessi MCP",
@@ -20665,15 +20667,19 @@
         "last_check_failed": "L'ultimo controllo non è riuscito",
         "paused_needs_access": "Serve il tuo accesso o la tua autorizzazione",
         "paused_target_gone": "La sua chat, il suo Bot o il suo agente non esiste più",
-        "paused_kept_failing": "I suoi controlli continuavano a non riuscire",
+        "paused_by_hand": "In pausa manualmente",
+        "paused_after_failures": "In pausa dopo errori",
+        "failed_not_found": "Ciò che controlla non è stato trovato",
+        "failed_invalid": "Le sue impostazioni non funzionano",
+        "failed_rate_limited": "Il servizio ha chiesto di rallentare",
         "delete": "Elimina",
         "delete_confirm": "Elimina «{{name}}»?",
         "could_not_read": "Impossibile leggere le tue sorveglianze. Controlla che il gateway sia in esecuzione",
         "could_not_create": "Impossibile creare la sorveglianza",
         "test_failed": "Il test non è riuscito",
-        "already_there": "Già presenti, non svegliano l'agente: {{total}}",
-        "there_now": "Trovati ora: {{total}}",
-        "new_since": "Nuovi dall'ultimo controllo: {{total}}",
+        "already_there": "Già presenti: {{total}}",
+        "new_items": "Nuovi: {{total}}",
+        "partial": "Alcune vecchie richieste aperte non sono seguite. La prima modifica a una di esse non sveglierà l'agente.",
         "what": "Cosa sorvegliare",
         "wake": "Chi svegliare",
         "to": "Sveglia {{name}}",

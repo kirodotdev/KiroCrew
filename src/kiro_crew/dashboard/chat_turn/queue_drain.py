@@ -878,6 +878,9 @@ async def _start_next_queued_turn(
     _drop_stale_resource_wakes(state, slot)
     webhook_queue.drop_ended(state, slot, connections)
     _drop_stale_health_notices(state, slot)
+    accepted = _RESTORED_DRAIN_IDS.get().get(slot.key, frozenset())
+    if not webhook_queue.hold_unread(state, slot, connections, required_queue_id, accepted):
+        return False
     if not slot._queue:
         return False
 
@@ -930,7 +933,8 @@ async def _start_next_queued_turn(
                 (
                     item["id"]
                     for item in slot._queue
-                    if not item.get(RESTORED_QUEUE_KEY) or item["id"] in restored_ids
+                    if (not item.get(RESTORED_QUEUE_KEY) or item["id"] in restored_ids)
+                    and not webhook_queue.is_held(item)
                 ),
                 None,
             )
@@ -986,7 +990,8 @@ async def _start_next_queued_turn(
                 (
                     i
                     for i, item in enumerate(slot._queue)
-                    if not item.get(RESTORED_QUEUE_KEY) or item.get(RESTORED_SEND_CHOSEN_KEY)
+                    if (not item.get(RESTORED_QUEUE_KEY) or item.get(RESTORED_SEND_CHOSEN_KEY))
+                    and not webhook_queue.is_held(item)
                 ),
                 None,
             )
@@ -1563,7 +1568,7 @@ async def _start_next_queued_turn(
     _drained_meta.pop(START_BACKGROUND_META_KEY, None)
     _drained_meta.pop(MIRROR_REPLY_ONLY_META_KEY, None)
     _drained_meta.pop(webhook_queue.CONNECTION_META_KEY, None)
-    _drained_meta.pop(webhook_queue.ADMITTED_META_KEY, None)
+    _drained_meta.pop(webhook_queue.CUT_META_KEY, None)
     if "quote" in _drained_meta:
         # The row's quote record follows the row's text: as typed only when
         # every consumed entry is the human's own (`deliver_as_typed`), else

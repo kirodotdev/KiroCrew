@@ -109,6 +109,7 @@ GATEWAY_NOTICE_DEFERRED_FOLLOWUP = "deferred_followup"
 
 # Queue, agent-switch and admission rows.
 GATEWAY_NOTICE_MEMORY_PREPARING = "memory_preparing"
+GATEWAY_NOTICE_WEBHOOK_MESSAGE_WAITING = "webhook_message_waiting"
 GATEWAY_NOTICE_AGENT_SWITCH_BLOCKED_PINNED = "agent_switch_blocked_pinned"
 GATEWAY_NOTICE_AGENT_SWITCH_BLOCKED_CREW_MODE = "agent_switch_blocked_crew_mode"
 GATEWAY_NOTICE_AGENT_SWITCH_BLOCKED_CHANNEL = "agent_switch_blocked_channel"
@@ -288,6 +289,7 @@ GATEWAY_TERMINAL_OUTPUT_NOT_READ_TEXT = (
 GATEWAY_TERMINAL_OUTPUT_WAITING_TEXT = (
     "The agent gets this command's output with your next message."
 )
+GATEWAY_WEBHOOK_MESSAGE_WAITING_TEXT = "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again."
 GATEWAY_PROGRAM_WAKE_FAILED_TEXT = "This bot failed your program's request (ref: {ref}) and won't retry. Check what it already did, then have your program send it again."
 
 

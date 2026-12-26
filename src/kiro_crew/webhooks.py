@@ -517,6 +517,23 @@ def _stamp_or_none(value: Any) -> float | None:
     return float(value)
 
 
+def next_cut(previous: Any) -> float:
+    """A new ``cut_at``: now, or just after *previous* when the clock stepped back.
+
+    A cut is told from the one before by its value alone, so no two may be the same.
+    """
+    return max(time.time(), (_stamp_or_none(previous) or 0.0) + 0.001)
+
+
+def cut_mark(switched_off_at: Any, cut_at: Any) -> str:
+    """The cuts of the switch and of one connection as one text.
+
+    What was let in under another mark was let in before a cut. Compared for equality
+    only: which of two times is later says nothing once a clock has stepped back.
+    """
+    return f"{_stamp_or_none(switched_off_at) or 0.0}/{_stamp_or_none(cut_at) or 0.0}"
+
+
 def webhook_target(entry: dict[str, Any]) -> dict[str, str] | None:
     """The one place a stored token delivers to, or None for a token bound to none."""
     raw = entry.get("target")
@@ -622,7 +639,7 @@ class WebhookTokenStore:
                 data = {}
             data["enabled"] = bool(enabled)
             if not enabled:
-                data["cut_at"] = time.time()
+                data["cut_at"] = next_cut(data.get("cut_at"))
             data.setdefault("tokens", [])
             write_json_atomic(self.path, data)
         return bool(enabled) and not source_refusal(SOURCE_AGENT)
@@ -631,6 +648,11 @@ class WebhookTokenStore:
         """When the switch was last turned off; 0 when it never was."""
         raw = _read_json(self.path, {})
         return _stamp_or_none(raw.get("cut_at")) or 0.0 if isinstance(raw, dict) else 0.0
+
+    def cut_marks(self) -> tuple[float, dict[str, float]]:
+        """When the switch was last turned off, and each token cut off, by its id."""
+        cuts = {str(e.get("id")): _stamp_or_none(e.get("cut_at")) or 0.0 for e in self._load()}
+        return self.switched_off_at(), cuts
 
     @staticmethod
     def _public_entry(entry: dict[str, Any], *, legacy: bool = False) -> dict[str, Any]:
@@ -846,7 +868,7 @@ class WebhookTokenStore:
                 if enabled is not None:
                     entry["enabled"] = enabled
                 if enabled is False:
-                    entry["cut_at"] = time.time()
+                    entry["cut_at"] = next_cut(entry.get("cut_at"))
                 if instruction is not None:
                     entry["instruction"] = instruction
                 updated = entry
@@ -891,7 +913,7 @@ class WebhookTokenStore:
             entry["rotated_at"] = now
             if not overlap:
                 # What was admitted before this must not run (``dashboard.webhook_queue``).
-                entry["cut_at"] = now
+                entry["cut_at"] = next_cut(entry.get("cut_at"))
             self._write_tokens(entries)
         return raw, signing_secret, self._public_entry(entry)
 

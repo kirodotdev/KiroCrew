@@ -10,6 +10,7 @@ the agent process is scripted (:class:`Agent`). ``test_webhook_send_route.py``,
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -245,3 +246,13 @@ def stored(token_id: str) -> dict[str, Any]:
     entry = webhooks.token_store().entry_for(token_id)
     assert entry is not None
     return entry
+
+
+def retry_at_once(monkeypatch) -> None:
+    """A chat whose webhook messages cannot be read is tried again with no pause, and
+    for as long as the test waits."""
+    from kiro_crew.dashboard import webhook_queue
+
+    monkeypatch.setattr(
+        webhook_queue, "RETRY_SECONDS", itertools.repeat(0)
+    )  # flake-ok: no pause and no end, so it bounds nothing

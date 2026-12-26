@@ -21,9 +21,12 @@ export interface WatchEntry {
   state: {
     /** False until the first check recorded what is there. */
     baseline: boolean
+    /** That check could not record every open request. */
+    partial: boolean
     failures: number
     error_code: string
     error: string
+    /** Null also after a restart, until the next check: a quiet one is not stored. */
     last_checked_at: number | null
     last_woke_at: number | null
   }
@@ -81,6 +84,7 @@ export type WatchTestResult =
     count: number
     new: number
     baseline: boolean
+    partial: boolean
     items: { id: string; title: string; status: string; url: string }[]
   }
 

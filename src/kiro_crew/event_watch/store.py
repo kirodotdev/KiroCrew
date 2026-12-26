@@ -14,12 +14,13 @@ from __future__ import annotations
 import re
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
 
 from kiro_crew import webhooks
-from kiro_crew.event_watch.engine import WatchState
+from kiro_crew.event_watch.engine import WatchState, merge_rows
 from kiro_crew.owner_only_files import mkdirs_owner_only
 
 WATCHES_FILENAME = "watches.json"
@@ -35,6 +36,19 @@ _ID_RE = re.compile(rf"{WATCH_ID_PREFIX}[0-9a-f]{{8}}")
 def _uncut(row: dict[str, Any], polled: dict[str, Any]) -> bool:
     """Whether *row* is the watch *polled* was, not turned off since."""
     return row["id"] == polled["id"] and row.get("cut_at") == polled.get("cut_at")
+
+
+def _upgraded(raw: dict[str, Any]) -> dict[str, Any]:
+    """A state file from before messages were kept one by one: it holds the news of a busy
+    chat's queue as rows (``queued``), and when each list was found."""
+    off_at = webhooks.token_store().switched_off_at()
+    rows: list[dict[str, str]] = []
+    more = 0
+    for name in ("queued", "pending"):
+        if float(raw.get(f"{name}_at") or 0.0) > off_at:
+            rows = merge_rows(rows, raw.get(name) or [])
+            more += int(raw.get(f"{name}_more") or 0)
+    return {**raw, "pending": rows, "pending_more": more, "off_at": off_at}
 
 
 class WatchStore:
@@ -112,7 +126,7 @@ class WatchStore:
                 return None
             row.update(changes)
             if changes.get("enabled") is False:
-                row["cut_at"] = time.time()
+                row["cut_at"] = webhooks.next_cut(row.get("cut_at"))
             self._write(rows)
         return row
 
@@ -152,15 +166,15 @@ class WatchStore:
         raw = webhooks._read_json(self._state_path(watch_id), {})
         if not isinstance(raw, dict):
             raise webhooks.WebhookStoreUnreadable("a watch's state file has an unexpected shape")
+        if raw and "off_at" not in raw:
+            try:
+                raw = _upgraded(raw)
+            except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                raise webhooks.WebhookStoreUnreadable(
+                    "a watch's state file has an unexpected shape"
+                ) from exc
         known = {f.name for f in fields(WatchState)}
         return WatchState(**{key: value for key, value in raw.items() if key in known})
-
-    def saved_at(self, watch_id: str) -> float | None:
-        """When a check last saved something, None before the first one."""
-        try:
-            return self._state_path(watch_id).stat().st_mtime
-        except OSError:
-            return None
 
     def save_state(self, polled: dict[str, Any], state: WatchState) -> bool:
         """Write *state*, unless the watch was deleted (its file stays gone) or turned off
@@ -173,6 +187,20 @@ class WatchStore:
             mkdirs_owner_only(path.parent)
             webhooks.write_json_atomic(path, asdict(state))
         return True
+
+    def change_state(
+        self, polled: dict[str, Any], change: Callable[[WatchState], WatchState]
+    ) -> None:
+        """*change* what the watch remembers as it is stored now, for a caller that is not
+        its check. Nothing when the watch was deleted or turned off since *polled*."""
+        with webhooks.locked(self.path):
+            if any(_uncut(row, polled) for row in self.watches()):
+                saved = self.load_state(polled["id"])
+                changed = change(saved)
+                if changed != saved:
+                    path = self._state_path(polled["id"])
+                    mkdirs_owner_only(path.parent)
+                    webhooks.write_json_atomic(path, asdict(changed))
 
     def forget(self, watch_id: str) -> None:
         """Drop what a watch has seen, so its next poll only records what is there."""
