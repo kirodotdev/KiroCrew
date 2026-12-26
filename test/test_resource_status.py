@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib
 import re
 import shutil
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,7 +18,7 @@ import pytest
 
 from kiro_crew import platform_compat
 from kiro_crew import resource_status as rs
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import await_until, default_timeout
 
 
 def _cfg(pressure: float, critical: float) -> SimpleNamespace:
@@ -541,6 +542,86 @@ def test_temp_roots_on_windows_is_the_temp_dir_alone(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(rs.tempfile, "gettempdir", lambda: "C:\\Temp")
     _fake_devices(monkeypatch, {"/tmp": 1, "C:\\Temp": 2})
     assert rs.temp_roots() == ["C:\\Temp"]
+
+
+def _on_wsl(monkeypatch: pytest.MonkeyPatch, wsl: bool, reading, mounted: bool = True) -> None:
+    """A faked WSL host whose drive read finishes before the call stops waiting."""
+    from kiro_crew import sandbox_probe
+
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: wsl)
+    monkeypatch.setattr(rs.os.path, "ismount", lambda path: mounted and path == "/mnt/c")
+    monkeypatch.setattr(rs, "temp_headroom", reading)
+    monkeypatch.setattr(rs, "_WSL_HOST_DRIVE_WAIT_SECS", default_timeout())
+
+
+def _low(root):
+    return rs.TempHeadroom(root, 9.0, 100.0, 10**6)
+
+
+def test_wsl_host_drive_is_listed_with_its_own_guidance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A WSL distro's disk reports its virtual size, so Windows drive C is read too;
+    when low, the guidance names no guest path as a way out, and NTFS's inode figure
+    is not read as a limit."""
+    _on_wsl(monkeypatch, True, _low)
+    monkeypatch.setattr(rs, "temp_roots", lambda: [])
+    lines = rs.temp_headroom_lines()
+    assert lines[0] == "Temp space (advisory):"
+    assert lines[1] == "  /mnt/c (Windows drive C): LOW on space, 9% space free, no inode limit"
+    assert "every write inside the distro fails" in lines[2]
+    assert "KIROCREW_SCRATCH" not in lines[2]
+
+
+def test_no_wsl_host_drive_line_off_wsl_or_without_the_mount(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _on_wsl(monkeypatch, False, _low)
+    assert rs.wsl_host_drive_lines() == []
+    _on_wsl(monkeypatch, True, _low, mounted=False)
+    assert rs.wsl_host_drive_lines() == []
+
+
+def test_a_wsl_host_drive_that_stops_answering_does_not_hold_the_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read that has not answered gives "not answering" at once, a second call waits
+    on the same read rather than starting another, and its reading is used once it
+    lands."""
+    release = threading.Event()
+
+    def _held(root):
+        assert release.wait(default_timeout())
+        return _low(root)
+
+    _on_wsl(monkeypatch, True, _held)
+    monkeypatch.setattr(rs, "_WSL_HOST_DRIVE_WAIT_SECS", 0)
+    try:
+        first = rs.wsl_host_drive_lines()
+        pending = rs._wsl_drive_read
+        second = rs.wsl_host_drive_lines()
+        assert rs._wsl_drive_read is pending
+    finally:
+        release.set()
+    assert first == second == ["  /mnt/c (Windows drive C): not answering"]
+    monkeypatch.setattr(rs, "_WSL_HOST_DRIVE_WAIT_SECS", default_timeout())
+    late = rs.wsl_host_drive_lines()
+    assert late[0] == "  /mnt/c (Windows drive C): LOW on space, 9% space free, no inode limit"
+    assert rs._wsl_drive_read is None
+
+
+def test_a_thread_that_cannot_start_reads_as_not_answering(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _NoThread:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    _on_wsl(monkeypatch, True, _low)
+    monkeypatch.setattr(rs.threading, "Thread", _NoThread)
+    assert rs.wsl_host_drive_lines() == ["  /mnt/c (Windows drive C): not answering"]
+    assert rs._wsl_drive_read is None
 
 
 def test_temp_roots_survives_no_usable_tempdir(monkeypatch: pytest.MonkeyPatch) -> None:
