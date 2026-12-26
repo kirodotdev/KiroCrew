@@ -15,6 +15,7 @@ import threading
 import pytest
 
 from kiro_crew import mcp_shared
+from kiro_crew.testing import wait
 
 
 class _Stream:
@@ -66,6 +67,81 @@ class TestHardExitOnSignal:
         mcp_shared._hard_exit_on_signal(signal.SIGTERM, None)
 
         assert codes == [0]
+
+    def test_cleanup_hook_runs_off_the_signal_thread_before_exit(self, monkeypatch) -> None:
+        calls: list[str] = []
+        hook_threads: list[threading.Thread] = []
+
+        def cleanup() -> None:
+            hook_threads.append(threading.current_thread())
+            calls.append("cleanup")
+
+        monkeypatch.setattr(mcp_shared.logging, "shutdown", lambda: calls.append("logging"))
+        monkeypatch.setattr(mcp_shared.sys, "stderr", _Stream("err", calls))
+        monkeypatch.setattr(mcp_shared.os, "_exit", lambda code: calls.append(f"exit:{code}"))
+
+        mcp_shared._hard_exit_after_cleanup(cleanup, threading.Event(), signal.SIGTERM, None)
+
+        assert hook_threads and hook_threads[0] is not threading.current_thread()
+        assert calls == ["cleanup", "logging", "flush:err", "exit:0"]
+
+    def test_cleanup_hook_is_bounded_and_exit_still_fires(self, monkeypatch) -> None:
+        started = threading.Event()
+        release = threading.Event()
+        codes: list[int] = []
+
+        def cleanup() -> None:
+            started.set()
+            release.wait(wait.default_timeout())
+
+        monkeypatch.setattr(mcp_shared, "_HARD_EXIT_CLEANUP_WAIT_SECS", 0.0)
+        monkeypatch.setattr(mcp_shared.logging, "shutdown", lambda: None)
+        monkeypatch.setattr(mcp_shared.sys, "stderr", _Stream("err", []))
+        monkeypatch.setattr(mcp_shared.os, "_exit", codes.append)
+
+        try:
+            mcp_shared._hard_exit_after_cleanup(cleanup, threading.Event(), signal.SIGTERM, None)
+            assert started.wait(wait.default_timeout()), "the cleanup thread never started"
+            assert codes == [0]
+        finally:
+            release.set()
+
+    def test_a_second_signal_during_cleanup_neither_reruns_it_nor_exits_early(
+        self, monkeypatch
+    ) -> None:
+        runs: list[int] = []
+        codes: list[int] = []
+        running = threading.Event()
+        release = threading.Event()
+
+        def cleanup() -> None:
+            runs.append(1)
+            running.set()
+            release.wait(wait.default_timeout())
+
+        monkeypatch.setattr(mcp_shared, "_HARD_EXIT_CLEANUP_WAIT_SECS", wait.default_timeout())
+        monkeypatch.setattr(mcp_shared.logging, "shutdown", lambda: None)
+        monkeypatch.setattr(mcp_shared.sys, "stderr", _Stream("err", []))
+        monkeypatch.setattr(mcp_shared.os, "_exit", codes.append)
+        prior = mcp_shared._install_hard_exit_handlers(cleanup)
+        try:
+            handler = signal.getsignal(signal.SIGTERM)
+            assert callable(handler)
+            first = threading.Thread(target=handler, args=(signal.SIGTERM, None))
+            first.start()
+            assert running.wait(wait.default_timeout()), "the first cleanup never started"
+
+            handler(signal.SIGINT, None)
+
+            assert (runs, codes) == ([1], [])
+            release.set()
+            first.join(wait.default_timeout())
+            assert not first.is_alive()
+            assert (runs, codes) == ([1], [0])
+        finally:
+            release.set()
+            for sig, old in prior.items():
+                signal.signal(sig, signal.SIG_DFL if old is None else old)
 
 
 class TestLoopInstallsTheHandler:
