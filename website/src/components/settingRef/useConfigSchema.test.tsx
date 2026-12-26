@@ -9,7 +9,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { PropsWithChildren } from 'react'
-import { useConfigSchema } from './useConfigSchema'
+import { useConfigSchema, useConfigSchemaQuery } from './useConfigSchema'
+import { isPermissionRefusal } from '../../api/apiError'
 
 const ENTRIES = [
   { path: 'dashboard.url', type: 'string', requiresRestart: true },
@@ -39,5 +40,17 @@ describe('useConfigSchema', () => {
     expect(map.get('dashboard.url')?.requiresRestart).toBe(true)
     expect(map.get('session.pool_size')?.requiresRestart).toBeUndefined()
     expect(map.get('session.timeout_secs')?.requiresRestart).toBeUndefined()
+  })
+
+  it('reports an owner-only refusal as a permission refusal, with its count of settled failures', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ error: 'Only the dashboard owner can read the settings schema.', code: 'owner_only' }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } },
+    )) as unknown as typeof fetch)
+    const { result } = renderHook(() => useConfigSchemaQuery(), { wrapper })
+    await waitFor(() => expect(result.current.error).not.toBeNull())
+    expect(result.current.schema).toBeUndefined()
+    expect(isPermissionRefusal(result.current.error)).toBe(true)
+    expect(result.current.errorUpdateCount).toBe(1)
   })
 })
