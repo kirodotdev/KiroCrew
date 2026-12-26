@@ -33,8 +33,10 @@ def is_system_notice(role: object, meta: object) -> bool:
 
     ``meta`` is checked with ``isinstance`` rather than the ``or {}`` idiom:
     ``append``'s ``meta: dict | None`` is not enforced at runtime, so a truthy
-    non-dict would raise ``AttributeError`` on ``.get``.
+    non-dict would raise ``AttributeError`` on ``.get``. A non-string ``kind``
+    (a list read back from stored JSON) is an ordinary row, not a ``TypeError``.
     """
-    return (
-        role == "assistant" and isinstance(meta, dict) and meta.get("kind") in SYSTEM_NOTICE_KINDS
-    )
+    if role != "assistant" or not isinstance(meta, dict):
+        return False
+    kind = meta.get("kind")
+    return isinstance(kind, str) and kind in SYSTEM_NOTICE_KINDS
