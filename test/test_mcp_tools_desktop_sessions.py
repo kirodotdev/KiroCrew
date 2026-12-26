@@ -4,6 +4,10 @@ The descriptors (``mcp_tools.catalog.desktop_sessions``) are listed only for a s
 whose policy says ``desktop_tools: true`` (``ToolPolicy.desktop_tools``); every other
 session, any policy shape, lists none. The handlers (``mcp_tools.desktop_sessions``) send the
 verified key to their route and answer a clear error for every fault, never a raise.
+
+On a Mac the same give also lists the drawing tools (``mcp_tools.MACOS_DOMAINS``), so
+every test here runs as a computer that is not a Mac. The Mac case is
+``test_desktop_agent_screen_routes.test_only_a_desktop_chat_on_a_mac_lists_them``.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import mcp_core
+from kiro_crew import mcp_core, platform_compat
 from kiro_crew.mcp_listing_gateway import _policy_of
 from kiro_crew.mcp_shared_listing import within_policy
 from kiro_crew.mcp_shared_policy import ToolPolicy
@@ -33,6 +37,12 @@ def _names(listed: list[dict[str, Any]]) -> list[str]:
 
 def _given(**kw: Any) -> ToolPolicy:
     return ToolPolicy(frozenset(kw.pop("excluded", ())), "", desktop_tools=True, **kw)
+
+
+@pytest.fixture(autouse=True)
+def _not_a_mac(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    # ``mcp_tools.given_domains`` reads the flag at each call.
+    _floor_monkeypatch.setattr(platform_compat, "IS_MACOS", False)
 
 
 # ── who lists them ──
