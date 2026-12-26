@@ -142,14 +142,19 @@ def call_key(event: Any) -> str:
     folder and every argument that is not a mere description. Kept in memory, never shown.
     The arguments count only when the harness stated them whole (``raw_params_trusted``):
     the text a card shows, and arguments the request alone carries, can be cut short.
-    A call that may act on what a screen shows has none either (:func:`_may_act_on_a_screen`).
+    A call that may act on what a screen shows (:func:`_may_act_on_a_screen`) has none
+    either, unless what it shows can be named: then that is part of the key
+    (:func:`_page_acted_on`).
     """
     raw = getattr(event, "raw_tool_params", None)
     shown = getattr(event, "tool_input", "") or ""
     if not isinstance(raw, Mapping) or getattr(event, "raw_params_trusted", False) is not True:
         return ""
+    page = ""
     if _may_act_on_a_screen(event, raw):
-        return ""
+        page = _page_acted_on(event, raw)
+        if not page:
+            return ""
     raw = {name: value for name, value in raw.items() if not is_tool_purpose_key(name)}
     names = [str(getattr(event, field, "") or "") for field in _TOOL_NAME_FIELDS]
     is_shell = bool(getattr(event, "is_shell", False))
@@ -170,6 +175,7 @@ def call_key(event: Any) -> str:
                 str(getattr(event, "session_cwd", "") or ""),
                 raw,
                 shown,
+                page,
             ],
             sort_keys=True,
         )
@@ -292,7 +298,7 @@ def _may_act_on_a_screen(event: Any, raw: Mapping[str, Any]) -> bool:
     tell a page that changed in place. So every desktop control call counts, and every
     ``browser`` call but one that opens the page it names. What the tool of a server that
     is not Kiro Crew's own acts on is not known here, and some drive a browser too, so
-    each of those counts. A wrong match only keeps the window.
+    each of those counts. A wrong match costs a card at most, never a wrong call.
     """
     calls = _mcp_calls(event, raw)
     if any(server not in KIROCREW_BIN_MCP_SERVERS or not tool for server, tool in calls):
@@ -303,6 +309,32 @@ def _may_act_on_a_screen(event: Any, raw: Mapping[str, Any]) -> bool:
         return False
     call = browser_host_trust.browser_call(raw)
     return call is None or not browser_host_trust.opens_page(*call)
+
+
+#: The ``browser`` operations that act on the element their ``ref`` names, and the
+#: arguments with which they act on something else too: a point, or, for the keys a
+#: ``type`` sends after its text, whatever has the focus by then.
+_REF_OPS = frozenset({"click", "select_option", "type", "paste"})
+_NOT_AT_THE_REF = frozenset({"x", "y", "steps", "submit"})
+
+
+def _page_acted_on(event: Any, raw: Mapping[str, Any]) -> str:
+    """What names the element a call of Kiro Crew's own ``browser`` acts on, else ``""``.
+
+    That is an operation whose one target is its ``ref``, and the page as it was not used
+    since (``LiveHub.page_mark``): a ref belongs to one element of one document. A point,
+    the focused control and the page's own history name nothing, so a call that also acts
+    on one of those has no name.
+    """
+    own = (browser_host_trust.BROWSER_SERVER, browser_host_trust.BROWSER_TOOL)
+    if any(call != own for call in _mcp_calls(event, raw)):
+        return ""
+    call = browser_host_trust.browser_call(raw)
+    if call is None or call[0] not in _REF_OPS or not call[1].get("ref"):
+        return ""
+    if not call[1].keys().isdisjoint(_NOT_AT_THE_REF):
+        return ""
+    return browser_host_trust.page_mark(str(getattr(event, "asking_session", "") or ""))
 
 
 def _without_purpose(shown: str) -> str:

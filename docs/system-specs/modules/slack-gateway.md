@@ -2278,6 +2278,9 @@ A channel-neutral dispatch path that replaces the native `handle_message` stream
    `SlackApprovalDecider` records `last_deny_cause = approval_timeout` on
    expiry and the channel-neutral `TurnDriver` steers it before `reject_tool`
    (see the messaging spec's approval ladder).
+   On the transport path the turn goes on after 30 s and the card outlives that
+   window (messaging spec, *Cards that outlive the wait*); the native path waits
+   the window out.
 
 ### Claim-winner invariant (timeout arm ↔ `handle_interaction`)
 
