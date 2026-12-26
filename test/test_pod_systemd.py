@@ -143,6 +143,20 @@ class TestTheUnitFileNeverOutlivesAFailedLoad:
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home-link" / ".kiro" / "crew"))
         assert "KIROCREW_HOME=" not in unit_mod.render_dropin(tmp_path / "wt")
 
+    def test_a_pods_own_throwaway_home_never_reaches_the_service(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Inside a pod ``KIROCREW_HOME`` is the pod's home, which ``pod down``
+        deletes, so no service definition may pin it (nightly Windows pod scenario,
+        test_service_install_dry_run)."""
+        from kiro_crew.pod import config as pod_config
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "pod-home"))
+        monkeypatch.setenv("KIROCREW_POD", "1")
+        assert pod_config.cli_data_home_env() == {}
+        assert "KIROCREW_HOME" not in pod_config.environment_vars(PodConfig.load())
+        assert "KIROCREW_HOME=" not in unit_mod.render_dropin(tmp_path / "wt")
+
 
 class TestHostStateIsFenced:
     """A pod test must not be able to write the machine's own systemd unit.
