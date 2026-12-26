@@ -252,6 +252,7 @@ BUILTIN_SKILL_IDS: tuple[str, ...] = (
     "crystallize",
     "dashboard",
     "debug-gateway",
+    "decision-cards",
     "explain-for",
     "feature-request",
     "find-sources",

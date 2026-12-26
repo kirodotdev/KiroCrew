@@ -416,6 +416,13 @@ def _register_config_watch(
         task.add_done_callback(state._background_tasks.discard)
         await asyncio.shield(task)
 
+    async def _settle_decision_cards(change: ConfigChange) -> None:
+        # The decision cards preview turned on, from whichever writer: settle a card
+        # left ``sending`` while it was off, as startup does.
+        from kiro_crew.dashboard import decision_cards_gate
+
+        decision_cards_gate.on_preview_change(state, change)
+
     def _count_chat_runtime_sharing_toggle(change: ConfigChange) -> None:
         # Adoption telemetry: one count per on/off flip of the preview, from
         # whichever writer flipped it. A synthesized change has no old document.
@@ -597,6 +604,11 @@ def _register_config_watch(
             "agents",
             callback=_stop_ended_installed_turns,
             name="dashboard.installed_app_crew_api",
+        ),
+        live.subscribe(
+            "dashboard.feature_previews",
+            callback=_settle_decision_cards,
+            name="dashboard.decision_cards_settle",
         ),
         live.subscribe(
             "dashboard.feature_previews",

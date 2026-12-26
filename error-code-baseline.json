@@ -63,7 +63,7 @@
       "missing_code": 1
     },
     "dashboard/chat_api/chat_send.py": {
-      "missing_code": 4
+      "missing_code": 2
     },
     "dashboard/chat_api/followup_card.py": {
       "missing_code": 1

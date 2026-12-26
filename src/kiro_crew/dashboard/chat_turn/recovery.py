@@ -701,7 +701,11 @@ def _rearm_allowances(
 
 def _drop_queued_replay(state: DashboardState, slot: _ChatSlot, queue_id: str) -> None:
     """Remove a revoked recovery replay's queue entry and its placeholder row."""
-    slot.queue_remove_by_id(queue_id)
+    from kiro_crew.dashboard import decision_cards_busy
+
+    entry = next((q for q in slot._queue if q.get("id") == queue_id), None)
+    if slot.queue_remove_by_id(queue_id) is not None and entry is not None:
+        decision_cards_busy.reopen_discarded(state, [entry.get("meta")])
     if _remove_queued_by_id(slot.messages, queue_id):
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": queue_id})
 

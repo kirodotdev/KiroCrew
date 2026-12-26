@@ -17,6 +17,7 @@ import { buildMessageToDisplayIdx, supersededSuccessorIdx } from '../groupDispla
 import { userResendText } from '../userMessageText'
 import { findQuotedReply } from '../quotedReply'
 import { mayEdit } from '../../../api/editRule'
+import { answersDecisionCard } from '../../../utils/decisionCardAnswer'
 import { useEditRuleViewer } from '../../../hooks/sharedCrew/useSharedCrew'
 
 /**
@@ -231,7 +232,8 @@ export function useTranscriptPins({
     markJump(messages[msgIdx].ts ?? messageTs, landed, typeof markedMid === 'string' ? markedMid : undefined)
     // A legacy pin resolves by ts, which can land on a same-tick reply: fill from user rows only.
     const m = messages[msgIdx]
-    if (fill && m.role === 'user') insertIntoComposer(userResendText(m.content, m.meta))
+    // A card's answer is the gateway's words: never refilled for a second send.
+    if (fill && m.role === 'user' && !answersDecisionCard(m.meta)) insertIntoComposer(userResendText(m.content, m.meta))
     return true
   }, [messagesRef, navToMessage, rowOfMessage, scrollToPinnedPrompt, markJump, insertIntoComposer])
   // ⌘↑ / Ctrl+Up target resolution, placed next to the virtualizer seam it
@@ -247,6 +249,8 @@ export function useTranscriptPins({
       if (msgs[i].role !== 'user') continue
       // A steer taken back draws no bubble, so it has nothing to edit.
       if (msgs[i].meta?.steerState === 'retracted') continue
+      // A decision card's answer is not the owner's to edit (`utils/decisionCardAnswer`).
+      if (answersDecisionCard(msgs[i].meta)) continue
       // Only the viewer's own rows are editable (`api/editRule`): the newest of those.
       if (!mayEdit(editViewer, msgs[i].meta as Record<string, unknown> | undefined)) continue
       if (!navToMessage(msgs[i], { behavior: 'auto', align: 'center' })) return

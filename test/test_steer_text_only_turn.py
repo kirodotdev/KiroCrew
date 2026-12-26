@@ -240,3 +240,43 @@ async def test_the_dashboard_settles_the_steer_and_requeues_nothing(tmp_path, mo
     assert not any(
         c.args[0] == "queue_push" for c in state.broadcast_ws.call_args_list
     ), "the teardown pushed a queue card for a steer the turn already consumed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", [ACP_BACKEND_KIRO, ACP_BACKEND_KAS], ids=["kiro", "kas"])
+async def test_a_decision_cards_steered_answer_reads_consumed_from_the_engines_echo(
+    tmp_path, monkeypatch, backend
+):
+    """The engine's own echo moves a card answer's row to ``consumed``, which settles a card."""
+    from kiro_crew.dashboard.chat_delivery import STEER_STEERED, steer_into_running_turn
+    from kiro_crew.dashboard.chat_runner import _settle_consumed_steers
+    from kiro_crew.dashboard.decision_cards_delivery import _reached_the_turn
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    state.broadcast_ws = MagicMock()
+    slot = state.get_or_create_slot("test")
+    running = MagicMock()
+    running.done.return_value = False
+    slot.task = running
+    client = MagicMock()
+    client.supports_steer = True
+    client.steer = AsyncMock(return_value=True)
+    slot._acp_client = client
+    marks = {"decisionCardId": "c" * 32, "decisionCardOpen": "o1"}
+    outcomes: list[str] = []
+
+    async def write_steer():
+        with patch("kiro_crew.dashboard.chat_handlers.sel", return_value=MagicMock()):
+            outcomes.append(await steer_into_running_turn(state, slot, STEER, card_meta=marks))
+
+    events = await _text_only_turn(backend, on_steer_window=write_steer)
+    assert outcomes == [STEER_STEERED]
+    row = next(m for m in slot.messages if (m.get("meta") or {}).get("steer"))
+    assert not _reached_the_turn(row["meta"])
+    for ev in events:
+        if ev.kind == EVENT_STEER_CONSUMED:
+            _settle_consumed_steers(slot, ev.text or "", state)
+    assert {k: row["meta"].get(k) for k in marks} == marks
+    assert row["meta"]["steerState"] == "consumed"
+    assert _reached_the_turn(row["meta"])

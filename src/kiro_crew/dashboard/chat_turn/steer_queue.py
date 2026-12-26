@@ -33,6 +33,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_META,
     AUTOMATION_STEER_WIRE_KEY,
+    DECISION_CARD_ID_META_KEY,
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
     SUBAGENT_HEALTH_META,
@@ -40,6 +41,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     TEXT_INJECTED_META_KEY,
     WEBHOOK_MESSAGE_KIND,
     WIRE_AUTOMATION_META_KEY,
+    queue_card_meta,
 )
 from kiro_crew.dashboard.deny_override import (
     OUTSIDE_TEXT_META_KEY,
@@ -222,10 +224,15 @@ def _settle_consumed_steers(
         # multiset difference against `remaining` so a duplicate identical steer
         # that stayed pending does not get its row promoted by its twin's echo.
         _still = list(remaining)
+        # A decision card's answer retires no open question (``answers_decision_card``).
+        _retires_questions = False
         for _msg in slot._pending_steers:
             if _msg in _still:
                 _still.remove(_msg)
                 continue
+            _retires_questions |= DECISION_CARD_ID_META_KEY not in (
+                slot._steer_attachment_meta.get(_msg) or {}
+            )
             # Record the evidence before promoting. `chat_delivery` decides a row's
             # INITIAL state by whether its entry is still registered, and an entry
             # removed by the empty-echo sweep is indistinguishable from one removed
@@ -270,7 +277,7 @@ def _settle_consumed_steers(
             # own keys. When a twin stayed pending the count is 2 again and the
             # refusal stands, because then which row is which is unknowable.
             _mark_steer_row_state(state, slot, _msg, STEER_STATE_CONSUMED, remaining + [_msg])
-        if settled_count:
+        if _retires_questions:
             # A steer row is persisted as soon as the RPC accepts it, while this
             # echo is the later authority that the running turn actually consumed
             # the user's message. The agent can post an ``ask_question`` card in
@@ -287,6 +294,15 @@ def _settle_consumed_steers(
     from kiro_crew.dashboard.chat_handlers import crew_steer_consumed
     from kiro_crew.dashboard.crew_api_owner_bot_wake import note_taken_steer
 
+    if state is not None and any(
+        DECISION_CARD_ID_META_KEY in (slot._steer_attachment_meta.get(m) or {})
+        for m in previous
+        if m not in remaining
+    ):
+        from kiro_crew.dashboard.decision_cards_busy import persist_change
+
+        # The saved queue holds the answer until it is read: now it is.
+        persist_change(state, slot)
     consumed_wake = None
     # Send order, so the newest settled wake is the one kept.
     for settled_msg in [m for m in dict.fromkeys(previous) if m not in remaining]:
@@ -575,6 +591,12 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         if responsive_meta is not None:
             _meta.update(responsive_meta)
             _requeue_user_origin = True
+        from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+
+        if _meta.get(CARD_ORIGIN_META_KEY) is True:
+            # A decision card's answer runs as its own turn as it does sent idle: a
+            # card's turn, with neither the person's nor the owner's directive mark.
+            _requeue_user_origin = False
         # When it was sent rides the entry, not its meta (``dequeue_waiting_run``).
         _sent = _meta.pop(responsive_chat.SENT_KEY, None)
         # So does the verified creator that sent it, which must never reach the file.
@@ -651,6 +673,7 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
                 **quote_meta(_meta, user_origin=_requeue_user_origin and not _channel),
                 **knowledge_meta(_meta),
                 **queue_author_meta(_meta),
+                **queue_card_meta(_meta),
             }
             from kiro_crew.dashboard.chat_delivery import normalize_send_id
 
@@ -889,6 +912,10 @@ def _drop_stale_admissions(
         )
         if changed:
             doomed.append((q, changed))
+    if doomed:
+        from kiro_crew.dashboard import decision_cards_busy
+
+        decision_cards_busy.reopen_discarded(state, [q.get("meta") for q, _ in doomed])
     for q, changed in doomed:
         slot.queue_remove_by_id(q["id"])
         # The broadcast is unconditional: the frontend's queue card was created

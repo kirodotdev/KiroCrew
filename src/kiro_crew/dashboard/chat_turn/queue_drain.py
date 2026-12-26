@@ -51,6 +51,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     RESOURCE_WAKE_KIND,
     TEXT_INJECTED_META_KEY,
     WIRE_AUTOMATION_META_KEY,
+    queue_card_meta,
     resource_inject_row,
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
@@ -737,6 +738,7 @@ async def _start_next_queued_turn(
     # the read after it are the only awaits in the drain that suspend, so they come
     # before the sweep below: every decision from there to the dequeue reads the
     # slot as it is at the pop.
+    from kiro_crew.dashboard import decision_cards_busy
     from kiro_crew.shared_crew.admission_entry import queued_work_ids
     from kiro_crew.shared_crew.admission_gate import installed_service
 
@@ -746,6 +748,7 @@ async def _start_next_queued_turn(
             work_ids = queued_work_ids([item])
             if work_ids and await service._cancelled_parked(work_ids) is not None:
                 slot.queue_remove_by_id(item["id"])
+                decision_cards_busy.reopen_discarded(state, [item.get("meta")])
                 state.broadcast_ws("queue_pop", {"slot": slot.key, "queue_id": item["id"]})
 
     # What the store says of the webhook connections the queue names, for the two
@@ -773,6 +776,7 @@ async def _start_next_queued_turn(
         if app_row_replay_refused(slot, item):
             refused_selected |= item.get("id") == required_queue_id
             slot.queue_remove_by_id(item["id"])
+            decision_cards_busy.reopen_discarded(state, [item.get("meta")])
             state.broadcast_ws("queue_pop", {"slot": slot.key, "queue_id": item["id"]})
             slot.append("error", APP_ROW_REPLAY_MESSAGE, meta={"code": APP_ROW_REPLAY_CODE})
     if refused_selected:
@@ -1288,6 +1292,8 @@ async def _start_next_queued_turn(
             **attachment_meta(item.get("meta")),
             **quote_meta(item.get("meta"), user_origin=queue_entry_is_user_origin(item)),
             **banner_meta(item.get("meta")),
+            # The card it answers: the rebuilt row offers no edit, recall or pin of it.
+            **queue_card_meta(item.get("meta")),
         }
         from kiro_crew.dashboard.chat_delivery import normalize_send_id
 

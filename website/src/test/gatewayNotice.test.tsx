@@ -708,6 +708,16 @@ describe('the row for a program wake that is not run again', () => {
   })
 })
 
+describe('the row for a decision card that is not back yet', () => {
+  const WORDS = "Your last answer did not reach this bot, and this chat could not be saved, so its card is not back yet. Check that the bot's computer has free disk space. The card comes back on its own."
+
+  it('draws it from its token and from its words alone', () => {
+    const named = msg('error', { content: 'fallback prose', meta: { notice: 'decision_card_not_back' } } as Partial<ChatMessage>)
+    expect(resolveGatewayNotice(named, [], 0)).toEqual({ card: 'error', text: WORDS })
+    expect(resolveGatewayNotice(msg('error', { content: WORDS }), [], 0)).toEqual({ card: 'error', text: WORDS })
+  })
+})
+
 describe('wire parity with the gateway constants', () => {
   // `TRANSIENT_NOTICE_<NAME>` in chat_utils.py and `GATEWAY_NOTICE_<NAME>` in
   // gateway_notice.py, at column 0, its value bare or in parentheses (the META_KEY

@@ -983,6 +983,17 @@ describe('QueueStack server-written entry (resource wake, MCP-App message)', () 
     expect(held.querySelector('[aria-label="Cancel queued message"]')).toHaveAttribute('title', 'Cancel queued message')
   })
 
+  it('a queued decision card answer offers no edit and keeps cancel', () => {
+    const card = hydrateQueuedBubbles([], normalizeQueueEntries([{ id: 'q1', content: '[Decision card: Ship?] Ship it', meta: { decisionCardId: 'c'.repeat(32) } }]))[0]
+    const onCancel = vi.fn()
+    render(<QueueStack messages={[card]} onCancel={onCancel} onEdit={vi.fn()} />)
+    expect(screen.queryByLabelText('Edit queued message')).toBeNull()
+    // Its words never go back to the input: the cancel only opens the card again.
+    expect(screen.getByLabelText('Cancel queued message')).toHaveAttribute('title', 'Cancel queued message')
+    fireEvent.click(screen.getByLabelText(/Cancel/))
+    expect(onCancel).toHaveBeenCalledWith('q1')
+  })
+
   it('the person\'s own queued message keeps its pencil and its move-back-to-input cancel', () => {
     render(<QueueStack messages={[queued('my own words', 'q1')]} onCancel={vi.fn()} onEdit={vi.fn()} />)
     expect(screen.getByLabelText('Edit queued message')).toBeInTheDocument()

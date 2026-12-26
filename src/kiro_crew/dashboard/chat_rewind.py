@@ -47,6 +47,7 @@ from kiro_crew.dashboard.chat_utils import (
     reject_if_slot_under_construction,
     slot_history_key,
 )
+from kiro_crew.dashboard.chat_utils_injected_rows import card_answer_rewrite_refusal
 from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
 from kiro_crew.dashboard.deferred_approvals import retire_cut_cards
 from kiro_crew.dashboard.handlers import source_providers
@@ -607,6 +608,9 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         not_author = refuse_unless_author(request, msgs[index])
         if not_author is not None:
             return not_author
+        card_answer = card_answer_rewrite_refusal(msgs[index])
+        if card_answer is not None:
+            return card_answer
 
         # A hold a restart restored into this idle slot is owed to this turn, above
         # its user row. Flushed on the LIVE slot, not the scratch copy below: the
@@ -1226,6 +1230,11 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                         text=item["content"],
                         cause=SEND_DISCARD_QUEUE_CANCEL,
                     )
+                from kiro_crew.dashboard import decision_cards_busy
+
+                decision_cards_busy.reopen_discarded(
+                    state, [item.get("meta") for item in removed_queue]
+                )
                 sel().log_api_access(
                     caller=request_app or "dashboard",
                     operation="chat.rewind",

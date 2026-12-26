@@ -12,6 +12,10 @@ import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard.gateway_notice import (
+    GATEWAY_NOTICE_DECISION_CARD_NOT_BACK,
+    GATEWAY_NOTICE_META_KEY,
+)
 from kiro_crew.dashboard.system_notices import (
     is_harness_advisory_row,
     is_system_notice,
@@ -519,6 +523,13 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
             # user, inject or assistant row returns above first.
             if is_model_unavailable_row(m) and not saw_later_opener:
                 return False
+            # A decision card's news is an error row (a Bot's chat draws no
+            # notice row), but no turn ended in it.
+            if (
+                isinstance(meta, dict)
+                and meta.get(GATEWAY_NOTICE_META_KEY) == GATEWAY_NOTICE_DECISION_CARD_NOT_BACK
+            ):
+                continue
             saw_trailing_error = True
     # The walk ran off the start of the window without meeting a conversational
     # row: a long turn can push its own opener and reply into the frozen prefix,

@@ -58,6 +58,7 @@ import type { RefusedPressAction } from './turnActions'
 import { usePersistedBool } from '../../../hooks/usePersistedBool'
 import { continuesAuthorRun } from '../../../api/sharedCrewUi'
 import { mayEdit } from '../../../api/editRule'
+import { answersDecisionCard } from '../../../utils/decisionCardAnswer'
 import { useEditRuleViewer } from '../../../hooks/sharedCrew/useSharedCrew'
 import type { SteerRetractAction, SteerRetractRefusalNotice } from '../../../hooks/useSteerRetract'
 import { isToolCallRow } from '../../../lib/toolRowContract'
@@ -470,7 +471,7 @@ export function useTranscriptRendering({
               timestamp={chatConfig.showTimestamps ? msgTime : undefined}
               timestampTitle={msgTimeFull}
               renderContent={renderUserContentCb}
-              canEdit={!slotRunning && !regenerating && !!activeSlot && !activeSlotRemoteBound && mayEdit(editViewer, m.meta as Record<string, unknown> | undefined)}
+              canEdit={!slotRunning && !regenerating && !!activeSlot && !activeSlotRemoteBound && mayEdit(editViewer, m.meta as Record<string, unknown> | undefined) && !answersDecisionCard(m.meta)}
               slotRunning={slotRunning}
               showQueuedSend={queuedSendRow(ctx.messages) === i}
               continuesRun={continuesAuthorRun(ctx.messages, i)}

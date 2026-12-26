@@ -10,6 +10,7 @@ import ErrorNotice from './ErrorNotice'
 import StatusNotice from './StatusNotice'
 import { clipboardFiles, hasPlainClipboardText } from './composerPastePolicy'
 import { errMessage } from '../utils/thunkError'
+import { answersDecisionCard } from '../utils/decisionCardAnswer'
 
 import { i18nT } from '../i18n/t'
 import { parseRecoveryMessage } from '../pages/chat/RecoveryCard'
@@ -78,8 +79,11 @@ const SERVER_WRITTEN_QUEUED_KINDS: ReadonlySet<string> = new Set(['mcp_app_messa
 
 /** A queued entry the server wrote, not the person. Its card offers no edit,
  *  and a cancel never puts its text in the composer: the next send would
- *  record the server's words, untrusted excerpts included, as the person's. */
+ *  record the server's words, untrusted excerpts included, as the person's.
+ *  A decision card's answer is one too: sent as typed, it would not answer its
+ *  card, and Cancel opens the card again instead. */
 export function isServerWrittenQueued(m: ChatMessage | undefined): boolean {
+  if (answersDecisionCard(m?.meta)) return true
   const kind = m?.meta?.kind
   return typeof kind === 'string' && SERVER_WRITTEN_QUEUED_KINDS.has(kind)
 }

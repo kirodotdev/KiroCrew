@@ -778,6 +778,39 @@ WIRE_AUTOMATION_META_KEY = "steerWireAutomation"
 #: trailing words as the person's. An edit drops it: the edited text is the
 #: editor's own.
 MENTION_TYPED_WORDS_META_KEY = "mentionTypedWords"
+#: The decision card a user row answered (``decision_cards.CARD_ID_META_KEY``). Kept
+#: here so the reserved-key list does not import the decision-card module at boot.
+DECISION_CARD_ID_META_KEY = "decisionCardId"
+#: Which open of that card the row answered (its ``open_id``): a card a Bot opened again
+#: under the same id is a new one, and an older answer must not settle it.
+DECISION_CARD_OPEN_META_KEY = "decisionCardOpen"
+
+
+def queue_card_meta(meta: object) -> dict[str, str]:
+    """The card a queue entry answers, for its ``queue_push`` frame and its listing: the
+    queue card offers no edit of it (``queue_edit_by_id`` refuses one)."""
+    card = meta.get(DECISION_CARD_ID_META_KEY) if isinstance(meta, dict) else None
+    return {DECISION_CARD_ID_META_KEY: card} if isinstance(card, str) and card else {}
+
+
+def card_answer_rewrite_refusal(row: object) -> Any:
+    """``409 user_message_card_answer`` for a decision card's answer row, else ``None``.
+
+    Its words are the gateway's, never the owner's, so no route replaces them or cuts the
+    chat there to send other words: that would give an answered card a second answer.
+    Every route that rewrites a user row asks this before any change; a route that runs
+    the same row again unchanged does not (``test_card_answer_rewrite_routes.py``).
+    """
+    meta = row.get("meta") if isinstance(row, dict) else None
+    if not (isinstance(meta, dict) and meta.get(DECISION_CARD_ID_META_KEY)):
+        return None
+    from aiohttp import web
+
+    return web.json_response(
+        {"error": "a decision card's answer cannot be edited", "code": "user_message_card_answer"},
+        status=409,
+    )
+
 
 #: Queue-entry and row meta key: the one user segment of a message its producer
 #: marked as partly context (an API request's last user message), as a string. A
@@ -933,7 +966,8 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
     (``STEER_POSSIBLY_DELIVERED_META``), at a requeued automation steer
     (:data:`AUTOMATION_STEER_META`), at a turn read from its whole text
     (:data:`DRAINS_ALONE_META`), at an entry a decision steered
-    (``meta.decisions_strip``) and where the stamped turn actor
+    (``meta.decisions_strip``), at a decision card's answer
+    (:data:`DECISION_CARD_ID_META_KEY`) and where the stamped turn actor
     changes, so an app's queued send never folds into the user's own words, and
     where the stamped source channels change, so a turn admission refuses for one
     channel never carries another message with it, and where the channel challenge
@@ -967,6 +1001,8 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
                 or (item.get("meta") or {}).get(DRAINS_ALONE_META) is True
                 # A decision's receipt names one message; a merged row has one meta.
                 or (item.get("meta") or {}).get("decisions_strip")
+                # A decision card's answer names its one card, which its own row settles.
+                or (item.get("meta") or {}).get(DECISION_CARD_ID_META_KEY)
             ):
                 break
             # A put-back group drains as the run it was, under its one row.

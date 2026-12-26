@@ -188,6 +188,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("handlers/webhook_connections.py", "_refuse_new_chat"),
                 # The agent route's transaction; the in-turn /agent command shares it.
                 ("chat_api/agent_switch.py", "switch_slot_agent"),
+                # A send's agent check, split out of _api_chat_send: an agent is
+                # not bound onto a slot a send has already reserved.
+                ("chat_api/send_agent_guard.py", "_agent_binding_refusal"),
                 ("chat_api/turn_stop.py", "api_chat_slot_interrupt"),
                 # The idle Run now dispatch split out of the route above, shared
                 # with session_run_queued, re-reading the same state under the lock.

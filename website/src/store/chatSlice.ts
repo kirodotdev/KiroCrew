@@ -68,6 +68,7 @@ import { addSlotRefreshCases, withRefreshRevision } from './chat/slotRefresh'
 import { addLifecycleCases, historyNoticeReducers } from './chat/lifecycle'
 import { crewRootOf } from '../lib/crewMode'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { answersDecisionCard } from '../utils/decisionCardAnswer'
 
 /** Frame roles that retire a slot's pending STATELESS question card.
  *
@@ -120,8 +121,8 @@ const QUESTION_RETIRING_ROLES = new Set(['user'])
  *  background `applyNonActiveFrame`) so the paths cannot drift; both call it
  *  AFTER their redelivery guard so a replayed old frame cannot wipe a new
  *  card. */
-const dropStaleStatelessQuestion = (state: ChatState, slot: string, role: string): void => {
-  if (!QUESTION_RETIRING_ROLES.has(role)) return
+const dropStaleStatelessQuestion = (state: ChatState, slot: string, role: string, meta?: Record<string, unknown> | null): void => {
+  if (!QUESTION_RETIRING_ROLES.has(role) || answersDecisionCard(meta)) return
   const card = state.pendingQuestions?.[safeKey(slot)]
   if (card && !card.ask_id) {
     // Never destroy work in progress: a non-empty custom answer lives only in
@@ -340,7 +341,7 @@ function applyNonActiveFrame(
   // A turn-consuming frame makes a pending stateless question card stale —
   // placed after the redelivery guard so a replayed frame cannot clear a
   // live card (see dropStaleStatelessQuestion).
-  dropStaleStatelessQuestion(state, slot, role)
+  dropStaleStatelessQuestion(state, slot, role, effectiveMeta)
   // An inject row (cron, continue, auto-nudge) starts a turn like a user
   // message does — count it (see `ChatState.runEpoch`). A `/note` is also an
   // inject row but is PASSIVE: it starts no turn, so counting it would make a
@@ -574,7 +575,7 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
   // A turn-consuming frame makes a pending stateless question card stale —
   // placed after the redelivery guard so a replayed frame cannot clear a
   // live card (see dropStaleStatelessQuestion).
-  dropStaleStatelessQuestion(state, slot, role)
+  dropStaleStatelessQuestion(state, slot, role, effectiveMeta)
   // An inject row starts a turn like a user message does (see runEpoch);
   // a passive `/note` does not (GPT round 10).
   if (role === 'inject' && !isNoteRow({ cls, meta })) {

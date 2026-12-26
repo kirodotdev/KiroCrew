@@ -35,6 +35,7 @@ type Counts = { launch: number; person: number; reason: string }
 
 const PINNED: Record<string, Counts> = {
   'src/api/client/chat.ts': { launch: 1, person: 0, reason: 'the dashboard wire under `api.sendChat`: forwards `launch_origin` when its caller passes one' },
+  'src/api/decisionCards.ts': { launch: 0, person: 1, reason: 'a decision card’s answer: the person presses the answer the card labels, and the gateway takes the words from the stored card and marks the turn card-origin, never a person’s turn' },
   'src/app-sdk/ChatEmbed.tsx': { launch: 0, person: 1, reason: 'the embed’s own composer: the person types and presses Send' },
   'src/app-sdk/appSendWire.ts': { launch: 1, person: 0, reason: 'the app-sdk wire: forwards `launch_origin` when its caller passes one, and the embed composer passes none' },
   'src/app-sdk/hostSessions.ts': { launch: 1, person: 0, reason: '`send` posts text no person typed into a listed session' },

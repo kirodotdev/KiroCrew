@@ -1211,6 +1211,17 @@ describe('CrewChatWindow', () => {
     expect(await editOffered()).toBe(false)
   })
 
+  // A decision card's answer is the gateway's words; a peer too old to mark one still offers Edit.
+  it.each([
+    ['offers no rewind on a decision card answer', { decisionCardId: 'card-1' }, false],
+    ['offers rewind on the same row from a peer that does not mark card answers', {}, true],
+  ])('%s', async (_name, meta, offered) => {
+    detail = { running: false, messages: [{ role: 'user', content: '[Decision card: Ship it?] Yes', ts: 't1', meta }, { role: 'assistant', content: 'ok', ts: 't2' }] }
+    renderWindow()
+    await screen.findByText('ok', {}, PEER_ROW_WAIT)
+    expect(await editOffered()).toBe(offered)
+  })
+
   it('reads and drives nothing on a peer a release apart', async () => {
     mocks.instancesCapabilities.mockResolvedValue({ version_match: false, version: '0.6.0', local_version: '0.9.0' })
     renderWindow()

@@ -125,6 +125,29 @@ async def test_a_send_held_behind_running_sub_agents_is_reported_when_rewound(
 
 
 @pytest.mark.asyncio
+async def test_a_rewind_opens_again_the_card_a_queued_answer_was_for(tmp_path, monkeypatch):
+    """A decision card's queued answer the rewind drops was never read: its card opens."""
+    from kiro_crew.dashboard import decision_cards_busy
+    from kiro_crew.dashboard.chat_utils_injected_rows import DECISION_CARD_ID_META_KEY
+
+    state = _make_state(tmp_path)
+    worker, sender = _chats(state)
+    await _queue_send(state, sender, worker, "[Decision card: Which page?] Go with B")
+    (entry,) = worker._queue
+    entry.setdefault("meta", {})[DECISION_CARD_ID_META_KEY] = "c" * 32
+    reopened: list[list] = []
+    monkeypatch.setattr(
+        decision_cards_busy, "reopen_discarded", lambda st, metas: reopened.append(list(metas))
+    )
+
+    status, body = await _rewind(state, worker)
+
+    assert status == 200, body
+    assert worker.queue_depth == 0
+    assert [[m.get(DECISION_CARD_ID_META_KEY) for m in metas] for metas in reopened] == [["c" * 32]]
+
+
+@pytest.mark.asyncio
 async def test_a_refused_rewind_keeps_the_send_and_reports_nothing(tmp_path):
     state = _make_state(tmp_path)
     worker, sender = _chats(state)

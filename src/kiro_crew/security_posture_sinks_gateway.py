@@ -1443,4 +1443,21 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "it is printed, as the installer's error paths already do, because a "
         "private mirror can carry a token in its userinfo, path or query.",
     ),
+    (
+        "A Bot's decision cards",
+        "dashboard/decision_cards.py",
+        "The title, subtitle, answer labels and replies, and the page a Bot puts on a "
+        "decision card, on their way to the owner's dashboard and, for a reply, into the "
+        "Bot's own thread. Each string passes the exfiltration-URL and credential "
+        "redactors before the card is stored, so nothing read back carries one.",
+    ),
+    (
+        "A decision card's words and its answer's tag",
+        "decision_cards_tag.py",
+        "The title, subtitle, answer labels and replies of a Bot's decision card, before "
+        "the card is stored and shown on the owner's dashboard, and the title inside the "
+        "`[Decision card: ...]` tag that the answer opens with in the Bot's own thread. "
+        "`bot_text` passes each string through the exfiltration-URL and credential "
+        "redactors.",
+    ),
 )

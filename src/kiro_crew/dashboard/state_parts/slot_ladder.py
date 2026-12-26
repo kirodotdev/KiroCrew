@@ -25,7 +25,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_refusal_client_pick_epoch``, ``_refusal_fallback_attempted``,
 ``_refusal_fallback_candidate``, ``_refusal_fallback_primary``,
 ``_refusal_fallback_session_key``, ``_refusal_pick_gen``, ``_retry_wait_until``, ``_reports_held``, ``_held_reports``,
-``_deferred_flush_dirty``, ``_deferred_flush_task``, ``_deferred_steer_delivered``, ``_deferred_steer_injected``,
+``_answers_saving``, ``_deferred_flush_dirty``, ``_deferred_flush_task``, ``_deferred_steer_delivered``, ``_deferred_steer_injected``,
 ``_deferred_steer_ended_gen``, ``_deferred_steer_receipts``, ``_deferred_steers``,
 ``_session_not_found_retry_used``, ``_stale_recovery_exhausted_emitted``,
 ``_stale_recovery_retries``, ``_steer_act_now``, ``_steer_admissions``,
@@ -681,6 +681,7 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # boundary of the running turn (``dashboard.deferred_steer``), and the settled
     # ones' receipts. The list is emptied by the turn's hand-off or a hard stop.
     self._deferred_steers = []
+    self._answers_saving = []
     self._deferred_steer_receipts = {}
     self._deferred_steer_delivered = {}
     self._deferred_steer_injected = {}

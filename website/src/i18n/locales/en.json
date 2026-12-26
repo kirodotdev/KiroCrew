@@ -4677,7 +4677,8 @@
         "resource_wake_budget_paused": "Resource subscription {{subscription}} on {{server}} reached its {{limit}} wakes for {{day}} (UTC) and is paused until the next UTC day. Updates meanwhile are folded into one wake after the pause.",
         "terminal_output_not_queued_full": "Paste the command's output into your message if the agent needs it.",
         "terminal_output_not_queued_secret": "Paste the output yourself if the agent needs it. It looked like a password or key.",
-        "program_wake_failed": "This bot failed your program's request (ref: {{ref}}) and won't retry. Check what it already did, then have your program send it again."
+        "program_wake_failed": "This bot failed your program's request (ref: {{ref}}) and won't retry. Check what it already did, then have your program send it again.",
+        "decision_card_not_back": "Your last answer did not reach this bot, and this chat could not be saved, so its card is not back yet. Check that the bot's computer has free disk space. The card comes back on its own."
       },
       "userMessage": {
         "cancel": "Cancel",
@@ -5551,7 +5552,9 @@
         "artifact_deploy": "Artifact Deploy",
         "artifact_deploy_desc": "Publish an artifact to a public HTTPS URL in your own AWS account. Off by default: every deploy spends money in your account and serves the content on the open internet.",
         "artifact_deploy_desc_summary": "Each deploy costs money in your AWS account and is public.",
-        "open_artifact_deploy": "Open Artifact Deploy"
+        "open_artifact_deploy": "Open Artifact Deploy",
+        "decision_cards": "Decision cards",
+        "decision_cards_desc": "A Bot can ask you to choose between up to four answers. The card waits in a tray at the bottom of the dashboard until you answer."
       },
       "strandsSetup": {
         "cancel": "Cancel",
@@ -10339,5 +10342,35 @@
       "turn_on_or_drag_screen_recording": "Turn on its switch above. Not listed? Drag this in.",
       "tile_failed": "Could not load the icon to drag"
     }
+  },
+  "decisionCards": {
+    "all_answered": "All answered",
+    "answered_elsewhere": "This card was already answered. Find its answer in the Bot's chat.",
+    "answering_elsewhere": "This card is being answered somewhere else. If that answer does not go out, the card comes back here.",
+    "ask_in_chat": "Ask in chat",
+    "count_label": "Decisions needed",
+    "expand": "Show decisions ({{n}} waiting)",
+    "expired_said": "“{{title}}” from {{name}} expired.",
+    "from_bot": "From {{name}}",
+    "gone": "The Bot withdrew this card, or it expired. Ask the Bot in its chat if you still need it.",
+    "gone_said": "{{name}} withdrew “{{title}}”, or it was answered elsewhere.",
+    "hide_page": "Hide details",
+    "in_front": "In front",
+    "later": "Later",
+    "list_stale": "Your decision cards could not be refreshed. Reload the page to try again.",
+    "list_unavailable": "Your decision cards could not be loaded. Reload the page to try again.",
+    "minimize": "Minimize decisions",
+    "not_sent": "Your answer was not sent. Check the connection or wait a moment, then press Send again.",
+    "page_unavailable": "This card's details could not be loaded. Ask the Bot in its chat if you need them.",
+    "recommended": "Recommended",
+    "region_label": "Decisions waiting for you",
+    "said_all_answered": "All answered.",
+    "said_left": "Sent to {{name}}. {{n}} still waiting.",
+    "said_sent": "Sent to {{name}}.",
+    "send": "Send",
+    "sending": "Sending…",
+    "sent_to": "Sent to {{name}}",
+    "show_page": "Show details",
+    "tray_failed": "The decision cards could not be shown. Reload the page to try again."
   }
 }
