@@ -203,6 +203,11 @@ describe('recommendedPreset', () => {
     expect(recommendedPreset(all, 16)).toBe('jev')
   })
 
+  it('reads the GiB figure the gateway reports as GB before comparing it with a threshold', () => {
+    expect(recommendedPreset([PLUMB, LAYA], 56)).toBe('plumb-4b')
+    expect(recommendedPreset([PLUMB, LAYA], 54)).toBe('laya')
+  })
+
   it('falls back to hosted Jev below every threshold or when memory is unknown', () => {
     expect(recommendedPreset([PLUMB, LAYA], 16)).toBe('jev')
     expect(recommendedPreset([PLUMB, LAYA], undefined)).toBe('jev')
