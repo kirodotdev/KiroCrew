@@ -17547,7 +17547,7 @@
         "setup_failed_title": "Configurazione del browser non riuscita",
         "waiting_allow_desc": "Chrome sta chiedendo. Fai clic su Consenti lì.",
         "credentials_label": "Usa l’accesso {{provider}}",
-        "credentials_hint": "Accede con {{provider}} nel browser di Kiro, così l’agente può aprire quei siti. Il tuo Chrome non cambia mai e l’agente non vede mai l’accesso.",
+        "credentials_hint": "Accede con {{provider}} nel browser di Kiro, così l’agente può aprire quei siti. Il tuo Chrome non cambia mai, ma l’agente potrebbe riuscire a leggere i cookie dell’accesso nel browser di Kiro.",
         "credentials_pending": "Usato dalla prossima pagina che apre il Chromium di Kiro",
         "credentials_disabled": "Disattivato",
         "credentials_skipped": "Non usato mentre l’agente controlla il tuo browser",

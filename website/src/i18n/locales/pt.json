@@ -17547,7 +17547,7 @@
         "setup_failed_title": "Falha ao configurar o navegador",
         "waiting_allow_desc": "O Chrome está perguntando. Clique em Permitir lá.",
         "credentials_label": "Usar o login do {{provider}}",
-        "credentials_hint": "Faz login com {{provider}} no navegador próprio do Kiro para que o agente possa abrir esses sites. Seu Chrome nunca muda, e o agente nunca vê o login.",
+        "credentials_hint": "Faz login com {{provider}} no navegador próprio do Kiro para que o agente possa abrir esses sites. Seu Chrome nunca muda, mas o agente talvez consiga ler os cookies do login no navegador próprio do Kiro.",
         "credentials_pending": "Usado a partir da próxima página que o Chromium do Kiro abrir",
         "credentials_disabled": "Desativado",
         "credentials_skipped": "Não usado enquanto o agente controla seu próprio navegador",

@@ -17100,7 +17100,7 @@
         "setup_failed_title": "Browser-Einrichtung fehlgeschlagen",
         "waiting_allow_desc": "Chrome fragt nach. Klicke dort auf Zulassen.",
         "credentials_label": "{{provider}}-Anmeldung verwenden",
-        "credentials_hint": "Meldet den eigenen Browser von Kiro mit {{provider}} an, damit der Agent diese Websites öffnen kann. Dein Chrome wird nie verändert, und der Agent sieht die Anmeldung nie.",
+        "credentials_hint": "Meldet den eigenen Browser von Kiro mit {{provider}} an, damit der Agent diese Websites öffnen kann. Dein Chrome wird nie verändert, aber der Agent kann die Cookies der Anmeldung im eigenen Browser von Kiro möglicherweise lesen.",
         "credentials_pending": "Wird ab der nächsten Seite verwendet, die das Chromium von Kiro öffnet",
         "credentials_disabled": "Aus",
         "credentials_skipped": "Nicht verwendet, solange der Agent deinen eigenen Browser steuert",
