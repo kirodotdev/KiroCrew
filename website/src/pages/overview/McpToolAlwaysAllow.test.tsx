@@ -56,6 +56,8 @@ function ApprovalProbe() {
   return <TrustDropdown fullCommand="" baseCommand="" isShell={false} hasCommand={false} showTrustAll={false} alwaysAllowTool={approval.approvalAlwaysAllowRef} onAction={approval.handleApprovalAction} />
 }
 
+// Every test starts as the owner's tab; one test says otherwise for itself.
+beforeEach(() => { ownerOk.mockReset(); ownerOk.mockResolvedValue(null) })
 afterEach(() => { __resetGatewayConnectedForTests() })
 
 /** A fake server: `setGrant` edits the list `grants` reads back, and replies with
@@ -110,7 +112,7 @@ describe('grant cache refreshes', () => {
 })
 
 describe('McpToolAlwaysAllow', () => {
-  beforeEach(() => { grants.mockReset(); setGrant.mockReset(); ownerOk.mockReset(); ownerOk.mockResolvedValue(null) })
+  beforeEach(() => { grants.mockReset(); setGrant.mockReset() })
 
   it('lets a Shared Crew teammate write a tool grant, as the owner does', async () => {
     ownerOk.mockResolvedValue(false)
