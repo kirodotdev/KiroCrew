@@ -20,6 +20,11 @@ THE RULE, the same one a conductor applies to a document it hands over itself:
   concrete yet is absent from the batch, so it is named instead of evaluated.
 * A ``human_approval`` bar is a person's answer. The evaluator can only say
   ``pending`` for it, so it is named instead of evaluated.
+* A ``file`` or ``git_commit`` bar of an item whose ``done`` came from a worker on
+  another crew (``worker_instance_id``, or the newest retired binding of an item
+  left unbound whose last report a crew filed, ``received_at``) names a path on
+  a crew's disk, which this machine cannot check, so it is named with that crew
+  instead of evaluated.
 
 WHAT RIDES BACK BESIDE AN ANSWER. A caller that skips its own read still has to act
 on the item: a ``done`` that only finished one step of a longer bar is told apart
@@ -49,6 +54,15 @@ HANDED_BACK = (
     "you ruled this done fail and handed the work back: its worker's next done is the "
     "one to check"
 )
+ON_CREW = (
+    "its {kind} bar names a path on crew {crew}, its worker's machine, and this machine "
+    "can check only its own disk: read what the worker did on that crew "
+    "(session_read_message crew={crew}, in an owner turn) and record the verdict "
+    "yourself, or give the item a bar this machine can check and run accept_eval again"
+)
+
+#: The acceptance kinds whose spec names a local path, and that path's field.
+PATH_FIELDS: dict[str, str] = {"file": "path", "git_commit": "repo"}
 
 #: Every key :func:`row_facts` and :func:`select_done` put beside an answer. A reply
 #: that has to be made smaller removes exactly these and nothing an answer owns.
@@ -62,6 +76,15 @@ ROW_FACT_KEYS: tuple[str, ...] = (
 )
 
 
+def _report_crew(row: dict[str, Any]) -> str | None:
+    crew = row.get("worker_instance_id")
+    if not crew and not row.get("worker_session_key") and row.get("received_at"):
+        retired = row.get("retired_bindings")
+        if isinstance(retired, list) and retired and isinstance(retired[-1], dict):
+            crew = retired[-1].get("worker_instance_id")
+    return crew if isinstance(crew, str) and crew else None
+
+
 def select_done(
     board: dict[str, Any], item_id: str | None = None
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -71,10 +94,11 @@ def select_done(
     ``done``, in ledger order: what the evaluator is handed. ``skipped`` names each
     item left out that the caller would otherwise expect an answer for, as
     ``{"id", "why"}``: a ``done`` item with no concrete bar (which also carries the
-    stored ``acceptance``, the object a promotion rewrites) or with a
-    ``human_approval`` bar, without *item_id* a ``done`` whose verdict is ``fail`` (a
-    retry its worker owes), and, when *item_id* names one item, that item when it is
-    unknown, closed or not ``done``.
+    stored ``acceptance``, the object a promotion rewrites), with a
+    ``human_approval`` bar or with a remote worker's ``file`` or ``git_commit`` bar,
+    without *item_id* a ``done`` whose verdict is ``fail`` (a retry its worker owes),
+    and, when *item_id* names one item, that item when it is unknown, closed or not
+    ``done``.
 
     With *item_id* only that item is considered. Without it, an open item that is not
     ``done`` is simply not this call's business and is not listed.
@@ -103,15 +127,19 @@ def select_done(
                 skipped.append({"id": row_id, "why": f"its status is {said}, not done"})
             continue
         acceptance = row.get("acceptance")
+        kind = acceptance.get("kind") if isinstance(acceptance, dict) else None
+        crew = _report_crew(row)
         if item_id is None and row.get("verdict") == "fail":
             # Ruled and handed back: only the worker's next ``done`` clears the ``fail``
             # (``work_vocab.verdict_after_report``), and judging the retry before it
             # reads unfinished work as a pass or counts one attempt twice.
             skipped.append({"id": row_id, "why": HANDED_BACK})
-        elif isinstance(acceptance, dict) and acceptance.get("kind") == "human_approval":
+        elif kind == "human_approval":
             skipped.append({"id": row_id, "why": NEEDS_PERSON})
         elif row_id not in concrete:
             skipped.append({"id": row_id, "why": NOT_CONCRETE, "acceptance": acceptance})
+        elif crew and isinstance(kind, str) and kind in PATH_FIELDS:
+            skipped.append({"id": row_id, "why": ON_CREW.format(kind=kind, crew=crew)})
         else:
             entries.append(concrete[row_id])
     if item_id is not None and not found:

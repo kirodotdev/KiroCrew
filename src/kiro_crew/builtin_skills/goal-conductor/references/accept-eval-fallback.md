@@ -14,7 +14,14 @@ already have — and pass that filtered document as its arguments
 (`{"items": [<the done entries>]}`). Then the filter is yours to apply, and it
 is not optional. Leave out, too, an entry whose item's row in the same read has
 the `fail` verdict you recorded: that work is back with its worker until its
-next `done`. `accept_batch` is composed from every open item whose
+next `done`. Leave out a `file` or `git_commit` entry when its item's row
+carries `worker_instance_id`. Leave it out, too, when the row has no
+`worker_session_key`, carries `received_at`, and its newest `retired_bindings`
+entry names a crew. Either way the path may be on a crew's machine, which this
+hub can't check.
+`references/remote-dispatch.md` says how to settle such an item.
+
+`accept_batch` is composed from every open item whose
 `acceptance` is concrete, whatever its status. An item whose bar still carries
 a placeholder (a `TBD` or blank `pr`, an unknown kind) is already left out, and
 its `acceptance_concrete` flag says so. It is the two-phase promotion seam, not
