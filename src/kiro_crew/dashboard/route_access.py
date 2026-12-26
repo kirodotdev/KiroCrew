@@ -506,6 +506,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/owner/bots/{slug}/restart"): RouteAccess(
         "crew_api.owner_bots.restart", PREVIEW
     ),
+    # Owner gate, then the machine owner alone (crew_api_owner_bot_mcp): one Bot's own MCP
+    # servers. Contract test: test_crew_api_owner_bot_mcp.py.
+    ("GET", "/v1/crew/owner/bots/{slug}/mcp-servers"): RouteAccess(
+        "crew_api.owner_bots.mcp_servers.list", PREVIEW
+    ),
+    ("GET", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}"): RouteAccess(
+        "crew_api.owner_bots.mcp_servers.read", PREVIEW
+    ),
     # Owner gate, then the machine owner alone (crew_api_owner_goals): the twins of the
     # Goals tab's /api/members/{slug}/goals routes, same handlers.
     # Contract test: test_crew_api_owner_goals.py.
