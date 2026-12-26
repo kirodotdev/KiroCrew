@@ -16336,11 +16336,12 @@
         "bot_paused": "Bu Bot duraklatıldığı sürece yenilemeler de duraklatılır.",
         "summary_off": "{{source}} özeti kapalı",
         "summary_off_teammate": "{{source}} özeti kapalı · Crew sahibi açar",
-        "summary_turn_on": "Aç (model kredisi harcar, günde en fazla {{calls}} çağrı)",
+        "summary_turn_on": "Aç",
         "summary_on": "{{source}} özeti açık",
         "summary_turn_off": "Kapat",
         "summary_definition": "{{sources}} okur: “{{prompt}}”",
-        "summary_refused": "{{source}} özeti kapalı: güvenlik politikası bunu reddediyor"
+        "summary_refused": "{{source}} özeti güvenlik politikası tarafından engellendi.",
+        "summary_turn_on_explain": "{{sources}} değiştiğinde onlar hakkında kısa bir metin yazar. Model kredisi kullanır, günde en fazla {{calls}} kez. Yeniden kapatabilirsin."
       }
     },
     "migrationPage": {

@@ -303,7 +303,8 @@ def _summaries(slug: str) -> list[dict[str, Any]]:
             "digest": page_summaries.definition_digest(s),
             "on": page_summaries.definition_digest(s) in on,
             "refused": refused_by_policy(s),
-            "from": [_scrub(str(t)) for t in s.get("from") or []],
+            # By the labels the age line shows each source under.
+            "from": [_scrub(labels.get(str(t)) or str(t)) for t in s.get("from") or []],
             "prompt": _scrub(str(s.get("prompt") or "")),
         }
         for s in summaries
@@ -312,9 +313,10 @@ def _summaries(slug: str) -> list[dict[str, Any]]:
 
 async def api_member_dashboard_summary_on(request: web.Request) -> web.Response:
     """POST /api/members/{slug}/dashboard/summaries/on?member=<name> -- the owner's yes
-    to one summary, ``{"name", "digest"}``, or its withdrawal with ``"on": false``: the
+    to one summary, ``{"digest"}``, or its withdrawal with ``"on": false``: the
     definition the bar showed, which the page in force must still hold (409
-    ``summary_changed`` when it does not).
+    ``summary_changed`` when it does not). The digest alone names it; a ``name`` the bar
+    sends is its scrubbed display name and is not read.
 
     The host owner's alone, as turning a refresh script on in Schedule is: a summary
     spends model credits on its own, so an agent and a Shared Crew teammate are refused.
@@ -340,13 +342,12 @@ async def api_member_dashboard_summary_on(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         body = None
-    name = body.get("name") if isinstance(body, dict) else None
     digest = body.get("digest") if isinstance(body, dict) else None
     on = body.get("on", True) if isinstance(body, dict) else True
-    if not isinstance(name, str) or not isinstance(digest, str) or not isinstance(on, bool):
+    if not isinstance(digest, str) or not isinstance(on, bool):
         return web.json_response(
             {
-                "error": "name and digest are required, and on is true or false",
+                "error": "digest is required, and on is true or false",
                 "code": "validation_error",
             },
             status=400,
@@ -354,7 +355,17 @@ async def api_member_dashboard_summary_on(request: web.Request) -> web.Response:
     from kiro_crew.dashboard_templates import instance as instance_store
 
     try:
-        summary = await asyncio.to_thread(page_summaries.turn_on, slug, name, digest, on=on)
+        summary = await asyncio.to_thread(page_summaries.turn_on, slug, digest, on=on)
+    except page_summaries.TurnedOnUnreadable:
+        # Left as it is for a person to repair: a toggle over it would drop every
+        # other summary's yes.
+        return web.json_response(
+            {
+                "error": "the list of turned-on summaries cannot be read; nothing was changed",
+                "code": "summary_list_unreadable",
+            },
+            status=500,
+        )
     except (instance_store.InstanceError, OSError):
         # The page lock was held past its wait (an apply in progress): nothing written.
         return web.json_response(
@@ -378,10 +389,15 @@ async def api_member_dashboard_summary_on(request: web.Request) -> web.Response:
             operation="members.dashboard_summary_on",
             outcome="allowed",
             source="dashboard",
-            resources=f"{slug}:{name}:{digest}:{'on' if on else 'off'}",
+            resources=f"{slug}:{_scrub(str(summary['name']))}:{digest}:{'on' if on else 'off'}",
         )
     except Exception:  # pragma: no cover - audit must never change the outcome
         logger.debug("SEL audit for a summary turn-on failed", exc_info=True)
+    # A pass at once: Turn off blanks the shown answer and Turn on runs, without waiting
+    # for a Heartbeat or a refresh record.
+    slot = await asyncio.to_thread(_dashboard_slot, _member, slug)
+    if slot:
+        page_summaries.schedule(request.app.get("state"), slug, _member, slot)
     return web.json_response({"ok": True})
 
 

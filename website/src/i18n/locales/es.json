@@ -22160,11 +22160,12 @@
         "bot_paused": "Las actualizaciones están en pausa mientras este Bot esté en pausa.",
         "summary_off": "El resumen {{source}} está desactivado",
         "summary_off_teammate": "El resumen {{source}} está desactivado · lo activa el propietario de la Crew",
-        "summary_turn_on": "Activar (usa créditos del modelo, hasta {{calls}} llamadas al día)",
+        "summary_turn_on": "Activar",
         "summary_on": "El resumen {{source}} está activado",
         "summary_turn_off": "Desactivar",
         "summary_definition": "Lee {{sources}}: «{{prompt}}»",
-        "summary_refused": "El resumen {{source}} está desactivado: la política de seguridad lo rechaza"
+        "summary_refused": "El resumen {{source}} está bloqueado por la política de seguridad.",
+        "summary_turn_on_explain": "Escribe un texto breve sobre {{sources}} cuando cambian. Usa créditos del modelo, como máximo {{calls}} veces al día. Puedes desactivarlo de nuevo."
       }
     },
     "tasksCapacityCard": {

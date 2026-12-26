@@ -21653,11 +21653,12 @@
         "bot_paused": "यह Bot रुका रहने तक रीफ़्रेश भी रुके रहेंगे।",
         "summary_off": "सारांश {{source}} बंद है",
         "summary_off_teammate": "सारांश {{source}} बंद है · Crew का मालिक इसे चालू करता है",
-        "summary_turn_on": "चालू करो (मॉडल क्रेडिट खर्च होते हैं, दिन में ज़्यादा से ज़्यादा {{calls}} कॉल)",
+        "summary_turn_on": "चालू करो",
         "summary_on": "सारांश {{source}} चालू है",
         "summary_turn_off": "बंद करो",
         "summary_definition": "{{sources}} पढ़ता है: “{{prompt}}”",
-        "summary_refused": "सारांश {{source}} बंद है: सुरक्षा नीति इसे अस्वीकार करती है"
+        "summary_refused": "सारांश {{source}} सुरक्षा नीति द्वारा अवरुद्ध है।",
+        "summary_turn_on_explain": "{{sources}} बदलने पर उनके बारे में छोटा पाठ लिखता है। मॉडल क्रेडिट लगते हैं, दिन में अधिकतम {{calls}} बार। आप इसे फिर से बंद कर सकते हैं।"
       }
     },
     "tasksCapacityCard": {

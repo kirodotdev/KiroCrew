@@ -544,10 +544,14 @@ describe('DashboardRefreshBar', () => {
     const button = await screen.findByTestId('dashboard-refresh-summary-turn-on')
     expect(screen.getByTestId('dashboard-refresh-summary-status')).toHaveTextContent('Summary CI is off')
     expect(screen.getByTestId('dashboard-refresh-summary-definition')).toHaveTextContent('Reads ci and deploys: “Say whether CI is healthy.”')
-    expect(button).toHaveTextContent('Turn on (uses model credits, up to 576 calls a day)')
-    expect(button).toHaveAccessibleName(/^Summary CI is off: Turn on/)
+    expect(button).toHaveTextContent(/^Turn on$/)
+    expect(button).toHaveAccessibleName('Summary CI is off: Turn on')
+    // The row says what turning it on does and what it costs.
+    expect(screen.getByTestId('dashboard-refresh-summary-explain')).toHaveTextContent(
+      'Writes a short text about ci and deploys when they change. Uses model credits, at most 576 times a day. You can turn it off again.',
+    )
     fireEvent.click(button)
-    await waitFor(() => expect(on).toHaveBeenCalledWith('ada', 'Ada', 'ci_summary', 'd1', true))
+    await waitFor(() => expect(on).toHaveBeenCalledWith('ada', 'Ada', 'd1', true))
     await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(1))  // read again after the yes
   })
 
@@ -561,7 +565,8 @@ describe('DashboardRefreshBar', () => {
     expect(screen.getByTestId('dashboard-refresh-summary-status')).toHaveTextContent('Summary CI is on')
     expect(button).toHaveTextContent('Turn off')
     fireEvent.click(button)
-    await waitFor(() => expect(on).toHaveBeenCalledWith('ada', 'Ada', 'ci_summary', 'd1', false))
+    expect(screen.queryByTestId('dashboard-refresh-summary-explain')).toBeNull()
+    await waitFor(() => expect(on).toHaveBeenCalledWith('ada', 'Ada', 'd1', false))
   })
 
   it('a summary the policy refuses says so; the owner keeps only the turn-off of a saved yes', async () => {
@@ -570,10 +575,12 @@ describe('DashboardRefreshBar', () => {
     })
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
     await waitFor(() => expect(screen.getAllByTestId('dashboard-refresh-summary-status').map((n) => n.textContent)).toEqual([
-      'Summary CI is off: the security policy refuses it',
-      'Summary PRs is off: the security policy refuses it',
+      'Summary CI is blocked by the security policy.',
+      'Summary PRs is blocked by the security policy.',
     ]))
+    // The approved one keeps Turn off, which takes the yes back; neither offers Turn on.
     expect(screen.getAllByTestId('dashboard-refresh-summary-turn-off')).toHaveLength(1)
+    expect(screen.queryByTestId('dashboard-refresh-summary-explain')).toBeNull()
     expect(screen.queryByTestId('dashboard-refresh-summary-turn-on')).toBeNull()
   })
 
@@ -589,6 +596,7 @@ describe('DashboardRefreshBar', () => {
     ]))
     expect(screen.queryByTestId('dashboard-refresh-summary-turn-on')).toBeNull()
     expect(screen.queryByTestId('dashboard-refresh-summary-turn-off')).toBeNull()
+    expect(screen.queryByTestId('dashboard-refresh-summary-explain')).toBeNull()
   })
 
   it('stops the fast re-read after a minute when the records never get an age', async () => {

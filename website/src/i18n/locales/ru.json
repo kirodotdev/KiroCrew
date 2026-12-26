@@ -22667,11 +22667,12 @@
         "bot_paused": "Обновления приостановлены, пока этот Bot на паузе.",
         "summary_off": "Сводка {{source}} выключена",
         "summary_off_teammate": "Сводка {{source}} выключена · её включает владелец Crew",
-        "summary_turn_on": "Включить (тратит кредиты модели, до {{calls}} вызовов в день)",
+        "summary_turn_on": "Включить",
         "summary_on": "Сводка {{source}} включена",
         "summary_turn_off": "Выключить",
         "summary_definition": "Читает {{sources}}: «{{prompt}}»",
-        "summary_refused": "Сводка {{source}} выключена: политика безопасности её запрещает"
+        "summary_refused": "Сводка {{source}} заблокирована политикой безопасности.",
+        "summary_turn_on_explain": "Пишет короткий текст о {{sources}}, когда они меняются. Тратит кредиты модели, не чаще {{calls}} раз в день. Её можно снова выключить."
       }
     },
     "tasksCapacityCard": {

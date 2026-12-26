@@ -976,7 +976,12 @@ def test_the_state_read_lists_each_summary_with_its_definition_and_whether_it_is
     _wire(monkeypatch)
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
     monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: tmp_path / "on.json")
-    monkeypatch.setattr(route, "_package", lambda _slug: {"model": {"types": {}}})
+    package = {
+        "model": {
+            "types": {"ci": {"label": "CI", "source": {"fold": "custom", "path": "latest.ci"}}}
+        }
+    }
+    monkeypatch.setattr(route, "_package", lambda _slug: package)
 
     async def rows(*_a: Any) -> list[dict[str, Any]]:
         return [{"type": "ci", "at": None}]
@@ -984,6 +989,7 @@ def test_the_state_read_lists_each_summary_with_its_definition_and_whether_it_is
     monkeypatch.setattr(route, "_read_sources", rows)
     status, body = _read({"state": SimpleNamespace(crons=_Crons())})
     assert status == 200
+    # Its sources by the labels the age line shows, not their type ids.
     assert body["summaries"] == [
         {
             "name": "ci_summary",
@@ -991,12 +997,12 @@ def test_the_state_read_lists_each_summary_with_its_definition_and_whether_it_is
             "digest": page_summaries.definition_digest(_ON_SUMMARY),
             "on": False,
             "refused": False,
-            "from": ["ci"],
+            "from": ["CI"],
             "prompt": "Say whether CI is healthy.",
         }
     ]
     assert body["summary_calls_a_day"] == 576
-    page_summaries.turn_on("ada-bot", "ci_summary", page_summaries.definition_digest(_ON_SUMMARY))
+    page_summaries.turn_on("ada-bot", page_summaries.definition_digest(_ON_SUMMARY))
     assert [s["on"] for s in _read({"state": SimpleNamespace(crons=_Crons())})[1]["summaries"]] == [
         True
     ]
@@ -1006,3 +1012,78 @@ def test_the_state_read_lists_each_summary_with_its_definition_and_whether_it_is
     monkeypatch.setattr(dashboard_summaries, "refused_by_policy", lambda _s: True)
     row = _read({"state": SimpleNamespace(crons=_Crons())})[1]["summaries"][0]
     assert (row["on"], row["refused"]) == (True, True)
+
+
+def test_a_summary_is_turned_off_by_its_digest_whatever_name_the_bar_sent(
+    monkeypatch, tmp_path
+) -> None:
+    """The bar shows a scrubbed name: the digest alone names the definition, so a
+    name the policy now redacts can still be turned off."""
+    from kiro_crew.dashboard import page_summaries
+    from kiro_crew.dashboard.handlers import source_providers
+
+    _wire(monkeypatch)
+    monkeypatch.setattr(route, "require_owner_dashboard_request", _REAL_OWNER_GATE)
+    monkeypatch.setattr(source_providers, "is_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(source_providers, "stale_owner_session_response", lambda _r: None)
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
+    monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: tmp_path / "on.json")
+    monkeypatch.setattr(page_summaries, "_REVOKED", set())
+    app = {"state": SimpleNamespace(crons=_Crons())}
+    digest = page_summaries.definition_digest(_ON_SUMMARY)
+    assert _summary_on(app, {"digest": digest}) == (200, {"ok": True})
+    assert _summary_on(app, {"name": "[REDACTED]", "digest": digest, "on": False})[0] == 200
+    assert page_summaries.turned_on("ada-bot") == frozenset()
+
+
+def test_a_toggle_over_an_unreadable_turned_on_list_answers_an_error_and_writes_nothing(
+    monkeypatch, tmp_path
+) -> None:
+    from kiro_crew.dashboard import page_summaries
+    from kiro_crew.dashboard.handlers import source_providers
+
+    _wire(monkeypatch)
+    monkeypatch.setattr(route, "require_owner_dashboard_request", _REAL_OWNER_GATE)
+    monkeypatch.setattr(source_providers, "is_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(source_providers, "stale_owner_session_response", lambda _r: None)
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
+    path = tmp_path / "on.json"
+    path.write_text("{not json", encoding="utf-8")
+    monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: path)
+    app = {"state": SimpleNamespace(crons=_Crons())}
+    digest = page_summaries.definition_digest(_ON_SUMMARY)
+    status, body = _summary_on(app, {"digest": digest})
+    assert (status, body["code"]) == (500, "summary_list_unreadable")
+    assert path.read_text(encoding="utf-8") == "{not json"
+
+
+def test_a_toggle_queues_a_summary_pass_at_once(monkeypatch, tmp_path) -> None:
+    """Turn off blanks the shown answer without waiting for a Heartbeat or a refresh
+    record, and Turn on runs it without waiting either."""
+    from kiro_crew.dashboard import page_summaries
+    from kiro_crew.dashboard.handlers import source_providers
+
+    _wire(monkeypatch)
+    monkeypatch.setattr(route, "require_owner_dashboard_request", _REAL_OWNER_GATE)
+    monkeypatch.setattr(source_providers, "is_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(source_providers, "stale_owner_session_response", lambda _r: None)
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
+    monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: tmp_path / "on.json")
+    monkeypatch.setattr(page_summaries, "_REVOKED", set())
+    monkeypatch.setattr(route, "_dashboard_slot", lambda _member, _slug: "slot-ada")
+    queued: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        page_summaries,
+        "schedule",
+        lambda _state, slug, member, slot: queued.append((slug, member, slot)),
+    )
+    app = {"state": SimpleNamespace(crons=_Crons())}
+    digest = page_summaries.definition_digest(_ON_SUMMARY)
+    assert _summary_on(app, {"digest": digest})[0] == 200
+    assert _summary_on(app, {"digest": digest, "on": False})[0] == 200
+    assert queued == [("ada-bot", "ada", "slot-ada")] * 2
+    assert _summary_on(app, {"digest": "0" * 32})[0] == 409
+    assert len(queued) == 2  # nothing changed: nothing queued

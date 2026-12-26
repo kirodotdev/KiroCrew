@@ -21653,11 +21653,12 @@
         "bot_paused": "এই Bot থেমে থাকা পর্যন্ত রিফ্রেশও থেমে থাকবে।",
         "summary_off": "সারাংশ {{source}} বন্ধ আছে",
         "summary_off_teammate": "সারাংশ {{source}} বন্ধ আছে · Crew-এর মালিক এটি চালু করেন",
-        "summary_turn_on": "চালু করো (মডেল ক্রেডিট খরচ হয়, দিনে সর্বোচ্চ {{calls}}টি কল)",
+        "summary_turn_on": "চালু করো",
         "summary_on": "সারাংশ {{source}} চালু আছে",
         "summary_turn_off": "বন্ধ করো",
         "summary_definition": "{{sources}} পড়ে: “{{prompt}}”",
-        "summary_refused": "সারাংশ {{source}} বন্ধ আছে: নিরাপত্তা নীতি এটি প্রত্যাখ্যান করে"
+        "summary_refused": "সারাংশ {{source}} নিরাপত্তা নীতি দ্বারা অবরুদ্ধ।",
+        "summary_turn_on_explain": "{{sources}} বদলালে সেগুলি নিয়ে একটি ছোট লেখা লেখে। মডেল ক্রেডিট খরচ হয়, দিনে সর্বোচ্চ {{calls}} বার। আপনি এটি আবার বন্ধ করতে পারেন।"
       }
     },
     "tasksCapacityCard": {

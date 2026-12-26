@@ -202,7 +202,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
   })
   // The owner's yes to a summary: it spends model credits, so it is off until then.
   const summaryOn = useMutation({
-    mutationFn: ({ name, digest, on }: { name: string; digest: string; on: boolean }) => api.memberDashboardSummaryOn(slug, member, name, digest, on),
+    mutationFn: ({ digest, on }: { digest: string; on: boolean }) => api.memberDashboardSummaryOn(slug, member, digest, on),
     onSettled: () => { void queryClient.invalidateQueries({ queryKey: key }) },
   })
   const pressCode = press.isError ? apiErrorCode(press.error) : ''
@@ -274,9 +274,10 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
       </div>
       {/* A summary is off until the owner turns it on, as a refresh script is: one row
           each, below the ages, so no row holds more than the one button, with the sources
-          and prompt the yes is to. The owner's turn-on says what it spends, and an on one
-          has its turn-off; a teammate sees each on or off with no button. One today's
-          policy refuses says so, and keeps only the owner's turn-off of a saved yes. */}
+          and prompt the yes is to. An off one's owner row says what turning it on does and
+          what it spends, and an on one has its turn-off; a teammate sees each on or off
+          with no button. One today's policy refuses says so, and keeps only the owner's
+          turn-off of a saved yes. */}
       {(state.data?.summaries ?? []).map((summary) => {
         const name = summary.label || summary.name
         const status = summary.refused
@@ -286,17 +287,23 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           : t(owner ? 'pages.membersPage.dashboardRefresh.summary_off' : 'pages.membersPage.dashboardRefresh.summary_off_teammate', { source: name })
         const action = summary.on
           ? t('pages.membersPage.dashboardRefresh.summary_turn_off')
-          : t('pages.membersPage.dashboardRefresh.summary_turn_on', { calls: fmtNumber(state.data?.summary_calls_a_day ?? 0) })
+          : t('pages.membersPage.dashboardRefresh.summary_turn_on')
+        const offerable = owner && state.data?.summary_calls_a_day !== undefined && (summary.on || !summary.refused)
         return (
           <div key={'summary-' + summary.name} className="flex flex-col gap-0.5" data-testid="dashboard-refresh-summary">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <span className="min-w-0 max-w-full [overflow-wrap:anywhere]" data-testid="dashboard-refresh-summary-status">{status}</span>
-              {owner && state.data?.summary_calls_a_day !== undefined && (summary.on || !summary.refused) && (
-                <Btn type="button" busy={summaryOn.isPending && summaryOn.variables?.name === summary.name} onClick={() => summaryOn.mutate({ name: summary.name, digest: summary.digest, on: !summary.on })} aria-label={`${status}: ${action}`} data-testid={summary.on ? 'dashboard-refresh-summary-turn-off' : 'dashboard-refresh-summary-turn-on'}>
+              {offerable && (
+                <Btn type="button" busy={summaryOn.isPending && summaryOn.variables?.digest === summary.digest} onClick={() => summaryOn.mutate({ digest: summary.digest, on: !summary.on })} aria-label={`${status}: ${action}`} data-testid={summary.on ? 'dashboard-refresh-summary-turn-off' : 'dashboard-refresh-summary-turn-on'}>
                   {action}
                 </Btn>
               )}
             </div>
+            {offerable && !summary.on && (
+              <span className="min-w-0 max-w-full [overflow-wrap:anywhere]" data-testid="dashboard-refresh-summary-explain">
+                {t('pages.membersPage.dashboardRefresh.summary_turn_on_explain', { sources: fmtList(summary.from), calls: fmtNumber(state.data?.summary_calls_a_day ?? 0) })}
+              </span>
+            )}
             <span className="min-w-0 max-w-full [overflow-wrap:anywhere]" data-testid="dashboard-refresh-summary-definition">
               {t('pages.membersPage.dashboardRefresh.summary_definition', { sources: fmtList(summary.from), prompt: summary.prompt })}
             </span>

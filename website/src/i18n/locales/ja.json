@@ -21146,11 +21146,12 @@
         "bot_paused": "この Bot が一時停止している間、更新も一時停止します。",
         "summary_off": "要約 {{source}} はオフです",
         "summary_off_teammate": "要約 {{source}} はオフです · Crew のオーナーがオンにします",
-        "summary_turn_on": "オンにする（モデルのクレジットを使います。1 日最大 {{calls}} 回）",
+        "summary_turn_on": "オンにする",
         "summary_on": "要約 {{source}} はオンです",
         "summary_turn_off": "オフにする",
         "summary_definition": "{{sources}} を読みます：「{{prompt}}」",
-        "summary_refused": "要約 {{source}} はオフです：セキュリティポリシーにより拒否されています"
+        "summary_refused": "要約 {{source}} はセキュリティポリシーによりブロックされています。",
+        "summary_turn_on_explain": "{{sources}} が変わると短い文を書きます。モデルのクレジットを使い、1 日最大 {{calls}} 回です。あとでオフに戻せます。"
       }
     },
     "tasksCapacityCard": {

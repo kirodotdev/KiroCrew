@@ -353,31 +353,59 @@ is off until the machine owner turns it on, as a refresh script is (Bolin's choi
 on Slack). The yes is to its definition (`definition_digest`: name, sources and
 prompt), so a changed prompt or source is off again until it is turned on. It is kept
 in `crew-panels/<slug>.dashboard-summaries-on.json` (`turned_on`, `turn_on`), which only
-the gateway writes and every sandbox masks, so a Bot's shell cannot turn its own on;
-only the page in force's definitions are kept, a list that cannot be read turns none
-on, and deleting the Bot drops it (`forget`). Before the yes none of the summary's sources is
-read, noted or sent (`_run_once` filters, `_still_wanted` checks again before the
-send), and a turn-off is seen by the memory-only send gate too (`_REVOKED`, set before
-the off is saved), so a prompt waiting for the send permit is not sent after it. The
-bar's state read lists each summary (`summaries`): whether it is on, whether today's
-policy refuses it (`refused`: it does not run, its row says so, and the owner keeps only
-the turn-off of a saved yes), and the
-sources and prompt the yes is to, scrubbed, which its row shows so the owner sees what
-they turn on; beside it `summary_calls_a_day` (576). An off summary's owner row ends in
-a turn-on that says it spends model credits and names that number, an on one's in a
-turn-off (`POST /api/members/{slug}/dashboard/summaries/on`, `{"name", "digest"}`, with
-`"on": false` to turn it off: the definition the row showed, checked and saved under the
-page's write lock, 409 `summary_changed` when the page holds another, 503
-`summary_busy` while an apply holds the lock; the host owner's alone as the press is: an
-agent and a Shared Crew teammate are refused, and each turn-on and turn-off is audited),
-and a teammate sees each row on or off with no button. An answer an off summary still
-shows (written for an earlier definition under the same name, or before it was turned
-off) is blanked on the next tick (`_clear_answers`), with no model call, so the page
-never shows it as this definition's. The blank is written under the page's write lock
-only while the summary is still off there (`_effectively_on`), so a turn-on racing the
-tick is not blanked. The log is read for it only while the book marks the name as
-answered (`_answered`: a hash kept by `_mark`); a blanked name is marked with none, so
-a page whose summaries are all off reads no log on its ticks.
+the gateway writes and every sandbox masks, so a Bot's shell cannot turn its own on.
+No other record in that directory can share its name: a panel record is
+`<slug>.json`, every other per-Bot record `<slug>.<kind>.json`, and a slug holds no
+dot. Only the page in force's definitions are kept, and deleting the Bot drops the list
+(`forget`). A list that cannot be read turns none on, and a toggle over it answers 500
+`summary_list_unreadable` and leaves it as it is (`_turned_on_strict`: only a missing
+file is empty), so one toggle never drops the other summaries' yes. Before the yes none
+of the summary's sources is read, noted or sent (`_run_once` filters, `_still_wanted`
+checks again before the send), and a turn-off is seen by the send gate too
+(`_REVOKED`, set before the off is saved), so a prompt waiting for the send permit is
+not sent after it. That gate stays in memory: the transport calls it on the event loop
+under its write lock, where no file is read. The bar's state read lists each summary
+(`summaries`): whether it is on, whether today's policy refuses it (`refused`: it does
+not run, its row reads "blocked by the security policy", and the owner keeps only the
+turn-off of a saved yes), and the sources (by the labels the age line shows) and prompt
+the yes is to, scrubbed, which its row shows so the owner sees what they turn on;
+beside it `summary_calls_a_day` (576). An off summary's owner row says what turning it
+on does and what it costs, with that number, and ends in **Turn on**; an on one's ends
+in **Turn off** (`POST /api/members/{slug}/dashboard/summaries/on`, `{"digest"}`, with
+`"on": false` to turn it off: the digest alone names the definition, since the name
+the bar shows is scrubbed; checked and saved under the page's write lock, 409
+`summary_changed` when the page holds no such definition, 503 `summary_busy` while an
+apply holds the lock; the host owner's alone as the press is: an agent and a Shared
+Crew teammate are refused, and each turn-on and turn-off is audited; a toggle that
+saved queues a summary pass at once, so a turn-off blanks the field without waiting for
+a Heartbeat or a refresh record), and a teammate sees each row on or off with no button.
+
+**What the page shows, on and off.** Every write goes through one door,
+`_record_if_current`, under the page's write lock: text (an answer, the over-budget
+note, the shared-session note) needs the summary effectively on there (turned on and
+not refused, `_effectively_on`), and a blank needs it off, so a reply that arrives
+after **Turn off** is dropped and a turn-on racing the clean-up keeps its answer.
+Before any text is appended the book marks the name as maybe showing text
+(`_note_shown`), so a stop between the two leaves a mark, never an unmarked answer. A
+field an off summary still shows (written for an earlier definition under the same
+name, or before it was turned off or refused) is blanked on the next tick
+(`_clear_answers`), with no model call, and the mark goes only once a later read finds
+the field blank (a blank the log took may not be in the fold yet). The log is read for
+it only while a name is marked (`_answered`), so a page whose summaries are all off and
+blank reads no log on its ticks. A marked row is kept past the book's 16-row bound, up
+to `MAX_MARKED_ROWS` (64).
+
+| State \ event | Turn on | Turn off | Reply arrives | Gateway stops | Policy changes |
+|---|---|---|---|---|---|
+| Off | yes saved; a pass writes once its inputs are there, a call is left and the Bot is not paused | nothing | (none in flight) | nothing | stays off |
+| On | nothing | yes dropped; a pass blanks | marked, then written | mark kept; blanked once off | off: next pass blanks |
+| Refused | yes saved; nothing runs | yes dropped; blanked | (none in flight) | nothing | allowed: runs, as On, if yes saved |
+| Reply in flight | nothing | not sent, or not written | written only if on | lost; nothing written | not written |
+| Shared-session notice | nothing | next tick blanks | (no call) | mark kept | next tick blanks |
+| Name reused | new definition runs, replaces it | old answer blanked | an old definition's is dropped | mark kept | as Off or Refused |
+
+Each cell that writes is a test in `test/test_dashboard_page_summaries_states.py`, or in
+`test/test_dashboard_page_summaries.py` where one already pinned it.
 
 **Call limit.** A Bot's summaries make at most `CALLS_PER_HOUR` (24) model calls in any
 `WINDOW_S` (one hour), 576 a day, counted for the Bot and not per summary name, so a
@@ -438,7 +466,7 @@ over-budget note included,
 while its page opens (the stored read checks shape only, `parse_package`) and its other
 summaries run.
 
-**The book** (`dashboard-summary-inputs.json` in the gateway-only `crew-panels` directory, beside the turned-on list,
+**The book** (`_dashboard-summary-book.json` in the gateway-only `crew-panels` directory, beside the turned-on list; it starts with `_`, which no slug does,
 written by the gateway alone and masked from every sandbox, since its call times are the
 hourly limit) holds hashes and times only, never text, under a file lock beside a thread lock (`dashboard/book_lock`), since
 `kirocrew agent delete` writes it from another process. Only a missing book reads as

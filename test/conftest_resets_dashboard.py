@@ -402,7 +402,8 @@ def _forget_page_summary_runs():
     """No summary run, queued tick or once-only book note one test left for the next.
 
     ``page_summaries`` holds its runs in flight (``_TASKS``, ``_RUNNING``, ``_AGAIN``)
-    and logs an unreadable book once a path (``_UNREADABLE_LOGGED``); a later test on
+    and logs an unreadable book once a path (``_UNREADABLE_LOGGED``), and the turn-offs
+    the send gate reads (``_REVOKED``); a later test on
     the worker would otherwise find a Bot already running or a note already given.
     """
 
@@ -420,6 +421,8 @@ def _forget_page_summary_runs():
         module._TASKS.clear()
         module._RUNNING.clear()
         module._AGAIN.clear()
+        # The turn-offs the send gate reads: one test's off is no later test's.
+        module._REVOKED.clear()
         module._UNREADABLE_LOGGED.clear()
 
     clear()

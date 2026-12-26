@@ -35,7 +35,9 @@ logger = logging.getLogger(__name__)
 
 #: The book of summarized input hashes, ``{slug: {name: {"hash", "at"}}}``, and each
 #: Bot's model call times under :data:`CALLS_KEY`.
-BOOK_NAME: Final[str] = "dashboard-summary-inputs.json"
+#: Starts with ``_``, which no crew slug does: every panel record in the directory is
+#: ``<slug>.json`` or ``<slug>.<kind>.json``, so no Bot's record can ever name it.
+BOOK_NAME: Final[str] = "_dashboard-summary-book.json"
 #: The most model calls one Bot's summaries make in any :data:`WINDOW_S`: 576 a day.
 CALLS_PER_HOUR: Final[int] = 24
 WINDOW_S: Final[float] = 3600.0
@@ -138,6 +140,25 @@ def _yes_path(slug: str) -> Any:
     return panel_dir() / f"{slug}{_YES_SUFFIX}"
 
 
+class TurnedOnUnreadable(RuntimeError):
+    """The turned-on list exists and cannot be read: a toggle leaves it as it is."""
+
+
+def _turned_on_strict(slug: str) -> frozenset[str]:
+    """The turned-on list for the locked update: only a missing file is empty, so a
+    toggle never writes over a list it could not read. Raises
+    :class:`TurnedOnUnreadable`."""
+    try:
+        raw = json.loads(_yes_path(slug).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return frozenset()
+    except (OSError, ValueError) as exc:
+        raise TurnedOnUnreadable(str(exc)) from exc
+    if not isinstance(raw, list):
+        raise TurnedOnUnreadable("not a list")
+    return frozenset(d for d in raw if isinstance(d, str))
+
+
 def turned_on(slug: str) -> frozenset[str]:
     """The definitions of Bot *slug*'s summaries its owner turned on. Blocking. Any
     file that cannot be read turns none on: off is the safe answer."""
@@ -156,10 +177,11 @@ def _yes_locked(slug: str) -> contextlib.AbstractContextManager[None]:
     return book_locked(_yes_path(slug), _YES_LOCK)
 
 
-def turn_on(slug: str, name: str, digest: str, *, on: bool = True) -> dict[str, Any] | None:
-    """Record the owner's yes to summary *name* (or, with *on* false, take it back), only
-    while the page in force defines it as the *digest* the owner was shown; the summary,
-    or ``None``. Blocking.
+def turn_on(slug: str, digest: str, *, on: bool = True) -> dict[str, Any] | None:
+    """Record the owner's yes to the summary the page in force defines as *digest* (or,
+    with *on* false, take it back); the summary, or ``None``. Blocking. The digest alone
+    names it: the name the bar shows is scrubbed for display. Raises
+    :class:`TurnedOnUnreadable` and writes nothing when the list cannot be read.
 
     Under the page's write lock, the one apply holds, so the definition checked is the
     one recorded: a prompt changed after the owner looked is not turned on by that yes.
@@ -169,16 +191,14 @@ def turn_on(slug: str, name: str, digest: str, *, on: bool = True) -> dict[str, 
 
     with instance_store.write_lock(slug), _yes_locked(slug):
         applied = applied_summaries(slug)
-        summary = next(
-            (s for s in applied if s.get("name") == name and definition_digest(s) == digest),
-            None,
-        )
+        summary = next((s for s in applied if definition_digest(s) == digest), None)
         if summary is None:
             return None
         # Only the definitions of the page in force are kept: a yes to an older
         # prompt is dropped once the page holds another.
         current = {definition_digest(s) for s in applied}
-        kept = turned_on(slug) | {digest} if on else turned_on(slug) - {digest}
+        saved = _turned_on_strict(slug)
+        kept = saved | {digest} if on else saved - {digest}
         if not on:
             # Before the off is saved and answered: a prompt waiting for the send
             # permit meanwhile is refused at the gate.
@@ -501,8 +521,8 @@ async def _say_shared(
 async def _clear_answers(
     slot: str, slug: str, member: str, summaries: list[dict[str, Any]], latest: dict[str, Any]
 ) -> int:
-    """Blank the shown answer of each of *summaries* (all off) that still shows one, and
-    mark its name in the book as blank (:func:`_answered`)."""
+    """Blank the shown answer of each of *summaries* (all off) that still shows one; the
+    name's mark (:func:`_note_shown`) goes only once the field is seen blank."""
     cleared = 0
     for summary in summaries:
         row = latest.get(summary["name"])
@@ -513,23 +533,23 @@ async def _clear_answers(
             and isinstance(data, dict)
             and bool(data.get("text"))
         )
-        if shows and not await asyncio.to_thread(
-            _record_if_current, slot, slug, member, summary, "", "", True
-        ):
-            continue  # turned on again, or the page changed: the next tick decides
+        if shows:
+            # The mark stays: a blank the log took is not yet one the page shows, and
+            # a turn-on or page change meanwhile refuses it. A later read decides.
+            if await asyncio.to_thread(
+                _record_if_current, slot, slug, member, summary, "", "", True
+            ):
+                cleared += 1
+            continue
         if latest:  # a fold not built yet shows nothing, and says nothing of the row
-            await asyncio.to_thread(_mark, slug, summary["name"], "", time.time())
-        cleared += shows
+            await asyncio.to_thread(_note_shown, slug, summary["name"], False)
     return cleared
 
 
 def _answered(slug: str, summaries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Those of *summaries* whose name the book marks as answered (a hash kept by
-    :func:`_mark`); a blanked one is marked with none. Blocking. An unreadable book
-    marks none: nothing is cleared, as nothing runs.
-
-    shortcut: a name whose book row was pruned past :data:`MAX_BOOK_ROWS` is not
-    cleared; keep a separate answered list if a page ever nears that many names."""
+    """Those of *summaries* whose name the book marks as maybe showing text
+    (:func:`_note_shown`). Blocking. An unreadable book marks none: nothing is cleared,
+    as nothing runs."""
     if not summaries:
         return []
     try:
@@ -540,7 +560,7 @@ def _answered(slug: str, summaries: list[dict[str, Any]]) -> list[dict[str, Any]
     return [
         s
         for s in summaries
-        if isinstance(rows.get(s["name"]), dict) and rows[s["name"]].get("hash")
+        if isinstance(rows.get(s["name"]), dict) and rows[s["name"]].get("shown") is True
     ]
 
 
@@ -584,6 +604,10 @@ def _book_locked() -> contextlib.AbstractContextManager[None]:
 #: At most this many rows a Bot keeps in the book. A page applies at most four
 #: summaries; the rest are rows of renamed or removed ones.
 MAX_BOOK_ROWS: Final[int] = 16
+#: The most rows a Bot keeps for names that may still show text. shortcut: past it the
+#: oldest such name's text is left on the page; raise it if a Bot ever churns that
+#: many summary names.
+MAX_MARKED_ROWS: Final[int] = 64
 
 
 def _row_time(row: Any) -> float:
@@ -599,7 +623,8 @@ def _rows(book: dict[str, Any], slug: str, name: str) -> dict[str, Any]:
     A renamed or removed summary's row stays (a hash and times only), so a rollback
     cannot reset its floor, and the Bot's delete drops them all (:func:`forget`). Past
     :data:`MAX_BOOK_ROWS` the rows touched longest ago go, never *name*'s: a summary
-    that loses its row is at worst summarized once more."""
+    that loses its row is at worst summarized once more. A row marked as maybe showing
+    text is held to :data:`MAX_MARKED_ROWS` instead."""
     rows = book.get(slug)
     if not isinstance(rows, dict):
         rows = book[slug] = {}
@@ -612,11 +637,19 @@ def _rows(book: dict[str, Any], slug: str, name: str) -> dict[str, Any]:
         or (k != CALLS_KEY and not isinstance(v, dict))
     ]:
         del rows[bad]
-    others = sorted(
-        (k for k in rows if k not in (name, CALLS_KEY)), key=lambda k: _row_time(rows[k])
-    )
-    for stale in others[: max(0, len(others) - (MAX_BOOK_ROWS - 1))]:
-        del rows[stale]
+    # A name marked as maybe showing text keeps its row past the bound, so its text is
+    # still cleared once it is off; only past :data:`MAX_MARKED_ROWS` do the oldest go.
+    for marked, bound in ((False, MAX_BOOK_ROWS), (True, MAX_MARKED_ROWS)):
+        others = sorted(
+            (
+                k
+                for k in rows
+                if k not in (name, CALLS_KEY) and (rows[k].get("shown") is True) == marked
+            ),
+            key=lambda k: _row_time(rows[k]),
+        )
+        for stale in others[: max(0, len(others) - (bound - 1))]:
+            del rows[stale]
     return rows
 
 
@@ -628,7 +661,18 @@ def _mark(slug: str, name: str, digest: str, at: float) -> None:
     with _book_locked():
         book = _read_book_strict()
         rows = _rows(book, slug, name)
-        rows[name] = {"hash": digest, "at": at}
+        rows[name] = {**(rows.get(name) or {}), "hash": digest, "at": at}
+        _write_book(book)
+
+
+def _note_shown(slug: str, name: str, shown: bool) -> None:
+    """Mark *name*'s field as maybe showing text (before any nonblank write), or as blank
+    (only once it is seen blank), from a strict read. A mark with no field behind it
+    costs one more look; a field with no mark would never be cleared."""
+    with _book_locked():
+        book = _read_book_strict()
+        rows = _rows(book, slug, name)
+        rows[name] = {**(rows.get(name) or {}), "shown": shown, "at": time.time()}
         _write_book(book)
 
 
@@ -873,11 +917,18 @@ def _record_if_current(
         with instance_store.write_lock(slug):
             if summary not in applied_summaries(slug):
                 return False
-            if blank and _effectively_on(slug, summary):
-                return False  # turned on again since the tick read it as off
+            # Text needs the summary on, a blank needs it off: a reply that arrives after
+            # Turn off is dropped, and a turn-on racing the clean-up keeps its answer.
+            if _effectively_on(slug, summary) == blank:
+                return False
+            if not blank:
+                # Marked first, so a stop after the append still leaves the clean-up
+                # a name to look at.
+                _note_shown(slug, str(summary["name"]), True)
             return _record(slot, slug, member, str(summary["name"]), text, digest, blank)
-    except (instance_store.InstanceError, OSError):
-        logger.warning("page summary for %s: the page lock was not had", slug, exc_info=True)
+    except (instance_store.InstanceError, OSError, ValueError):
+        # The lock not had, or the book not readable for the mark: nothing written.
+        logger.warning("page summary for %s: not written", slug, exc_info=True)
         return False
 
 

@@ -1,0 +1,226 @@
+"""A summary's on, off and answer state against each event that can write.
+
+One test per cell of the table in ``docs/system-specs/modules/dashboard-instances.md``
+("States and events") that writes something: a record on the page or the owner's
+turned-on list. Cells that write nothing are named there, not here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from test_dashboard_page_summaries import SUMMARY, _booked, _tick, wired  # noqa: F401
+
+from kiro_crew.artifact_store import dashboard_summaries
+from kiro_crew.dashboard import page_summaries
+
+SLUG = "ada-bot"
+DIGEST = page_summaries.definition_digest(SUMMARY)
+
+
+def _shared() -> Any:
+    """A backend whose background model runs in one shared session."""
+    return SimpleNamespace(sessions=SimpleNamespace(_bg_backend_supports_runtime=lambda: False))
+
+
+def _run(state: Any) -> int:
+    return asyncio.run(page_summaries.run_due(state, SLUG, "ada", "slot-1"))
+
+
+def _off(world: dict[str, Any]) -> None:
+    """The owner turns it off: the real list, which holds nothing."""
+    world["yes"] = "file"
+
+
+def _refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dashboard_summaries, "refused_by_policy", lambda _s: True)
+
+
+# ── off ──
+
+
+def test_off_then_turn_on_writes_an_answer_on_the_next_tick(wired) -> None:  # noqa: F811
+    _off(wired)
+    assert _tick() == 0 and "records" not in wired
+    assert page_summaries.turn_on(SLUG, DIGEST) is not None
+    assert _tick() == 1 and wired["records"] == ["CI is green."]
+
+
+# ── on ──
+
+
+def test_on_then_turn_off_blanks_the_answer_once(wired) -> None:  # noqa: F811
+    assert _tick() == 1
+    _off(wired)
+    assert _tick() == 1 and wired["records"] == ["CI is green.", ""]
+    assert _tick() == 0 and len(wired["records"]) == 2
+
+
+def test_on_a_reply_is_marked_as_shown_before_it_is_written(
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    """Mark first, then write: a stop between the two leaves a mark, never an
+    unmarked answer the clean-up cannot see."""
+    real = page_summaries._record
+    seen: list[Any] = []
+
+    def record(*args: Any) -> bool:
+        seen.append((page_summaries._read_book().get(SLUG) or {}).get(SUMMARY["name"]))
+        return real(*args)
+
+    monkeypatch.setattr(page_summaries, "_record", record)
+    assert _tick() == 1
+    assert seen and seen[0] and seen[0].get("shown") is True
+
+
+def test_on_a_gateway_stop_after_the_write_still_clears_once_off(
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    """The gateway stops after the answer lands, before anything else is noted: once the
+    summary is off, the answer is still cleared."""
+
+    real_mark = page_summaries._mark
+
+    def stop(*_a: Any) -> None:
+        raise SystemExit("the gateway stops")
+
+    monkeypatch.setattr(page_summaries, "_mark", stop)
+    with pytest.raises(SystemExit):
+        _tick()
+    assert wired["records"] == ["CI is green."]
+    monkeypatch.setattr(page_summaries, "_mark", real_mark)  # a new start
+    page_summaries._RUNNING.clear()
+    _off(wired)
+    assert _tick() == 1 and wired["records"][-1] == ""
+
+
+# ── refused by today's policy ──
+
+
+def test_refused_then_turn_on_saves_the_yes_and_runs_nothing(
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    _off(wired)
+    _refused(monkeypatch)
+    assert page_summaries.turn_on(SLUG, DIGEST) is not None
+    assert page_summaries.turned_on(SLUG) == {DIGEST}
+    assert _tick() == 0 and wired["calls"] == [] and "records" not in wired
+
+
+def test_refused_then_turn_off_takes_the_yes_back_and_blanks_the_answer(
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    assert _tick() == 1
+    wired["yes"] = "file"
+    page_summaries.turn_on(SLUG, DIGEST)
+    _refused(monkeypatch)
+    assert _tick() == 1 and wired["records"][-1] == ""  # refused is off: blanked
+    assert page_summaries.turn_on(SLUG, DIGEST, on=False) is not None
+    assert page_summaries.turned_on(SLUG) == frozenset()
+
+
+# ── a reply in flight ──
+
+
+def _in_flight(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, during: Any) -> None:
+    async def summarize(_state, summary, inputs, slot, slug="", digest=""):
+        from test_dashboard_page_summaries import _sent
+
+        await _sent(slug, summary, slot, digest)  # sent: the reply is on its way
+        during()
+        world["calls"].append(inputs)
+        return "CI is green."
+
+    monkeypatch.setattr(page_summaries, "_summarize", summarize)
+
+
+def test_in_flight_then_turn_off_the_reply_is_not_written(wired, monkeypatch) -> None:  # noqa: F811
+    _in_flight(wired, monkeypatch, lambda: _off(wired))
+    assert _tick() == 0 and len(wired["calls"]) == 1
+    assert "records" not in wired
+
+
+def test_in_flight_then_the_policy_refuses_it_the_reply_is_not_written(
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    _in_flight(wired, monkeypatch, lambda: _refused(monkeypatch))
+    assert _tick() == 0 and len(wired["calls"]) == 1
+    assert "records" not in wired
+
+
+# ── the shared-session notice ──
+
+
+def test_a_shared_notice_is_blanked_once_turned_off(wired) -> None:  # noqa: F811
+    assert _run(_shared()) == 1
+    assert wired["records"] == [page_summaries.SHARED_SESSION_TEXT]
+    _off(wired)
+    assert _run(_shared()) == 1 and wired["records"][-1] == ""
+    assert _booked() == []  # no model call, no place
+
+
+def test_a_shared_notice_is_blanked_once_the_policy_refuses_it(
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    assert _run(_shared()) == 1
+    _refused(monkeypatch)
+    assert _run(_shared()) == 1 and wired["records"][-1] == ""
+
+
+# ── a name reused by a new definition ──
+
+
+def test_a_reused_name_turned_on_replaces_the_old_answer(wired, monkeypatch) -> None:  # noqa: F811
+    assert _tick() == 1
+    shorter = {**SUMMARY, "prompt": "Say it shorter."}
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [shorter])
+    wired["yes"] = "file"
+    assert page_summaries.turn_on(SLUG, page_summaries.definition_digest(shorter)) is not None
+    assert _tick() == 1 and len(wired["calls"]) == 2
+    assert wired["records"][-1] == "CI is green."  # written for the new definition
+
+
+def test_refused_with_a_saved_yes_runs_once_the_policy_allows_it(  # noqa: F811
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    _off(wired)
+    page_summaries.turn_on(SLUG, DIGEST)
+    _refused(monkeypatch)
+    assert _tick() == 0 and wired["calls"] == []
+    monkeypatch.setattr(dashboard_summaries, "refused_by_policy", lambda _s: False)
+    assert _tick() == 1 and wired["records"] == ["CI is green."]
+
+
+def test_the_mark_stays_until_the_page_shows_the_field_blank(
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    """A blank the log took is not yet a blank the page shows: the mark goes only once
+    a later read finds the field blank."""
+    assert _tick() == 1
+    appended: list[str] = []
+
+    def record(_slot, _slug, _member, name, text, digest="", _blank=False):
+        appended.append(text)  # taken by the log, not yet in the fold
+        return True
+
+    monkeypatch.setattr(page_summaries, "_record", record)
+    _off(wired)
+    assert _tick() == 1 and appended == [""]
+    shown = page_summaries._read_book()[SLUG][SUMMARY["name"]].get("shown")
+    assert shown is True
+    wired["latest"][SUMMARY["name"]]["data"] = {"text": "", "inputs_digest": ""}
+    assert _tick() == 0 and appended == [""]  # seen blank: nothing more to write
+    assert page_summaries._read_book()[SLUG][SUMMARY["name"]].get("shown") is False
+
+
+def test_a_mark_is_never_pruned_from_the_book(wired) -> None:  # noqa: F811
+    """The book keeps 16 rows a Bot; a name that may still show text keeps its row
+    however many other names come and go."""
+    assert _tick() == 1
+    for i in range(page_summaries.MAX_BOOK_ROWS + 4):
+        wired["clock"].advance(1)
+        page_summaries._mark(SLUG, f"other_{i}", "h", wired["clock"].time())
+    assert page_summaries._read_book()[SLUG][SUMMARY["name"]].get("shown") is True

@@ -21653,11 +21653,12 @@
         "bot_paused": "Aktualisierungen sind pausiert, solange dieser Bot pausiert ist.",
         "summary_off": "Zusammenfassung {{source}} ist aus",
         "summary_off_teammate": "Zusammenfassung {{source}} ist aus · der Besitzer der Crew schaltet sie ein",
-        "summary_turn_on": "Einschalten (verbraucht Modell-Credits, bis zu {{calls}} Aufrufe am Tag)",
+        "summary_turn_on": "Einschalten",
         "summary_on": "Zusammenfassung {{source}} ist an",
         "summary_turn_off": "Ausschalten",
         "summary_definition": "Liest {{sources}}: „{{prompt}}“",
-        "summary_refused": "Zusammenfassung {{source}} ist aus: die Sicherheitsrichtlinie lehnt sie ab"
+        "summary_refused": "Zusammenfassung {{source}} wird von der Sicherheitsrichtlinie blockiert.",
+        "summary_turn_on_explain": "Schreibt einen kurzen Text über {{sources}}, wenn sie sich ändern. Verbraucht Modell-Credits, höchstens {{calls}}-mal am Tag. Du kannst es wieder ausschalten."
       }
     },
     "tasksCapacityCard": {

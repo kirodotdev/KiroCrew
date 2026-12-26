@@ -789,8 +789,9 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
       post('/api/members/' + encodeURIComponent(slug) + '/dashboard/refresh?member=' + encodeURIComponent(member), {})
         .then(j) as Promise<DashboardRefreshState & { started: number }>,
     /** The owner's yes to one of the page's summaries (or, with `on` false, its withdrawal), as the page in force defines it. */
-    memberDashboardSummaryOn: (slug: string, member: string, name: string, digest: string, on = true) =>
-      post('/api/members/' + encodeURIComponent(slug) + '/dashboard/summaries/on?member=' + encodeURIComponent(member), { name, digest, on })
+    // The digest alone names the summary: its name is shown scrubbed.
+    memberDashboardSummaryOn: (slug: string, member: string, digest: string, on = true) =>
+      post('/api/members/' + encodeURIComponent(slug) + '/dashboard/summaries/on?member=' + encodeURIComponent(member), { digest, on })
         .then(j) as Promise<{ ok: boolean }>,
     // The crewmate's self-maintained briefing markdown. Read-only from the UI
     // (no editor: the file is agent-written and edited where the crewmate keeps

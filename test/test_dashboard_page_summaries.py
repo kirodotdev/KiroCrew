@@ -150,7 +150,7 @@ def test_no_call_is_sent_before_the_owner_turns_a_summary_on(wired, monkeypatch)
     wired["latest"]["ci"] = {"data": {"state": "green"}}
     assert _tick() == 0 and wired["calls"] == [] and _booked() == []
     assert "records" not in wired
-    page_summaries.turn_on("ada-bot", SUMMARY["name"], page_summaries.definition_digest(SUMMARY))
+    page_summaries.turn_on("ada-bot", page_summaries.definition_digest(SUMMARY))
     assert _tick() == 1 and len(wired["calls"]) == 1
     # A new prompt is another summary: off until it is turned on in its turn.
     shorter = {**SUMMARY, "prompt": "Say it shorter."}
@@ -158,7 +158,7 @@ def test_no_call_is_sent_before_the_owner_turns_a_summary_on(wired, monkeypatch)
     wired["latest"]["ci"] = {"data": {"state": "red"}}
     # No call for it; the earlier definition's answer is cleared, not left as its own.
     assert _tick() == 1 and len(wired["calls"]) == 1 and wired["records"][-1] == ""
-    page_summaries.turn_on("ada-bot", shorter["name"], page_summaries.definition_digest(shorter))
+    page_summaries.turn_on("ada-bot", page_summaries.definition_digest(shorter))
     assert _tick() == 1 and len(wired["calls"]) == 2
     # Only the page in force's definitions are kept.
     assert page_summaries.turned_on("ada-bot") == {page_summaries.definition_digest(shorter)}
@@ -1109,7 +1109,7 @@ def test_a_yes_to_a_definition_the_page_no_longer_holds_turns_nothing_on(
     shorter = {**SUMMARY, "prompt": "Say it shorter."}
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [shorter])
     shown = page_summaries.definition_digest(SUMMARY)
-    assert page_summaries.turn_on("ada-bot", SUMMARY["name"], shown) is None
+    assert page_summaries.turn_on("ada-bot", shown) is None
     assert page_summaries.turned_on("ada-bot") == frozenset()
 
 
@@ -1154,11 +1154,64 @@ def test_a_source_name_the_current_policy_refuses_turns_its_summary_off() -> Non
 
 def test_the_book_is_kept_where_no_sandbox_can_write_it(monkeypatch, tmp_path) -> None:
     """Its call times are the hourly limit: in ``crew-panels``, beside the turned-on
-    list, which every sandbox masks."""
-    from kiro_crew import agent_panel
+    list, which only the gateway writes and every sandbox masks."""
+    from kiro_crew import agent_panel, sandbox_leaves, sandbox_precreate
 
     monkeypatch.setattr(agent_panel, "panel_dir", lambda: tmp_path / "crew-panels")
-    assert page_summaries._book_path() == tmp_path / "crew-panels" / page_summaries.BOOK_NAME
+    assert page_summaries._book_path().parent == tmp_path / "crew-panels"
+    assert page_summaries._yes_path("ada").parent == tmp_path / "crew-panels"
+    assert "crew-panels" in sandbox_leaves._CREW_HIDDEN_LEAVES
+    assert "crew-panels" in sandbox_precreate._CREW_PRECREATE_HIDDEN_DIR_LEAVES
+
+
+@pytest.mark.parametrize(
+    "slug", ["dashboard-summary-inputs", "dashboard-summaries", "ada", "ada-dashboard-summaries-on"]
+)
+def test_no_crew_slug_names_the_book_or_another_bots_turned_on_list(
+    monkeypatch, tmp_path, slug
+) -> None:
+    """Every Bot's panel record is ``<slug>.json`` in the same directory, and the other
+    per-Bot records are ``<slug>.<kind>.json``: no valid slug may name the book, and no
+    slug's records may name another Bot's turned-on list."""
+    from kiro_crew import agent_panel
+    from kiro_crew.dashboard import page_offer
+
+    monkeypatch.setattr(agent_panel, "panel_dir", lambda: tmp_path)
+    names = {agent_panel.panel_path(slug).name, page_offer.record_path(slug).name}
+    assert page_summaries._book_path().name not in names
+    for other in ("ada", "dashboard-summary-inputs", "bot"):
+        if other != slug:
+            assert page_summaries._yes_path(other).name not in names
+    # A slug never starts the book's name, so no ``<slug>...`` record ever reaches it.
+    assert not agent_panel._SLUG_RE.match(page_summaries._book_path().name.split(".")[0])
+
+
+def test_a_turned_on_list_that_cannot_be_read_is_left_alone_by_a_toggle(
+    monkeypatch, tmp_path
+) -> None:
+    """Only a missing list reads as empty for the locked update: an unreadable one
+    answers with an error, and the file is not replaced."""
+    path = tmp_path / "on.json"
+    monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: path)
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [SUMMARY])
+    digest = page_summaries.definition_digest(SUMMARY)
+    assert page_summaries.turn_on("ada-bot", digest) is not None  # missing: empty
+    for bad in ("{not json", '{"a": 1}'):
+        path.write_text(bad, encoding="utf-8")
+        with pytest.raises(page_summaries.TurnedOnUnreadable):
+            page_summaries.turn_on("ada-bot", digest, on=False)
+        assert path.read_text(encoding="utf-8") == bad
+
+
+def test_a_summary_is_turned_on_and_off_by_its_definition_alone(monkeypatch, tmp_path) -> None:
+    """The name the bar shows is scrubbed for display: the digest alone says which
+    definition the yes is to."""
+    monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: tmp_path / "on.json")
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [SUMMARY])
+    digest = page_summaries.definition_digest(SUMMARY)
+    assert page_summaries.turn_on("ada-bot", digest) == SUMMARY
+    assert page_summaries.turn_on("ada-bot", digest, on=False) == SUMMARY
+    assert page_summaries.turned_on("ada-bot") == frozenset()
 
 
 def test_an_answer_of_an_earlier_definition_is_cleared_never_shown_as_this_ones(
@@ -1194,16 +1247,16 @@ def test_a_turn_off_while_a_prompt_waits_for_the_send_stops_it(wired, monkeypatc
     monkeypatch.setattr(crew_pause, "root_paused", lambda _slot: False)
     digest = page_summaries.definition_digest(SUMMARY)
     page_summaries._send_gate("s1", "ada-bot", digest)
-    page_summaries.turn_on("ada-bot", SUMMARY["name"], digest, on=False)
+    page_summaries.turn_on("ada-bot", digest, on=False)
     with pytest.raises(page_summaries._NotSent, match="turned the summary off"):
         page_summaries._send_gate("s1", "ada-bot", digest)
-    page_summaries.turn_on("ada-bot", SUMMARY["name"], digest)
+    page_summaries.turn_on("ada-bot", digest)
     page_summaries._send_gate("s1", "ada-bot", digest)
 
 
 def test_a_page_whose_summaries_are_all_off_and_blank_reads_no_log(wired, monkeypatch) -> None:
-    """Only a name the book marks as answered can show an answer: once it is blanked,
-    an all-off page's ticks read nothing of the log."""
+    """Only a name the book marks as maybe showing text can show it: once a read finds
+    it blank, an all-off page's ticks read nothing of the log."""
     reads: list[str] = []
     monkeypatch.setattr(
         page_summaries, "latest_records", lambda slot, **_k: reads.append(slot) or wired["latest"]
@@ -1215,7 +1268,8 @@ def test_a_page_whose_summaries_are_all_off_and_blank_reads_no_log(wired, monkey
     wired["yes"] = "file"  # turned off
     before = len(reads)
     assert _tick() == 1 and wired["records"][-1] == "" and len(reads) == before + 1
-    assert _tick() == 0 and len(reads) == before + 1  # blank, marked: no read
+    assert _tick() == 0 and len(reads) == before + 2  # seen blank: the mark goes
+    assert _tick() == 0 and len(reads) == before + 2  # no mark: no read
 
 
 def test_a_blank_is_written_as_an_empty_answer(monkeypatch) -> None:
