@@ -52,13 +52,16 @@ from kiro_crew.cloud.login_target import (
 )
 from kiro_crew.cloud.ssm_forward_stdout import port_opened
 from kiro_crew.platform_compat import browser_open_with_user_lookup
+from kiro_crew.terminal_safe import safe_terminal_line
 
 logger = logging.getLogger(__name__)
 
 # Device-code and OAuth authorization URLs kiro-cli prints. Keep this to https
 # URLs so we do not mistake the loopback callback URL for something the user
-# should open directly.
-_URL_RE = re.compile(r"https://\S+")
+# should open directly. A URL ends at a control character as at whitespace: the
+# login text comes from the box, and a terminal escape inside a "URL" would ride
+# into the browser launch and onto the user's terminal.
+_URL_RE = re.compile(r"https://[^\s\x00-\x1f\x7f-\x9f]+")
 # The short user code, printed as e.g. "code: WXYZ-1234" or "Code: ABCD1234".
 _CODE_RE = re.compile(r"(?:code[:\s]+)([A-Z0-9]{4,}(?:-[A-Z0-9]{4,})?)", re.IGNORECASE)
 _LOCAL_CALLBACK_PORT_RE = re.compile(
@@ -153,7 +156,8 @@ def _box_refusal_error(stdout: str) -> str:
         )
     except StopIteration:
         return _BOX_REFUSAL_FALLBACK
-    text = "\n".join(ln for ln in lines[start + 1 :] if ln.strip())
+    # The box's words are printed as given, minus terminal control codes.
+    text = "\n".join(safe_terminal_line(ln) for ln in lines[start + 1 :] if ln.strip())
     return text or _BOX_REFUSAL_FALLBACK
 
 

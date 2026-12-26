@@ -19444,6 +19444,7 @@
         "launch_cancelled_same_settings": "已取消。要用相同设置启动一个 Crew，请选择“再启动一个 Crew”。",
         "launch_done": "完成 — 你的新 Crew 已就绪，现在会出现在“我的 Crew”中。",
         "launch_done_unsigned": "Crew 已就绪并出现在“我的 Crew”中，但还没有登录 Kiro。请在上方完成登录。",
+        "launch_denied_policy": "AWS 管理员也可以将整个启动器策略（而不仅是被拒绝的操作）附加到此次启动所用 AWS 配置文件（{{profile}}）对应的用户、角色或 IAM Identity Center 权限集。",
         "launch_failed_title": "Launch failed",
         "launch_failed_check_crews": "启动未完成。再次启动前，请先查看“我的 Crew”。",
         "launch_failed_crew_listed": "启动未完成。它的 Crew 列在“我的 Crew”中，你可以在那里修复或删除它。",

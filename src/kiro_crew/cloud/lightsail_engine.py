@@ -891,13 +891,18 @@ def _scrubbed(exc: AWSError, activation: ssm_hybrid.Activation) -> AWSError:
     code = activation.activation_code
     if not code:
         return exc
-    fields = ("stderr", "summary", "detail")
+    stderr, summary, detail = (
+        (text or "").replace(code, "<activation-code>")
+        for text in (exc.stderr, exc.summary, exc.detail)
+    )
     clean = AWSError(
         str(exc).replace(code, "<activation-code>"),
         action=exc.action,
         missing_action=exc.missing_action,
         returncode=exc.returncode,
-        **{f: (getattr(exc, f, "") or "").replace(code, "<activation-code>") for f in fields},
+        stderr=stderr,
+        summary=summary,
+        detail=detail,
     )
     return clean
 
