@@ -36,7 +36,13 @@ const SIGNED_OUT = { authenticated: false, provider: null, identity: null, trans
 function setup({ backend = 'kas', needs = true, moves = false, signedIn = false, keyIgnored = false } = {}) {
   kirocrewConfig.mockResolvedValue({ agent: { acp_backend: backend } } as never)
   kasBundleStatus.mockResolvedValue(
-    { chat_needs_sign_in: needs, sign_in_moves_to_engine: moves, api_key_ignored: keyIgnored } as never,
+    // As the gateway answers: chat_needs_sign_in also asks that KAS is the main harness.
+    {
+      chat_needs_sign_in: needs && backend === 'kas',
+      kas_needs_sign_in: needs,
+      sign_in_moves_to_engine: moves,
+      api_key_ignored: keyIgnored,
+    } as never,
   )
   kasLoginStatus.mockResolvedValue(
     (signedIn ? { ...SIGNED_OUT, authenticated: true, provider: 'Google', identity: 'social' } : SIGNED_OUT) as never,

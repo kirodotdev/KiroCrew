@@ -457,6 +457,16 @@ def test_the_banner_goes_once_another_sign_in_replaces_the_copy(vault, kiro_cli)
     assert adopt.copied_notice(vault) is None
 
 
+def test_the_banner_goes_once_the_owner_signs_out(vault, kiro_cli) -> None:
+    kiro_cli()
+    adopt.copy_at_start(vault)
+
+    # A sign-out moves only the sign-out generation (KasLoginService.logout).
+    vault.bump_signout_generation()
+
+    assert adopt.copied_notice(vault) is None
+
+
 def test_the_banner_marker_is_never_written_without_a_copy(vault, kiro_cli) -> None:
     kiro_cli()
     vault.bump_signout_generation()

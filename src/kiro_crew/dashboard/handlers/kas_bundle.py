@@ -129,6 +129,13 @@ def _chat_needs_sign_in() -> bool:
     return kas_bundle.chat_needs_sign_in()
 
 
+def _kas_needs_sign_in() -> bool:
+    """``agent_sdk.kas_bundle.bundle_route_lacks_sign_in``: a KAS chat would fail without one."""
+    from kiro_crew.agent_sdk import kas_bundle
+
+    return kas_bundle.bundle_route_lacks_sign_in()
+
+
 def _reply_fields(
     app: web.Application, *, owner: bool, host_owner: bool, notice_owner: bool = False
 ) -> dict[str, Any]:
@@ -148,6 +155,9 @@ def _reply_fields(
         # (``kas_login._require_machine_owner``), so the dashboard offers a
         # teammate no sign-in for it.
         payload["chat_needs_sign_in"] = owner and _chat_needs_sign_in()
+        # The same question for a chat that runs on KAS whatever the main harness
+        # is: the chat's sign-in strip asks it once it has read the chat's harness.
+        payload["kas_needs_sign_in"] = owner and _kas_needs_sign_in()
         # Owner only as well: which sign-in this host's chats run on is the owner's
         # to see. warn=False: the dashboard polls this.
         signin = engine_sign_in(warn=False) if owner else None

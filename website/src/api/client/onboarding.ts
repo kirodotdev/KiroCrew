@@ -297,6 +297,12 @@ export interface KasBundleStatus {
    * and from an older gateway that sends no such key.
    */
   chat_needs_sign_in?: boolean
+  /**
+   * The same for a chat that runs on KAS, whatever the main harness is: its
+   * next spawn takes the bundle route with no usable sign-in. False for a
+   * non-owner, when unknown, and from an older gateway.
+   */
+  kas_needs_sign_in?: boolean
   /** Machine owner only: a gateway start copied kiro-cli's sign-in into Kiro Crew's; the one-time banner is owed. */
   kiro_cli_sign_in_copied?: boolean
   /** Which account was copied: a company sign-in's host, or "" for an AWS Builder ID. */

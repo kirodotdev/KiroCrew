@@ -37,7 +37,7 @@ The rules:
   next spawn takes the bundle route with no usable sign-in and no
   ``KIRO_API_KEY`` signs in (``agent_sdk.kas_bundle.chat_needs_sign_in``).
 * Read only. kiro-cli's store is opened read-only without following a link at its
-  name (``kiro_prerequisite_identity_store._open_identity_db_readonly``) and is
+  name (``kiro_prerequisite._open_identity_db_readonly``) and is
   never changed.
 * Audited. Every read is an audit-only SEL read event (:data:`READ_ID`, registered
   in ``hooks._AUDIT_ONLY_READ_IDS``); a read whose ``success``
@@ -242,7 +242,7 @@ def read_kiro_cli_sign_in() -> Optional[KasToken]:
     """
     from kiro_crew import hooks
     from kiro_crew.agent_sdk.kas_bundle import kiro_cli_identity_store_is_relocated
-    from kiro_crew.kiro_prerequisite_identity_store import _open_identity_db_readonly
+    from kiro_crew.kiro_prerequisite import _open_identity_db_readonly
 
     try:
         # A relocated kiro-cli keeps its live sign-in elsewhere; one left at the
@@ -418,8 +418,9 @@ def copied_notice(store: TokenStore) -> Optional[str]:
     """The banner's label while it shows, else ``None``. Blocking; never raises.
 
     It shows after a real copy until the owner closes it, and only while the
-    vault still holds that very sign-in: another sign-in or a sign-out moves the
-    sign-in generation the copy recorded. The label is a company sign-in's host,
+    vault still holds that very sign-in: another sign-in moves the sign-in
+    generation the copy recorded, and a sign-out writes the sign-out generation,
+    which is empty at every copy. The label is a company sign-in's host,
     or ``""`` for an AWS Builder ID.
     """
     from kiro_crew.platform_compat import is_link_or_junction
@@ -437,7 +438,8 @@ def copied_notice(store: TokenStore) -> Optional[str]:
         label, generation = data.get("label"), data.get("generation")
         if not isinstance(label, str) or not isinstance(generation, str) or not generation:
             return None
-        if generation != store.signin_generation():
+        # A sign-out after the copy leaves the sign-in generation as it was.
+        if generation != store.signin_generation() or store.signout_generation():
             return None
         return label[:MAX_HOST_CHARS]
     except (OSError, ValueError):

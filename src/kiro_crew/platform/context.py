@@ -663,12 +663,14 @@ def set_context(ctx: PlatformContext) -> None:
 # must contain the phrase ``no-context answer`` so the justification is greppable
 # and cannot dodge the question it exists to answer.
 PEEK_CALLERS: "dict[str, str]" = {
-    "auth/login/endpoints.py::edition_idc_profiles": (
+    "auth/login/endpoints.py::_read_edition_idc_profiles": (
         "no-context answer is no edition sign-in profile: every IAM Identity Center "
         "start URL signs in with the public form, as before the seam existed. The "
         "sign-in-only app runs without a composed platform, so resolving one here "
         "would prevent sign-in; an installed contributor's PlatformCompositionError "
-        "still propagates."
+        "still propagates. Through edition_manages the same answer reads as "
+        "unmanaged, and its one caller, the kiro-cli sign-in copy, refuses first on "
+        "an edition profile whose context is not installed."
     ),
     "auth/company_sign_in.py::company_sign_in_default": (
         "no-context answer is an empty start URL and region pair, the form as it "

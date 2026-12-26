@@ -11,10 +11,10 @@ import { KiroSignInStrip } from './KiroSignInDialog'
 /**
  * The Kiro sign-in, offered above the chat composer BEFORE a message fails.
  *
- * Shown only when the gateway says a new chat would fail for lack of Kiro
- * Crew's own sign-in (`chat_needs_sign_in` on `GET /api/kas-bundle`: KAS is the
- * main harness, its next spawn takes the bundle route, no usable sign-in is
- * stored, and the caller passes the owner gate; a Shared Crew teammate reads that
+ * Shown only when the gateway says a KAS chat would fail for lack of Kiro
+ * Crew's own sign-in (`kas_needs_sign_in` on `GET /api/kas-bundle`: the next KAS
+ * spawn takes the bundle route, no usable sign-in is stored, and the caller
+ * passes the owner gate; a Shared Crew teammate reads that
  * the Crew is not signed in, with the Crew's-owner notice in place of Sign in).
  * The dashboard never guesses the route itself, so the kiro-cli relay, where
  * kiro-cli's own login starts the chat, never sees it. That holds when a sign-in
@@ -47,7 +47,7 @@ export default function KiroSignInPrompt({ slot = null }: { slot?: string | null
     enabled: kas,
     retry: false,
   })
-  const needed = kas && bundleQuery.data?.chat_needs_sign_in === true
+  const needed = kas && bundleQuery.data?.kas_needs_sign_in === true
   // A sign-in that lands in the dialog re-reads this entry; a terminal one is
   // seen within a minute.
   const status = useKasLoginStatus({ enabled: needed, poll: 60_000 })
