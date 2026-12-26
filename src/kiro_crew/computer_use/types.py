@@ -577,9 +577,12 @@ WINDOWS_HEADER = "{count} on-screen window(s) of '{app}' (rects in screen coordi
 #: ``computer_list_windows`` leaves out each window the target policy refuses, so a
 #: listing that does not say so reads as every window the app has, and an empty one
 #: as an app whose windows all closed. Static, like :data:`UNLISTED_APPS_NOTE`: it
-#: names no hidden window and counts none, so nothing refused reaches the model.
+#: names no hidden window and counts none, so nothing refused reaches the model. A
+#: window whose title could not be read is left out too, as that policy could not
+#: judge it.
 UNLISTED_WINDOWS_NOTE = (
-    "Windows blocked in Computer Use settings or by its built-in denylist are never listed."
+    "Windows blocked in Computer Use settings or by its built-in denylist, and windows "
+    "whose title could not be read, are never listed."
 )
 
 # ── Permission probe states (ADVISORY ONLY — never a hard gate) ──

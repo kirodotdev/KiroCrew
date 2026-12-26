@@ -360,7 +360,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
             "description": (
                 "List one application's on-screen windows, front to back, with "
                 "each window's window_id, title and screen rect. Windows the "
-                "target policy blocks are left out. Use it when the "
+                "target policy blocks, and windows whose title could not be "
+                "read, are left out. Use it when the "
                 f"window {TOOL_GET_STATE} walked is not the one you want, to see "
                 "what else the app has open and where. The window_id only "
                 "identifies a window in this listing: no tool accepts it as an "

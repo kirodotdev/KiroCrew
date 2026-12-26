@@ -178,7 +178,9 @@ class ComputerUseBackend(abc.ABC):
     def list_windows(self, app: AppRef) -> DriverResult:
         """The on-screen windows of *app*, in ``DriverResult.windows``.
 
-        Front to back where the driver reads the stacking order.
+        Front to back where the driver reads the stacking order. A window whose title
+        the driver could not read is left out, never listed as untitled: the
+        dispatcher holds each listed window to the target policy by its title.
 
         The default refuses with :data:`LIST_WINDOWS_UNSUPPORTED`, so a driver that
         does not enumerate windows yet refuses by inheritance, as :meth:`live_frame`

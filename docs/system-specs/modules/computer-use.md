@@ -601,7 +601,15 @@ the listing: no tool accepts it as an argument.
   `point_guard_macos.on_screen_windows`, titled or not and however small, the same
   filter `list_apps` applies before it collapses, so an app-modal dialog on the
   modal-panel layer (`_is_modal_panel`, for a pid that also owns a layer-0 window)
-  is listed first, as `list_apps` keeps it first. This is a separate
+  is listed first, as `list_apps` keeps it first. A window whose entry carries no
+  `kCGWindowName` string, or one that does not decode in full (`WindowInfo.title_read`
+  false: macOS leaves the name out of another app's windows without Screen
+  Recording, and a NUL ends the decode, so the decoded text must have as many UTF-16
+  units as `CFStringGetLength` counts), is left out, because the
+  per-window check below judges a window by its title, and a title read in part, or
+  "" there, is unknown, not untitled; an untitled window, whose entry carries an empty name, is listed as
+  `(untitled)`. Every driver keeps that rule (`ComputerUseBackend.list_windows`).
+  This is a separate
   read from `ComputerUseBackend.app_windows`, which `window_change` takes around an
   action from the app's own `AXWindows`: the listing reads the CoreGraphics list,
   which carries each window's rect.
@@ -620,8 +628,9 @@ the listing: no tool accepts it as an argument.
   windows it covers there (without the verifier, every anchored window would be
   refused as unchecked). Every listing
   ends with `UNLISTED_WINDOWS_NOTE`, so neither a short listing nor an empty one
-  reads as every window the app has; the note names no hidden window and counts
-  none.
+  reads as every window the app has; the note says that denied windows and windows
+  whose title could not be read are never listed, and names no hidden window and
+  counts none.
 - **Output.** The tool declares the `window_titles` channel to the gate, as
   `computer_list_apps` does, and its reply goes, each title under the app list's
   title key, through `gate.apply_observation_ceiling` (`tools_shape._render_windows`, the twin

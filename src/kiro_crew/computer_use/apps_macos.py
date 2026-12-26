@@ -312,10 +312,14 @@ def list_windows(app: AppRef) -> "tuple[WindowRef, ...]":
     legitimate dialog can be as small.
     Choosing among them is the caller's job, which is why this returns them all with
     their size rather than guessing which one is "real".
+    A window whose title could not be read (``WindowInfo.title_read``) is left out: the
+    target policy judges each listed window by its title, and "" there is unknown, not
+    untitled.
     """
     return tuple(
         WindowRef(window_id=info.window_id, title=info.title, bounds=info.bounds)
         for info in _windows_of(app.pid)
+        if info.title_read
     )
 
 

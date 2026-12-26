@@ -346,7 +346,7 @@
         },
         "computer_list_windows": {
           "why": "computer_list_windows is added by this change",
-          "description": "List one application's on-screen windows, front to back, with each window's window_id, title and screen rect. Windows the target policy blocks are left out. Use it when the window computer_get_state walked is not the one you want, to see what else the app has open and where. The window_id only identifies a window in this listing: no tool accepts it as an argument.",
+          "description": "List one application's on-screen windows, front to back, with each window's window_id, title and screen rect. Windows the target policy blocks, and windows whose title could not be read, are left out. Use it when the window computer_get_state walked is not the one you want, to see what else the app has open and where. The window_id only identifies a window in this listing: no tool accepts it as an argument.",
           "arguments": {
             "app": "Application to target: a display name ('Finder', 'Preview') or a bundle id ('com.apple.finder'). Call computer_list_apps to see what is on screen."
           }
@@ -462,7 +462,7 @@
         },
         "computer_list_windows": {
           "why": "computer_list_windows is added by this change",
-          "description": "List one application's on-screen windows, front to back, with each window's window_id, title and screen rect. Windows the target policy blocks are left out. Use it when the window computer_get_state walked is not the one you want, to see what else the app has open and where. The window_id only identifies a window in this listing: no tool accepts it as an argument.",
+          "description": "List one application's on-screen windows, front to back, with each window's window_id, title and screen rect. Windows the target policy blocks, and windows whose title could not be read, are left out. Use it when the window computer_get_state walked is not the one you want, to see what else the app has open and where. The window_id only identifies a window in this listing: no tool accepts it as an argument.",
           "arguments": {
             "app": "Application to target: an app name ('Notepad') or an image name ('notepad.exe'). Call computer_list_apps to see what is on screen."
           }
