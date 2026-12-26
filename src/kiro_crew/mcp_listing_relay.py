@@ -130,6 +130,7 @@ _LISTING_IMPORTS = (
     "cron_service/model.py",
     "dashboard_agentic.py",
     "dashboard_templates/page_look.py",
+    "edition_locks.py",
     "execution_context.py",
     "lesson_validation.py",
     "mcp_caller.py",

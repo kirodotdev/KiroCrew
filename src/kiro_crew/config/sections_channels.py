@@ -1168,7 +1168,7 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
     subs = data.get("auto_event_subscriptions")
     sessions = data.get("auto_event_sessions")
     inboxes = data.get("inboxes")
-    wakes = data.get("wakes")
+    wakes: Any = data.get("wakes", {})
     return ChannelServersConfig(
         servers=(
             {str(k): dict(v) for k, v in servers.items() if isinstance(v, dict)}
@@ -1188,6 +1188,8 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
             if isinstance(inboxes, dict)
             else {}
         ),
-        wakes=dict(wakes) if isinstance(wakes, dict) else {},
+        # A missing key is empty; any other value, null too, is kept as written, so the
+        # gateway refuses it by name (``chat_wakes.entry_error``), not the local default.
+        wakes=dict(wakes) if isinstance(wakes, dict) else wakes,
         webhook_inbox=data.get("webhook_inbox") is True,
     )

@@ -190,13 +190,49 @@ def _old_store(home: Path) -> tuple[bytes, list[dict[str, Any]]]:
     return raw, [{k: v for k, v in job.items() if k not in _RUN_RECORD} for job in jobs]
 
 
+def _job_changes(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> list[str]:
+    """How *new* differs from *old*'s jobs, each read as the old engine reads it; empty when
+    they are unchanged. Read so, because the old engine writes a whole record when it saves
+    a job: a control run on plain main, with schedules off, showed the fixture's records
+    gaining every default field, and ``user_paused`` for its paused job. A job the gateway
+    installs for itself (``managed_by``, such as the Bot stale-field wake) may be added at
+    its start; no other job may, a schedule above all."""
+    from kiro_crew.cron_service.store import _job_from_record, job_record
+
+    def read(job: dict[str, Any]) -> dict[str, Any]:
+        record = job_record(_job_from_record(job, warn_on_coercion=False))
+        return {k: v for k, v in record.items() if k not in _RUN_RECORD}
+
+    ids = {job.get("id") for job in old}
+    now_by_id = {job.get("id"): job for job in new}
+    changes = [
+        f"added {job.get('id')} {job.get('name')!r}"
+        for job in new
+        if job.get("id") not in ids and (not job.get("managed_by") or job.get("target_session_key"))
+    ]
+    for was in old:
+        now = now_by_id.get(was.get("id"))
+        if now is None:
+            changes.append(f"removed {was.get('id')}")
+            continue
+        before, after = read(was), read(now)
+        changes += [
+            f"{was['id']}.{k}"
+            for k in before.keys() | after.keys()
+            if before.get(k) != after.get(k)
+        ]
+    return changes
+
+
 @pytest.mark.timeout(600)
 def test_a_wake_up_comes_once_after_a_restart_beside_the_old_cron_jobs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from kiro_crew.dashboard.chat_utils_slots import session_key_for
+    from kiro_crew.scheduling.default_store import OFF_ENV
 
     monkeypatch.setenv(SLOW_HOLD_DIR_ENV, str(tmp_path))
+    monkeypatch.delenv(OFF_ENV, raising=False)  # both launches run the default
     with _booted() as (handle, client):
         gateway = _served(handle, client)
         old_jobs = sorted(job["name"] for job in client.get("/api/crons")["jobs"])
@@ -246,8 +282,8 @@ def test_a_wake_up_comes_once_after_a_restart_beside_the_old_cron_jobs(
         wait_until(lambda: _settled(later.home), timeout=FALLBACK_TIMEOUT_SECS)
         assert _wakes_once_idle(gateway, chat) == 1
         new_bytes, new_defined = _old_store(later.home)
-        assert new_defined == old_defined
-        assert sorted(job["name"] for job in client.get("/api/crons")["jobs"]) == old_jobs
+        assert _job_changes(old_defined, new_defined) == []
+        assert set(old_jobs) <= {job["name"] for job in client.get("/api/crons")["jobs"]}
         print(
             json.dumps(
                 {

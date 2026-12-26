@@ -1344,7 +1344,7 @@ or another program's file, is refused untouched.
 ## Schedules a chat sets for itself (`channel_servers.wakes`)
 
 A chat's agent schedules a wake-up of its own chat: at the time, its text comes back in
-that chat as a background turn, with everything the chat knows. On for every user: with
+that chat as a background turn, with everything the chat knows. On for every user (an LTS build aside): with
 `channel_servers.wakes` empty the inbox is one local file,
 `<data home>/channel-host/schedule-wakes.db` (account `crew`,
 `scheduling/default_store.py`), and nothing of it starts until a schedule exists. The file
@@ -1352,9 +1352,21 @@ and the store are made at the first `schedule`; a later start finds them and sta
 engine. Until then `list` returns nothing and `cancel` finds nothing. A set
 `channel_servers.wakes` names a remote or other inbox store instead, `{path, account}` or
 `{url, token}` as an inbox entry does, and takes effect after a restart; that one starts at
-boot. `KIROCREW_SCHEDULES=0` (or `false`, `no`, `off`) turns it all off: the tools are not
-listed and nothing starts. A home that cannot be written leaves the gateway up and logs one
-line; only the schedule tools fail. Design: issue #59689; this part is #59751. Adapted
+boot; a value that is not an object, `null` too, is kept as written and refused by name (`entry_error`, one log line at the start),
+never replaced by the local file. Whether the chat inbox starts, and with which entry, is
+one answer (`scheduling/default_store.inbox`), asked by the gateway's start, both Event
+service sinks (`events_inbox`), the tool listing and, through what the start made, the
+schedule route; none of them reads the setting itself. `KIROCREW_SCHEDULES=0` (or `false`,
+`no`, `off`) stops it for every entry: the tools are not listed and nothing starts, resource
+wakes take the direct path, and an MCP event call answers that MCP event subscriptions are
+off. A gateway started with `--no-crons` holds back only the local default (the tools answer
+that schedules are off); an entry the setting names starts as before. The Event service
+sinks send through the inbox only for an entry the setting names; with the setting empty
+resource wakes go straight into the chat and MCP event subscriptions stay off. An LTS build
+has no schedules at all (`entry_error`). A home that cannot be written, or a full disk, leaves the gateway up: the
+first `schedule` makes the chat's inbox before it starts the engine, so it answers that
+nothing was set, logs one line and starts no reader. A first `schedule` during the
+gateway's exit stops what it started and sets nothing. Design: issue #59689; this part is #59751. Adapted
 from the draft #59436 (`wake_me`), whose conversation, rights, reader and closed-chat rules
 it keeps; the time lives in cron instead of the inbox store.
 
@@ -1384,10 +1396,19 @@ it keeps; the time lives in cron instead of the inbox store.
   reader still looks, as the store may have taken it. A schedule runs on its minute
   (`strict_schedule`, no jitter), and its inbox is made before it is confirmed, so a full or
   unreachable store refuses it at once.
+- **Remote turns.** A remote credential's turn cannot call `schedule`, as it cannot call
+  `cron_add`: both leave work behind (`remote_turn.LEAVES_WORK`); `list` and `cancel` start
+  nothing.
 - **Governance.** The `capabilities.cron` gate `cron_add` runs
-  (`mcp_cron._vet_cron_capability_governance`) judges each schedule for the chat's own
-  session (`session_key_for(tab)`): a policy or a profile of that surface that turns cron off
-  refuses `schedule` before anything is made. Each fire runs it again, with the gate a cron
+  (`mcp_cron._vet_cron_capability_governance`) judges each schedule for the session the chat's
+  turns run on (`chat_wakes.session_key_of`: the open tab's `effective_session_key`, so a
+  tab born in a Slack thread is judged as `slack:<ts>`; with no open tab, the channel session
+  its transcript is, by the session map or by the link the transcript keeps
+  (`own_linked_session_key`, read under both names a Slack thread is saved as, from the
+  transcript this conversation began), else `dashboard:<tab>`; while a transcript cannot be
+  read, a fire waits as one that did not start, and `schedule` sets nothing): a policy or a profile of that surface that turns
+  cron off refuses `schedule` before anything is made. A permit is audited as well, as
+  `governance_decision` `allowed`. Each fire runs it again, with the gate a cron
   job's fire runs (`vet_job_at_fire_time`, keyed `cron:<job>`). A refused fire sends nothing
   and is a fire-time denial (`fire_time_denied`), as for a cron job
   (`chat_wakes.governance_refusal`): a repeating schedule is kept and its next fire under a

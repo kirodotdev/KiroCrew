@@ -73,14 +73,16 @@ def _files(home: Path) -> list[str]:
 @pytest.mark.parametrize("value", ["0", "false", "no", "off", " OFF "])
 def test_the_switch_turns_schedules_off(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     monkeypatch.setenv(default_store.OFF_ENV, value)
-    assert default_store.effective_entry({}) is None
-    assert default_store.effective_entry({"url": "https://x", "token": "secret://t"}) is None
+    assert default_store.switched_off()
+    assert not catalog.advertised()
 
 
 def test_the_default_and_a_configured_inbox(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.config.sections_channels import build_channel_servers_config
+
     monkeypatch.delenv(default_store.OFF_ENV, raising=False)
     assert default_store.effective_entry({}) == ENTRY
-    assert default_store.effective_entry(None) == ENTRY
+    assert build_channel_servers_config({}).wakes == {}
     assert default_store.is_default(default_store.effective_entry({}))
     remote = {"url": "https://inbox.example", "token": "secret://t"}
     assert default_store.effective_entry(remote) == remote
@@ -213,12 +215,14 @@ async def test_a_read_only_home_starts_and_only_schedules_fail(
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
 @pytest.mark.asyncio
-async def test_a_read_only_store_switches_schedules_off_with_one_line(
+async def test_a_read_only_store_starts_with_what_waits_and_one_line(
     key: None, home: Path, chat: Chat, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Folders that cannot be written: the engine still reads its jobs, the waiting
+    schedule is listed, and the one thing it cannot do, reclaim, is one log line."""
     orch = _orch()
     await chat_wakes.start_chat_wakes(orch, dict(ENTRY), lazy=True)
-    await orch._wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
+    made = await orch._wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
     await orch._wakes.stop()
     store = chat_wakes.store_dir()
     for path in [store, *store.rglob("*")]:
@@ -228,12 +232,165 @@ async def test_a_read_only_store_switches_schedules_off_with_one_line(
         later = _orch()
         with caplog.at_level("WARNING", logger="kiro_crew.scheduling.chat_wakes"):
             await chat_wakes.start_chat_wakes(later, dict(ENTRY), lazy=True)
-        started = getattr(later, "_wakes", None)
-        if started is not None:
+        started = later.dashboard_state._wakes
+        try:
+            assert started.cron is not None
+            assert [row["id"] for row in await started.list(CHAT)] == [made["id"]]
+        finally:
             await started.stop()
-        lines = [r for r in caplog.records if r.name == "kiro_crew.scheduling.chat_wakes"]
-        assert started is not None or len(lines) == 1
+        lines = [
+            r.getMessage() for r in caplog.records if r.name == "kiro_crew.scheduling.chat_wakes"
+        ]
+        assert lines == ["chat wakes: could not reclaim the inboxes of gone chats"]
     finally:
         for path in [store, *store.rglob("*")]:
             if path.is_dir():
                 path.chmod(stat.S_IRWXU)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("no_crons", [False, True])
+async def test_a_gateway_started_with_no_crons_starts_no_schedules(
+    home: Path, monkeypatch: pytest.MonkeyPatch, no_crons: bool
+) -> None:
+    from slack_gateway_helpers import _make_orchestrator, _mock_sessions
+
+    started: list[Any] = []
+
+    async def start(orch: Any, entry: Any, *, lazy: bool = False) -> None:
+        started.append((entry, lazy))
+
+    monkeypatch.setattr(chat_wakes, "start_chat_wakes", start)
+    orch = _make_orchestrator(no_crons=no_crons)
+    orch.sessions = _mock_sessions()
+    await orch._start_channel_transports(descriptors=())
+    await orch._stop_services_and_sessions()
+    assert started == ([] if no_crons else [(dict(ENTRY), True)])
+
+
+# ── A setting that is not an inbox, a full disk, a first schedule during shutdown ──
+
+
+@pytest.mark.parametrize("value", ["https://inbox.example", 7, ["path"], None])
+def test_a_wakes_setting_that_is_not_an_object_is_refused_by_name(
+    monkeypatch: pytest.MonkeyPatch, value: object
+) -> None:
+    from kiro_crew.config.sections_channels import build_channel_servers_config
+
+    monkeypatch.delenv(default_store.OFF_ENV, raising=False)
+    kept = build_channel_servers_config({"wakes": value}).wakes
+    assert kept == value
+    entry = default_store.effective_entry(kept)
+    assert entry == value
+    assert chat_wakes.entry_error(entry)
+
+
+@pytest.mark.asyncio
+async def test_a_full_disk_at_the_first_schedule_sets_nothing_and_starts_nothing(
+    key: None, home: Path, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+
+    def full(*_a: Any, **_k: Any) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    orch = _orch()
+    await chat_wakes.start_chat_wakes(orch, dict(ENTRY), lazy=True)
+    wakes = orch._wakes
+    monkeypatch.setattr(wakes, "_open", full)
+    try:
+        with pytest.raises(ValueError, match="Nothing was set"):
+            await wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
+        assert wakes.cron is None and wakes._find is None
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_first_schedule_during_shutdown_leaves_nothing_running(
+    key: None, home: Path, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    orch = _orch()
+    await chat_wakes.start_chat_wakes(orch, dict(ENTRY), lazy=True)
+    wakes = orch._wakes
+    engine_start = wakes._start_engine
+    exits: list[asyncio.Task[None]] = []
+
+    async def start_while_stopping() -> None:
+        exits.append(asyncio.create_task(wakes.stop()))  # the gateway's exit, meanwhile
+        await async_wait_until(lambda: wakes._stopping)
+        await engine_start()
+
+    monkeypatch.setattr(wakes, "_start_engine", start_while_stopping)
+    with pytest.raises(ValueError, match="stopping"):
+        await wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
+    await asyncio.wait_for(exits[0], default_timeout())
+    assert wakes._find is not None and wakes._find.done()
+    assert not wakes.cron.list_jobs()
+
+
+@pytest.mark.asyncio
+async def test_a_schedule_that_waits_for_the_lock_while_the_gateway_stops_sets_nothing(
+    key: None, home: Path, chat: Chat
+) -> None:
+    """Two first schedules: the second waits for the job lock while the gateway stops."""
+    orch = _orch()
+    await chat_wakes.start_chat_wakes(orch, dict(ENTRY), lazy=True)
+    wakes = orch._wakes
+    await wakes.schedule(CHAT, "first", {"at_ts": time.time() + 600}, follows=True)
+    async with wakes._lock:
+        second = asyncio.create_task(
+            wakes.schedule(CHAT, "second", {"at_ts": time.time() + 600}, follows=True)
+        )
+        stopping = asyncio.create_task(wakes.stop())
+        await async_wait_until(lambda: wakes._stopping)
+    with pytest.raises(ValueError, match="stopping"):
+        await asyncio.wait_for(second, default_timeout())
+    await asyncio.wait_for(stopping, default_timeout())
+    assert [job.message for job in wakes.cron.list_jobs()] == ["first"]
+
+
+@pytest.mark.asyncio
+async def test_a_null_setting_is_refused_with_one_line_at_the_start(
+    home: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    orch = _orch()
+    with caplog.at_level("WARNING", logger="kiro_crew.scheduling.chat_wakes"):
+        await chat_wakes.start_chat_wakes(orch, default_store.effective_entry(None), lazy=False)
+    assert getattr(orch.dashboard_state, "_wakes", None) is None
+    lines = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.scheduling.chat_wakes"]
+    assert len(lines) == 1 and "schedules are off" in lines[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("wakes", "off", "started"),
+    [(None, "", [(None, False)]), ({}, "0", []), ({}, "", [(dict(ENTRY), True)])],
+)
+async def test_the_gateway_start_passes_a_null_setting_on_and_honours_the_switch(
+    home: Path, monkeypatch: pytest.MonkeyPatch, wakes: Any, off: str, started: list[Any]
+) -> None:
+    from slack_gateway_helpers import _make_orchestrator, _mock_sessions
+
+    seen: list[Any] = []
+
+    async def start(orch: Any, entry: Any, *, lazy: bool = False) -> None:
+        seen.append((entry, lazy))
+
+    monkeypatch.setattr(chat_wakes, "start_chat_wakes", start)
+    if off:
+        monkeypatch.setenv(default_store.OFF_ENV, off)
+    orch = _make_orchestrator()
+    orch.sessions = _mock_sessions()
+    orch._cfg.channel_servers.wakes = wakes
+    await orch._start_channel_transports(descriptors=())
+    await orch._stop_services_and_sessions()
+    assert seen == started
+
+
+def test_the_listing_asks_the_default_what_the_gateway_asks(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for locked in (False, True):
+        monkeypatch.setattr("kiro_crew.edition_locks.locked_off", lambda locked=locked: locked)
+        assert catalog._store_is_set() is (not chat_wakes.entry_error(dict(ENTRY)))
