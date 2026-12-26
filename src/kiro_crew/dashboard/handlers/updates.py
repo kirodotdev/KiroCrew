@@ -51,6 +51,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.updates_apply import _restart_census  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _restart_gateway  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _restart_running  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_apply import _restore_pending_refusal  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _start_gateway_restart  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _update_record_busy  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _work_in_flight_response  # noqa: F401

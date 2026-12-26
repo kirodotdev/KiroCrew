@@ -1491,6 +1491,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "service/gateway_backends.py",
         "gateway_cutover/cutover.py",
         "gateway_cutover/target.py",
+        # Restore redacts a failed write, reload or restart, and the launcher record's
+        # read error, in the refusal it returns.
+        "gateway_cutover/restore_installed.py",
         # Gate-side log hygiene, same shape as update_provider: the tailnet
         # probe and mise activation redact a failed CLI's stderr before its
         # bounded tail is written to the gateway debug log; an auth-key or

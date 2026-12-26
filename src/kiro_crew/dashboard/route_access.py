@@ -1041,6 +1041,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/gateway/live-target/cutover"): RouteAccess(
         "gateway.live_target.cutover", UNSTABLE
     ),
+    # The same gate: the way back to the installed build. Clears the pointer and the
+    # service definition and restarts the gateway.
+    ("POST", "/api/gateway/live-target/restore"): RouteAccess(
+        "gateway.live_target.restore", UNSTABLE
+    ),
     # Only an app token whose app holds the route's exact permissions.api entry
     # (handlers/gateway_cutover.py). Reads the pointer state and the gateway's service
     # facts; writes nothing.

@@ -64,6 +64,25 @@ WHEN_CANCEL = "cancel"
 _RESTART_TARGET_TIMEOUT_SECS = 10.0
 
 
+def _restore_pending_refusal() -> tuple[str, str] | None:
+    """``(code, sentence)`` while a restore waits on a manual restart, else ``None``.
+
+    A restore cleared the live-target pointer while this process still runs a
+    worktree's interpreter, and every in-place restart execs this process's own image,
+    so it would start the worktree again. Read off the loaded module only: a gateway
+    that never restored has not imported it.
+    """
+    cutover = sys.modules.get("kiro_crew.gateway_cutover.cutover")
+    if cutover is None or not getattr(cutover, "_RESTORE_RESTART_PENDING", False):
+        return None
+    return (
+        "restore_pending",
+        "Cannot restart in place: this gateway still runs the worktree a restore "
+        "released. Stop it and start the installed build from a terminal outside "
+        "any worktree folder",
+    )
+
+
 async def _resolve_restart_target(
     resolver: Callable[[], str] | None = None,
     *,
@@ -82,6 +101,9 @@ async def _resolve_restart_target(
     the same question without acting on the answer (:func:`restart_can_run`):
     a missing interpreter then leaves a deferred restart in place.
     """
+    restoring = _restore_pending_refusal()
+    if restoring is not None:
+        return None, None, restoring
     try:
         async with asyncio.timeout(_RESTART_TARGET_TIMEOUT_SECS):
             # Resolve off-loop. An explicit broken launcher must not fall back to the
@@ -905,6 +927,10 @@ async def _start_gateway_restart(
     # grant and the cutover run on this same loop, so either they see the hold or this
     # check sees their lease or lock.
     overlap = restart_pending.refusal()
+    if overlap is None:
+        # Read again here, after the target probe's await: a restore that finished
+        # meanwhile set it with the cutover lock already released.
+        overlap = _restore_pending_refusal()
     if overlap is not None:
         code, sentence = overlap
         if refusal_caller is not None:
