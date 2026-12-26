@@ -3,8 +3,9 @@
  * even when the press reaches them (a menu or field left open, a shortcut, a
  * capture finishing): a steer take-back stores no pending record, a folder
  * move does not move the row, Read aloud asks for nothing, the Close Session
- * chord closes nothing, a typed tag name is kept, and a finished screen crop
- * stays open instead of being dropped.
+ * chord closes nothing, a typed tag name is kept, a finished screen crop
+ * stays open instead of being dropped (and uploads when the link is back), and
+ * Web Preview's crop asks for no screen share.
  */
 import { createElement, type ReactNode } from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -20,6 +21,7 @@ const apiMocks = vi.hoisted(() => ({
   createChatTag: vi.fn(),
   chatTags: vi.fn(),
   dashboardConfig: vi.fn(),
+  uploadFiles: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ SEARCH_MIN_CHARS: 2, api: new Proxy(apiMocks as Record<string, unknown>, {
   get: (t, p: string) => (p in t ? t[p] : vi.fn().mockResolvedValue({})),
@@ -37,6 +39,7 @@ import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts'
 import TagManagerList from '../components/TagManagerList'
 import { useChatPageResourcesController } from '../pages/chat/useChatPageResourcesController'
 import { offlineUploadHint } from '../lib/offlineReading'
+import { PREVIEW_SNIP_EVENT } from '../components/WebPreviewPanel'
 import { ThemeProvider } from '../hooks/useTheme'
 import type { ChatMessage } from '../types'
 import type { RootState } from '../store'
@@ -50,6 +53,7 @@ beforeEach(() => {
   apiMocks.createChatTag.mockResolvedValue({ ok: true })
   apiMocks.chatTags.mockResolvedValue([])
   apiMocks.dashboardConfig.mockResolvedValue({})
+  apiMocks.uploadFiles.mockResolvedValue({ paths: ['/tmp/crop.png'] })
   act(() => { store.dispatch(sseConnected()) })
 })
 
@@ -113,31 +117,53 @@ describe('gateway handlers refuse offline', () => {
   })
 
   it('keeps a finished screen crop open when its upload is refused offline', () => {
-    // The controller reads the app store, as the page it serves does.
-    const local = store
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    const wrapper = ({ children }: { children: ReactNode }) =>
-      createElement(QueryClientProvider, { client: queryClient }, createElement(Provider, { store: local }, createElement(ThemeProvider, null, children)))
-    const ref = <T,>(current: T) => ({ current })
-    const setSnipFrame = vi.fn(); const setUploadHint = vi.fn(); const noop = vi.fn()
-    const props = {
-      activeSlot: 'chat-1', activeSlotRef: ref<string | null>('chat-1'), messages: [], slotLoading: false,
-      dispatch: noop as never, queryClient, showActionError: noop,
-      composer: {
-        inputRef: ref(''), setInput: noop, drafts: ref({}), currentProjectRef: ref(undefined),
-        voiceCaretRef: ref(null), voicePendingCaretRef: ref(null), saveDrafts: noop, composerLockedRef: ref(false),
-      },
-      capture: { setUploading: noop, setUploadError: noop, setUploadHint, setResizedInfo: noop, snipSlotRef: ref('chat-1'), setSnipFrame },
-    } as unknown as Parameters<typeof useChatPageResourcesController>[0]
-    const { result } = renderHook(() => useChatPageResourcesController(props), { wrapper })
-    act(() => { local.dispatch(sseConnected()) })
+    const { result, setSnipFrame, setUploadHint } = renderResources()
+    act(() => { store.dispatch(sseConnected()) })
     // The overlay holds the callback it was given when the crop was released;
     // the link drops while the PNG encodes, so that callback is the online one.
     const boundAtRelease = result.current.handleSnipComplete
-    act(() => { local.dispatch(sseDisconnected()) })
+    dropAppStore()
     setSnipFrame.mockClear()
     act(() => { boundAtRelease(new File(['png'], 'crop.png', { type: 'image/png' })) })
     expect(setSnipFrame).not.toHaveBeenCalled()
     expect(setUploadHint).toHaveBeenLastCalledWith(offlineUploadHint())
   })
+
+  it('uploads a crop released offline when the link is back before it encodes', async () => {
+    const { result, setSnipFrame } = renderResources()
+    dropAppStore()
+    const boundAtRelease = result.current.handleSnipComplete
+    act(() => { store.dispatch(sseConnected()) })
+    act(() => { boundAtRelease(new File(['png'], 'crop.png', { type: 'image/png' })) })
+    await settle()
+    expect(apiMocks.uploadFiles).toHaveBeenCalledTimes(1)
+    expect(setSnipFrame).toHaveBeenLastCalledWith(null)
+  })
+
+  it('asks for no screen share from Web Preview crop while offline', () => {
+    const { setUploadHint } = renderResources()
+    dropAppStore()
+    act(() => { window.dispatchEvent(new Event(PREVIEW_SNIP_EVENT)) })
+    expect(setUploadHint).toHaveBeenLastCalledWith(offlineUploadHint())
+  })
 })
+
+/** The resources controller on the app store, as the page it serves uses it. */
+function renderResources() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client: queryClient }, createElement(Provider, { store }, createElement(ThemeProvider, null, children)))
+  const ref = <T,>(current: T) => ({ current })
+  const setSnipFrame = vi.fn(); const setUploadHint = vi.fn(); const noop = vi.fn()
+  const props = {
+    activeSlot: 'chat-1', activeSlotRef: ref<string | null>('chat-1'), messages: [], slotLoading: false,
+    dispatch: noop as never, queryClient, showActionError: noop,
+    composer: {
+      inputRef: ref(''), setInput: noop, drafts: ref({}), currentProjectRef: ref(undefined),
+      voiceCaretRef: ref(null), voicePendingCaretRef: ref(null), saveDrafts: noop, composerLockedRef: ref(false),
+    },
+    capture: { setUploading: noop, setUploadError: noop, setUploadHint, setResizedInfo: noop, snipSlotRef: ref('chat-1'), setSnipFrame },
+  } as unknown as Parameters<typeof useChatPageResourcesController>[0]
+  const { result } = renderHook(() => useChatPageResourcesController(props), { wrapper })
+  return { result, setSnipFrame, setUploadHint }
+}

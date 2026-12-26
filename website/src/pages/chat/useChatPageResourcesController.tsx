@@ -832,13 +832,15 @@ export function useChatPageResourcesController({
   useEffect(() => {
     const onSnip = async () => {
       if (!activeSlotRef.current || composerLockedRef.current) return
+      // Same refusal as handleCapture, before the browser asks to share.
+      if (readsOfflineNow(store.getState().dashboard)) { setUploadHint(offlineUploadHint()); return }
       snipSlotRef.current = activeSlotRef.current
       if (!screenSnipSupported) { takeScreenshot(); return }
       await snipFrom(() => captureScreen(currentTabCaptureDeps()))
     }
     window.addEventListener(PREVIEW_SNIP_EVENT, onSnip)
     return () => window.removeEventListener(PREVIEW_SNIP_EVENT, onSnip)
-  }, [composerLockedRef, snipSlotRef, activeSlotRef, takeScreenshot, snipFrom])
+  }, [composerLockedRef, snipSlotRef, activeSlotRef, takeScreenshot, snipFrom, setUploadHint])
 
   /** Upload files via browser File API (cross-platform) */
   // The client-side pre-checks that refuse a file set BEFORE anything is sent:
@@ -869,7 +871,9 @@ export function useChatPageResourcesController({
     const requestSlot = targetSlot !== undefined ? targetSlot : activeSlotRef.current
     setUploadError('')
     setUploadHint('')
-    if (!paneOnline) { setUploadHint(offlineUploadHint()); return true }
+    // Read when it runs: a snip overlay holds the callback it got at release,
+    // and the link can come back while the crop encodes.
+    if (readsOfflineNow(store.getState().dashboard)) { setUploadHint(offlineUploadHint()); return true }
     const refusal = localUploadRefusal(files)
     if (refusal) { setUploadHint(refusal); return true }
     setUploading(true)
@@ -930,7 +934,7 @@ export function useChatPageResourcesController({
     // The files were sent (a server-side refusal surfaces as an error above,
     // not a local pre-check hint), so no local-refusal hint was set.
     return false
-  }, [activeSlotRef, localUploadRefusal, setUploadError, setUploadHint, setUploading, setResizedInfo, reportAttachmentFailure, paneOnline])
+  }, [activeSlotRef, localUploadRefusal, setUploadError, setUploadHint, setUploading, setResizedInfo, reportAttachmentFailure])
 
   /** The overlay's crop: `uploadFiles` takes its own hold synchronously (before
    *  its first await) and only then is the snip's released, so Send is never
