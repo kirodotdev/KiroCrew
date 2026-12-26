@@ -613,9 +613,10 @@ describe('hooks page — lifecycle event picker', () => {
     expect(trigger).not.toHaveTextContent('AgentSpawn')
 
     // Saving without touching the picker must not silently rewrite the event.
+    fireEvent.change(screen.getByLabelText('Hook name'), { target: { value: 'legacy 2' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(updateHook).toHaveBeenCalledTimes(1))
-    expect(updateHook.mock.calls[0][1]).toMatchObject({ event: 'agentSpawn' })
+    expect(updateHook.mock.calls[0][1]).toEqual({ name: 'legacy 2' })
   })
 
 })
