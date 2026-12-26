@@ -108,7 +108,9 @@ def _turn_ended(frame: dict[str, Any]) -> bool:
 async def test_a_home_post_s_turn_shows_running_on_the_socket_before_it_ends(
     gateway: Gateway, hold_dir: Path
 ) -> None:
-    await asyncio.to_thread(_until, "bot messaging connecting", lambda: _bot_messaging_ready(gateway))
+    await asyncio.to_thread(
+        _until, "bot messaging connecting", lambda: _bot_messaging_ready(gateway)
+    )
     slug, _name = gateway.owner_bot
     home = _json(
         await asyncio.to_thread(
@@ -161,14 +163,13 @@ async def _post_and_see_running(
         )
         deadline = time.monotonic() + _RUNNING_WAIT_SECS
         while not any(row.get("running") is True for row in _bot_chat_rows(frames[snapshot:])):
+            seen = {
+                "rows": [(r["key"], r.get("running")) for r in _bot_chat_rows(frames)],
+                "frames": [f.get("type") for f in frames],
+            }
             assert time.monotonic() < deadline, (
                 "no slot list showed the Bot's chat running while its turn was held: "
-                + json.dumps(
-                    {
-                        "rows": [(r["key"], r.get("running")) for r in _bot_chat_rows(frames)],
-                        "frames": [f.get("type") for f in frames],
-                    }
-                )
+                f"{json.dumps(seen)}"
             )
             await asyncio.sleep(0.1)  # flake-ok: polls a frame list another task fills
         # Still held: the running row came from the turn's start, not from its end.
