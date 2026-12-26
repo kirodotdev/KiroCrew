@@ -24,7 +24,8 @@ import pytest
 
 from kiro_crew.channel_host import boot, host, settings
 from kiro_crew.config.loader_config import KiroCrewConfig
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing import wait
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 OWNER = "W0OWNER11"
 OTHER = "U0OTHER22"
@@ -80,6 +81,7 @@ async def _running_host(
     Yields ``deliver`` (the host's delivery callback), ``applied`` (each
     ``apply_server`` call), ``turns`` (the ``trusted`` of each delivered turn) and
     ``save`` (writes what ``KiroCrewConfig.load`` answers next).
+    ``up`` brings a down server up by its own retry, with no apply.
     """
     captured: list[Any] = []
     applied: list[tuple[str, Any]] = []
@@ -111,7 +113,14 @@ async def _running_host(
                     await policy["listening"](name)
                 return name not in down
 
-            ready = SimpleNamespace(is_set=lambda: name not in down)
+            async def wait() -> None:
+                if name in down:
+                    await came_up.setdefault(name, asyncio.Event()).wait()
+                else:  # set: a real wait returns at once, so a loop on it would spin
+                    spins.append(name)
+                    await asyncio.sleep(0)
+
+            ready = SimpleNamespace(is_set=lambda: name not in down, wait=wait)
             proc = SimpleNamespace(returncode=1 if name in exited else None)
             return SimpleNamespace(starts=0, listening=listening, ready=ready, proc=proc)
 
@@ -119,6 +128,14 @@ async def _running_host(
     down: set[str] = set()
     exited: set[str] = set()
     denied: set[str] = set()
+    #: Each wait on a server's ready flag while it was set.
+    spins: list[str] = []
+    #: Per down server name, set when a test's ``up`` brings it back.
+    came_up: dict[str, asyncio.Event] = {}
+
+    def up(name: str) -> None:
+        down.discard(name)
+        came_up.pop(name, asyncio.Event()).set()
 
     async def delivered(*args: Any, trusted: bool = False, **kwargs: Any) -> bool:
         turns.append(trusted)
@@ -159,11 +176,39 @@ async def _running_host(
             listened=listened,
             policy=policy,
             save=lambda new: saved.update(cfg=_cfg(new)),
+            up=up,
+            spins=spins,
         )
     finally:
         release.set()
         await asyncio.wait_for(orch._channel_host_task, 30)
         await boot.stop_channel_host(orch)
+
+
+def _payer(monkeypatch: pytest.MonkeyPatch, busy: int = 0) -> list[str]:
+    """Stand in for both reloads the host runs and return the chats asked: an
+    apply's own, and the payer's, which finds a chat busy *busy* times, then pays."""
+    asked: list[str] = []
+
+    async def apply_reload(orch: Any, session_key: str) -> None:
+        asked.append(session_key)
+
+    async def pay(orch: Any, session_key: str, also: Any) -> str:
+        asked.append(session_key)
+        return boot.BUSY if asked.count(session_key) <= busy else boot.PAID
+
+    monkeypatch.setattr(boot, "_reload_chat", apply_reload)
+    monkeypatch.setattr(boot, "_reload_unheld", pay, raising=False)
+    monkeypatch.setattr(boot, "PAY_RETRY_SECS", 0, raising=False)
+    return asked
+
+
+async def _paid_up() -> None:
+    """Wait until the host's payer has ended: nothing is left for it to pay."""
+    await async_wait_until(
+        lambda: all(t.get_name() != "channel-host-reloads" for t in asyncio.all_tasks()),
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 class TestApplyConfig:
@@ -483,28 +528,160 @@ class TestApplyConfig:
             assert order == ["message slack-momo", "reload dashboard:chat-Momo"]
 
     @pytest.mark.asyncio
-    async def test_issue_56763_a_server_that_comes_back_by_itself_reloads_no_chat_until_an_apply(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    @pytest.mark.parametrize("busy", [0, 2])
+    async def test_issue_56763_a_server_that_comes_back_by_itself_reloads_its_bot_s_chat(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, busy: int
     ) -> None:
-        # Pins the known limit the ``shortcut:`` comment in ``boot.apply`` names:
-        # a fix for that limit changes this test with it.
-        reloaded: list[str] = []
-
-        async def reload(orch: Any, session_key: str) -> None:
-            reloaded.append(session_key)
-
-        monkeypatch.setattr(boot, "_reload_chat", reload)
+        # A turn, or a background job, keeps the chat *busy* times: asked again.
+        asked = _payer(monkeypatch, busy)
         async with _running_host(monkeypatch, tmp_path, {}) as h:
             h.down.add("slack-momo")
             h.save({"slack-momo": _entry([OWNER])})
             await boot.apply_config()
-            # The server's own retry brings it up: nothing reloads the chat then.
-            h.down.clear()
-            await asyncio.sleep(0)
-            assert reloaded == []
-            # The next apply, of anything, pays the reload it owes.
+            assert asked == []
+            # The server's own retry brings it up, with no apply.
+            h.up("slack-momo")
+            await _paid_up()
+            paid = list(asked)
+            # Paid once: the next apply owes that chat nothing.
             await boot.apply_config()
-            assert reloaded == ["dashboard:chat-Momo"]
+            assert paid == asked == ["dashboard:chat-Momo"] * (busy + 1)
+
+    @pytest.mark.asyncio
+    async def test_issue_56763_a_reload_waits_for_every_server_of_its_bot(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        asked = _payer(monkeypatch)
+        async with _running_host(monkeypatch, tmp_path, {}) as h:
+            h.down.update({"slack-two", "slack-three"})
+            h.save({"slack-two": _entry([OWNER]), "slack-three": _entry([OWNER])})
+            await boot.apply_config()
+            # One of the two comes up: the reload still waits for the other, and an
+            # apply of nothing pays nothing.
+            h.up("slack-two")
+            assert await boot.apply_config() == [] and asked == []
+            h.up("slack-three")
+            await _paid_up()
+            assert asked == ["dashboard:chat-Momo"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("down_again", [False, True])
+    async def test_issue_56763_another_caller_s_reload_pays_the_host_s_while_its_server_listens(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, down_again: bool
+    ) -> None:
+        asked: list[str] = []
+        handed: list[Any] = []
+        owes_another = True
+
+        async def pay(orch: Any, session_key: str, also: Any) -> str:
+            asked.append(session_key)
+            handed.append(also)
+            return boot.BUSY if owes_another else boot.PAID
+
+        monkeypatch.setattr(boot, "_reload_unheld", pay)
+        monkeypatch.setattr(boot, "PAY_RETRY_SECS", 0)
+        async with _running_host(monkeypatch, tmp_path, {}) as h:
+            h.down.add("slack-momo")
+            h.save({"slack-momo": _entry([OWNER])})
+            await boot.apply_config()
+            h.up("slack-momo")
+            # The chat owes another caller's reload: asked again, with one callback.
+            await async_wait_until(lambda: len(asked) > 2, timeout=FALLBACK_TIMEOUT_SECS)
+            assert all(also is handed[0] for also in handed)
+            if down_again:
+                h.down.add("slack-momo")
+            owes_another = False
+            del asked[:]
+            handed[0]()  # that reload ran
+            if down_again:
+                # It mounted nothing of a server that is down: the Bot is owed still.
+                h.up("slack-momo")
+            await _paid_up()
+            assert asked == (["dashboard:chat-Momo"] if down_again else [])
+
+    @pytest.mark.asyncio
+    async def test_issue_56763_a_server_that_comes_up_during_a_reload_that_fails_is_paid_too(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        asked = _payer(monkeypatch)  # replaced below; an apply's own reloads land here
+        began, may_end = asyncio.Event(), asyncio.Event()
+
+        async def pay(orch: Any, session_key: str, also: Any) -> str:
+            began.set()
+            await await_until(may_end, timeout=FALLBACK_TIMEOUT_SECS, what="the reload's release")
+            asked.append(session_key)
+            if session_key == "dashboard:chat-Momo":
+                raise OSError("the chat could not be reloaded")
+            return boot.PAID
+
+        monkeypatch.setattr(boot, "_reload_unheld", pay)
+        scout = _entry([OWNER])
+        scout["bots"]["momo"]["bot"] = "Scout"
+        async with _running_host(monkeypatch, tmp_path, {}) as h:
+            h.down.update({"slack-momo", "slack-scout"})
+            h.save({"slack-momo": _entry([OWNER]), "slack-scout": scout})
+            await boot.apply_config()
+            h.up("slack-momo")
+            await await_until(began, timeout=FALLBACK_TIMEOUT_SECS, what="a chat reload to begin")
+            # Scout's server comes up while Momo's chat reloads, and that reload
+            # fails: the payer goes on and pays Scout in the same pass. An apply
+            # that races the pass waits for it and reloads neither chat again.
+            h.up("slack-scout")
+            racing = asyncio.ensure_future(boot.apply_config())
+            cells = [c.cell_contents for c in boot._apply.__closure__ or ()]
+            await wait.until_parked(next(c for c in cells if isinstance(c, asyncio.Lock)))
+            may_end.set()
+            await racing
+            await _paid_up()
+            assert asked == ["dashboard:chat-Momo", "dashboard:chat-Scout"]
+
+    @pytest.mark.asyncio
+    async def test_issue_56763_a_server_marked_ready_whose_child_exited_is_waited_for(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        asked = _payer(monkeypatch)
+        scout = _entry([OWNER])
+        scout["bots"]["momo"]["bot"] = "Scout"
+        async with _running_host(monkeypatch, tmp_path, {}) as h:
+            h.down.update({"slack-momo", "slack-scout"})
+            h.save({"slack-momo": _entry([OWNER]), "slack-scout": scout})
+            await boot.apply_config()
+            # Momo's child exits right after it listened: the server reads ready,
+            # and does not listen. Scout's server comes up for good.
+            h.exited.add("slack-momo")
+            h.up("slack-momo")
+            h.up("slack-scout")
+            await async_wait_until(
+                lambda: asked == ["dashboard:chat-Scout"], timeout=FALLBACK_TIMEOUT_SECS
+            )
+            # Momo's next start listens: its reload is paid with no apply.
+            h.exited.clear()
+            await _paid_up()
+            assert asked == ["dashboard:chat-Scout", "dashboard:chat-Momo"] and not h.spins
+
+    @pytest.mark.asyncio
+    async def test_issue_56763_a_host_stop_lets_a_reload_its_payer_began_end(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard import crewmate_worker_reload as reload_mod
+
+        began, may_end, ended = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def reload(state: Any, slot: Any, *, notice: str) -> str:
+            began.set()
+            await may_end.wait()
+            ended.set()
+            return reload_mod.RELOADED
+
+        monkeypatch.setattr(reload_mod, "reload_unless_held", reload)
+        state = SimpleNamespace(get_slot=lambda key: SimpleNamespace(key="chat-Momo"))
+        orch = SimpleNamespace(dashboard_state=state)
+        payer = asyncio.ensure_future(boot._reload_unheld(orch, "dashboard:chat-Momo", print))
+        await await_until(began, timeout=FALLBACK_TIMEOUT_SECS, what="the reload to begin")
+        payer.cancel()  # the host stops
+        assert (await asyncio.gather(payer, return_exceptions=True))[0] != boot.PAID
+        may_end.set()
+        await await_until(ended, timeout=FALLBACK_TIMEOUT_SECS, what="the reload to end")
 
     @pytest.mark.asyncio
     async def test_a_removed_entry_stops_and_its_messages_are_held(

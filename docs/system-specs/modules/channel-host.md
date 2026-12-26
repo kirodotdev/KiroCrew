@@ -1706,7 +1706,8 @@ Slack runs over the relay (`slack.transport: relay`) nothing is applied live and
 gateway restart, as before. A Bot chat is reloaded once its servers listen,
 when its grants changed or a server of its was given another command or
 environment (a new token can change its tools); one owed a reload for a server
-still down gets it at the next apply. The read's `live` says a host runs. Each
+still down gets it when that server comes back by itself, once no turn, sub-agent
+or background job holds the chat, or at the next apply. The read's `live` says a host runs. Each
 non-refused connection then has its own Restart button, `POST
 /api/members/{slug}/channels/restart` with `{member, server}`, gated as a save is.
 The route identifies the row by `server`, then follows its stable `entry` name
