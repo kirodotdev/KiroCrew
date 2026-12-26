@@ -270,7 +270,7 @@ def test_the_list_stays_short(repo: Repo) -> None:
 
 def test_a_long_list_is_cut(repo: Repo) -> None:
     """The records the description cites stay."""
-    names = [f"2026-05-01-kite-{number:02}-{'long-' * 30}name.md" for number in range(60)]
+    names = [f"2026-05-01-kite-{number:03}.md" for number in range(120)]
     first, rest = names[:3], " ".join(names[3:])
     repo.write({f"{DECISIONS}/{name}": _decision(name, f"A kite. {rest}") for name in names})
     repo.base = repo.commit("kites")
@@ -459,7 +459,7 @@ def test_the_records_are_chosen_by_the_description_the_reviewer_gets() -> None:
     """
     known = "! declare -F round_memory > /dev/null"
     steps = yaml.safe_load(_workflow("codex-review.yml"))["jobs"]["codex-review"]["steps"]
-    run = next(step["run"] for step in steps if step.get("name") == "Write review prompt")
+    run = next(step["run"] for step in steps if "round_memory " in step.get("run", ""))
     read, kept, used, cut = (
         run.index(text)
         for text in (
