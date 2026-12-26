@@ -19,6 +19,7 @@ import base64
 import hashlib
 import json
 import os
+import threading
 import time
 import types
 from pathlib import Path
@@ -32,7 +33,7 @@ from kiro_crew.platform.update_capability import (
     auto_update_effect,
     derive_capability,
 )
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, wait_until
 
 ART = "https://download.crew.kiro.dev"
 GOOD_SIGNATURE = {
@@ -323,6 +324,108 @@ class TestVerification:
         assert len(set(parts)) == 2
         assert target.read_bytes() == b"MZinstaller"
         assert list(desktop.staging_dir().iterdir()) == [target]
+
+    def test_a_read_during_a_siblings_replace_costs_neither_stager_the_installer(
+        self, headless, monkeypatch
+    ):
+        # Windows can show no file at a name another process is replacing. One
+        # stager's read lands in that window; the sibling's file must survive it.
+        release = self._release()
+        target = desktop.staged_path(release)
+        real_replace, real_verify = os.replace, desktop.verify_digest
+        b_started, reading_target, window_open = (threading.Event() for _ in range(3))
+        read_missed, replaced, a_done = (threading.Event() for _ in range(3))
+
+        def replace(src, dst):
+            if Path(dst) == target and target.exists():
+                os.unlink(dst)
+                window_open.set()
+                if reading_target.is_set():
+                    wait_until(read_missed.is_set)
+                real_replace(src, dst)
+                replaced.set()
+            else:
+                real_replace(src, dst)
+
+        def verify_digest(path, rel):
+            if Path(path) != target:
+                return real_verify(path, rel)
+            if not reading_target.is_set():
+                reading_target.set()
+                wait_until(window_open.is_set)
+                try:
+                    return real_verify(path, rel)
+                except desktop.DesktopUpdateError:
+                    read_missed.set()
+                    wait_until(replaced.is_set)
+                    raise
+            wait_until(a_done.is_set)
+            return real_verify(path, rel)
+
+        monkeypatch.setattr(os, "replace", replace)
+        monkeypatch.setattr(desktop, "verify_digest", verify_digest)
+
+        async def download_a(_release, dest: Path) -> None:
+            await async_wait_until(b_started.is_set)
+            dest.write_bytes(b"MZinstaller")
+
+        async def download_b(_release, dest: Path) -> None:
+            b_started.set()
+            await async_wait_until(lambda: reading_target.is_set() or a_done.is_set())
+            dest.write_bytes(b"MZinstaller")
+
+        async def stager(download, done: threading.Event | None = None):
+            try:
+                return await desktop.stage(
+                    release,
+                    PUBLISHERS,
+                    download=download,
+                    signature_reader=lambda _p: dict(GOOD_SIGNATURE),
+                )
+            finally:
+                if done is not None:
+                    done.set()
+
+        async def run() -> list[object]:
+            return await asyncio.gather(
+                stager(download_a, a_done), stager(download_b), return_exceptions=True
+            )
+
+        assert asyncio.run(run()) == [target, target]
+        assert target.read_bytes() == b"MZinstaller"
+        assert list(desktop.staging_dir().iterdir()) == [target]
+
+    def test_a_staged_file_that_fails_its_check_is_replaced_not_deleted(
+        self, headless, monkeypatch
+    ):
+        release = self._release()
+        target = desktop.staged_path(release)
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"MZinstallez")
+        unlinked: list[Path] = []
+        real_unlink = desktop._unlink_quietly
+
+        def unlink(path: Path) -> None:
+            unlinked.append(path)
+            real_unlink(path)
+
+        monkeypatch.setattr(desktop, "_unlink_quietly", unlink)
+        assert self._stage(release, b"MZinstaller") == target
+        assert target.read_bytes() == b"MZinstaller"
+        assert target not in unlinked
+
+    def test_pruning_keeps_the_live_parts_of_the_release_it_keeps(self, headless):
+        keep = desktop.staged_path(self._release())
+        keep.parent.mkdir(parents=True)
+        sibling = keep.with_name(f"{keep.name}.0123.part.exe")
+        abandoned = keep.with_name(f"{keep.name}.4567.part.exe")
+        older = keep.with_name("0.13.0-KiroCrew-Setup.exe")
+        for path in (keep, sibling, abandoned, older):
+            path.write_bytes(b"MZ")
+        past = time.time() - desktop.DOWNLOAD_TIMEOUT_SECS - desktop._SIGNATURE_TIMEOUT_SECS - 60
+        os.utime(abandoned, (past, past))
+        desktop._prune_staging(keep)
+        assert sorted(keep.parent.iterdir()) == sorted([keep, sibling])
 
     def test_the_install_directory_needs_the_apps_executable(self, tmp_path):
         with pytest.raises(desktop.DesktopUpdateError) as err:
