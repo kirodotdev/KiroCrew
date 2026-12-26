@@ -19,6 +19,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.constants import HOOK_DENY_REASON_MAX_CHARS
+from kiro_crew.dashboard.deny_override import as_it_came
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input
 
 if TYPE_CHECKING:
@@ -309,7 +310,7 @@ async def _pre_tool_hooks_refused(
             tool_name=validated_tool,
             tool_input=hook_tool_input(
                 event.raw_tool_params,
-                event.tool_input,
+                as_it_came(event).tool_input,
                 mcp_server=event.mcp_server_name,
                 tool_identity=event.tool_name,
             ),

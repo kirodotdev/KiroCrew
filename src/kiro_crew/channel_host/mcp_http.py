@@ -1,7 +1,8 @@
 """A small MCP client over Streamable HTTP, for the host's own calls to a channel server.
 
 Only what the events shim needs: ``initialize``, ``notifications/initialized``
-and ``tools/call``. The server is one this host started on loopback, so the URL
+and ``tools/call``, and on the ``MODERN_PROTOCOL`` era the SEP-3415 Events extension's
+``events/stream`` (an SSE response read as it comes). The server is one this host started on loopback, so the URL
 is ours, redirects are refused and no header leaves this machine. The port can
 still change hands when the server exits, so each new connection writes nothing
 until the server that accepted it is this OS user's, read from that connection's
@@ -12,8 +13,10 @@ request fails and the key is not sent.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import types
+from collections.abc import AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
@@ -27,6 +30,61 @@ if TYPE_CHECKING:
 #: A handshake revision the pinned server SDK accepts with plain ``initialize``.
 PROTOCOL_VERSION = "2025-06-18"
 _SESSION_HEADER = "Mcp-Session-Id"
+#: The era the Events extension is advertised in (``server/discover``).
+MODERN_PROTOCOL = "2026-07-28"
+EVENTS_EXTENSION = "io.modelcontextprotocol/events"
+_CLIENT_INFO = {"name": "kirocrew-channel-host", "version": "1"}
+_ENVELOPE = {
+    "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL,
+    "io.modelcontextprotocol/clientCapabilities": {"extensions": {EVENTS_EXTENSION: {}}},
+    "io.modelcontextprotocol/clientInfo": _CLIENT_INFO,
+}
+#: The headers a modern request keeps from the connection's own.
+_BASE_HEADERS = frozenset({"Authorization", "Accept", "Content-Type"})
+#: The most bytes one SSE message may take; a longer one ends the stream.
+SSE_MESSAGE_MAX = 4 * 1024 * 1024
+
+
+async def _sse_messages(
+    resp: aiohttp.ClientResponse, idle: Callable[[], float]
+) -> AsyncIterator[dict[str, Any]]:
+    """The JSON-RPC messages of an SSE response, each once its blank line arrives.
+
+    The deadline runs from the last whole message, so bytes that make no message (an
+    SSE comment, a frame cut short) do not keep a stalled stream alive."""
+    loop = asyncio.get_running_loop()
+    buf = b""
+    data: list[bytes] = []
+    last = loop.time()
+    while True:
+        left = idle() - (loop.time() - last)
+        try:
+            if left <= 0:
+                raise asyncio.TimeoutError
+            chunk = await asyncio.wait_for(resp.content.readany(), left)
+        except asyncio.TimeoutError as exc:
+            raise ChannelServerUnreachable("stream went quiet") from exc
+        if not chunk:
+            return  # closed, with or without a final result
+        buf += chunk
+        if len(buf) > SSE_MESSAGE_MAX:
+            raise ChannelServerError("stream message too long")
+        *lines, buf = buf.split(b"\n")
+        for raw in lines:
+            line = raw.rstrip(b"\r")
+            if line.startswith(b"data:"):
+                data.append(line[5:].lstrip(b" "))
+                if sum(len(d) for d in data) > SSE_MESSAGE_MAX:
+                    raise ChannelServerError("stream message too long")
+            elif not line and data:
+                text, data = b"\n".join(data), []
+                try:
+                    message = json.loads(text)
+                except ValueError:
+                    continue
+                if isinstance(message, dict):
+                    last = loop.time()
+                    yield message
 
 
 class ChannelServerError(Exception):
@@ -138,6 +196,91 @@ class McpHttpClient:
         )
         self._headers["MCP-Protocol-Version"] = PROTOCOL_VERSION
         await self._post({"jsonrpc": "2.0", "method": "notifications/initialized"}, 30)
+
+    # -- the SEP-3415 Events extension, on the MODERN_PROTOCOL era ---------------
+
+    def _modern_body(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        self._id += 1
+        meta = {**(params.get("_meta") or {}), **_ENVELOPE}
+        return {
+            "jsonrpc": "2.0",
+            "id": self._id,
+            "method": method,
+            "params": {**params, "_meta": meta},
+        }
+
+    def _modern_headers(self, method: str, params: dict[str, Any]) -> dict[str, str]:
+        # A modern request stands alone: no session, the version and method as
+        # headers, and on a named events request ``Mcp-Name`` (the extension's
+        # routing rule; the server refuses a mismatch).
+        headers = {k: v for k, v in self._headers.items() if k in _BASE_HEADERS}
+        headers.update({"MCP-Protocol-Version": MODERN_PROTOCOL, "Mcp-Method": method})
+        if method in ("events/poll", "events/stream"):
+            headers["Mcp-Name"] = str(params.get("name", ""))
+        return headers
+
+    async def request(self, method: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
+        """One request answered at once (``events/poll``, ``events/list``): its result,
+        or :class:`ChannelServerError` for an error answer."""
+        assert self._session is not None
+        try:
+            async with self._session.post(
+                self.url,
+                json=self._modern_body(method, params),
+                headers=self._modern_headers(method, params),
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as resp:
+                if resp.status != 200:
+                    raise ChannelServerUnreachable(f"HTTP {resp.status}")
+                answer = await _read_jsonrpc_response(resp)
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise ChannelServerUnreachable(type(exc).__name__) from exc
+        except ValueError as exc:
+            raise ChannelServerError(type(exc).__name__) from exc
+        if not answer or "error" in answer or not isinstance(answer.get("result"), dict):
+            err = (answer or {}).get("error") or {}
+            raise ChannelServerError(str(err.get("message", "no result"))[:200])
+        return dict(answer["result"])
+
+    @contextlib.asynccontextmanager
+    async def stream(
+        self, method: str, params: dict[str, Any], idle: Callable[[], float]
+    ) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
+        """An ``events/stream`` request: each JSON-RPC message of its SSE response,
+        as it comes. *idle* is the longest wait for the next message, in seconds
+        (three heartbeats), read before each wait; past it the stream counts as dead.
+        Leaving the block closes the connection, which ends the subscription."""
+        assert self._session is not None
+        body = self._modern_body(method, params)
+        try:
+            # The answer's headers within the idle bound too: a server that accepts
+            # the connection and then stalls counts as dead, as a quiet stream does.
+            resp = await asyncio.wait_for(
+                self._session.post(
+                    self.url,
+                    json=body,
+                    headers=self._modern_headers(method, params),
+                    allow_redirects=False,
+                    timeout=aiohttp.ClientTimeout(total=None, connect=30),
+                ),
+                idle(),
+            )
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise ChannelServerUnreachable(type(exc).__name__) from exc
+        try:
+            if resp.status != 200:
+                raise ChannelServerUnreachable(f"HTTP {resp.status}")
+            if not resp.headers.get("Content-Type", "").startswith("text/event-stream"):
+                # An error before any event: a plain JSON answer.
+                answer = await _read_jsonrpc_response(resp)
+                err = (answer or {}).get("error") or {}
+                raise ChannelServerError(str(err.get("message", "no stream"))[:200])
+            yield _sse_messages(resp, idle)
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise ChannelServerUnreachable(type(exc).__name__) from exc
+        finally:
+            resp.close()
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], timeout: float

@@ -87,12 +87,15 @@ def display_name(value: Any, *, limit: int | None = NAME_MAX) -> str:
     A name is text its owner can change, so it is folded to its compatibility form
     (a full-width bracket becomes a bracket), stripped of control, format and line
     separator characters and of :data:`_NAME_MARKS`, its spaces collapsed, and cut
-    to *limit* (default :data:`NAME_MAX`; ``None`` cuts nothing). It is shown for
-    memory and addressing; ids decide who is who.
+    to *limit* (default :data:`NAME_MAX`; ``None`` cuts nothing). A credential in it
+    is redacted here, whatever the display setting: without its marks a later reader
+    could not find it. It is shown for memory and addressing; ids decide who is who.
     """
     folded = unicodedata.normalize("NFKC", str(value or ""))
     # Characters no reader sees go first: one inside a credential would hide it.
     folded = "".join(ch for ch in folded if unicodedata.category(ch) != "Cf")
+    # Then a credential, while the marks it is found by are still there.
+    folded = redact_row(folded)
     if limit is None:
         return _shown_name(folded)
     return _cut_cleaned(folded, limit, _shown_name).strip()
@@ -191,10 +194,14 @@ def _role_block(
     return f"[role {role}, named {name} by the owner] " if name else f"[role {role}] "
 
 
-#: The words of a ``[Channel message`` or ``[MCP event`` header, whatever spacing,
-#: zero-width or punctuation sits inside them. A ``[`` before them, with only such
-#: characters between, reads as the header's own (:func:`_unheadered`).
-_HEADER_WORDS = re.compile(r"channel[\W_]*message|mcp[\W_]*event", re.IGNORECASE)
+#: The words of a ``[Channel message``, ``[MCP event`` or ``[Wake-up`` header
+#: (``scheduling.chat_wakes.wake_line``), whatever spacing, zero-width or punctuation sits
+#: inside them. A ``[`` before them, with only such characters between, reads as the
+#: header's own (:func:`_unheadered`).
+_HEADER_WORDS = re.compile(
+    r"channel[\W_]*message|mcp[\W_]*event|wake[\W_]*up[\W_]*(?:this[\W_]*chat|untrusted)",
+    re.IGNORECASE,
+)
 #: A string of compact JSON, still escaped.
 _JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
 
@@ -379,12 +386,16 @@ def mcp_event_text(server: str, event: dict[str, Any]) -> str:
 
 
 async def _resolve_slot(state: "DashboardState", session_key: str) -> Optional["_ChatSlot"]:
+    from kiro_crew.dashboard.resource_wakes import slot_key_for
+
+    return await _resolve_tab(state, slot_key_for(session_key))
+
+
+async def _resolve_tab(state: "DashboardState", slot_key: str) -> Optional["_ChatSlot"]:
     from kiro_crew.dashboard import channel_slots
     from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async
-    from kiro_crew.dashboard.resource_wakes import slot_key_for
     from kiro_crew.dashboard.state import load_window_off_loop
 
-    slot_key = slot_key_for(session_key)
     slot = state.get_slot(slot_key)
     if slot is None:
         if channel_slots.slot_closed_since(state, slot_key, 0.0):
@@ -463,6 +474,8 @@ async def deliver_to_session(
     verified: bool = False,
     owner: bool = False,
     delivery_id: str = "",
+    crew: bool = False,
+    tab: str = "",
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
 
@@ -494,6 +507,10 @@ async def deliver_to_session(
     or steers the running one, with the owner's provenance, as the owner's text
     typed into the chat does (``session_deliver.Origin.owner``); never under the
     launch flag, and never for anyone else's words.
+    *crew* (with *trusted*) says the chat's own agent wrote the text, proven by the
+    gateway's signature (``channel_host.wake_rights``): its turn is one of the chat's own
+    background turns, whose rights ``deny_override.turn_opens_in_chat_mode`` decides.
+    *tab* names the one tab of the session that may take it.
     *delivery_id* (with *admit*) names a message its source may hand over again: the
     row it starts a turn with carries the id, and a chat that holds that row answers
     True once the row is on disk, with no second turn. Before a turn starts the saved
@@ -521,9 +538,10 @@ async def deliver_to_session(
     # answer read here holds for the turn.
     # shortcut: that withholds the session's Trust as well under the launch flag;
     # carry the channel origin on the turn to withhold the launch grant alone.
-    untrusted = not trusted or safety_override().is_cli_launch is True
+    # A turn of the chat's own (*crew*) is no chat message: that grant is for it as well.
+    untrusted = not trusted or (not crew and safety_override().is_cli_launch is True)
     owner = owner and verified and not untrusted
-    slot = await _resolve_slot(state, session_key)
+    slot = await (_resolve_tab(state, tab) if tab else _resolve_slot(state, session_key))
     if slot is None or slot.is_closing:
         logger.debug("channel host: session %r is not open; the message waits", session_key)
         return False
@@ -606,7 +624,7 @@ async def deliver_to_session(
                 untrusted=untrusted,
                 start_only=admit is not None,
                 owner=owner,
-                outside_text=not untrusted and not owner,
+                outside_text=not untrusted and not owner and not crew,
             ),
             queue_meta=(
                 {session_deliver.DELIVERY_ID_META_KEY: delivery_id} if delivery_id else None

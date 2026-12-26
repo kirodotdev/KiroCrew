@@ -179,6 +179,8 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "crew_oauth",
     "crew_reply_status",
     "explore",
+    # Has server behavior: kiro_crew.suggestions answers GET /api/suggestions with an
+    # empty list, and asks no model, while it is on and no message was sent yet.
     "first_run_cards",
     "folder_conductor",
     # Has server behavior: edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) gates an
@@ -368,7 +370,8 @@ class DashboardConfig:
             "for a reverse proxy on this computer that forwards callers on other "
             "machines. The port serves the Crew API only, reads no cookie, never "
             "treats a request as a direct local request (it always counts as "
-            "forwarded by the proxy) and refuses Owner routes. "
+            "forwarded by the proxy) and refuses Owner routes, except the few open to a "
+            "credential made with kirocrew grants create-remote. "
             "The proxy must send a Host naming 127.0.0.1, [::1] or localhost; a "
             "request to a Crew API route with any other Host is refused with 400. "
             "A computer with no IPv6 loopback serves 127.0.0.1 alone. An integer that is "

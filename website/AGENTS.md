@@ -46,9 +46,10 @@ never add a per-app entry in `src/apps/builtinRegistry.ts`, `overlayRegistry.ts`
 or `builtinIcons.tsx`. `../test/test_no_new_builtin_apps.py` fails a new app
 directory, asset directory or `app.json`. A new app's UI, first-party included,
 is its own ESM bundle (`ui.entry`) shipped from a dedicated GitHub repository listed in the official
-registry (`kirodotdev/KiroCrewApps`). The built-in pages
-that still ship belong to apps being moved out; fixing one in place until it
-leaves is fine. A host surface an app cannot reach is an App Kit seam gap: fix the
+registry (`kirodotdev/KiroCrewApps`). The former
+built-ins have moved out; `src/apps/` still holds the Workflows page and, with
+`electron/`, the desktop windows of Crew Companion and Mochi; fixing those in place until they leave is
+fine. A host surface an app cannot reach is an App Kit seam gap: fix the
 seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
 [`../AGENTS.md` § No built-in apps](../AGENTS.md#no-built-in-apps).
 

@@ -2,7 +2,7 @@
 
 Message edits, the skill catalog, the App Store search, ``kiro_cli_logs``, ``set_project``,
 ``reset_conversation``, ``chat_tag``, ``chat_rename``, ``suggest_followup`` with its git branch
-grammar, ``nothing_to_do`` and the ``workflow_*`` tools.
+grammar, ``nothing_to_do``, ``schedule`` and the ``workflow_*`` tools.
 
 Callers import these names from :mod:`kiro_crew.validation`, which serves them; this
 module never imports that facade.
@@ -154,6 +154,21 @@ SET_PROJECT_SCHEMA = ToolSchema(
 RESET_CONVERSATION_SCHEMA = ToolSchema(
     tool_name="reset_conversation",
     fields=[],
+)
+
+
+#: ``schedule``. Its texts stay as sent: the gateway compares them with the call that the
+#: running turn has open (``agent_sdk.open_calls``).
+SCHEDULE_SCHEMA = ToolSchema(
+    tool_name="schedule",
+    fields=[
+        FieldSpec("text", str, required=True, max_len=2000, item_no_sanitize=True),
+        FieldSpec("at", str, max_len=40, item_no_sanitize=True),
+        FieldSpec("in_seconds", int, min_val=15, max_val=365 * 86400),
+        FieldSpec("cron", str, max_len=100, item_no_sanitize=True),
+        FieldSpec("timezone", str, max_len=50, item_no_sanitize=True),
+        FieldSpec("to", str, allowed=frozenset({"self"}), item_no_sanitize=True),
+    ],
 )
 
 

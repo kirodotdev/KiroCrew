@@ -302,6 +302,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         PROPOSE_HOOK_SCHEMA,
         REQUEST_SERVER_SCHEMA,
         RESET_CONVERSATION_SCHEMA,
+        SCHEDULE_SCHEMA,
         SECTION_MARKER_SCHEMA,
         SET_PROJECT_SCHEMA,
         SKILL_DISCOVER_SCHEMA,

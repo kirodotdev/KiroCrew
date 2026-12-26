@@ -361,10 +361,6 @@ def _lost_reply(status: int | None, payload: Any) -> bool:
 
 #: Ops whose call the gateway may put on an Allow card (``browser_card_ask.OPS``).
 _CARD_OPS = frozenset({"js", "cdp", "http_get", "upload"})
-#: How long the agent is told to wait before it posts a card op again. An Allow
-#: card nothing polls closes itself after ``DashboardState._AGENT_ASK_STALE_SECS``
-#: plus one watcher tick; ``test_browser_lost_reply`` pins the margin.
-_CARD_CLOSE_WAIT_MINUTES = 3
 
 
 def _lost_reply_text(op: str, card_answered: bool = False) -> str:
@@ -391,11 +387,12 @@ def _lost_reply_text(op: str, card_answered: bool = False) -> str:
         return (
             f"{head} It may have run with no card, where the chat trusts browser steps. Check "
             "whether it took effect before you repeat it, and repeat it only if it did not. "
-            "Its Allow card may also be in this chat, or may still appear; nothing waits on "
-            "it, so Allow there runs nothing. A card nothing waits on closes itself about two "
-            f"minutes after it appears, so wait about {_CARD_CLOSE_WAIT_MINUTES} minutes before "
-            "you call it again, and tell the user that an older card for this step, if they "
-            "still see one, does nothing."
+            "Its Allow card may also be in this chat, or may still appear. Repeat it with "
+            "exactly the same arguments: while that card is open, unanswered and still shows "
+            "the same details, the repeat waits on it instead of opening another. If the "
+            "repeat opens a new card instead (other arguments, or an upload whose files "
+            "changed), tell the user to answer the new card: Allow on the older one then runs "
+            "nothing."
         )
     return f"{head} Look before you repeat it: a snapshot shows what the page did."
 
