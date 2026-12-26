@@ -59,10 +59,22 @@ fi
 exit 0
 """
 
+# A loaded agent prints `launchctl print`'s layout: launchd's own `default` and
+# `inherited` environment blocks (decoys naming other homes), then the agent's
+# `environment` block with FAKE_LAUNCHD_ENV_HOME / FAKE_LAUNCHD_ENV_CREW_HOME as
+# its HOME / KIROCREW_HOME, each line left out when unset.
 _LAUNCHCTL = """#!/bin/sh
 printf 'launchctl %s\\n' "$*" >> "$FAKE_SVC_LOG"
-[ "$1" = print ] && [ "${FAKE_LAUNCHD_LOADED:-0}" = 1 ] && exit 0
-exit 113
+[ "$1" = print ] && [ "${FAKE_LAUNCHD_LOADED:-0}" = 1 ] || exit 113
+printf '%s = {\\n\\tstate = running\\n' "$2"
+printf '\\tdefault environment = {\\n\\t\\tKIROCREW_HOME => /decoy/default\\n\\t}\\n'
+printf '\\tinherited environment = {\\n\\t\\tKIROCREW_HOME => /decoy/inherited\\n\\t}\\n'
+printf '\\tenvironment = {\\n'
+[ -n "${FAKE_LAUNCHD_ENV_HOME:-}" ] && printf '\\t\\tHOME => %s\\n' "$FAKE_LAUNCHD_ENV_HOME"
+[ -n "${FAKE_LAUNCHD_ENV_CREW_HOME:-}" ] \\
+  && printf '\\t\\tKIROCREW_HOME => %s\\n' "$FAKE_LAUNCHD_ENV_CREW_HOME"
+printf '\\t\\tXPC_SERVICE_NAME => dev.kirocrew.gateway\\n\\t}\\n}\\n'
+exit 0
 """
 
 _PS = """#!/bin/sh
@@ -70,6 +82,9 @@ printf 'ps %s\\n' "$*" >> "$FAKE_SVC_LOG"
 [ -n "${FAKE_PS_ARGS:-}" ] && printf '%s\\n' "$FAKE_PS_ARGS"
 exit 0
 """
+
+# Stands for this run's own KIROCREW_HOME in FAKE_LAUNCHD_ENV_CREW_HOME.
+_DATA_HOME = "<data-home>"
 
 # The only argv shapes the probes may send: every one is a read.
 _READ_ONLY_CALLS = {
@@ -117,6 +132,8 @@ def _run(
         (data_home / "gateway.lock").write_text(f"{lock_pid}\n", encoding="utf-8")
     if env_extra:
         env.update(env_extra)
+    if env.get("FAKE_LAUNCHD_ENV_CREW_HOME") == _DATA_HOME:
+        env["FAKE_LAUNCHD_ENV_CREW_HOME"] = env["KIROCREW_HOME"]
     result = run_bounded([*argv, "--no-kas"], env, cwd=str(run_root))
     calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
     return result, calls
@@ -141,7 +158,7 @@ _EXPECTED = {
         ("systemd-user", {"FAKE_USER_ACTIVE": "1"}),
         ("systemd-system", {"FAKE_SYSTEM_ACTIVE": "1"}),
         ("systemd-both", {"FAKE_SYSTEM_ACTIVE": "1", "FAKE_USER_ACTIVE": "1"}),
-        ("launchd", {"FAKE_LAUNCHD_LOADED": "1"}),
+        ("launchd", {"FAKE_LAUNCHD_LOADED": "1", "FAKE_LAUNCHD_ENV_CREW_HOME": _DATA_HOME}),
     ],
     ids=list(_EXPECTED),
 )
@@ -462,3 +479,93 @@ def test_next_steps_say_the_service_needs_sudo_on_linux(
 
     assert result.returncode == 0, result.stderr
     assert "  kirocrew service install    # asks for sudo on Linux; run it 24/7" in result.stdout
+
+
+_KICKSTART = "launchctl kickstart -k gui/{uid}/dev.kirocrew.gateway"
+
+
+def test_a_launchd_agent_of_the_default_home_gets_no_hint_for_a_second_home(
+    tmp_path: Path, signing_key: SigningKey
+) -> None:
+    """The label is one per user: an agent whose environment names no
+    KIROCREW_HOME serves the default home, not this run's scratch home, whose
+    own managed venv is what this run replaced."""
+    result, calls = _run(
+        tmp_path / "case",
+        signing_key,
+        with_pipx=False,
+        env_extra={"FAKE_LAUNCHD_LOADED": "1"},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert WARNING not in result.stderr
+    assert "launchctl kickstart" not in result.stderr
+    _assert_only_reads(calls)
+
+
+def test_a_launchd_agent_of_another_home_on_a_shared_venv_still_gets_the_hint(
+    tmp_path: Path, signing_key: SigningKey
+) -> None:
+    """A pipx venv serves every data home, so the default home's agent runs the
+    tree this second-home run just replaced, as the systemd probe reads it."""
+    result, calls = _run(tmp_path / "case", signing_key, env_extra={"FAKE_LAUNCHD_LOADED": "1"})
+
+    assert result.returncode == 0, result.stderr
+    assert WARNING in result.stderr
+    assert f"  {_KICKSTART.format(uid=os.getuid())}\n" in result.stderr
+    _assert_only_reads(calls)
+
+
+@pytest.mark.parametrize(
+    "crew_home",
+    ["/srv/other-home", "/decoy/default"],
+    ids=["other-home", "only-launchd-blocks-name-it"],
+)
+def test_a_launchd_agent_of_another_home_falls_through_to_the_lock_probe(
+    tmp_path: Path, signing_key: SigningKey, crew_home: str
+) -> None:
+    """This run's own foreground gateway is still found behind another
+    home's agent, and gets the command that restarts it."""
+    result, calls = _run(
+        tmp_path / "case",
+        signing_key,
+        with_pipx=False,
+        lock_pid="4242",
+        env_extra={
+            "FAKE_LAUNCHD_LOADED": "1",
+            "FAKE_LAUNCHD_ENV_CREW_HOME": crew_home,
+            "FAKE_PS_ARGS": "/srv/kc/.local/bin/kirocrew gateway",
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "  kirocrew restart\n" in result.stderr
+    assert "launchctl kickstart" not in result.stderr
+    _assert_only_reads(calls)
+
+
+@pytest.mark.parametrize("shape", ["trailing-slash", "symlink", "tilde", "default-of-agent-home"])
+def test_a_launchd_agent_naming_this_home_another_way_gets_the_kickstart_hint(
+    tmp_path: Path, signing_key: SigningKey, shape: str
+) -> None:
+    case = tmp_path / "case"
+    data_home = case / "run" / "data-home"
+    agent_home = tmp_path / "agent-home"
+    env_extra = {"FAKE_LAUNCHD_LOADED": "1", "FAKE_LAUNCHD_ENV_HOME": str(agent_home)}
+    if shape == "trailing-slash":
+        env_extra["FAKE_LAUNCHD_ENV_CREW_HOME"] = f"{data_home}/"
+    elif shape in ("symlink", "tilde"):
+        agent_home.mkdir()
+        (agent_home / "crew-link").symlink_to(data_home, target_is_directory=True)
+        # config_dir() expands a baked "~" against the agent's own HOME.
+        link = "~/crew-link" if shape == "tilde" else str(agent_home / "crew-link")
+        env_extra["FAKE_LAUNCHD_ENV_CREW_HOME"] = link
+    else:
+        (agent_home / ".kiro").mkdir(parents=True)
+        (agent_home / ".kiro" / "crew").symlink_to(data_home, target_is_directory=True)
+    result, calls = _run(case, signing_key, with_pipx=False, env_extra=env_extra)
+
+    assert result.returncode == 0, result.stderr
+    assert WARNING in result.stderr
+    assert f"  {_KICKSTART.format(uid=os.getuid())}\n" in result.stderr
+    _assert_only_reads(calls)
