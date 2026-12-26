@@ -318,16 +318,21 @@ def test_case_variants_that_meet_in_one_absent_parent_still_count_as_one(tmp_pat
 def test_a_write_in_another_unicode_form_is_fenced_where_the_volume_ignores_it(
     hooks_home: Path, monkeypatch: pytest.MonkeyPatch, configured_name: str, written_name: str
 ) -> None:
-    import unicodedata
+    from kiro_crew.security import _child_realpath
 
     configured = hooks_home / configured_name / "hooks"
     configured.mkdir(parents=True)
     _configure_hooks_dir(str(configured))
-    # APFS looks a name up in either form: stat the composed spelling of every path.
+    # APFS looks a name up in either form: both spellings open the folder made above.
     real_stat = os.stat
     monkeypatch.setattr(
-        os, "stat", lambda path, *a, **kw: real_stat(unicodedata.normalize("NFC", str(path)))
+        os,
+        "stat",
+        lambda path, *a, **kw: real_stat(str(path).replace(written_name, configured_name)),
     )
+    # The resolver child compares the folders and has its own ``os.stat``: run its lookup here.
+    monkeypatch.setattr(security_paths, "_same_folder_on_disk", _child_realpath.same_folder)
+    assert os.path.samefile(hooks_home / written_name / "hooks", configured)
 
     assert is_sensitive_write_path(str(hooks_home / written_name / "hooks" / "guard.json"))
 
