@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat
 from kiro_crew.config.paths import config_dir, kiro_agents_dir
-from kiro_crew.sandbox_broken_hook_links import _broken_hook_link_seals
+from kiro_crew.sandbox_broken_hook_links import _broken_hook_link_seals  # noqa: F401
 from kiro_crew.sandbox_precreate import (
     _CEILING_TEMP_PREFIX,
     _CREW_NOFOLLOW_READONLY_DIR_LEAVES,
