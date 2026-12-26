@@ -463,6 +463,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _forget_chat_list_event_books,
     _forget_chat_turn_event_writes,
     _forget_dashboard_plain_caches,
+    _forget_followed_crew_boards,
     _forget_inventory_gauges,
     _forget_open_mcp_questions,
     _forget_seen_notifications_file,

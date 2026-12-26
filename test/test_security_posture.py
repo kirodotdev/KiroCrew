@@ -1255,6 +1255,10 @@ class TestRedactionSinkRegistry:
             # redact_exfiltration_urls_then_credentials (security/exfil.py) is
             # redact_credentials(redact_exfiltration_urls(text)), byte for byte.
             "redact_exfiltration_urls_then_credentials(",
+            # The Board's _redact_deep (dashboard/handlers/work_ledger_board.py) runs
+            # redact_via_context on every string. Named by its import, because other
+            # modules have a _redact_deep of their own that takes any redactor.
+            "from kiro_crew.dashboard.handlers.work_ledger_board import _redact_deep",
         )
         for label, module, detail in security_posture._REDACTION_SINKS:
             text = (pkg / module).read_text(encoding="utf-8")
