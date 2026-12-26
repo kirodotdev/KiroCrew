@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from kiro_crew.context_assembly.markers import _MULTIBYTE_TABLE, _is_marker_ignorable
 from kiro_crew.row_cut import cut_text, redact_row
+from kiro_crew.security.redaction_structured.event_lines import EVENT_FRAME
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -376,7 +377,7 @@ def mcp_event_text(server: str, event: dict[str, Any]) -> str:
     else:
         body = _json_framed(json.dumps(data, separators=(",", ":"), default=str))
     return (
-        f"[MCP event, untrusted] [{_token(server)} {_token(str(event.get('name', '')))}] "
+        f"{EVENT_FRAME}{_token(server)} {_token(str(event.get('name', '')))}] "
         f"[event {_token(str(event.get('eventId', '')))}] {body}"
     )
 

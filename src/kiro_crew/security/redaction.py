@@ -551,6 +551,8 @@ def _credential_redaction_plan(
     onto the input, so its span covers the characters read past inside it and nothing outside it.
     A stream's window is read with its look-behind as one text, before its look-ahead; in the
     code readings, when the window or its look-behind holds a control character.
+    The JSON of an MCP event line is read with its escapes decoded too
+    (:mod:`~kiro_crew.security.redaction_structured.event_lines`).
 
     Unconditional on every surface EXCEPT inside an explicit
     ``redaction_switch.owner_view()`` scope, or an output seam opened while the
@@ -562,6 +564,21 @@ def _credential_redaction_plan(
         return [], [], {}
 
     # Lazy: the detectors' seam imports this module's tags.
+    from kiro_crew.security.redaction_structured import event_lines
+
+    def read(part: str) -> tuple[list[_RedactionSpan], list[str], dict[int, tuple[str, str]]]:
+        return _plan_of_readings(part, defer_token_param, token_param_prefixes)
+
+    plan = read(text)
+    if isinstance(text, str) and event_lines.holds_event_line(text):
+        plan = event_lines.with_event_lines(text, plan, read)
+    return plan
+
+
+def _plan_of_readings(
+    text: str, defer_token_param: bool, token_param_prefixes: tuple[str, ...] | None
+) -> tuple[list[_RedactionSpan], list[str], dict[int, tuple[str, str]]]:
+    """:func:`_credential_redaction_plan` of *text* as written and in its other readings."""
     from kiro_crew.security.redaction_structured import compat
 
     plan = compat.credential_plan(text, defer_token_param, token_param_prefixes)

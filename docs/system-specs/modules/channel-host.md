@@ -1206,7 +1206,9 @@ Bot session -> harness has events? --no--> kit server has events? --yes--> liste
   same stream (a rebind that keeps the entry and dir) resumes there and never
   delivers an event twice; a pass drops the page of a checkpoint it no longer wants. Delivery is `deliver.deliver_to_session`
   with `deliver.mcp_event_text`
-  (`[MCP event, untrusted] [<server> <event>] [event <id>] <data.text or JSON>`):
+  (`[MCP event, untrusted] [<server> <event>] [event <id>] <data.text or JSON>`; a
+  credential pass reads that JSON with its escapes decoded,
+  `security/redaction_structured/event_lines.py`):
   held while the session runs, is paused or closed, under YOLO or trusting all
   tools, never steered in, and its turn takes neither grant.
 - **Process sharing.** The harness owns its stdio pipe to the server, so the shim

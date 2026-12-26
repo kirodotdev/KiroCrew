@@ -1,0 +1,2 @@
++17
+The credential plan reads the JSON of an MCP event line with its escapes decoded (`redaction_structured/event_lines.py`): `redaction.py` calls that reading and keeps its other readings in a function of their own, which each decoded text is read with.
