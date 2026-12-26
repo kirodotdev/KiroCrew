@@ -1,7 +1,7 @@
-"""Review findings on the WeCom channel server accepted and deferred to #59934.
+"""Review findings on the WeCom channel server accepted and deferred to a tracked issue.
 
 Each test states the behaviour the fix brings and fails today (``xfail(strict=True)``),
-so the day it passes the mark has to go with the issue.
+so the day it passes the mark has to go with the issue its reason names.
 """
 
 from __future__ import annotations
