@@ -673,8 +673,8 @@ async def _detach(state: Any, job: Any, wish: Any) -> tuple[Any, dict]:
                 120 + tr.RUN_GRACE_SECS,
                 "clean the host pods folder",
             )
-            said = tr.parse_result(result.stdout)
-            cleaned, unsure = (said or {}).get("ok") is True, said is None
+            report = tr.parse_result(result.stdout)
+            cleaned, unsure = (report or {}).get("ok") is True, report is None
         except Exception:  # noqa: BLE001 - the detach stands; the answer says not cleaned
             unsure = True
     if not wish.clean and made and not left and reachable:
