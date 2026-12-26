@@ -105,7 +105,10 @@ def _forwarder_orphan_state(pid: int, forwarder_start: str) -> tuple[bool, int]:
     or alive, and the number can be handed to a new process later. So the
     recorded parent counts as gone when either:
 
-    * nothing runs at that pid (and its start time cannot be read either); or
+    * nothing runs at that pid. Liveness is asked first: Windows keeps an exited
+      process's object, and with it a readable start time, while any process holds
+      a handle to it, so an exited gateway's start time still reads as older than
+      its forwarder's; or
     * the process now at that pid started AFTER the forwarder, so it cannot be
       the process that spawned it (pid reuse).
 
@@ -119,9 +122,11 @@ def _forwarder_orphan_state(pid: int, forwarder_start: str) -> tuple[bool, int]:
         return ppid == 1, ppid
     if ppid <= 0:
         return False, ppid
+    if not platform_compat.pid_exists(ppid):
+        return True, ppid
     parent_start = platform_compat.process_start_time(ppid)
     if parent_start is None:
-        return not platform_compat.pid_exists(ppid), ppid
+        return False, ppid
     return platform_compat.created_after(parent_start, forwarder_start), ppid
 
 
