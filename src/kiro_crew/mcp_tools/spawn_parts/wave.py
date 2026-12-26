@@ -170,9 +170,10 @@ class _ResumeHold:
         """Tell the gateway to stop awaiting *ids*, the members settled as deferral-held.
 
         Without this, a deferred member would hold the parent's resume until it
-        ends. Sent once before the first probe. A transport failure or
-        retryable store outage sends it again on the next probe; every final
-        answer, a refusal included, is sent only once.
+        ends. Sent once before the first probe. A transport failure, a
+        nothing-sent connect failure, or a retryable store outage sends it
+        again on the next probe; every final answer, a refusal included, is
+        sent only once.
         """
         if self.released or not self.parent_id or not ids:
             return
@@ -187,6 +188,7 @@ class _ResumeHold:
             return  # transport: try again on the next probe
         if isinstance(res, dict) and (
             res.get("transport_error")
+            or res.get("nothing_sent")
             or res.get("retry")
             or res.get("code") == _TASK_STORE_UNAVAILABLE_CODE
         ):

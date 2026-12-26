@@ -227,3 +227,55 @@ def test_nothing_sent_tells_a_connect_timeout_from_a_lost_answer() -> None:
     # A bare TimeoutError is a send/read timeout: the gateway may have taken it.
     assert not nothing_sent(urllib.error.URLError(TimeoutError("timed out")))
     assert not nothing_sent(ConnectionResetError(errno.ECONNRESET, "reset"))
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        urllib.error.URLError(FileNotFoundError(2, "no socket")),
+        urllib.error.URLError(ConnectTimeoutError("connect timed out")),
+        urllib.error.URLError(ListenerNotGateway("not the gateway")),
+    ],
+)
+def test_a_connect_failure_post_is_marked_nothing_sent(
+    monkeypatch: pytest.MonkeyPatch, exc: BaseException
+) -> None:
+    """Through the real ``_post``: connect-time failures carry the marker.
+
+    Without it the payload is a plain error, indistinguishable from a final
+    answer, and a caller that must deliver (the deferred-release post) would
+    never send again.
+    """
+
+    def _raise(_req: Any, timeout: float) -> Any:
+        raise exc
+
+    monkeypatch.setattr(mcp_core, "_api_urlopen", _raise)
+    monkeypatch.setattr(mcp_core, "_api_base", lambda: "http://127.0.0.1:9")
+    payload = mcp_core._post("/api/spawn/x/release-deferred", {"ids": ["a"]})
+    assert payload.get("nothing_sent") is True
+    assert "transport_error" not in payload
+
+
+def test_release_deferred_sends_again_after_a_nothing_sent_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.mcp_tools.spawn_parts.wave import _ResumeHold
+
+    answers: list[dict[str, Any]] = [
+        {"error": "connect timed out", "nothing_sent": True},
+        {"ok": True},
+    ]
+    calls: list[str] = []
+
+    def _post(path: str, _body: Any, **_kw: Any) -> dict[str, Any]:
+        calls.append(path)
+        return answers.pop(0)
+
+    monkeypatch.setattr(mcp_core, "_post", _post)
+    hold = _ResumeHold("subagent:parent-1", 0.0)
+    hold.release_deferred({"member-1"})
+    assert not hold.released
+    hold.release_deferred({"member-1"})
+    assert hold.released
+    assert len(calls) == 2

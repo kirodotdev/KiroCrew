@@ -476,8 +476,10 @@ def session_identity_headers(session_key: str) -> dict[str, str]:
     return {"X-Session-Key": session_key, **_session_token_header()}
 
 
-def _transport_failure(message: str, mark: bool) -> dict:
-    """Error payload for a request whose outcome is unknown.
+def _transport_failure(
+    message: str, mark: bool, exc: BaseException | None = None
+) -> dict:
+    """Error payload for a transport failure.
 
     ``transport_error`` means acceptance is undetermined — the request may have
     reached the gateway before the response failed (a read timeout after spawn
@@ -485,9 +487,16 @@ def _transport_failure(message: str, mark: bool) -> dict:
     retry on its own. Its readers (spawn_run's batch reconcile, the cron tool
     proxy, learn_add) all post, so the flag stays opt-in per verb rather than
     becoming a new field on every reply.
+
+    A failure that proves nothing was sent (``_nothing_sent``) is the opposite
+    case: it carries ``nothing_sent`` instead, so a caller that must deliver
+    its request (the deferred-release post) knows it may — and must — send
+    again, without reusing ``refused``, whose readers choose a local fallback.
     """
     out: dict[str, object] = {"error": message}
-    if mark:
+    if exc is not None and _nothing_sent(exc):
+        out["nothing_sent"] = True
+    elif mark:
         out["transport_error"] = True
     return out
 
@@ -738,11 +747,11 @@ def _send(
             except urllib.error.URLError as exc:
                 if not isinstance(exc.reason, (ConnectionRefusedError, socket.gaierror)):
                     return _transport_failure(
-                        str(exc), mark_transport_error and not _nothing_sent(exc)
+                        str(exc), mark_transport_error, exc
                     )
                 refusal = exc
             except Exception as exc:
-                return _transport_failure(str(exc), mark_transport_error and not _nothing_sent(exc))
+                return _transport_failure(str(exc), mark_transport_error, exc)
         # ``refused`` is the one failure that proves nothing reached a gateway,
         # so a caller may fall back to a local path without risking a replay.
         return {"error": _refused_message(refused[0], refusal), "refused": True}
@@ -759,7 +768,7 @@ def _send(
         return _http_error_body(e)
     except urllib.error.URLError as e:
         if not isinstance(e.reason, (ConnectionRefusedError, socket.gaierror)):
-            return _transport_failure(str(e), mark_transport_error and not _nothing_sent(e))
+            return _transport_failure(str(e), mark_transport_error, e)
         # The replay rule is _replay_target, shared with mcp_computer._invoke.
         # None means "do not replay" (no evidence, or the same dead base came
         # back). Nothing reached a live gateway, so a refusal below is a
@@ -779,20 +788,20 @@ def _send(
                 # evidence of where the gateway lives.
                 return _retry_refused(retry_target, retry_exc)
             return _transport_failure(
-                str(retry_exc), mark_transport_error and not _nothing_sent(retry_exc)
+                str(retry_exc), mark_transport_error, retry_exc
             )
         except Exception as retry_exc:
             # The replay reached the gateway, then failed (e.g. a read timeout
             # after spawn acceptance). Acceptance is unknown, so flag it like a
             # first-attempt failure, or spawn_run orphans a running member.
             return _transport_failure(
-                str(retry_exc), mark_transport_error and not _nothing_sent(retry_exc)
+                str(retry_exc), mark_transport_error, retry_exc
             )
     except Exception as e:
         # The request may have reached the gateway before the response failed
         # (for example, a read timeout after spawn acceptance). Callers must
         # not present this as a definite rejection or retry automatically.
-        return _transport_failure(str(e), mark_transport_error and not _nothing_sent(e))
+        return _transport_failure(str(e), mark_transport_error, e)
 
 
 def _verb_headers(
