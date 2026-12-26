@@ -52,6 +52,7 @@ from kiro_crew.config.integration_sections import (
     ComputerUseConfig,
     InstancesConfig,
     McpConfig,
+    McpEventSubscriptionsConfig,
     McpGatewayConfig,
     McpResourceSubscriptionsConfig,
     PublishConfig,
@@ -728,7 +729,16 @@ def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
             max_pinned_backends=subscriptions.read("max_pinned_backends", _safe_int, 0),
             event_service=subscriptions_data.get("event_service") is True,
         ),
+        event_subscriptions=McpEventSubscriptionsConfig(
+            enabled=_section_dict(mcp_gateway_data, "event_subscriptions").get("enabled") is True,
+        ),
     )
+
+
+def _section_dict(data: dict, name: str) -> dict:
+    """*data*'s sub-section *name*, or ``{}`` when it is not an object."""
+    value = data.get(name)
+    return value if isinstance(value, dict) else {}
 
 
 def _build_instances_config(

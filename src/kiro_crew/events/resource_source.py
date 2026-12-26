@@ -271,7 +271,7 @@ class ResourceSource:
         nothing."""
         while not self._closed:
             try:
-                ids = await asyncio.to_thread(self._events.pending_ids)
+                ids = await asyncio.to_thread(self._events.pending_ids, SOURCE_RESOURCE)
             except Exception:  # noqa: BLE001 - tried again
                 logger.warning("events: the store could not list owed sends", exc_info=True)
                 ids = None

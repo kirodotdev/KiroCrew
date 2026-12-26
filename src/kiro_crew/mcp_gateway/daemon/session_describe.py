@@ -148,6 +148,8 @@ def describe_session_reply(frame: dict[str, Any]) -> dict[str, Any]:
         return {
             "type": "session-undescribed",
             "reason": f"no live, initialized {server!r} stub is attributed to this session",
+            # No such stub at all, unlike a refusal to describe one that exists.
+            "absent": True,
         }
     caller = match.caller
     return {

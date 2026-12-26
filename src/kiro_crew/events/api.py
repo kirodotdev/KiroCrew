@@ -22,14 +22,25 @@ HEALTH_OK = "ok"
 HEALTH_RETRYING = "retrying"
 #: The row's daily wakes are spent; it resumes at the next UTC day.
 HEALTH_PAUSED = "paused"
-HEALTHS = (HEALTH_OK, HEALTH_RETRYING, HEALTH_PAUSED)
+#: The server ended the subscription; the row reads nothing more.
+HEALTH_GONE = "gone"
+#: The policy does not let the maker use that server now; the row reads nothing more.
+HEALTH_DENIED = "denied"
+#: Rows that read nothing more: kept for their maker to see, counted toward no limit.
+HEALTHS_ENDED = (HEALTH_GONE, HEALTH_DENIED)
+HEALTHS = (HEALTH_OK, HEALTH_RETRYING, HEALTH_PAUSED, *HEALTHS_ENDED)
 
 #: Source kinds this build reads.
 SOURCE_RESOURCE = "resource"
-SOURCE_KINDS = (SOURCE_RESOURCE,)
+#: The events of a local MCP server (SEP-3415, ``rfc-mcp-events.md``).
+SOURCE_MCP = "mcp"
+SOURCE_KINDS = (SOURCE_RESOURCE, SOURCE_MCP)
 
-#: Rows one maker may hold per source kind (``rfc-mcp-events.md`` §4.7).
-ROWS_PER_MAKER = {SOURCE_RESOURCE: 20}
+#: Rows one maker may hold per source kind (``rfc-mcp-events.md`` §4.7): event rows are
+#: counted apart from resource rows.
+ROWS_PER_MAKER = {SOURCE_RESOURCE: 20, SOURCE_MCP: 20}
+#: Rows in one page of ``LocalEvents.page``.
+PAGE_ROWS = 50
 #: The longest text kept for one row's note and health reason.
 NOTE_MAX = 500
 
