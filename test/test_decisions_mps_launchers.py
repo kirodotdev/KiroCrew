@@ -81,6 +81,7 @@ class _Loads:
         self.fail_on = fail_on
         self.torch = torch
         self.devices: list[str] = []
+        self.dtypes: list[str] = []
         self.during_exception: list[bool] = []
         self.emptied_before: list[int] = []
 
@@ -108,19 +109,33 @@ def _launcher_namespace(torch: Any, stderr: io.StringIO, **names: Any) -> dict:
 
 
 def _strands(
-    mps: Any, fail_on: frozenset[str] = frozenset(), empty_raises: bool = False
+    mps: Any,
+    fail_on: frozenset[str] = frozenset(),
+    empty_raises: bool = False,
+    float32_fits: bool = False,
 ) -> tuple[Any, _Loads, str]:
     torch = _torch(mps, empty_raises)
     loads = _Loads(set(fail_on), torch)
     stderr = io.StringIO()
 
-    def create_app(weights: str, *, device: str, model_name: str) -> Any:
-        assert (weights, model_name) == ("/w", "strands-decider-2b")
+    def create_app(
+        weights: str, *, device: str, dtype: str, model_name: str, queue_timeout: float
+    ) -> Any:
+        assert (weights, model_name, queue_timeout) == ("/w", "strands-decider-2b", 1.0)
+        loads.dtypes.append(dtype)
         loads.load(device)
         return SimpleNamespace(device=device)
 
-    namespace = _launcher_namespace(torch, stderr, create_app=create_app)
-    names = {"_model_device", "_release_mps", "_load_app"}
+    namespace = _launcher_namespace(
+        torch,
+        stderr,
+        create_app=create_app,
+        QUEUE_WAIT_SECS=1.0,
+        _x86_cpu_flags=lambda: [],
+        _float32_fits=lambda: float32_fits,
+        _float32_headroom=lambda: True,
+    )
+    names = {"_model_device", "_release_mps", "_dtype", "_create", "_load_app"}
     load = _load(_STRANDS, names, namespace)["_load_app"]
     return load("/w"), loads, stderr.getvalue()
 
@@ -130,7 +145,7 @@ def test_strands_loads_on_the_device_torch_can_use(mps: Any, device: str) -> Non
     app, loads, log = _strands(mps)
     assert app.device == device
     assert loads.devices == [device]
-    assert log == f"strands-decider device={device}\n"
+    assert log == f"strands-decider device={device} dtype=bfloat16\n"
 
 
 def test_strands_retries_a_failed_mps_load_on_the_cpu_after_releasing_it() -> None:
@@ -141,7 +156,19 @@ def test_strands_retries_a_failed_mps_load_on_the_cpu_after_releasing_it() -> No
     assert loads.emptied_before == [0, 1]
     assert loads.torch.mps.calls == ["collect", "empty_cache"]
     assert "loading on mps failed" in log
-    assert log.endswith("strands-decider device=cpu\n")
+    assert log.endswith("strands-decider device=cpu dtype=bfloat16\n")
+
+
+def test_strands_keeps_the_gpu_on_bfloat16_where_the_cpu_would_run_float32() -> None:
+    app, loads, log = _strands(True, float32_fits=True)
+    assert (app.device, loads.dtypes) == ("mps", ["bfloat16"])
+    assert log == "strands-decider device=mps dtype=bfloat16\n"
+
+
+def test_strands_picks_the_cpu_dtype_again_after_a_failed_mps_load() -> None:
+    app, loads, log = _strands(True, fail_on=frozenset({"mps"}), float32_fits=True)
+    assert (app.device, loads.dtypes) == ("cpu", ["bfloat16", "float32"])
+    assert log.endswith("strands-decider device=cpu dtype=float32\n")
 
 
 def test_strands_still_retries_on_the_cpu_when_emptying_the_cache_raises() -> None:

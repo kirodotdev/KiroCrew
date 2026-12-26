@@ -263,24 +263,33 @@ def _model_device() -> str:
     return "cpu"
 
 
-def _cpu_lacks_native_bf16() -> bool:
-    """Whether this is an x86 CPU whose flags name neither avx512_bf16 nor amx_bf16.
+def _x86_cpu_flags() -> list[set[str]]:
+    """The flags of each CPU ``/proc/cpuinfo`` lists, or none where it lists none.
 
-    torch computes bfloat16 there by conversion, and float32 gives the same
-    answers several times faster; torch's own mkldnn bf16 probe still says yes,
-    so the flags decide. Read as ``embeddings_native._linux_x86_64_cpu_flags``
-    reads them, which this environment cannot import. No x86 flags line
-    (aarch64, macOS, Windows) answers False.
+    Read as ``embeddings_native._linux_x86_64_cpu_flags`` reads them, which this
+    environment cannot import. Only x86 prints a ``flags`` line, so aarch64,
+    macOS and Windows answer an empty list. ``strands_decider_cpu.py`` carries
+    the same function, and a test keeps the two equal.
     """
     try:
         with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
-            cpus = [
+            return [
                 set(value.split())
                 for key, _, value in (line.partition(":") for line in f)
                 if key.strip() == "flags"
             ]
     except OSError:
-        return False
+        return []
+
+
+def _cpu_lacks_native_bf16() -> bool:
+    """Whether this is an x86 CPU whose flags name neither avx512_bf16 nor amx_bf16.
+
+    torch computes bfloat16 there by conversion, and float32 gives the same
+    answers several times faster; torch's own mkldnn bf16 probe still says yes,
+    so the flags decide. No x86 flags line (aarch64, macOS, Windows) answers False.
+    """
+    cpus = _x86_cpu_flags()
     return bool(cpus) and not any(cpu & {"avx512_bf16", "amx_bf16"} for cpu in cpus)
 
 
@@ -291,13 +300,16 @@ def _float32_fits() -> bool:
     ``memory.max`` and ``memory.high`` from this process's cgroup up to the root
     at least one, so a limit that fits bfloat16 never kills or throttles a float32
     load. A level without the file has no memory controller, so no limit there.
-    Anything else unread (cgroup v1, a hidden file, Windows) answers False.
+    macOS has no cgroups, so there physical memory alone decides. Anything else
+    unread (cgroup v1, a hidden file, Windows) answers False.
     """
     try:
         if os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") < (
             FLOAT32_RAM_FACTOR * FLOAT32_PEAK_BYTES
         ):
             return False
+        if sys.platform == "darwin":
+            return True
         # Bytes split at LF only: the kernel prints a group's path raw, in any bytes.
         with open("/proc/self/cgroup", "rb") as f:
             group = next(line[3:] for line in f.read().split(b"\n") if line.startswith(b"0::"))
@@ -320,9 +332,44 @@ def _float32_fits() -> bool:
         return False
 
 
+def _float32_headroom() -> bool:
+    if sys.platform == "darwin":
+        return True
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            available = next(
+                int(line.split()[1]) << 10 for line in f if line.startswith("MemAvailable:")
+            )
+        if available < FLOAT32_PEAK_BYTES:
+            return False
+        with open("/proc/self/cgroup", "rb") as f:
+            group = next(line[3:] for line in f.read().split(b"\n") if line.startswith(b"0::"))
+        cgroup = "/sys/fs/cgroup" + group.decode(errors="surrogateescape").rstrip("/")
+        while True:
+            limits = []
+            for name in ("memory.max", "memory.high"):
+                try:
+                    with open(f"{cgroup}/{name}", encoding="utf-8") as f:
+                        limit = f.read().strip()
+                except FileNotFoundError:
+                    continue
+                if limit != "max":
+                    limits.append(int(limit))
+            if limits:
+                with open(f"{cgroup}/memory.current", encoding="utf-8") as f:
+                    used = int(f.read().strip())
+                if min(limits) - used < FLOAT32_PEAK_BYTES:
+                    return False
+            if cgroup == "/sys/fs/cgroup":
+                return True
+            cgroup = cgroup.rsplit("/", 1)[0]
+    except (IndexError, OSError, StopIteration, ValueError):
+        return False
+
+
 def _dtype(device: str) -> str:
     """``bfloat16``, or ``float32`` on a CPU without native bf16 that has the memory."""
-    if device == "cpu" and _cpu_lacks_native_bf16() and _float32_fits():
+    if device == "cpu" and _cpu_lacks_native_bf16() and _float32_fits() and _float32_headroom():
         return "float32"
     return "bfloat16"
 

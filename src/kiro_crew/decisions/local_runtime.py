@@ -60,7 +60,7 @@ from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import data_home
-from kiro_crew.decisions import capability, gate, local_models
+from kiro_crew.decisions import capability, gate, local_dtype, local_models
 from kiro_crew.decisions.local_models import LocalModel
 from kiro_crew.sandbox import popen_limited, sandboxed_spawn_argv
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
@@ -912,9 +912,10 @@ def presets_payload(runtime: LocalModelRuntime) -> list[dict]:
     """Every preset as the card reads it: its numbers, whether it is installed, and whether
     its weights are all on disk, which is what Remove frees whether or not its environment built."""
     installed, downloaded = set(runtime.installed_ids()), set(runtime.downloaded_ids())
+    float32 = local_dtype.strands_loads_float32()
     return [
         {
-            **local_models.as_payload(m),
+            **local_models.as_payload(m, float32=float32 and m.launcher == local_dtype.LAUNCHER),
             "installed": m.id in installed,
             "downloaded": m.id in downloaded,
         }

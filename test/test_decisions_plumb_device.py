@@ -94,7 +94,13 @@ class _Model:
         return SimpleNamespace(device=kwargs["device"])
 
 
-_DTYPE_FNS = {"_cpu_lacks_native_bf16", "_float32_fits", "_dtype"}
+_DTYPE_FNS = {
+    "_x86_cpu_flags",
+    "_cpu_lacks_native_bf16",
+    "_float32_fits",
+    "_float32_headroom",
+    "_dtype",
+}
 _CONSTANTS = ("FLOAT32_PEAK_BYTES", "FLOAT32_RAM_FACTOR")
 _GIB = 1 << 30
 # The reporter's CPU: AVX-512 without bf16 (Xeon Platinum 8175M), two cores.
@@ -106,11 +112,18 @@ _ROOMY = {
     "/sys/fs/cgroup/user.slice/plumb.scope/cgroup.controllers": "memory pids\n",
     "/sys/fs/cgroup/user.slice/plumb.scope/memory.max": f"{120 * _GIB}\n",
     "/sys/fs/cgroup/user.slice/plumb.scope/memory.high": f"{108 * _GIB}\n",
+    "/sys/fs/cgroup/user.slice/plumb.scope/memory.current": f"{2 * _GIB}\n",
     "/sys/fs/cgroup/user.slice/memory.max": "max\n",
+    "/proc/meminfo": f"MemTotal: {185 << 20} kB\nMemAvailable: {170 << 20} kB\n",
 }
 
 
-def _host(files: Mapping[str, str | bytes], ram_gib: float = 184.7, sysconf: bool = True) -> dict:
+def _host(
+    files: Mapping[str, str | bytes],
+    ram_gib: float = 184.7,
+    sysconf: bool = True,
+    platform: str = "linux",
+) -> dict:
     """``open`` and ``os`` for the launcher's reads: *files* by path, nothing else.
 
     A text-mode open decodes and translates newlines the way ``open`` does.
@@ -129,7 +142,7 @@ def _host(files: Mapping[str, str | bytes], ram_gib: float = 184.7, sysconf: boo
     fake_os: Any = SimpleNamespace()
     if sysconf:
         fake_os.sysconf = lambda name: {"SC_PHYS_PAGES": pages, "SC_PAGE_SIZE": 4096}[name]
-    return {"open": fake_open, "os": fake_os}
+    return {"open": fake_open, "os": fake_os, "sys": SimpleNamespace(platform=platform)}
 
 
 def _dtype(device: str, files: Mapping[str, str | bytes], **host: Any) -> str:
@@ -153,6 +166,7 @@ def test_float32_on_a_cpu_without_native_bf16_that_holds_it() -> None:
         pytest.param(
             {k: v for k, v in _ROOMY.items() if k != "/proc/cpuinfo"}, {}, id="no-cpuinfo"
         ),
+        pytest.param({}, {"platform": "darwin"}, id="mac"),
         pytest.param(_ROOMY, {"ram_gib": 64}, id="small-machine"),
         pytest.param(_ROOMY, {"sysconf": False}, id="no-sysconf"),
         pytest.param(
@@ -166,6 +180,19 @@ def test_float32_on_a_cpu_without_native_bf16_that_holds_it() -> None:
             id="unreadable-limit",
         ),
         pytest.param({**_ROOMY, "/proc/self/cgroup": "4:memory:/docker/x\n"}, {}, id="cgroup-v1"),
+        pytest.param(
+            {**_ROOMY, "/proc/meminfo": f"MemAvailable: {20 << 20} kB\n"}, {}, id="busy-host"
+        ),
+        pytest.param(
+            {**_ROOMY, "/sys/fs/cgroup/user.slice/plumb.scope/memory.current": f"{90 * _GIB}\n"},
+            {},
+            id="busy-cgroup",
+        ),
+        pytest.param(
+            {k: v for k, v in _ROOMY.items() if not k.endswith("memory.current")},
+            {},
+            id="no-memory-current",
+        ),
         pytest.param(
             {k: v for k, v in _ROOMY.items() if not k.endswith("cgroup.controllers")},
             {},
@@ -203,6 +230,8 @@ def test_a_group_path_holding_each_kind_of_byte_is_read(kind: str) -> None:
         "/proc/self/cgroup": b"0::" + group + b"\n",
         f"{scope}/cgroup.controllers": "memory pids\n",
         f"{scope}/memory.max": f"{120 * _GIB}\n",
+        f"{scope}/memory.current": f"{2 * _GIB}\n",
+        "/proc/meminfo": f"MemAvailable: {170 << 20} kB\n",
     }
     assert _dtype("cpu", files) == "float32"
     files[f"{scope}/memory.high"] = f"{20 * _GIB}\n"
@@ -227,8 +256,8 @@ def _load_model(
     namespace = {
         "torch": _torch(mps),
         "JevK5": _Model(fail_on, calls),
-        "sys": SimpleNamespace(stderr=log),
         **_host(files or {}),
+        "sys": SimpleNamespace(stderr=log, platform="linux"),
     }
     loaded = _load(_DTYPE_FNS | {"_model_device", "_load_model"}, namespace, _CONSTANTS)
     return loaded["_load_model"]("/weights"), calls, log.getvalue()
