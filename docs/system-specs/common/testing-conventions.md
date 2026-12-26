@@ -992,8 +992,7 @@ monkeypatch.setattr("kiro_crew.dashboard.handlers.sessions._SHUTDOWN_TIMEOUT_SEC
 One exception: a **forwarding facade** sends a write or delete of a re-exported
 name to the module that owns it, so a test patches through the facade and reaches
 the owner. `kiro_crew.agent`, `acp.client`, `acp.runtime`, `apps.backend`,
-`apps.registry`, `artifacts`, `cli_doctor`, `onboarding_import` and the AWS Control
-`backup` / `packaging` modules are facades of this kind (see `_ReExportModule` in
+`apps.registry`, `artifacts`, `cli_doctor` and `onboarding_import` are facades of this kind (see `_ReExportModule` in
 `agent.py`). Never `mock.patch(..., create=True)` a forwarded name: on restore it
 skips the set and leaves the owner without the name, which
 `test/test_agent_refactor_create_guard.py` catches. A module-valued name (a shared

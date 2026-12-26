@@ -15,8 +15,7 @@ The write succeeds, so nothing reports the loss.
 The strict idiom is a ``*_for_update`` reader where only a
 MISSING file reads as empty and any other read error propagates, so the mutation
 is abandoned (``mcp_quarantine._load_for_update``,
-``config.loader_document.read_config_for_update``,
-``aws_control`` ``backup_parts.state._read_state_for_update``). This test stops new
+``config.loader_document.read_config_for_update``). This test stops new
 instances of the shape from landing.
 
 What is flagged, found through ``ast``:
@@ -385,12 +384,7 @@ def test_the_scan_still_sees_the_real_lenient_readers() -> None:
     modules, _ = _src_scan()
     for module, reader in (("kiro_crew.aws_consent", "_read_all"),):
         assert reader in modules[module].readers, f"the scan no longer sees {module}.{reader}"
-    for module, reader in (
-        (
-            "kiro_crew.apps.builtins.aws_control.backend.backup_parts.state",
-            "_read_state_for_update",
-        ),
-    ):
+    for module, reader in (("kiro_crew.mcp_quarantine", "_load_for_update"),):
         assert reader not in modules[module].readers, f"{module}.{reader} is strict"
 
 

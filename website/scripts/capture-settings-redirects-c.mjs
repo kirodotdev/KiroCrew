@@ -13,8 +13,6 @@
  * OUTSIDE the changed part, so it exists in both builds — is visible. A surface
  * that cannot be reached prints `SKIPPED <id>: <reason>` and never fakes it.
  *
- *   c4-aws-control-empty.png        AWS Control zero-accounts empty state
- *   c5-aws-control-unsupported.png  AWS Control "can't list profiles" notice
  *   c1-mochi-mcp-empty.png          Mochi Settings → MCP with no servers
  *   c2-mochi-mcp-disabled.png       Mochi MCP row whose discover answered 409 disabled
  *   c3-mochi-mcp-probe-failed.png   Mochi MCP row whose probe reached the server and failed
@@ -40,13 +38,6 @@ const json = (route, body, status = 200) =>
   route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
 
 // ---- fixtures --------------------------------------------------------------
-// AWS Control: zero accounts (the onboarding empty state) and an UNSUPPORTED
-// profile listing, so both Group C sentences render on one page load.
-const CONSENT = (service) => ({
-  service, serviceLabel: service, granted: false, region: 'us-west-2', credentialSource: '',
-  account: '', identityResolved: false, revokedOnAccountChange: false, grant: null,
-})
-
 // Mochi: the panel's flat settings store, one enabled extra server per error
 // case, and a core inventory that lists both.
 let MOCHI_MCP_INVENTORY = []
@@ -70,8 +61,6 @@ async function answer(route) {
   const url = new URL(req.url())
   const path = url.pathname
 
-  if (path === '/api/aws/consent') return json(route, CONSENT(url.searchParams.get('service') || 's3'))
-
   // ---- Mochi settings window
   if (path === '/api/apps/mochi/settings') return json(route, mochiSettings())
   if (path === '/api/apps/mochi/stats' || path === '/api/apps/mochi/stat') return json(route, MOCHI_STATS)
@@ -89,7 +78,7 @@ async function answer(route) {
   if (path === '/api/chat/mode') return json(route, { mode: 'normal' })
   if (path.startsWith('/api/knowledge/sources')) return json(route, { sources: [] })
 
-  // ---- dashboard shell (same set capture-aws-control.mjs uses — several are
+  // ---- dashboard shell (several are
   // consumed as ARRAYS and a blanket {} crashes the shell's error boundary).
   if (path === '/api/apps') return json(route, [])
   if (path === '/api/auth/me') return json(route, { user: 'owner', app: '' })
