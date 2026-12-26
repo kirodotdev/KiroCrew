@@ -188,6 +188,59 @@ def test_the_helper_refuses_a_pack_for_another_pod_and_keeps_no_private_half(tmp
     assert not (folder / job_key.PRIVATE_LEAF).exists() and not (crew / ".env").exists()
 
 
+def _in_process(monkeypatch, capsys, *args: str, stdin: str = "") -> tuple[int, dict]:
+    from kiro_crew.cloud import host_pod_key as helper
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+    code = helper.main(list(args))
+    return code, json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+
+def test_the_helper_in_process_answers_each_step(tmp_path, monkeypatch, capsys) -> None:
+    folder, crew = tmp_path / "pods" / "p1", tmp_path / "crew"
+    code, made = _in_process(monkeypatch, capsys, "receive", str(folder))
+    assert code == 0 and made["ok"] is True
+    assert _in_process(monkeypatch, capsys, "receive", str(folder)) == (
+        1,
+        {"ok": False, "code": job_key.PYTHON_UNUSABLE},
+    )
+    pack = seal.seal(
+        seal.pod_pack(KEY, "api_key", run=RUN, pod="p1", public=made["public"]), made["public"]
+    )
+    opened = _in_process(monkeypatch, capsys, "open", str(folder), "p1", RUN, str(crew), stdin=pack)
+    assert opened == (0, {"ok": True}) and not (folder / job_key.PRIVATE_LEAF).exists()
+    again = _in_process(monkeypatch, capsys, "open", str(folder), "p1", RUN, str(crew), stdin=pack)
+    assert again == (1, {"ok": False, "code": job_key.NOT_WAITING})
+    assert _in_process(monkeypatch, capsys, "nope") == (
+        1,
+        {"ok": False, "code": "invalid_argument"},
+    )
+
+
+def test_the_helper_in_process_refuses_a_bad_pack_a_mode_and_a_failed_save(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    folder, crew = tmp_path / "pods" / "p1", tmp_path / "crew"
+    refused = {"ok": False, "code": job_key.PACK_REFUSED}
+    _, made = _in_process(monkeypatch, capsys, "receive", str(folder))
+    args = ("open", str(folder), "p1", RUN, str(crew))
+    assert _in_process(monkeypatch, capsys, *args, stdin="not-a-pack") == (1, refused)
+    _, made = _in_process(monkeypatch, capsys, "receive", str(folder))
+    host_mode = seal.seal(
+        seal.pod_pack(KEY, "host", run=RUN, pod="p1", public=made["public"]), made["public"]
+    )
+    assert _in_process(monkeypatch, capsys, *args, stdin=host_mode) == (1, refused)
+    _, made = _in_process(monkeypatch, capsys, "receive", str(folder))
+    pack = seal.seal(
+        seal.pod_pack(KEY, "api_key", run=RUN, pod="p1", public=made["public"]), made["public"]
+    )
+    monkeypatch.setattr(job_key, "save_key", lambda crew_dir, key: job_key.SAVE_FAILED)
+    assert _in_process(monkeypatch, capsys, *args, stdin=pack) == (
+        1,
+        {"ok": False, "code": job_key.SAVE_FAILED},
+    )
+
+
 def test_the_saved_key_is_what_the_pods_own_reader_reads(tmp_path) -> None:
     from kiro_crew.pod import sign_in
 
