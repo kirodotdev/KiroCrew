@@ -138,13 +138,6 @@ def scan(
     closes = sorted(
         {h.end for h in result.hits if h.tier == SECRET and text[h.end : h.end + 1] == '"'}
     )
-    # The quotes that end a JSON string, read once for every hit.
-    string_ends = []
-    quote = text.find('"')
-    while quote != -1:
-        if _even_run_before(text, quote):
-            string_ends.append(quote)
-        quote = text.find('"', quote + 1)
 
     def end(offset: int, begin: int) -> int:
         # A value read in the view stops at a quote that ends a JSON string or at one of
@@ -180,16 +173,13 @@ def scan(
             more = _with_control_readings(more, view, args)
     finally:
         RAW_OFFSETS.reset(token)
-    slashes = []
-    slash = text.find("\\")
-    while slash != -1:
-        slashes.append(slash)
-        slash = text.find("\\", slash + 1)
-    breaks = []
-    brk = view.find("\n")
-    while brk != -1:
-        breaks.append(brk)
-        brk = view.find("\n", brk + 1)
+    # Read once for every hit, and only when there is one: most texts hold none.
+    found = bool(result.hits or more.hits)
+    slashes = _offsets(text, "\\") if found else []
+    breaks = _offsets(view, "\n") if more.hits else []
+    marks = _offsets(text, '"') if found else []
+    # The quotes that end a JSON string.
+    string_ends = _unescaped(text, marks) if more.hits else []
 
     def on_a_quote_only(h: Hit, end: int) -> bool:
         # A hit on a line the reading starts at a quote (a JSON string's), with no escape
@@ -241,21 +231,20 @@ def scan(
 
     # The backslash of each escape the reading decodes to a JSON blank, and what its
     # Secrets cover.
-    blanks = [b for last, b in struck.items() if view[escapes[last]] in _JSON_BLANKS]
+    blanks = (
+        [b for last, b in struck.items() if view[escapes[last]] in _JSON_BLANKS]
+        if result.hits
+        else []
+    )
     # Only Secrets the reading keeps decide a value: one an Identifier of that reading
     # holds (``api_key=arn:aws:...``) is no verdict that the value is a credential.
     held = _union(h for h in resolve(moved) if h.tier == SECRET)
     run = _runs(slashes)
-    quotes = []
-    quote = text.find('"')
-    while quote != -1:
-        quotes.append(quote)
-        quote = text.find('"', quote + 1)
     strings: dict[int, bool] = {}
     hits = [
         h
         for h in result.hits
-        if not _read_otherwise(text, h, blanks, held, run, quotes, strings, nested > 0)
+        if not _read_otherwise(text, h, blanks, held, run, marks, strings, nested > 0)
     ] + [h for h in moved if not (h.tier == IDENTIFIER and h.structural and over_raw(h))]
 
     def first(a: int | None, b: int | None) -> int | None:
@@ -276,6 +265,20 @@ def scan(
         first(result.replace_open_from, more.replace_open_from),
         blocks,
     )
+
+
+def _offsets(text: str, char: str) -> list[int]:
+    """Where *text* holds *char*, in text order."""
+    found, at = [], text.find(char)
+    while at != -1:
+        found.append(at)
+        at = text.find(char, at + 1)
+    return found
+
+
+def _unescaped(text: str, quotes: list[int]) -> list[int]:
+    """The *quotes* of *text* that no backslash escapes."""
+    return [q for q in quotes if text[q - 1 : q] != "\\" or _even_run_before(text, q)]
 
 
 def _quotes(text: str, view: str, struck: dict[int, int], escapes: dict[int, int]) -> list[int]:
@@ -690,11 +693,7 @@ def _escaped_members(
     holding a part of it drops. A value of ``_HOLD_MAX`` or more is masked so without
     asking, as ``labelled.secret``. A stream holds the value up to ``_HOLD_MAX``, then drops
     it to its closing quote (:data:`~.model.TAIL_STRING`)."""
-    quotes, q = [], text.find('"')
-    while q != -1:
-        if _even_run_before(text, q):
-            quotes.append(q)
-        q = text.find('"', q + 1)
+    quotes = _unescaped(text, _offsets(text, '"'))
     hits: list[Hit] = []
     # The Secrets the text as written masks, apart and in text order, read once a member
     # needs them: a raw hit ``resolve`` drops (one an ARN holds) masks nothing.
