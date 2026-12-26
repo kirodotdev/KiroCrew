@@ -618,6 +618,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CRON_CLEANUP_BACKOFF_SECS,
         _deregister_crons_with_retry,
         _InProcessRequest,
+        _leave_attached_hosts,
         _run_uninstall,
         _run_uninstall_fenced,
         uninstall_app_in_process,
