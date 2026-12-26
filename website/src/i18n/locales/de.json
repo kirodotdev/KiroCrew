@@ -19916,6 +19916,7 @@
         "launch_cancelled_same_settings": "Abgebrochen. Um eine Crew mit denselben Einstellungen zu starten, wähle „Weitere Crew starten“.",
         "launch_done": "Fertig — deine neue Crew ist bereit und erscheint jetzt unter „Meine Crews“.",
         "launch_done_unsigned": "Die Crew ist bereit und erscheint unter „Meine Crews“, aber Kiro ist darauf noch nicht angemeldet. Schließ die Anmeldung oben ab.",
+        "launch_denied_policy": "Ein AWS-Administrator kann dem Benutzer, der Rolle oder dem Berechtigungssatz im IAM Identity Center hinter dem AWS-Profil dieses Starts ({{profile}}) auch die gesamte Launcher-Richtlinie anfügen, nicht nur die verweigerte Aktion.",
         "launch_failed_title": "Start fehlgeschlagen",
         "launch_failed_check_crews": "Der Start wurde nicht abgeschlossen. Sieh in „Meine Crews“ nach, bevor du erneut startest.",
         "launch_failed_crew_listed": "Der Start wurde nicht abgeschlossen. Die Crew steht unter „Meine Crews“, wo du sie reparieren oder löschen kannst.",
