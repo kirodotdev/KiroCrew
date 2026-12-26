@@ -779,7 +779,26 @@ async def _handle_restart(
         return
     claim = object()
     restart_pending.hold(claim)
+    from kiro_crew import restart_admission
+
+    admitted = False
     try:
+        # Pause turn admission, drain in-flight inbound callbacks, and fence
+        # before tearing down so an inbound message already ACKed is never cut
+        # mid-ingestion. force=True skips the busy-turn refusal since this is
+        # an explicit owner-initiated restart.
+        admission = await restart_admission.admit_restart(orch, force=True)
+        if not admission.admitted:
+            sel().log_tool_invocation(
+                session_key="",
+                source="slack",
+                tool_name="/kirocrew restart",
+                outcome="denied",
+                resources=f"user={caller_id},reason={admission.reason}",
+            )
+            await respond(f"⛔ {admission.detail()}")
+            return
+        admitted = True
         sel().log_tool_invocation(
             session_key="",
             source="slack",
@@ -957,6 +976,8 @@ async def _handle_restart(
     finally:
         # Reached when the restart raised or was refused, or once the in-place restart
         # has a task, which holds restart_pending itself.
+        if admitted:
+            await restart_admission.release_restart(orch)
         restart_pending.release(claim)
 
 
