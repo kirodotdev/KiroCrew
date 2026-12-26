@@ -733,6 +733,8 @@ class TestUpdateApp:
         monkeypatch.setattr(routes_mod, "start_app_backend", lambda n: None)
         resync = AsyncMock(return_value=[])
         monkeypatch.setattr(routes_mod, "register_app_crons_with_service", resync)
+        retire = AsyncMock(return_value=0)
+        monkeypatch.setattr(routes_mod, "retire_app_crons_for_reload", retire)
 
         app = _make_app(dashboard_user="owner")
         scheduler = object()
@@ -741,6 +743,7 @@ class TestUpdateApp:
             resp = await client.post(f"/api/apps/{APP}/update", json={})
             assert resp.status == 200
 
+        retire.assert_awaited_once_with(APP, scheduler, dropped_only=True)
         resync.assert_awaited_once_with(APP, scheduler, [])
 
     @pytest.mark.asyncio
