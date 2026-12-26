@@ -12,19 +12,25 @@ Instance fields written: ``_last_id_suffix``, ``_run_session_keys``, ``_runs``,
 ``_shutdown_started``, ``_stall_cancelled_ids``, ``_start_ids_in_flight``, ``_stop_frozen``,
 ``_stop_settles``, ``_tasks``.
 
-Instance fields read: ``_consolidator``, ``_ctx``, ``_fresh``, ``_on_run_dropped``, ``_sessions``,
-``_start_lock``, ``_task_admission``, ``_work_dir``, ``_workspace_dir``.
+Instance fields read: ``_consolidator``, ``_ctor_work_dir``, ``_ctx``, ``_fresh``,
+``_on_run_dropped``, ``_sessions``, ``_start_lock``, ``_task_admission``, ``_work_dir``,
+``_workspace_dir``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import math
+import os
+import re
 import time
+import unicodedata
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew import git_coord, shutdown_event
+from kiro_crew import git_coord, platform_compat, shutdown_event
 from kiro_crew.execution_context import ExecutionContext
 from kiro_crew.git_coord import (
     WorkspacePathTooLong,
@@ -38,7 +44,9 @@ from kiro_crew.task_models import Project, TaskStatus
 from kiro_crew.task_planner import auto_name
 from kiro_crew.task_reporter import (
     build_resume_context,
+    checkpoint_names_spec,
     format_completion_summary,
+    load_checkpoint_folder,
     load_checkpoint_steps,
     save_progress,
 )
@@ -174,11 +182,16 @@ async def run(
         self._refresh_from_config(*sized)
     _override = _resolve_workspace_dir(workspace_dir)
     _effective_ws = _override or self._workspace_dir
-    task_dir = Path(_effective_ws) if _effective_ws else self._work_dir / spec_path.stem
     admitted = self._runs.get(task_id)
     if admitted is not None and admitted.status == "planning" and admitted.work_dir:
         # The folder ``start_background`` named to its caller, whatever the setting says now.
-        task_dir = Path(admitted.work_dir)
+        task_dir, owns_task_dir = Path(admitted.work_dir), admitted.owns_task_dir
+    elif _effective_ws:
+        task_dir, owns_task_dir = Path(_effective_ws), False
+    else:
+        task_dir, owns_task_dir = await asyncio.to_thread(
+            _spec_work_dir_owned, self._work_dir, spec_path, _earlier_folders(self._runs.values())
+        )
     folder = task_dir
     if long_windows_path(str(task_dir)) is not None:  # the spelling that reaches it, long paths off
         folder = Path(long_path_spelling(str(task_dir)))
@@ -194,6 +207,7 @@ async def run(
         last_task_time=time.time(),
         status="running",
         source=source,
+        owns_task_dir=owns_task_dir,
         agent=existing.agent if existing else "",
         include_memory=existing.include_memory if existing else True,
         memory_default=existing.memory_default if existing else False,
@@ -290,7 +304,7 @@ async def run(
             raise
         except Exception as exc:
             logger.warning("Git coordination init failed: %s", exc)
-        checkpoint = load_checkpoint_steps(spec_path, spec_content)
+        checkpoint = await asyncio.to_thread(load_checkpoint_steps, spec_path, spec_content)
         skipped = 0
         if checkpoint and not self._fresh:
             for task in run.tasks:
@@ -384,6 +398,153 @@ async def run(
     return run
 
 
+def _spec_work_dir(work_dir: Path, spec_path: Path, earlier: list[tuple[str, str]]) -> Path:
+    """The folder a run of *spec_path* works in when no workspace is set: one per spec path.
+
+    Named by the spec's stem and a hash of its full path, both as its folders list them
+    (``_listed_spelling``), so two projects' ``TASK.md`` do not share a folder, and a run
+    of the same spec again finds the files its earlier runs left. A spec whose earlier
+    runs worked in ``<work dir>/<stem>``, the stem as the caller spelled it (its checkpoint
+    beside it, whatever that run's status or text, ``checkpoint_names_spec``, or a run of
+    it in *earlier*, the registry's ``(spec path, work dir)`` pairs) keeps that folder
+    while it has no folder of its own; nothing is moved. So does one
+    whose checkpoint names the folder it ran in (``load_checkpoint_folder``) when the
+    spec's path hashes to another name, as it does after the spec's folder moved; only a
+    ``<stem>-<8 hex>`` folder is taken, the name a run of this spec gives its folder,
+    and only while the spec the checkpoint ran for is gone or is this spec, so a copy
+    gets its own. A spec path the file gate refuses gets ``<stem>`` (``_listed_spec``).
+    """
+    legacy = work_dir / spec_path.stem
+    listed = _listed_spec(spec_path)
+    if listed is None:
+        return legacy
+    key = os.path.normcase(str(listed))
+    own = work_dir / f"{listed.stem}-{hashlib.sha256(os.fsencode(key)).hexdigest()[:8]}"
+    if own.exists():
+        return own
+    # The folder the spec's checkpoint names, used when the spec's path now hashes to
+    # another name because the spec moved. Any other name, or a link there, is no
+    # folder a run of this spec made.
+    ran_in = load_checkpoint_folder(spec_path)
+    if (
+        ran_in
+        and re.fullmatch(rf"{re.escape(listed.stem)}-[0-9a-f]{{8}}", ran_in)
+        and not platform_compat.is_link_or_junction(work_dir / ran_in)
+        and (work_dir / ran_in).is_dir()
+    ):
+        return work_dir / ran_in
+    if not legacy.is_dir():
+        return own
+    if checkpoint_names_spec(spec_path) or any(
+        _is_folder(Path(ran_in), legacy) and _spec_key(Path(spec)) == key
+        for spec, ran_in in earlier
+    ):
+        return legacy
+    return own
+
+
+def _earlier_folders(runs: Iterable[Project]) -> list[tuple[str, str]]:
+    """Each saved run's ``(spec path, folder it started in)``, for ``_spec_work_dir``.
+
+    A run that got a worktree works in it (``work_dir``), so its start folder is the one
+    ``init_workspace`` recorded (``start_dir``). A worktree run saved without it names
+    no folder here, and the spec's checkpoint is what finds its old folder.
+    """
+    return [
+        (r.spec_path, r.start_dir or ("" if r.worktree_path else r.work_dir))
+        for r in runs
+        if r.spec_path
+    ]
+
+
+def _spec_work_dir_owned(
+    work_dir: Path, spec_path: Path, earlier: list[tuple[str, str]]
+) -> tuple[Path, bool]:
+    """``_spec_work_dir`` and whether the run owns that folder (``Project.owns_task_dir``).
+
+    Only the spec's own ``<stem>-<hash>`` folder is the runner's. The old ``<stem>``
+    folder an earlier run worked in may have been a workspace the user set, so a run
+    that keeps it treats it as the user's, and a repository there gets a worktree.
+    A spec path the file gate refuses gets that ``<stem>`` folder (``_listed_spec``).
+    """
+    folder = _spec_work_dir(work_dir, spec_path, earlier)
+    return folder, folder != work_dir / spec_path.stem
+
+
+def _is_folder(ran_in: Path, folder: Path) -> bool:
+    """True when *ran_in* names *folder*, also in another spelling the volume opens as it."""
+    if ran_in == folder:
+        return True
+    return _folded(ran_in.name) == _folded(folder.name) and _same_file(ran_in, folder)
+
+
+def _spec_key(spec_path: Path) -> str | None:
+    """*spec_path* as one spelling: resolved, as its folders list it, case-folded on Windows.
+
+    None for a path the file gate refuses (``_listed_spec``), which matches no spec.
+    """
+    listed = _listed_spec(spec_path)
+    return None if listed is None else os.path.normcase(str(listed))
+
+
+def _listed_spec(spec_path: Path) -> Path | None:
+    """*spec_path* as the file gate resolved it, spelled as its folders list it.
+
+    The path the gate returns is the one it checked, so it is used as is: resolving
+    *spec_path* again would follow a link swapped since. None, with no file touched, for
+    a path the file gate refuses (``hooks.validate_file_path``: a share on Windows, where
+    a probe is a network logon, or a sensitive location). Every spec path the folder pick
+    resolves comes through here: the spec being started and each saved run's, so a
+    refused one is never resolved or listed, both take one spelling, and a refused spec
+    being started keeps its ``<stem>`` folder, named from the file name alone as on main,
+    without the hash or the checkpoint reads.
+    """
+    from kiro_crew.hooks import validate_file_path
+
+    admitted = validate_file_path(str(spec_path))
+    if not admitted:
+        return None
+    return _listed_spelling(Path(admitted))
+
+
+def _listed_spelling(path: Path) -> Path:
+    """*path* with each part spelled as its folder lists it.
+
+    A macOS volume by default opens ``TASK.md`` for ``task.md``, and a name in either
+    Unicode form (an accented letter as one code point, or as a letter and a combining
+    accent) for the other, while ``resolve()`` keeps the caller's spelling. So a part its folder does not list as given
+    takes the listed name that differs only in case or form and is the same file. On a
+    volume that tells them apart, such a listed name is another file and is not taken. A
+    folder that cannot be listed keeps the part as given.
+    """
+    spelled = Path(path.anchor)
+    for part in path.parts[1:]:
+        try:
+            names = os.listdir(spelled)
+        except OSError:
+            names = []
+        if part not in names:
+            given = spelled / part
+            folded = _folded(part)
+            part = next(
+                (n for n in names if _folded(n) == folded and _same_file(spelled / n, given)),
+                part,
+            )
+        spelled = spelled / part
+    return spelled
+
+
+def _folded(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def _task_id_taken(runner: TaskRunner, task_id: str) -> bool:
     return (
         task_id in runner._runs
@@ -454,7 +615,15 @@ async def start_background(
     # lock so a bad/sensitive path fails without blocking other starts.
     picked = _resolve_workspace_dir(workspace_dir)
     origin_project = await start_folder(session_key, picked)
-    work_dir = picked or await _configured_work_dir(self, Path(spec_path).stem)
+    work_dir, owns_task_dir = picked or await _configured_work_dir(self), False
+    if not work_dir:
+        folder, owns_task_dir = await asyncio.to_thread(
+            _spec_work_dir_owned,
+            self._ctor_work_dir,
+            Path(spec_path),
+            _earlier_folders(self._runs.values()),
+        )
+        work_dir = str(folder)
     try:
         from kiro_crew.hooks import validate_file_path
 
@@ -555,6 +724,7 @@ async def start_background(
                 execution_context=execution,
                 origin_project=origin_project,
                 work_dir=work_dir,
+                owns_task_dir=owns_task_dir,
             )
             self._register_run_origin(task_id, session_key)
             await self._bind_run_execution(

@@ -202,6 +202,10 @@ class Project:
     commit_hashes: list[str] = field(default_factory=list)
     worktree_path: str = ""
     repo_root: str = ""  # original repo root (for worktree cleanup)
+    # The folder a run started in when ``git_coord.init_workspace`` moved it into a
+    # worktree (``work_dir`` then names the worktree), saved so a later start of its
+    # spec finds that folder again. "" otherwise, and on a run saved without it.
+    start_dir: str = ""
     # The worktree was found off the run's branch, or git could not tell, and the user was
     # told that the work is in it: git_coord.finalize keeps it. Cleared by the next commit
     # there (git_coord.commit_step) and by a new worktree. Persisted: a retry ends with
@@ -213,6 +217,9 @@ class Project:
     git_enabled: bool = (
         True  # False when the workspace is not a git repo (run in place, no git ops)
     )
+    # True when the runner made ``work_dir`` itself (no workspace was set): a repository
+    # found there is one a step made, not the user's (``git_coord.init_workspace``).
+    owns_task_dir: bool = False
     lessons_learned: list[str] = field(default_factory=list)
     mode: str = "quick"  # "quick" (text only) | "spec" (has spec file/content)
     source_spec: str = ""  # original input text or spec content
