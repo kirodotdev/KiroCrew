@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import weakref
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 from kiro_crew.kas_workflows import router_answers as _r_answers
 from kiro_crew.kas_workflows import router_gate as _r_gate
@@ -25,6 +25,7 @@ from kiro_crew.kas_workflows import router_reads as _r_reads
 from kiro_crew.kas_workflows import wire
 from kiro_crew.kas_workflows.router_base import (
     _VERBS,
+    ACCESS_ENDED,
     CONTROL_METHODS,
     KasWorkflowError,
     StepNotStarted,
@@ -290,8 +291,12 @@ async def answer_question(
     *,
     dismiss: bool = False,
     owners: bool = True,
+    still: Callable[[], bool] | None = None,
 ) -> None:
     """Answer a held question with one offered option or the person's own words, or dismiss it.
+
+    *still*, a teammate's answer's recheck, is asked after the audit's wait, before the
+    answer is sent: False puts the question back as it was and sends nothing.
 
     The answer goes back on the question's own request: the picked option
     (KAS hands its label to the step as the answer) or, dismissed, "no
@@ -318,6 +323,10 @@ async def answer_question(
         "person",
         (question.workflow_id, question.node_id),
     )
+    if still is not None and not still():
+        self._questions[key] = question
+        self.revision += 1
+        raise KasWorkflowError(ACCESS_ENDED)
     if not (owners or dismiss):
         _r_gate._note_outside(self, question.workflow_id)
     if not await self._send(question.claim, result):

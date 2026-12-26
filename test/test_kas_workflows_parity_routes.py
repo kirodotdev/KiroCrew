@@ -379,7 +379,7 @@ async def test_the_approval_route_says_whether_a_yes_may_last(kas, relayed):
             "/api/workflows/kas/approvals/k", json={"optionId": "yes"}, headers=headers
         )
         assert resp.status == 200, await resp.text()
-    kas.router.answer.assert_awaited_once_with("k", "yes", standing=not relayed)
+    kas.router.answer.assert_awaited_once_with("k", "yes", standing=not relayed, still=None)
 
 
 def _permission_request() -> dict:
@@ -1714,3 +1714,35 @@ async def test_a_chat_closed_while_the_teammate_note_saves_refuses_the_launch(
         body = await resp.json()
     assert (resp.status, body["code"]) == (400, "invalid_slot")
     assert rt.calls == []
+
+
+async def test_an_approval_whose_answerer_lost_access_meanwhile_stays_held(kas):
+    """The router asks the press's recheck after its waits: False records no grant and
+    sends no answer, and the approval stays held."""
+    rt = driven(kas.router, parallel_state())
+    name_chat_session(kas.router, "chat-1", "acp-parent")
+    kas.router._step_runtime["sa"] = kas.router._run_runtime["w1"]
+    kas.router.sink_for(rt).on_step_request(
+        14, "sa", "session/request_permission", _permission_request()
+    )
+    await async_wait_until(lambda: kas.router.approvals(), timeout=FALLBACK_TIMEOUT_SECS)
+    key = kas.router.approvals()[0]["key"]
+    with pytest.raises(router_mod.KasWorkflowError):
+        await kas.router.answer(key, "yes", still=lambda: False)
+    assert rt.responses == []
+    assert [a["key"] for a in kas.router.approvals()] == [key]
+
+
+async def test_a_question_whose_answerer_lost_access_meanwhile_stays_held(kas):
+    rt = driven(kas.router, parallel_state())
+    name_chat_session(kas.router, "chat-1", "acp-parent")
+    kas.router._step_runtime["sa"] = kas.router._run_runtime["w1"]
+    kas.router.sink_for(rt).on_step_request(
+        15, "sa", "session/request_permission", question_request()
+    )
+    await async_wait_until(lambda: kas.router.questions(), timeout=FALLBACK_TIMEOUT_SECS)
+    key = kas.router.questions()[0]["key"]
+    with pytest.raises(router_mod.KasWorkflowError):
+        await kas.router.answer_question(key, {"tc-9": "Postgres"}, still=lambda: False)
+    assert rt.responses == []
+    assert [q["key"] for q in kas.router.questions()] == [key]

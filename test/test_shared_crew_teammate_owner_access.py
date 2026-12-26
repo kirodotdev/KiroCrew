@@ -538,7 +538,13 @@ async def test_an_ssm_guest_turns_yolo_on_and_off(state, sel_log, monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_an_ssm_guest_grants_trust_from_an_approval_card(state, sel_log) -> None:
+async def test_an_ssm_guest_grants_trust_from_an_approval_card(
+    state, sel_log, _floor_monkeypatch
+) -> None:
+    from kiro_crew.shared_crew import ssm_invites
+
+    # A live invite, as an admitted guest has: the card's answer asks it again.
+    _floor_monkeypatch.setattr(ssm_invites, "_cache", {INVITE: {"secret_sha256": "x"}})
     slot = state.get_or_create_slot(SLOT, origin=SlotOrigin.USER)
     slot.append("user", "run it", "msg msg-u")
     fut = asyncio.get_running_loop().create_future()

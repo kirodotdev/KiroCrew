@@ -386,10 +386,15 @@ async def save_grant(
     from aiohttp import web
 
     from kiro_crew.config.loader import ConfigReadError, PendingEditBlocksSave
+    from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
     from kiro_crew.dashboard.handlers.core import _hot_apply_after_write
 
     async with _get_config_lock():
+        # The caller's gate ran before the waits that led here (the card's refusal read,
+        # this lock): a teammate whose access ended meanwhile writes nothing.
+        if not teammate_still_acting(request):
+            return teammate_access_ended()
         try:
             await asyncio.to_thread(write_grant, ref, add=add, launches=launches)
         except PendingEditBlocksSave as exc:
@@ -458,11 +463,6 @@ async def grant_from_card(
         return refuse(
             request, op, refusal, "this tool cannot be always allowed now", 409, ref=card_ref
         )
-    from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
-
-    if not teammate_still_acting(request):
-        # The owner gate above ran before the read just awaited: a revoke ends it here.
-        return teammate_access_ended()
     return await save_grant(
         request,
         card_ref,

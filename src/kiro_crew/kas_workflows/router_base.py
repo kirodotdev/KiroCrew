@@ -371,6 +371,10 @@ def _reject_result(params: Mapping[str, Any]) -> dict[str, Any]:
     return {"outcome": {"outcome": "selected", "optionId": option_id}}
 
 
+#: A teammate's answer whose access ended while it waited: nothing was recorded or sent.
+ACCESS_ENDED = "Your access to this Crew ended, so nothing was answered."
+
+
 def _alive(ref: "weakref.ReferenceType[Any] | None") -> Any:
     runtime = ref() if ref is not None else None
     return runtime if runtime is not None and runtime.is_alive() else None

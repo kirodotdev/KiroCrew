@@ -514,6 +514,12 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     # it starts a pick before its first write, so an All chats press in flight
     # yields to it, and only the owner's press makes it the chat's own pick
     # (``mode_scope.begin_pick``); a later All chats press still reaches it.
+    from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
+
+    # The caller gate ran before the body read and the waits above: a teammate whose
+    # access ended meanwhile settles nothing (asked again before the answer below).
+    if not teammate_still_acting(request):
+        return teammate_access_ended()
     card_owner_set = (
         not request_app
         and request.get("internal_auth") is not True
@@ -738,6 +744,11 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
                     state.sessions.set_approval_policy(effective_session_key(s), "")
             state.push_slots_update()
         action = "approved"
+    if not teammate_still_acting(request):
+        # A YOLO or grant branch above awaited: the answer is not given for them.
+        if card_pick is not None:
+            card_pick()
+        return teammate_access_ended()
     resolved = (
         action
         if action in ("approved", "approved_trust_reads", "rejected_once")

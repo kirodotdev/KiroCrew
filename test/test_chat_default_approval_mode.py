@@ -611,3 +611,38 @@ async def test_a_teammates_approve_for_me_start_is_audited_only_when_it_took_eff
     await chat_default_mode.seed_new_chat(state, _teammate_create(state), slot, cfg, None)
     named = [c for c in sel.calls if c.get("caller") == f"chat_default_mode:{TEAMMATE_SUBJECT}"]
     assert bool(named) is turned_on, "a refused activation is never recorded as enabled"
+
+
+@pytest.mark.asyncio
+async def test_a_teammates_approve_for_me_seed_revoked_while_it_saves_turns_nothing_on(
+    state, cfg, sel, teammate_admitted, _floor_monkeypatch
+) -> None:
+    """One fence for both writes: a revoke while the proposal saves leaves no proposal
+    taken and no live key."""
+    from unittest.mock import AsyncMock
+
+    from teammate_caller import TEAMMATE_INVITE
+
+    from kiro_crew.dashboard import mode_scope
+
+    cfg.dashboard.default_approval_mode = "approve_for_me"
+    _floor_monkeypatch.setattr(
+        "kiro_crew.approval_mode_policy.session_mode_permitted", lambda _m: True
+    )
+    _floor_monkeypatch.setattr(mode_scope, "approve_for_me_eligible", AsyncMock(return_value=True))
+
+    fenced: list[bool] = []
+
+    async def save_then_revoke(_state, _slots, _mode, *, pick, **_k):
+        teammate_admitted._cache.pop(TEAMMATE_INVITE)
+        fenced.append(pick.is_newest())  # the proposal's own write asks it
+        return True
+
+    async def turn_on(_state, _slot, still=None):
+        return bool(still is None or still())
+
+    _floor_monkeypatch.setattr(mode_scope, "save_widening", save_then_revoke)
+    _floor_monkeypatch.setattr(mode_scope, "approve_for_me_on", turn_on)
+    slot = state.get_or_create_slot("teammate-new")
+    await chat_default_mode.seed_new_chat(state, _teammate_create(state), slot, cfg, None)
+    assert fenced == [False]

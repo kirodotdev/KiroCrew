@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
@@ -269,6 +269,8 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 )
             updates["default_memory_mode"] = val
         default_writer = ""
+        # The session a teammate's save was admitted from, kept for the recheck at the write.
+        admitted_slot: Any = None
         if "default_approval_mode" in body:
             # The start mode of new chats, Trust included: the machine owner's to set,
             # and a Shared Crew teammate's from a session they still have access to
@@ -280,6 +282,11 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             )
 
             default_writer = teammate_default_writer(request, body)
+            if default_writer:
+                named = body.get("slot")
+                admitted_slot = (
+                    request.app["state"]._slots.get(named) if isinstance(named, str) else None
+                )
             if relayed_by_pane(request) or not (
                 is_host_owner_dashboard_request(request) or default_writer
             ):
@@ -739,6 +746,14 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+        from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
+
+        def _teammate_ended() -> bool:
+            """A teammate's save whose access ended (or session closed) since it was admitted."""
+            return bool(default_writer) and not teammate_still_acting(request, admitted_slot)
+
+        if _teammate_ended():
+            return teammate_access_ended()
         if "default_approval_mode" in updates:
             # Newer than an old-YOLO move still waiting for the chats: dropped under
             # the All chats lock the move runs under, so the move either finished
@@ -746,6 +761,8 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             from kiro_crew.dashboard import mode_scope, yolo_migration
 
             async with mode_scope._all_chats_lock(request.app["state"]):
+                if _teammate_ended():
+                    return teammate_access_ended()
                 move_dropped = await asyncio.to_thread(yolo_migration.cancel)
             if not move_dropped:
                 _sel().log_tool_invocation(
@@ -778,7 +795,15 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             _get_config_lock,
         )
 
-        def _apply_dashboard_updates(data: dict) -> dict:
+        ended_at_write = False
+
+        def _apply_dashboard_updates(data: dict) -> dict | None:
+            nonlocal ended_at_write
+            # Under both config locks, right before the write: nothing is written for a
+            # teammate whose access ended while the save waited for them.
+            if _teammate_ended():
+                ended_at_write = True
+                return None
             # `dashboard` is normally a dict; tolerate a missing or malformed
             # (non-dict, e.g. a hand-edited/corrupt `[]`) section by replacing it
             # with a fresh dict rather than raising TypeError mid-write. The prior
@@ -819,27 +844,12 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
         synced = True
         try:
             async with _get_config_lock():
-                if default_writer:
-                    from kiro_crew.dashboard.deny_override import teammate_still_acting
-
-                    named = body.get("slot")
-                    from_slot = (
-                        request.app["state"]._slots.get(named) if isinstance(named, str) else None
-                    )
-                    if not teammate_still_acting(request, from_slot):
-                        # Checked before the waits above; a revoke or a close meanwhile
-                        # ends it, at the write.
-                        return web.json_response(
-                            {
-                                "error": "Only the machine owner can set the approval mode for new chats",
-                                "code": "default_approval_mode_owner_only",
-                            },
-                            status=403,
-                        )
                 durable = "default_approval_mode" in updates
                 await asyncio.to_thread(
                     update_config_locked, mutate=_apply_dashboard_updates, fsync=durable
                 )
+                if ended_at_write:
+                    return teammate_access_ended()
                 if durable:
                     try:
                         await asyncio.to_thread(

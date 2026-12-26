@@ -93,6 +93,7 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     _OFFERED_KINDS,
     _RECONNECT_RE,
     _VERBS,
+    ACCESS_ENDED,
     BOOT_RECOVERY_CONCURRENCY,
     BOOT_RECOVERY_MAX_CHATS,
     BOOT_RECOVERY_MAX_ROOTS,
@@ -998,19 +999,34 @@ class KasWorkflowRouter:
         items.sort(key=lambda a: a.created_at)
         return [a.to_payload() for a in items]
 
-    async def answer(self, key: str, option_id: str, *, standing: bool = True) -> None:
+    async def answer(
+        self,
+        key: str,
+        option_id: str,
+        *,
+        standing: bool = True,
+        still: Callable[[], bool] | None = None,
+    ) -> None:
         """Answer a held approval with one of the options it offered. A held limit's yes is
         kept for the chat's session (``router_gate._remember_limits``) only from a press that
-        may give a *standing* answer (``session_approvals.owners_press``)."""
+        may give a *standing* answer (``session_approvals.owners_press``). *still*, a
+        teammate's press's recheck, is asked after the answer's waits, before anything is
+        recorded or sent: False leaves the approval held."""
         if key in self._answering:
             raise KasWorkflowError("That approval is already being answered.")
         self._answering.add(key)
         try:
-            await self._answer(key, option_id, standing)
+            await self._answer(key, option_id, standing, still)
         finally:
             self._answering.discard(key)
 
-    async def _answer(self, key: str, option_id: str, standing: bool = True) -> None:
+    async def _answer(
+        self,
+        key: str,
+        option_id: str,
+        standing: bool = True,
+        still: Callable[[], bool] | None = None,
+    ) -> None:
         approval = self._pending.get(key)
         if approval is None:
             raise KasWorkflowError("That approval is no longer waiting.")
@@ -1068,6 +1084,8 @@ class KasWorkflowRouter:
             raise KasWorkflowError("The answer could not be logged, so it was not sent.") from exc
         if self._pending.get(key) is not approval:
             raise KasWorkflowError("That approval is no longer waiting.")
+        if still is not None and not still():
+            raise KasWorkflowError(ACCESS_ENDED)
         if kind == "allow_always" and not approval.is_plan and approval.grant_key:
             self._record_step_grant(approval.session_id, approval.grant_key)
         _r_gate._remember_limits(self, approval, limits)

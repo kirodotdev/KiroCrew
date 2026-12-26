@@ -1371,3 +1371,19 @@ def test_an_unreadable_entry_is_still_counted_after_the_next_save() -> None:
         again, {"participants": participants.metadata_value(restored)}
     )
     assert turn_sender.may_hold_teammates(again) is True
+
+
+@pytest.mark.asyncio
+async def test_a_tool_grant_from_a_teammate_whose_access_ended_writes_nothing(monkeypatch) -> None:
+    """The one grant writer (a card's Always allow, the Settings list) asks the recheck
+    under the config lock."""
+    from kiro_crew.dashboard import always_allow_tool
+
+    written: list[str] = []
+    monkeypatch.setattr(always_allow_tool, "write_grant", lambda ref, **_k: written.append(ref))
+    req = _Req(_state())
+    publish_teammate(req)
+    ssm_invites._cache.pop(TEAMMATE_INVITE)  # type: ignore[union-attr]
+    resp = await always_allow_tool.save_grant(req, "@srv/tool", add=True, operation="x")
+    assert resp is not None and resp.status == 403
+    assert written == []

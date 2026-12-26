@@ -1155,3 +1155,87 @@ def test_a_teammates_pick_ends_at_its_next_fence_once_their_access_ends(tmp_path
     assert pick.is_newest() is False
     every = mode_scope.begin_pick(state, None, still=lambda: admitted[0])
     assert every.is_newest() is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["trust", "off"])
+async def test_a_teammates_all_chats_press_revoked_while_it_plans_writes_nothing(
+    tmp_path, monkeypatch, mode
+) -> None:
+    """After the lock the press still waits (the old-YOLO move, its plan, the config
+    lock): a revoke there leaves the default and every chat as they were."""
+    from kiro_crew.dashboard import chat_handlers, mode_scope, yolo_migration
+    from kiro_crew.shared_crew import ssm_invites
+
+    state = _make_state(tmp_path)
+    state.get_or_create_slot("s1")
+    request = _mocked(state, teammate=True, path="/api/chat/all-chats-mode")
+
+    async def _body(_request):
+        return {"mode": mode, "slot": "s1"}, None
+
+    def _cancel_then_revoke() -> bool:
+        ssm_invites._cache.pop(TEAMMATE_INVITE, None)  # type: ignore[union-attr]
+        return True
+
+    wrote: list[str] = []
+    applied: list[str] = []
+
+    async def _write(m, still=None, expected=None):
+        if still is None or still():
+            wrote.append(m)
+            return True
+        return None
+
+    async def _apply(*_a, **_kw):
+        applied.append("x")
+        return 0
+
+    monkeypatch.setattr(chat_handlers, "read_bounded_json", _body)
+    monkeypatch.setattr(mode_scope.chat_yolo, "scope", lambda: mode_scope.chat_yolo.SCOPE_OFF)
+    monkeypatch.setattr("kiro_crew.approval_mode_policy.session_mode_permitted", lambda _m: True)
+    monkeypatch.setattr("kiro_crew.config.loader.overlay_pins", lambda *_a: False)
+    monkeypatch.setattr(yolo_migration, "cancel", _cancel_then_revoke)
+    monkeypatch.setattr(mode_scope, "save_widening", AsyncMock(return_value=True))
+    monkeypatch.setattr(mode_scope, "_write_default", _write)
+    monkeypatch.setattr(mode_scope, "apply_all_chats", _apply)
+    resp = await mode_scope.api_all_chats_mode(request)
+    assert resp.status == 403, resp.text
+    assert wrote == [] and applied == []
+
+
+@pytest.mark.asyncio
+async def test_a_teammates_default_save_whose_session_closed_while_it_waits_writes_nothing(
+    tmp_path, monkeypatch
+) -> None:
+    """The session the save was admitted from is the one checked at the write: closed
+    meanwhile (or replaced by another chat of that name), nothing is written."""
+    from kiro_crew.dashboard.handlers import agents as agents_mod
+    from kiro_crew.dashboard.handlers import files as files_mod
+
+    path = tmp_path / "config.json"
+    path.write_text("{}", encoding="utf-8")
+    state = _make_state(tmp_path)
+    state.get_or_create_slot("s1")
+    app = _as_teammate(state)
+    app.router.add_put("/api/dashboard/config-test", files_mod.api_dashboard_config)
+    real_lock = agents_mod._get_config_lock
+
+    class _ClosingLock:
+        async def __aenter__(self):
+            state._slots.pop("s1", None)
+            state.get_or_create_slot("s1")  # a new chat under the same name
+            return await real_lock().__aenter__()
+
+        async def __aexit__(self, *exc):
+            return await real_lock().__aexit__(*exc)
+
+    monkeypatch.setattr(agents_mod, "_get_config_lock", lambda: _ClosingLock())
+    with patch("kiro_crew.config.loader.config_path", return_value=path):
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.put(
+                "/api/dashboard/config-test", json={"default_approval_mode": "trust", "slot": "s1"}
+            )
+            answer = await resp.json()
+    assert resp.status == 403, answer
+    assert "default_approval_mode" not in path.read_text(encoding="utf-8")

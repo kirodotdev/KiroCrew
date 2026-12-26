@@ -141,6 +141,15 @@ def _keeps_its_mode(request: web.Request) -> bool:
     return steer_keeps_following(request, request.app.get("state"))
 
 
+def _teammate_fence(request: web.Request) -> Any:
+    """``deny_override.teammate_still_acting`` for a teammate's request, for the router to
+    ask after its own waits; ``None`` for anyone else."""
+    from kiro_crew.dashboard.deny_override import teammate_still_acting
+    from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
+
+    return (lambda: teammate_still_acting(request)) if is_shared_crew_teammate(request) else None
+
+
 async def _noted(request: web.Request, workflow_id: str = "", slot_key: str = "") -> Any:
     """Note the teammate behind *request* in the chat run *workflow_id* (or the chat
     *slot_key*) belongs to, before their words or orders reach the run
@@ -1451,13 +1460,19 @@ async def api_kas_approval_answer(request: web.Request) -> web.Response:
     option_id = body.get("optionId") if body else None
     if not isinstance(option_id, str) or not option_id:
         return _error("optionId is required", "invalid_option", 400)
+    from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
     from kiro_crew.dashboard.session_approvals import owners_press
     from kiro_crew.kas_workflows.router import get_router
 
+    still = _teammate_fence(request)
     try:
         standing = owners_press(request, teammates=True)
-        await get_router().answer(request.match_info["key"], option_id, standing=standing)
+        await get_router().answer(
+            request.match_info["key"], option_id, standing=standing, still=still
+        )
     except Exception as exc:  # noqa: BLE001
+        if not teammate_still_acting(request):
+            return teammate_access_ended()
         return _router_error(exc)
     _audit_authorization(request, "workflow.kas.approve", f"answered:{option_id[:64]}")
     return web.json_response({"answered": True})
@@ -1712,11 +1727,19 @@ async def api_kas_question_answer(request: web.Request) -> web.Response:
     not_noted = await _noted(request, asked.workflow_id or "") if asked is not None else None
     if not_noted is not None:
         return not_noted
+    from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
+
     try:
         await get_router().answer_question(
-            request.match_info["key"], answers, dismiss=dismiss, owners=_keeps_its_mode(request)
+            request.match_info["key"],
+            answers,
+            dismiss=dismiss,
+            owners=_keeps_its_mode(request),
+            still=_teammate_fence(request),
         )
     except Exception as exc:  # noqa: BLE001
+        if not teammate_still_acting(request):
+            return teammate_access_ended()
         return _router_error(exc)
     _audit_authorization(request, "workflow.kas.question", "dismissed" if dismiss else "answered")
     return web.json_response({"answered": not dismiss, "dismissed": dismiss})

@@ -197,17 +197,17 @@ async def _seed_approve_for_me(
             return "policy"
         if not await approve_for_me_eligible(state, slot):
             return ""
-        saved = Pick(lambda: None, lambda: True, None)
+        # A teammate's seed is fenced at both writes (the saved proposal and the live
+        # key), each after its own waits: a revoke or a close meanwhile ends it there.
+        fence = (lambda: _still_acting(request, slot)) if teammate else None
+        saved = Pick(lambda: None, fence or (lambda: True), None)
         # Saved before it takes effect: a record the disk refused leaves it on Normal.
         if not await save_widening(
             state, [slot], "approve_for_me", owner_set=True, pick=saved, own_pick=False
         ):
             return ""
         try:
-            # Checked again after the waits above, at the write: a revoke ends it.
-            turned_on = (not teammate or _still_acting(request, slot)) and await approve_for_me_on(
-                state, slot
-            )
+            turned_on = await approve_for_me_on(state, slot, fence)
         finally:
             saved.release()
         if teammate and turned_on:
