@@ -42,7 +42,6 @@ import base64
 import json
 import logging
 import os
-import socket
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -59,7 +58,7 @@ from kiro_crew.browser_harness.op_classes import reads_only as _reads_only
 from kiro_crew.browser_harness.ops import SLOW_OPS, fit_outline
 from kiro_crew.chat_attachments import _encode_destination
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.loopback_http import stale_socket_refused
+from kiro_crew.loopback_http import nothing_sent
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
 from kiro_crew.mcp_tools.catalog.browser import (  # noqa: F401
@@ -347,11 +346,15 @@ def _send_json(req: urllib.request.Request, timeout_s: float) -> tuple[int | Non
 def _nothing_sent(exc: BaseException) -> bool:
     """Whether *exc* ended the request before a gateway could take it.
 
-    A refused or missing socket, a failed name lookup, or an agent socket whose
-    listener is not the gateway (refused before a byte of the request is written).
+    The shared loopback classifier (:func:`kiro_crew.loopback_http.nothing_sent`:
+    refused or missing socket, failed name lookup, ``EACCES`` / ``ENOTSOCK``,
+    connect timeout) plus an agent socket whose listener is not the gateway
+    (refused before a byte of the request is written).
     """
+    if nothing_sent(exc):
+        return True
     reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-    return stale_socket_refused(exc) or isinstance(reason, (socket.gaierror, ListenerNotGateway))
+    return isinstance(reason, ListenerNotGateway)
 
 
 def _lost_reply(status: int | None, payload: Any) -> bool:
