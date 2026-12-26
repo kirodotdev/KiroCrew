@@ -1,12 +1,12 @@
 ---
 title: Keep link URLs when pasting rich text into the chat composer
-status: draft
+status: implemented
 author: smeyffret, with Kiro Crew
 created: 2026-12-08
-last-audited: 2026-12-08
-audited-at: f8e25d96e1
+last-audited: 2026-12-21
+audited-at: 9b63899d94
 doc-pr: 49662
-implementation-prs: []
+implementation-prs: [56787]
 tracking-issues: [41800, 46841]
 supersedes: []
 superseded-by: []
@@ -14,12 +14,14 @@ superseded-by: []
 
 # RFC: Keep link URLs when pasting rich text into the chat composer
 
-**Status:** draft. A maintainer's approval of this document's pull request is the
-design sign-off [#41800](https://github.com/kirodotdev/KiroCrew/issues/41800) and
-[#46841](https://github.com/kirodotdev/KiroCrew/issues/46841) wait for. It covers
-only the link part of #41800; bold, lists and other formatting stay out. The change
-is built on the branch `feat/paste-keep-links`, whose pull request is not open yet;
-nothing of it is on main. Every symbol below was read at `f8e25d96e1`.
+**Status:** implemented. Maintainer iamwhatever accepted this design on 2026-12-15
+by approving and merging this document's pull request,
+[#49662](https://github.com/kirodotdev/KiroCrew/pull/49662), the design sign-off
+[#41800](https://github.com/kirodotdev/KiroCrew/issues/41800) waited for. It covers
+only the link part of #41800; bold, lists and other formatting stay out.
+[#56787](https://github.com/kirodotdev/KiroCrew/pull/56787) builds all of it.
+Code read at main `9b63899d94` with #56787 applied. Where this document and the
+code differ, the code wins.
 
 ## Summary
 
@@ -89,37 +91,79 @@ field is added. The chip's line count stays the count of the pasted lines.
 
 ### What gets rewritten
 
-1. **Raw paste, code fence or no rich text.** After Cmd/Ctrl+Shift+V, for a paste
-   that becomes a code fence, and when the clipboard has no `text/html` or the HTML
-   has no `<a` tag, the paste is the plain text, unchanged.
+1. **Raw paste, code, or no rich text.** After Cmd/Ctrl+Shift+V, for a paste
+   that becomes a code fence, when the draft before the caret plus the pasted
+   text forms a `! ` shell command draft, and when the clipboard has no
+   `text/html` or the HTML has no `<a` tag, the paste is the plain text,
+   unchanged. Otherwise the draft, with the plain copy in place of the
+   selection, is parsed with the transcript's own markdown parser. For a paste
+   that becomes a chip, the plain copy stands between the newlines the chip is
+   placed between, as the draft is sent. A link is written only where all of
+   its text is plain text there: not in code, inline code, math, raw HTML, an
+   existing link, image or link reference, or a link definition. A bare URL or
+   email address that the parser reads as a link counts as plain text; a link
+   the draft writes as `[label](url)`, `<url>` or a reference does not. The paste
+   keeps its plain text when the draft with the paste is over 20,000
+   characters, or when a line opens with more than 256 characters of stacked
+   container markers (`- - - …`, `> > > …`), which the parser reads far more
+   slowly than their length. It also keeps it when the text before the paste,
+   in the paragraph the paste starts in, holds a backtick or a `[` that nothing
+   has closed yet, or when any paragraph the paste covers holds an inline HTML
+   tag (`<code>`, `<kbd>`), whose text the parser does not mark as code. Last,
+   it keeps it when a second parse of the rewritten draft does not show each
+   written link as a link and the rest of the draft as before.
 2. **Kept links.** Only anchors whose `href` uses `http:`, `https:` or `mailto:`
    are kept. Any other scheme (`javascript:`, `data:`, `file:`, a relative path, a
    `#fragment`) leaves its text plain.
-3. **Link already readable.** No rewrite when the visible text already is the
-   whole target: a web address that differs from the `href` only by a missing
-   `http://` or `https://` or a trailing slash (`www.example.org` linked to
+3. **Link already readable.** No rewrite when the visible text is the target
+   letter for letter, as the page wrote it or as the browser opens it, or that
+   target without its `http://` or `https://`, without a trailing slash on a URL
+   with no query or fragment, or both (`www.example.org` linked to
    `http://www.example.org/`), or an email address linked to `mailto:` that
-   address with no query. A `mailto:` link with a `?subject=` or `?body=` is
-   rewritten, so the agent gets the subject the author wrote. No rewrite either
-   when the plain copy
-   already follows the text with the URL as `text <url>`, `text (url)` or a
-   markdown `[text](url)`. The last case covers Kiro Crew's own Copy as rich text,
-   which puts markdown in the plain copy.
+   address with no query. Any other difference (the case of a host, a Unicode
+   host the `href` spells in punycode, another scheme) rewrites the link, which
+   at worst repeats a URL the text already shows. A `mailto:` link with a
+   `?subject=` or `?body=` is rewritten, so the agent gets the subject the author
+   wrote. No rewrite either when the plain copy follows the text, after optional
+   spaces, with exactly `<url>` or `(url)`; a bare URL after the text is
+   rewritten. When the plain copy already holds markdown links (it contains
+   `](` or `][`, or a line starts with `[label]:`), the paste keeps the plain
+   copy unchanged. That covers Kiro Crew's own Copy as rich text, which puts
+   markdown in the plain copy.
 4. **Matching.** The HTML is parsed into a `DOMParser` document, never the live
-   page (Security considerations says why that loads nothing). Its text is walked in order, with a line break after each block
-   element and `<br>`, and each link's text is matched in the plain copy in document
-   order. A repeated phrase links the occurrence the HTML links, by counting the
-   earlier occurrences between the previous link and this one. Whitespace runs,
-   non-breaking spaces and line breaks match each other. A link whose text is not
-   found is left out, never placed elsewhere.
-5. **Output.** The matched text becomes `[text](url)`. Inside the brackets, a run
-   of whitespace becomes one space, so a link whose text wraps across a line break
-   becomes one link on one line; a markdown link's text cannot hold a paragraph
-   break. That is the one change to characters the plain copy had. `[`, `]` and
-   `\` in the text are escaped; in the URL, spaces and parentheses are
-   percent-encoded.
-6. **Size.** HTML over 500,000 characters is not parsed, because parsing runs on the
-   main thread during the paste event; the paste keeps its plain text.
+   page (Security considerations says why that loads nothing). Its text is walked
+   in order, with a line break before and after each block element and after
+   `<br>`. Both texts are searched with each whitespace run (spaces, non-breaking
+   spaces, line breaks) read as one space, and each link's text is matched in the
+   plain copy in document order. A repeated phrase links the occurrence the HTML
+   links, by counting the occurrences that start after the previous link and
+   before this one, overlapping ones included (`ban` then a link on `ana` links
+   the second `ana` of `banana`). A link whose text is not found is left out,
+   never placed elsewhere, and so is every link whose text occurs a different
+   number of times in the HTML text than in the plain copy (text the plain copy
+   hides, such as an email preheader), or more than 1,000 times, since its
+   occurrence cannot be told apart. A link right after `!` or a backslash in the
+   plain copy stays text, since `![` is an image and `\[` a literal bracket.
+5. **Output.** The matched text becomes `[text](url)`, with an `http(s)` URL
+   written as the browser opens it (WHATWG URL serialization, so a backslash reads
+   as `/` and a bare origin gains its `/`); one that does not parse leaves its text
+   plain. Inside the brackets, a run of whitespace becomes one space, so a link
+   whose text wraps across a line break becomes one link on one line; a markdown
+   link's text cannot hold a paragraph break. That is the one change to characters
+   the plain copy had. `[`, `]` and `\` in the text are escaped. In the URL, tabs
+   and line breaks are dropped, as a browser drops them from an `href`, and any
+   other whitespace or C0 or C1 control character is percent-encoded, so the
+   target stays one link on one line. The parentheses and a backslash are escaped
+   with a backslash, so the link keeps the exact URL the page linked. An `&` that
+   starts a character reference (`&copy;`) is written `\&`, so markdown does not
+   decode it and the target stays the URL the page linked, and a `|` is written
+   `\|`, so a GFM table does not end its cell inside the target.
+6. **Size.** Parsing and matching run on the main thread during the paste event,
+   so the paste keeps its plain text when the HTML or the plain copy is over
+   500,000 characters, or
+   when the link count times the length of the two texts is over 200,000,000
+   (each link's text is searched across both). A link text over 2,000 characters
+   is left plain.
 
 Starting from the plain copy, rather than converting the HTML, is what keeps the
 text outside the links as it is today. A miss gives today's behaviour.
@@ -127,9 +171,11 @@ text outside the links as it is today. A miss gives today's behaviour.
 ### A paste full of links
 
 A page with many links gains one URL per link, so the agent reads a longer message
-and the chip's content grows. That is the point of the change: the URLs are the
-content the sender lost. Links whose text is the URL, the common case in an email
-signature or a link list, add nothing. A paste that should go in without links is
+and the chip's content grows. The chip decision reads the pasted text without
+the links, so a paste becomes a chip exactly when it does today. The longer text
+is the point of the change: the URLs are the content the sender lost. Links
+whose text is the URL, the common case in an email signature or a link list, add
+nothing. A paste that should go in without links is
 one Cmd/Ctrl+Shift+V away.
 
 ### Where it applies

@@ -78,6 +78,7 @@ import {
   shouldCollapse,
   type PasteBlock,
 } from '../utils/pasteTokens'
+import { keepPastedLinksInDraft } from '../chat-core/composer/pasteLinks'
 import type { SendMode } from '../pages/chat/ChatSettings'
 import InlineMarkdownPlugin, { INLINE_MARKDOWN_THEME } from './InlineMarkdownPlugin'
 import { INPUT_DEFAULT_MAX_H } from './chat-input/sizing'
@@ -597,7 +598,10 @@ function InteractionPlugin({
           data.getData('vscode-editor-data'),
           fencePastedCode,
         )
-        const content = fenced ?? cleaned
+        const linked = forceRaw || fenced
+          ? cleaned
+          : keepPastedLinksInDraft(cleaned, data.getData('text/html'), expandAll(before, blocksRef.current), expandAll(after, blocksRef.current))
+        const content = fenced ?? linked
         if (onBlocksChange && !forceRaw && !showFullPastes && shouldCollapse(cleaned)) {
           const block: PasteBlock = {
             id: makePasteId(),
@@ -609,7 +613,7 @@ function InteractionPlugin({
           blocksRef.current = [...blocksRef.current, block]
           return true
         }
-        selection.insertRawText(fenced ? onOwnLines(fenced, before, after) : (cleaned || pasted))
+        selection.insertRawText(fenced ? onOwnLines(fenced, before, after) : (linked || pasted))
         return true
       },
       COMMAND_PRIORITY_HIGH,

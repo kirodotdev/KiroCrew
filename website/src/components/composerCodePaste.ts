@@ -178,7 +178,7 @@ const JAVA_FRAME = /^[ \t]+at [\w$]+(?:\.[\w$<>]+)+\(.*\)$/
 const NODE_FRAME = /^[ \t]+at (?:[\w$.<>[\] ]+ )?\(?(?:file:\/\/|\/|[A-Za-z]:\\|[\w.-]+\/)[^()\s]*:\d+:\d+\)?$/
 const DIFF_HUNK = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/
 /* A `! ` draft is a shell command (`terminalCommand` in hooks/useTerminalCommand.ts), not markdown. */
-const TERMINAL_DRAFT = /^\s*!(?:\s|$)/
+export const TERMINAL_DRAFT = /^\s*!(?:\s|$)/
 
 type FenceReason = 'editor-hint' | 'json' | 'shebang' | 'python-traceback' | 'stack-trace' | 'diff' | 'language'
 type PlainReason = 'too-short' | 'terminal-command' | 'inside-fence' | 'line-prefix' | 'has-fence' | 'editor-prose' | 'markdown' | 'not-code'
