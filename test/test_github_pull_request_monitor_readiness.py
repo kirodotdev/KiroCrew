@@ -814,3 +814,83 @@ def test_boolean_pull_request_number_is_a_malformed_primary_response() -> None:
     assert result.observation.status is MonitorObservationStatus.PROVIDER_ERROR
     assert result.observation.reason_code == "provider_malformed_response"
     assert len(runner.calls) == 1
+
+
+def _reviews(*rows: tuple[str, str]) -> dict[str, object]:
+    """``reviews`` as GitHub returns it, oldest first: ``(reviewer, state)`` rows."""
+    return {"nodes": [{"state": state, "author": {"login": who}} for who, state in rows]}
+
+
+@pytest.mark.parametrize(
+    ("decision", "reviews", "status", "reason"),
+    [
+        # A reviewer who cannot push: GitHub leaves the review out of reviewDecision.
+        (
+            None,
+            _reviews(("ann", "COMMENTED"), ("bob", "CHANGES_REQUESTED")),
+            "ACTIONABLE",
+            "changes_requested",
+        ),
+        ("", _reviews(("bob", "CHANGES_REQUESTED")), "ACTIONABLE", "changes_requested"),
+        (
+            "REVIEW_REQUIRED",
+            _reviews(("bob", "CHANGES_REQUESTED")),
+            "ACTIONABLE",
+            "changes_requested",
+        ),
+        # A later comment review does not lift it.
+        (
+            None,
+            _reviews(("bob", "CHANGES_REQUESTED"), ("bob", "COMMENTED")),
+            "ACTIONABLE",
+            "changes_requested",
+        ),
+        # The same reviewer approving, or the review dismissed, lifts it.
+        (
+            None,
+            _reviews(("bob", "CHANGES_REQUESTED"), ("bob", "APPROVED")),
+            "SUCCESS",
+            "review_ready",
+        ),
+        (
+            None,
+            _reviews(("bob", "CHANGES_REQUESTED"), ("bob", "DISMISSED")),
+            "SUCCESS",
+            "review_ready",
+        ),
+        # Another reviewer's approval does not.
+        (
+            None,
+            _reviews(("bob", "CHANGES_REQUESTED"), ("ann", "APPROVED")),
+            "ACTIONABLE",
+            "changes_requested",
+        ),
+        # A maintainer's approval does not lift a change request GitHub left out.
+        ("APPROVED", _reviews(("bob", "CHANGES_REQUESTED")), "ACTIONABLE", "changes_requested"),
+        # No standing change request: unchanged.
+        (None, _reviews(("ann", "APPROVED"), ("bob", "COMMENTED")), "SUCCESS", "review_ready"),
+        ("APPROVED", _reviews(("ann", "APPROVED")), "SUCCESS", "review_ready"),
+        # A row with no author login cannot lift, or stand for, anyone.
+        (
+            None,
+            {"nodes": [{"state": "CHANGES_REQUESTED", "author": None}]},
+            "SUCCESS",
+            "review_ready",
+        ),
+        ("REVIEW_REQUIRED", _reviews(), "PENDING", "review_required"),
+        # A shape this read cannot use changes nothing.
+        (None, {"nodes": [{"state": 7}, "x"]}, "SUCCESS", "review_ready"),
+        (None, {"nodes": None}, "SUCCESS", "review_ready"),
+    ],
+)
+def test_a_standing_change_request_missing_from_review_decision_is_actionable(
+    decision: str | None, reviews: dict[str, object], status: str, reason: str
+) -> None:
+    provider, _ = _provider(
+        _primary(reviewDecision=decision, reviews=reviews), _threads(nodes=None)
+    )
+
+    result = _probe_one(provider)
+
+    assert result.observation.status is MonitorObservationStatus[status]
+    assert result.observation.reason_code == reason
