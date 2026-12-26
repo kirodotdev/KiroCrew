@@ -53,7 +53,12 @@ def namespace_root(name: str) -> str:
     """
     from kiro_crew.apps.module_loader import _app_namespace_root
 
-    return _app_namespace_root(f"_seams_{name}")
+    return _app_namespace_root(_loader_app_name(name))
+
+
+def _loader_app_name(name: str) -> str:
+    """The name the module loader's per-app helpers know *name*'s adopted providers by."""
+    return f"_seams_{name}"
 
 
 class OwnIdRegistry:
@@ -177,8 +182,8 @@ def register_adopted_seams(name: str, registry: ModuleType) -> list[str]:
     trust, when the central execution decision refuses it, when governance or the
     admission policy refuses its activation (:func:`_activation_refusal`, with a
     denial row), or when its tree has no hook. The hook's own return value, when it is a list of strings, is what it could
-    not register, and each is logged. Raises what the import raises, for the caller
-    to log.
+    not register, and each is logged. A tree whose import or hook raises or exits is
+    rolled back and raises ``ImportError``, for the caller to log.
     """
     from kiro_crew.apps.builtin_adoption_gate import adopted_under_pin_trust
     from kiro_crew.apps.execution import app_execution_denied
@@ -196,11 +201,26 @@ def register_adopted_seams(name: str, registry: ModuleType) -> list[str]:
         logger.warning("app %s: its seam providers were not loaded: %s", name, refused)
         _audit_refusal(name, refused)
         return []
+    from kiro_crew.apps.module_loader import _app_module_snapshot, _rollback_app_modules
+
+    before = _app_module_snapshot(_loader_app_name(name))
+    registered = dict(registry._builtin_providers)
     try:
-        register = _load_hook(name, tree, registry.ADOPTED_SEAMS_HOOK)
-    except FileNotFoundError:
-        return []
-    answer = register(OwnIdRegistry(name, registry)) if _takes_registry(register) else register()
+        try:
+            register = _load_hook(name, tree, registry.ADOPTED_SEAMS_HOOK)
+        except FileNotFoundError:
+            return []
+        answer = (
+            register(OwnIdRegistry(name, registry)) if _takes_registry(register) else register()
+        )
+    except (Exception, SystemExit) as exc:
+        # A module or hook that exits fails this app's load; it does not end the
+        # gateway, as in ``module_loader.load_app_module``. KeyboardInterrupt still
+        # propagates. The synthetic packages it left behind go with the failed load,
+        # unless a provider it registered first still imports from them at call time.
+        if registry._builtin_providers == registered:
+            _rollback_app_modules(_loader_app_name(name), before)
+        raise ImportError(f"the seam providers of {name!r} failed to load: {ascii(exc)}") from exc
     problems = (
         [p for p in answer if isinstance(p, str)] if isinstance(answer, (list, tuple)) else []
     )
