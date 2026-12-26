@@ -1090,8 +1090,14 @@ def _opencode_side_config_dirs(env: Any) -> list[Path]:
     return dirs
 
 
-def _opencode_config_plugins(env: Any, work_dir: str) -> list[str]:
-    """Plugin entries declared in opencode config files or inline config for *env*."""
+def _opencode_config_plugins(
+    env: Any, work_dir: str, *, project_config_held: bool | None = None
+) -> list[str]:
+    """Plugin entries declared in opencode config files or inline config for *env*.
+
+    ``project_config_held`` is the launch's saved project-config decision when a
+    launch is checking its own session; ``None`` (preflight) asks the gate now.
+    """
     source: Mapping[str, str] = env if isinstance(env, Mapping) else {}
     found: list[str] = []
     paths: list[Path] = []
@@ -1120,9 +1126,12 @@ def _opencode_config_plugins(env: Any, work_dir: str) -> list[str]:
     try:
         # Match the launch's decision: a held project layer is disabled for both
         # read-back and spawn, so its config candidates cannot load plugins here.
-        project_config_held = project_config_gate.project_config_held(
-            work_dir, ACP_BACKEND_OPENCODE
-        )
+        # A launch passes the decision it saved, so config changes between the
+        # read-back and this check cannot hide a candidate the child will load.
+        if project_config_held is None:
+            project_config_held = project_config_gate.project_config_held(
+                work_dir, ACP_BACKEND_OPENCODE
+            )
         if not project_config_held:
             # The bounded ancestor walk must reach its project boundary. Otherwise a
             # config above the scanned window may still be loaded by OpenCode.
@@ -1185,7 +1194,13 @@ def _opencode_config_plugins(env: Any, work_dir: str) -> list[str]:
     return found
 
 
-def opencode_side_shadow_issue(env: Any, work_dir: str, *, has_config_plugins: bool = False) -> str:
+def opencode_side_shadow_issue(
+    env: Any,
+    work_dir: str,
+    *,
+    has_config_plugins: bool = False,
+    project_config_held: bool | None = None,
+) -> str:
     """Why an opencode Side Chat session may not trust its stated tool names, or ``""``.
 
     opencode's built-in names (``read``, ``grep``, ``glob``) prove a call only while
@@ -1198,12 +1213,15 @@ def opencode_side_shadow_issue(env: Any, work_dir: str, *, has_config_plugins: b
     Any of them keeps the side session from proving reads, so a side or thread turn
     refuses before session creation; the launch repeats the check for changes after
     preflight. Existing config files that cannot be safely read are unverified and
-    refuse too. Blocking: reads directories and config files only.
+    refuse too. ``project_config_held`` is the launch's saved project-config decision
+    when the launch calls this, so the project candidates the child will load are
+    always inspected; ``None`` (preflight) asks the gate now. Blocking: reads
+    directories and config files only.
     """
     found: list[str] = []
     if has_config_plugins:
         found.append("plugin(s) in the resolved config")
-    found.extend(_opencode_config_plugins(env, work_dir))
+    found.extend(_opencode_config_plugins(env, work_dir, project_config_held=project_config_held))
     try:
         if project_config_gate.project_scan_exhausted(work_dir, ACP_BACKEND_OPENCODE):
             found.append("unverified incomplete project code-dir scan")
@@ -1431,6 +1449,7 @@ class OpencodeLaunch(ProcessAdapter):
                 shadow_env,
                 session._spawn_work_dir,
                 has_config_plugins=session._harness_read_back().has_config_plugins,
+                project_config_held=self._disable_project_config,
             )
             if shadow_issue:
                 raise AcpSideConfinementRefused(

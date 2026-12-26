@@ -909,6 +909,17 @@ async def _run_side_turn(
             run_id,
             exc,
         )
+        try:
+            sel().log_api_access(
+                caller=slot._app or "dashboard",
+                operation="chat.side_turn",
+                outcome="denied",
+                source="side_confinement",
+                resources=f"slot={slot.key} run_id={run_id} code={exc.code}",
+                error=f"{exc.code}: {exc}",
+            )
+        except Exception:  # noqa: BLE001 — the refusal must reach the panel regardless
+            logger.debug("SEL audit unavailable for side-turn confinement refusal", exc_info=True)
         _broadcast(role="assistant", content=redact(str(exc)), is_error=True, final=True)
     except ReadOnlySpecError as exc:
         # Terminal for this turn, and never a fallback to the base agent: without

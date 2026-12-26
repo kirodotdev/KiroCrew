@@ -327,6 +327,73 @@ async def test_side_turn_refuses_when_the_readonly_spec_cannot_be_derived(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_side_turn_confinement_refusal_is_audited(tmp_path, monkeypatch):
+    """A confinement denial is recorded in SEL and still reaches the panel."""
+    from kiro_crew.dashboard.handlers import side as side_handlers
+    from kiro_crew.dashboard.side_confinement import SideConfinementError
+
+    async def _refuse(*args, **kwargs):
+        raise SideConfinementError("OpenCode Side Chat can't start: tool/read.ts")
+
+    monkeypatch.setattr(side_handlers, "side_confinement", _refuse)
+    sel_mock = MagicMock()
+    monkeypatch.setattr(side_handlers, "sel", lambda: sel_mock)
+    state = _make_state(tmp_path)
+    events = _capture_broadcasts(state)
+    parent = state.get_or_create_slot("parent")
+    parent._side = SideState(open=True, created_at="2026-01-01T00:00:00Z")
+    parent._side.append_user(_SIDE_QUESTION)
+    parent._side.last_run_id = "run-confined"
+    parent._side.is_complete = False
+    state.sessions.get_or_create = AsyncMock(
+        side_effect=AssertionError("must not create a session")
+    )
+
+    await _run_side_turn(state, parent, "run-confined", _SIDE_QUESTION, is_first_turn=True)
+
+    state.sessions.get_or_create.assert_not_awaited()
+    errors = [d for t, d in events if d.get("role") == "assistant" and d.get("is_error")]
+    assert errors and "OpenCode Side Chat can't start" in errors[-1]["content"]
+    denied = [
+        c.kwargs
+        for c in sel_mock.log_api_access.call_args_list
+        if c.kwargs.get("outcome") == "denied"
+    ]
+    assert denied and denied[0]["operation"] == "chat.side_turn"
+    assert denied[0]["source"] == "side_confinement"
+    assert "side_confinement_refused" in denied[0]["error"]
+
+
+@pytest.mark.asyncio
+async def test_side_turn_confinement_refusal_survives_an_audit_failure(tmp_path, monkeypatch):
+    """The panel gets the terminal refusal even when SEL cannot record it."""
+    from kiro_crew.dashboard.handlers import side as side_handlers
+    from kiro_crew.dashboard.side_confinement import SideConfinementError
+
+    async def _refuse(*args, **kwargs):
+        raise SideConfinementError("OpenCode Side Chat can't start: tool/read.ts")
+
+    def _no_audit():
+        raise RuntimeError("SEL never warmed")
+
+    monkeypatch.setattr(side_handlers, "side_confinement", _refuse)
+    monkeypatch.setattr(side_handlers, "sel", _no_audit)
+    state = _make_state(tmp_path)
+    events = _capture_broadcasts(state)
+    parent = state.get_or_create_slot("parent")
+    parent._side = SideState(open=True, created_at="2026-01-01T00:00:00Z")
+    parent._side.append_user(_SIDE_QUESTION)
+    parent._side.last_run_id = "run-confined-audit"
+    parent._side.is_complete = False
+
+    await _run_side_turn(state, parent, "run-confined-audit", _SIDE_QUESTION, is_first_turn=True)
+
+    errors = [d for t, d in events if d.get("role") == "assistant" and d.get("is_error")]
+    assert errors and "OpenCode Side Chat can't start" in errors[-1]["content"]
+    assert errors[-1].get("final") is True
+
+
+@pytest.mark.asyncio
 async def test_side_turn_rebinds_a_retained_session_whose_binding_changed(
     tmp_path, monkeypatch, _published_readonly_spec
 ):

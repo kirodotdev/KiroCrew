@@ -1650,9 +1650,7 @@ def build_permission_event(
                 if isinstance(_resolved_raw_params, dict)
                 else None
             )
-            if isinstance(_opencode_target, str) and os.path.isabs(
-                os.path.expanduser(_opencode_target)
-            ):
+            if isinstance(_opencode_target, str) and os.path.isabs(_opencode_target):
                 _harness_builtin_tool = _opencode_policy
                 if tool_kind == "search":
                     tool_kind = "read"

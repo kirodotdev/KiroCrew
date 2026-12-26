@@ -755,6 +755,26 @@ def test_the_routing_read_back_runs_off_the_event_loop(monkeypatch, tmp_path) ->
     assert rig.ran_off_the_loop("verify"), "the routing read-back ran on the event loop"
 
 
+def test_the_side_shadow_check_is_told_the_launch_project_config_decision(
+    monkeypatch, tmp_path
+) -> None:
+    """A side launch's saved project-config decision reaches the final shadow check."""
+    from kiro_crew.agent_sdk import project_config_gate
+
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path)
+    rig.client._side_read_only = True
+    seen: list[dict] = []
+
+    def _shadow(env, work_dir, **kwargs):
+        seen.append(kwargs)
+        return ""
+
+    monkeypatch.setattr(opencode_mod, "opencode_side_shadow_issue", _shadow)
+    monkeypatch.setattr(project_config_gate, "project_config_held", lambda work_dir, backend: False)
+    rig.run()
+    assert seen and seen[0].get("project_config_held") is False
+
+
 def test_the_sandbox_floor_is_checked_before_any_child_is_started(monkeypatch, tmp_path) -> None:
     """The preflight runs BEFORE the read-back, not after.
 

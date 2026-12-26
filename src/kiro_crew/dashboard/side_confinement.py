@@ -77,6 +77,9 @@ async def _opencode_side_issue(project: str | None) -> str:
 class SideConfinementError(RuntimeError):
     """A side/thread turn whose harness cannot safely establish its read-only posture."""
 
+    #: Stable reason recorded in the SEL denial audit; the message is user-worded.
+    code = "side_confinement_refused"
+
 
 #: Harness -> the binding label that records its confined side/thread session.
 _SIDE_READ_ONLY_BINDING = {

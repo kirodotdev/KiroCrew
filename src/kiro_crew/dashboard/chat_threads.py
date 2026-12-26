@@ -1359,6 +1359,21 @@ async def _thread_turn_body(
             mid,
             exc,
         )
+        try:
+            sel().log_api_access(
+                caller=slot._app or "dashboard",
+                operation="thread_reply",
+                outcome="denied",
+                source="side_confinement",
+                resources=f"slot={slot.key} code={exc.code}",
+                error=f"{exc.code}: {exc}",
+            )
+        except Exception:
+            logger.warning(
+                "Thread turn: confinement refusal not audited for slot=%s",
+                slot.key,
+                exc_info=True,
+            )
         _final(redact(str(exc)), is_error=True)
     except ReadOnlySpecError as exc:
         logger.warning(
