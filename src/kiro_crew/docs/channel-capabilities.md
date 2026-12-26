@@ -126,6 +126,15 @@ prompt and waits:
 
 An unanswered prompt is **denied**, never approved — the timeout never means yes.
 
+The agent does not stop for that time. After 30 seconds (or after the whole window,
+when you set your own `agent.tool_approval_timeout_secs`) it goes on with work that
+does not need the call, and the prompt stays open. When you approve, the agent makes
+the same call again, which then runs. On Slack, Discord and Telegram the prompt stays
+open for up to 2 hours; past the time above it closes when you send the next message,
+so your message does not wait for it. On Teams, Webex and WhatsApp it closes after the
+300 seconds. On WhatsApp, answer with the number once the agent has gone on: a "yes"
+is then a message to the agent. A gateway restart closes open prompts.
+
 **WeCom, Weixin, iMessage and Feishu never prompt.** None of them can render
 approve/deny controls, so in `interactive` mode a tool needing permission is
 refused straight away: nothing is posted and there is no window to answer in. The

@@ -10,7 +10,7 @@ import asyncio
 import importlib
 import logging
 from functools import partial
-from typing import Any, Callable
+from typing import Any, Callable, Collection
 
 from kiro_crew.apps import hook_load_backoff
 from kiro_crew.apps.context import AppContext, build_app_context, manifest_declares_routes
@@ -182,13 +182,16 @@ class LifecycleDispatcher:
                 invoked.append(name)
         return invoked
 
-    async def dispatch_shutdown(self, enabled_apps: list[dict[str, Any]]) -> list[str]:
+    async def dispatch_shutdown(
+        self, enabled_apps: list[dict[str, Any]], skip: Collection[str] = ()
+    ) -> list[str]:
         """Join startup ownership, then call shutdown hooks in reverse order.
 
         Every enabled app participates in one concurrent ownership sweep, even
         when it has no shutdown hook. Starting all waits before awaiting any one
         app keeps the sweep within a single gateway-shutdown deadline rather than
-        multiplying that deadline by the number of apps.
+        multiplying that deadline by the number of apps. The hook of an app named in
+        *skip* is not called.
 
         Returns list of app names whose hooks were invoked successfully.
         """
@@ -215,7 +218,7 @@ class LifecycleDispatcher:
                     name,
                 )
                 continue
-            if not hook_path:
+            if not hook_path or name in skip:
                 continue
             ctx = await self._prepare_context(app_info, phase="shutdown")
             success = await self._invoke(name, hook_path, ctx, phase="shutdown")

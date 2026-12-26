@@ -1182,6 +1182,7 @@ def test_the_build_child_opens_no_console_window(tmp_path: Path, monkeypatch) ->
 
 
 def test_the_spawn_is_the_child_tied_to_the_gateway(tmp_path: Path, monkeypatch) -> None:
+    from kiro_crew.embeddings_child import parent_identity_argv
     from kiro_crew.platform_compat import isolated_python_argv
 
     seen: dict = {}
@@ -1198,7 +1199,7 @@ def test_the_spawn_is_the_child_tied_to_the_gateway(tmp_path: Path, monkeypatch)
         "build",
         str(db),
         str(out),
-        str(gl.os.getpid()),
+        *parent_identity_argv(),
     )
     assert seen["stdin"] is subprocess.PIPE
     assert seen["env"] == {**gl.os.environ, **gl.ONE_THREAD_ENV}

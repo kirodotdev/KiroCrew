@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
+from real_data_home import refuse_real_home
 
 from kiro_crew.atomic_write import on_event_loop
 from kiro_crew.dashboard.slot_ownership import slot_ownership_middleware
@@ -41,7 +42,9 @@ def pin_harness_choice(**choices: str) -> None:
     from kiro_crew.acp_backends import backend_to_stored
     from kiro_crew.config.loader import _invalidate_config_cache, config_path
 
+    refuse_real_home()
     path = config_path()
+    refuse_real_home(path)  # what is written, when a test patched the resolver
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     agent = data.setdefault("agent", {})
     for key, backend in choices.items():

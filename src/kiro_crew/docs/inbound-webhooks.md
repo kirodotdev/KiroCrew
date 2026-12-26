@@ -1069,6 +1069,10 @@ or a pytest run banner, because two of them can frame a title between them.
 (`hook:<hook_id>`; from a Bot's session, `hook:<store_id>:<hook_id>`) and
 the webhook URL to hand to the external system. An Incognito or Temporary session
 is refused: `hook registration is disabled for Incognito and Temporary sessions`.
+On a gateway that has a remote credential on record (`kirocrew grants create-remote`;
+an expired one counts until you revoke it), a call that names no session is refused
+too, with `remote_credential_caller`. So is one made while the gateway cannot be asked.
+With no such credential, a call that names no session registers an ordinary hook.
 Registrations live in `~/.kiro/crew/hooks.json`, written under an exclusive lock
 with an atomic replace, and are keyed by hook id — registering the same id again
 overwrites the previous summary. A registration is not consumed by a call; it
@@ -1213,6 +1217,7 @@ That is why the transport gate exists, and why you should not dismantle it:
 
 ## See also
 
+- [Watches](event-watches.md): for a system that cannot call you, Kiro Crew checks it
 - [Security model](security-model.md#what-trust-and-yolo-ask): what Trust and YOLO still ask for
 - [Memory and learning](memory-and-learning.md): what Kiro Crew remembers otherwise
 - [Scheduled jobs](cron-and-scheduling.md): the same wake-up, on a clock

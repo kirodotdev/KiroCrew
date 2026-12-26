@@ -38,6 +38,11 @@ from kiro_crew.memory_stores import (
     is_host_local_store_state,
     memory_store_namespace_lock,
 )
+from kiro_crew.settings_swap import (
+    NEVER_ABSENT,
+    install_settings_file,
+    put_back_settings_file,
+)
 from kiro_crew.skill_usage import SKILL_USAGE_FILENAME
 from kiro_crew.snapshot_archive import (
     _bundle_carries_named_stores,
@@ -515,6 +520,16 @@ def _backup_and_copy(
             # would delete the live copy.
             (backup / f).parent.mkdir(parents=True, exist_ok=True)
             live.parent.mkdir(parents=True, exist_ok=True)
+            if f in NEVER_ABSENT:
+                install_settings_file(
+                    live,
+                    backup / f,
+                    _read_at(None, str(snap / f)),
+                    fds=None,
+                    fill=f in fill_only,
+                    reached=functools.partial((set() if installed is None else installed).add, f),
+                )
+                continue
             # Past the skip, so this file WILL be mutated. Recorded now, before the move
             # below, so a crash mid-write still leaves the name known to have been reached
             # -- and, just as importantly, a file skipped above is never recorded at all.
@@ -1676,7 +1691,11 @@ def _restore_everything_from_rollback(
         saved = store_backup if rel == MEMORY_STORES_DIR_NAME and store_backup else backup / rel
         target = mc / rel
         try:
-            if platform_compat.is_link_or_junction(saved):
+            if rel in NEVER_ABSENT and (
+                os.path.lexists(saved) or (target.is_file() and not target.is_symlink())
+            ):
+                put_back_settings_file(saved, target)
+            elif platform_compat.is_link_or_junction(saved):
                 # FIRST, because both tests below DEREFERENCE: a relative symlink moved into
                 # the rollback directory stops resolving, so it would match no branch.
                 # `_backup_and_copy` moves symlinked core FILES aside on purpose.

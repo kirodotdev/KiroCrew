@@ -340,7 +340,7 @@ it, not inside an `error` object.
 
 ### Connection calls
 
-Level 115. Your app can call tools on a Connection the person already has (Settings →
+Level 116. Your app can call tools on a Connection the person already has (Settings →
 Connections), with the sign-in Kiro Crew holds for it, without ever holding the token.
 Name each tool on each Connection in the manifest:
 
@@ -2946,6 +2946,22 @@ claim:
 if not request.get("app"):
     denied = await ctx.require_owner(request, "save_item")
 ```
+
+On a Shared Crew a teammate has the owner's rights, so the gate lets them pass. Level 115
+adds `host_only=True`, which refuses them too. Use it for two reasons only, the ones Kiro
+Crew has for its own routes: the action is a security setting (who reaches the Crew, what
+an agent may do, credentials, the account a host runs with), or it destroys something of
+the owner's that nothing can restore. An important or a costly action is no reason. An
+older host raises `TypeError` for the argument, and without it the gate lets a teammate
+pass, so refuse the action there:
+
+```python
+if getattr(ctx, "sdk_level", 0) < 115:
+    return web.json_response({"error": "owner authorization required", "code": "owner_only"}, status=403)
+denied = await ctx.require_owner(request, "register_account", host_only=True)
+```
+
+Your page should not offer a teammate a control that is then refused.
 
 No permission gates it, because it only removes access. On a host without it, refuse
 the write (fail closed) rather than allow it:

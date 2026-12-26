@@ -850,7 +850,7 @@ def _read_config_for_edit() -> str:
     window, so the edit's reads do too.
     """
     path = config_path()
-    return retry_read_sharing_window(lambda: read_endorsed_config_text(path), path)
+    return retry_read_sharing_window(lambda: read_endorsed_config_text(path, any_depth=True), path)
 
 
 def _edit_config_endorsed(editor: str) -> None:

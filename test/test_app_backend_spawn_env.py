@@ -67,8 +67,16 @@ class TestBootAdmissionRevet:
         assert "evil-app" not in result
         assert "evil-app" not in started
 
-    def test_builtin_still_boots_under_require_signature(self, tmp_path, app_env, monkeypatch):
+    @pytest.mark.parametrize("ships", [True, False])
+    def test_builtin_still_boots_under_require_signature(
+        self, tmp_path, app_env, monkeypatch, ships
+    ):
+        """One whose copy ships here; an install record that says so is not enough."""
         bmod, started = self._boot_env(monkeypatch)
+        monkeypatch.setattr(
+            "kiro_crew.apps.execution.shipped_builtin_app_root",
+            lambda _name: tmp_path if ships else None,
+        )
         (app_env / "app_admission.json").write_text(
             json.dumps(
                 {
@@ -95,7 +103,7 @@ class TestBootAdmissionRevet:
         )
         bmod.start_enabled_app_backends()
         # Builtin is exempt from the gate — start_app_backend was invoked for it.
-        assert "core-builtin" in started
+        assert ("core-builtin" in started) is ships
 
     def test_backends_spawn_in_one_wave_with_the_bound_port_set(
         self, tmp_path, app_env, monkeypatch

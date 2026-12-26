@@ -74,6 +74,11 @@ _REQUESTS: Final = "/v1/crew/owner/grant-requests"
 _BOTS_CHAT: Final = "bots:chat"
 #: The memory settings an approval may name, as the route accepts them.
 MEMORY_SETTINGS: Final = ("read", "read_write", "none")
+#: The scopes ``create-remote`` may name, as the route accepts them
+#: (``crew_api_owner_remote.SCOPES``), and the days it accepts.
+REMOTE_SCOPES: Final = ("responses:write", "approvals:answer", "bots:manage", "owner:read")
+REMOTE_DAYS: Final = 30
+REMOTE_DAYS_MAX: Final = 90
 #: Line and paragraph separators that safe_terminal_line leaves as written.
 #: Format characters go through drop_format_chars; tabs become spaces in _shown.
 _NEVER_SHOWN: Final = frozenset({"Zl", "Zp"})

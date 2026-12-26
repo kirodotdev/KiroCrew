@@ -1112,6 +1112,10 @@ class WhatsAppRenderer(Renderer):
             abandon_approval(self._approval_session_key, request_id)
             raise
 
+    async def on_person_wait(self) -> None:
+        # The text goes out by the throttled flush already armed for it.
+        await self._pause_typing()
+
     async def _announce_approval_timeout(self) -> None:
         """Resolve the prompt in place when the window closed with no answer.
 

@@ -236,6 +236,8 @@ class DiscordRenderer(Renderer):
         # Set while the turn waits on a human approval, so the stall watchdog
         # does not mark a turn that is behaving correctly.
         self._ladder_paused = False
+        # Set while the agent is done for now and the turn waits for an open card.
+        self._person_wait = False
         # When discord.show_thinking is on, reasoning is surfaced as its own
         # subtext note. Off (the default) it is never accumulated at all.
         self._show_thinking = show_thinking
@@ -1576,6 +1578,7 @@ class DiscordRenderer(Renderer):
 
     # Bound from renderer_status: typing, reactions, footers.
     on_turn_start = _renderer_status.on_turn_start
+    on_person_wait = _renderer_status.on_person_wait
     _ensure_ladder = _renderer_status._ensure_ladder
     _set_phase = _renderer_status._set_phase
     _note_progress = _renderer_status._note_progress

@@ -255,9 +255,10 @@ class WaveDigestCoordinator(ManagerComponent):
         # and there is no wave to strand. Announcing a synthetic member would start a
         # continuation turn on the parent that nobody marked as a card's.
         from kiro_crew.dashboard import card_send
+        from kiro_crew.remote_turn import is_turn
 
-        if parent_session_key and card_send.card_turn_running(parent_session_key):
-            logger.debug("lost submission %s ignored: its parent runs a card turn", batch_id)
+        if is_turn(parent_session_key) or card_send.card_turn_running(parent_session_key):
+            logger.debug("lost submission %s ignored: its parent may start none", batch_id)
             return
         _bs = self._manager._batch_submitted.setdefault(batch_id, [0, max(0, int(batch_total))])
         _bs[0] += 1

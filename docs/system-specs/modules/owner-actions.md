@@ -270,7 +270,8 @@ and `for_app` whole, never clipped.
 its tools attached for another app, attached or since detached:
 `{"hosts": [{"job_id", "for_app", "destination", "label", "state", "detached_at"}]}`,
 `state` `attached` or `detached`. It reads `attach["asked_by"]`, which the attach writes
-from the asking tool's app as core resolved it; a page's own `page_app` claim never lists a
+from the asking tool's app as core resolved it, and `attach["asked_install"]`, so an app
+installed later under the name is told of none of its predecessor's; a page's own `page_app` claim never lists a
 host, and neither does another app's attach. The same `=/api/hosts/attached` entry allows
 it, or the kind in the app's `ownerActions`.
 

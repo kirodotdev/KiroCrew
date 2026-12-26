@@ -2695,7 +2695,8 @@ another value the run waits each card out. With no answer by then:
   the dashboard's is retired as expired: nobody's no is recorded.
 
 A call that cannot be told from another (a native child's, one whose arguments the harness did
-not state whole, one that acts on a screen, a Claude shell command) keeps the whole wait.
+not state whole, one that acts on a screen Crew cannot name, a Claude shell command:
+`deferred_approvals.agents_call_key`) keeps the whole wait.
 Pinned by `test_late_approvals.py`.
 
 **The mode the run follows.** Beside that ladder, `Policy.mode`

@@ -138,6 +138,8 @@ from kiro_crew.dashboard.file_api.browse import (  # noqa: F401
     _browse_parent,
     _create_browse_dir_sync,
     _is_windows_drive_root,
+    _PartialListing,
+    _scan_sorted,
     api_browse_create_dir,
 )
 from kiro_crew.dashboard.file_api.channel_upload import (  # noqa: F401
@@ -615,6 +617,13 @@ def _subagent_parent_session_key(state: DashboardState, session_key: str) -> str
     return ""
 
 
+def _slack_post_sender(sender: str) -> contextlib.AbstractContextManager[None]:
+    """``slack.sent_log.posted_by``, loaded with the first Slack upload, not on the start path."""
+    from kiro_crew.slack import sent_log
+
+    return sent_log.posted_by(sender)
+
+
 def _sel():
     """Late-binding _sel() for test monkeypatch compatibility."""
     import kiro_crew.dashboard.handlers as _pkg  # noqa: F811
@@ -751,16 +760,29 @@ _WALK_TIME_BUDGET_SECS = 10.0
 _WALK_DEADLINE_STRIDE = 512
 
 
-#: The monotonic clock ``_walk_file_search`` reads for its wall-clock budget,
-#: named on the module (the facade every owner function resolves against) rather
-#: than called as ``time.monotonic`` inline. A deadline test drives the walk's
-#: clock deterministically by patching THIS name -- advancing it per yielded
-#: directory so the budget crosses on a chosen directory -- which touches only
-#: the walk and leaves the stdlib ``time`` module untouched for the event loop
+#: The monotonic clock ``_walk_file_search`` reads for its wall-clock budget, and
+#: the browse listings for ``_BROWSE_DEADLINE_SECS``, named on the module (the
+#: facade every owner function resolves against) rather than called as
+#: ``time.monotonic`` inline. A deadline test drives that clock deterministically
+#: by patching THIS name -- advancing it per directory or entry so the budget
+#: crosses on a chosen one -- which touches only those two readers and leaves the
+#: stdlib ``time`` module untouched for the event loop
 #: and every other test (tests-are-deterministic). ``time.monotonic`` is a
 #: facade name no owner captures, so the patch cannot silently miss a caller.
 def _walk_monotonic() -> float:
     return time.monotonic()
+
+
+#: How long one ``/api/browse-dirs`` or ``/api/browse-files`` listing asked with
+#: ``deadline=1`` may hold its transfer-pool worker. Only the dashboard's own client
+#: asks for it: an app or another API caller may wait longer, so it keeps the whole
+#: listing. The dashboard gives up on a picker or panel read after
+#: 10 s (``BROWSE_FILES_TIMEOUT_MS`` in ``website/src/api/client/files.ts``),
+#: counted from before the request even queued for a worker, so a listing past
+#: this deadline is one no dashboard reader is still waiting for. The entry loop
+#: stops there and answers with what it kept. It reads ``_walk_monotonic``, so a
+#: deadline test drives it the same way. Module-level so a test can shrink it.
+_BROWSE_DEADLINE_SECS = 10.0
 
 
 # Hard ceiling on the caller-supplied ``limit`` of /api/file-search. The walk
@@ -1275,11 +1297,19 @@ async def api_browse_dirs(request: web.Request) -> web.Response:
     skip = {".git", "node_modules", "__pycache__", ".cache", ".venv", "venv", "env", ".kirocrew", ".kiro", ".aim"}
     skip |= _HIDDEN_TOOL_DIRS
     try:
-        dirs = await _run_path_probe(_browse_dirs_sync, base, skip, transfer=True)
+        # Only a caller that gives up at the dashboard's read deadline asks for the
+        # bounded listing; an app or API caller keeps the whole listing.
+        listing: Callable[..., list[dict]] = _browse_dirs_sync
+        if request.query.get("deadline") == "1":
+            listing = functools.partial(_browse_dirs_sync, bounded=True)
+        dirs = await _run_path_probe(listing, base, skip, transfer=True)
     except _PathProbeBusy:
         return _probe_busy_response(resource=base, operation="browse_dirs", caller=caller)
     _sel().log_api_access(caller=caller, operation="browse_dirs", outcome="allowed", resources=base)
-    return web.json_response({"path": base, "parent": _browse_parent(base), "dirs": dirs})
+    payload: dict[str, object] = {"path": base, "parent": _browse_parent(base), "dirs": dirs}
+    if getattr(dirs, "truncated", False):
+        payload["truncated"] = True
+    return web.json_response(payload)
 
 
 #: A HEAD file is one short line; cap the read so a hostile symlink to something
@@ -1325,13 +1355,25 @@ async def api_browse_files(request: web.Request) -> web.Response:
     skip = {".git", "node_modules", "__pycache__", ".cache", ".venv", "venv", "env", ".kirocrew", ".kiro", ".aim", "build", "dist", ".next"}
     skip |= _HIDDEN_TOOL_DIRS
     try:
+        listing: Callable[..., tuple[list[dict], list[dict]]] = _browse_files_sync
+        if request.query.get("deadline") == "1":
+            # The same opt-in as browse-dirs above.
+            listing = functools.partial(_browse_files_sync, bounded=True)
         dirs, files = await _run_path_probe(
-            _browse_files_sync, base, skip, request.query.get("hidden") == "1", transfer=True
+            listing, base, skip, request.query.get("hidden") == "1", transfer=True
         )
     except _PathProbeBusy:
         return _probe_busy_response(resource=base, operation="browse_files", caller=caller)
     _sel().log_api_access(caller=caller, operation="browse_files", outcome="allowed", resources=base)
-    return web.json_response({"path": base, "parent": _browse_parent(base), "dirs": dirs, "files": files})
+    payload: dict[str, object] = {
+        "path": base,
+        "parent": _browse_parent(base),
+        "dirs": dirs,
+        "files": files,
+    }
+    if getattr(dirs, "truncated", False) or getattr(files, "truncated", False):
+        payload["truncated"] = True
+    return web.json_response(payload)
 
 
 # ── /api/file-sheet: xlsx → JSON cell grid (file_api/sheet.py) ───────────────

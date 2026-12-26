@@ -436,6 +436,8 @@ async def _stop_services_and_sessions(
         from kiro_crew.channel_host.inbox_worker import stop_inboxes
 
         await stop_inboxes(self)
+    if wakes := getattr(self, "_wakes", None):
+        await wakes.stop()
 
     # Stop the pooled MCP gateway broker + its backends. gatewayd is
     # spawned with start_new_session (and no PR_SET_PDEATHSIG), so it and its
@@ -1129,7 +1131,8 @@ _MARKER_WRITE_WAIT_SECS = 5.0
 # that thread's own bounds -- two SEL flushes (``_HARD_EXIT_FLUSH_TIMEOUT_SECS``,
 # 3 s each), the session log's drain (about 7 s), the trace span flush
 # (``EXIT_FLUSH_SECS``, 5 s), the member event-log drain (``SHUTDOWN_DRAIN_SECONDS``,
-# 5 s) and the gateway.log drain (2 s) -- with room for the orphan sweep, which has
+# 5 s), the Slack post record's drain (``sent_log.SHUTDOWN_DRAIN_SECONDS``, 2 s) and
+# the gateway.log drain (2 s) -- with room for the orphan sweep, which has
 # no bound of its own, so it only ever cuts a step that has overrun.
 _FORCE_EXIT_DEADLINE_SECS = 30.0
 #: How long the first Ctrl+C waits for its user-stop mark before the stop starts.

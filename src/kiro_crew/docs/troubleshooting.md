@@ -664,7 +664,7 @@ dropped, compacts as an ordinary KAS chat does (above). If compaction fires ofte
   transcript on screen stays whole. It does not change a Claude Code chat,
   which always compacts in place, an idle compaction, which always runs
   native, a KAS chat that follows the global threshold, where KAS summarizes on its
-  own (see above), or a KAS chat the background compaction preview covers,
+  own (see above), or a KAS chat background compaction covers,
   where Crew writes a summary in the background and switches sessions between
   turns. When the fresh session would not free enough context, or is not
   allowed (another chat type, held background work), native compaction runs

@@ -18,7 +18,9 @@
  * install result — the SSE stream reports a refused install as a `done` payload
  * carrying the code, not as a rejection.
  */
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import StatusNotice from '../StatusNotice'
 import { useQueryClient } from '@tanstack/react-query'
 import { Bot, Cloud, Code2, Cpu, EyeOff, GitBranch, GitPullRequest, Globe, KeyRound, Loader2, MessagesSquare, Monitor, MousePointerClick, Plug, RotateCcw, Server, ShieldAlert, Terminal, Webhook, Workflow, Wrench } from 'lucide-react'
 import { recipeLines } from './browserRecipes'
@@ -26,6 +28,7 @@ import { BrowserRecipeList } from './BrowserRecipeList'
 
 import { connectionCallLabel } from './connectionCallLabel'
 import { api } from '../../api/client'
+import { queryClient } from '../../api/queryClient'
 import { isNotFoundError } from '../../api/apiError'
 import Modal from '../Modal'
 import ErrorNotice from '../ErrorNotice'
@@ -824,6 +827,7 @@ export default function TrustAppModal({
   // so the button is off for exactly that long: a retry while unreachable can
   // only fail the same way. Cancel stays on. Only the not-saved state: it is the
   // one whose copy names the wait.
+  const trustHeld = useOwnerOnlyAction('security_policy.write', queryClient)
   const retryWaitsForGateway = state === 'failed_generic' && !gatewayConnected
   // When the refusal turns permanent the footer swaps Cancel + confirm for Close.
   // The user's focus was on the confirm button they just pressed; unmounting it
@@ -858,7 +862,7 @@ export default function TrustAppModal({
             <Btn onClick={onCancel} disabled={pending}>
               {i18nT('components.appstore.trustAppModal.cancel')}
             </Btn>
-            <Btn primary onClick={onConfirm} disabled={pending || retryWaitsForGateway}>
+            <Btn primary onClick={onConfirm} disabled={pending || retryWaitsForGateway || trustHeld}>
               {/* Each path names what confirming runs. A first install only
                   installs (the app lands switched off), so its labels name the
                   trust alone, never "and enable"; an Update names the update.
@@ -889,6 +893,7 @@ export default function TrustAppModal({
     >
       {app && (
         <div className="flex flex-col gap-3.5 text-[13px]">
+          {trustHeld && <StatusNotice tone="info" message={i18nT('sharedCrew.owner_only')} />}
           {/* The switch changes where the app comes from: the local-folder copy
               is replaced by the repository's, and its trust follows the
               repository. Above the list so a phone shows it without scrolling. */}

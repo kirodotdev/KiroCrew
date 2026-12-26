@@ -721,7 +721,7 @@ async def handle_disable_app(request: web.Request) -> web.Response:
         await _stop_crew_api_turns(request, name)
 
         # Run builtin on_disable hook if available. `name` is the manifest name
-        # (hyphenated, e.g. `aws-control`) while `BUILTIN_NAMES` and the
+        # (hyphenated, e.g. `my-app`) while `BUILTIN_NAMES` and the
         # package dirs use underscores, so the membership test and the import both
         # need the normalized form — without it this hook is unreachable for every
         # multi-word builtin.

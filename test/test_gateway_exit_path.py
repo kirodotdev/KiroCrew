@@ -37,6 +37,7 @@ from kiro_crew import session as session_mod
 from kiro_crew import skill_usage
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.slack import gateway as gw
+from kiro_crew.slack import sent_log
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 from kiro_crew.tracing import provider as tracing_provider
 
@@ -448,6 +449,7 @@ def test_the_deadline_never_cuts_a_drain_keeping_to_its_bound() -> None:
         + pre_exec_stops.QUEUED_WRITE_DRAIN_DEADLINE_SECS
         + tracing_provider.EXIT_FLUSH_SECS
         + eventlog_hooks.SHUTDOWN_DRAIN_SECONDS
+        + sent_log.SHUTDOWN_DRAIN_SECONDS
         + 2.0
     )
     assert gw._FORCE_EXIT_DEADLINE_SECS > bounds

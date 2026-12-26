@@ -36,8 +36,6 @@ IMPORT_SITES = (
     "kiro_crew.knowledge.retrieval",
     "kiro_crew.metrics.inventory_gauges",
     "kiro_crew.dashboard.handlers.kiro_usage_api",
-    "kiro_crew.apps.builtins.aws_control.backend.backup",
-    "kiro_crew.apps.builtins.aws_control.backend.backup_parts.conversations",
 )
 
 REPO_SRC = Path(__file__).resolve().parents[1] / "src"
@@ -141,7 +139,7 @@ SHARED_DATABASE_OPENERS = (
     "kiro_cli.py",
     "kiro_prerequisite_identity.py",
     "kiro_prerequisite_identity_store.py",
-    "apps/builtins/aws_control/backend/backup_parts/conversations.py",
+    "apps/host_export_conversations.py",
     "dashboard/handlers/kiro_usage_api.py",
     # The memory graph reads a member's memory.db in the gateway while the store is open.
     "memory_graph_layout.py",

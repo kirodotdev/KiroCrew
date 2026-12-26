@@ -373,6 +373,20 @@ async def test_a_teammates_press_on_a_grant_card_is_refused_in_every_chat(
     assert ran == [] and store.aborted == 1
 
 
+@pytest.mark.asyncio
+async def test_a_grant_cards_plan_is_refused_in_the_grants_own_words(monkeypatch) -> None:
+    from kiro_crew.owner_actions import cards
+    from kiro_crew.shared_crew import teammate_access
+
+    monkeypatch.setattr(teammate_access, "is_shared_crew_teammate", lambda _request: True)
+    step = {"method": "POST", "path": route.GRANTS_PATH, "body": {}}
+    rec = {**_grant_card("s1"), "plan": {"apply": [step]}}
+    slots = {"s1": _chat("s1", bot=False)}
+    status, body, ran, _store = await _press(monkeypatch, rec, route.GRANTS_PATH, slots)
+    assert (status, body["code"], body["error"]) == (403, "owner_only", cards.GRANT_OWNER_ONLY)
+    assert ran == []
+
+
 def test_only_the_grant_card_is_the_machine_owners_alone() -> None:
     from kiro_crew.change_card_owner_kinds import KIND_REVOKE
     from kiro_crew.owner_actions import cards

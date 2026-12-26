@@ -18,6 +18,7 @@
  * - `SecurityPanelGovernance.tsx`: Governance policy
  * Callers import from this file; an owner never imports it.
  */
+import OwnerOnly from '../../components/OwnerOnly'
 import React, { Suspense, lazy, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -308,7 +309,9 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
               </SettingsSection>
             )}
             {key === 'soft_confirm' && <SoftConfirmSection />}
-            {key === 'rules' && <DeniedCommandsSection draft={denyDraft} onDraftChange={setDenyDraft} noteDraft={denyNoteDraft} onNoteDraftChange={setDenyNoteDraft} />}
+            {key === 'rules' && (
+              <DeniedCommandsSection draft={denyDraft} onDraftChange={setDenyDraft} noteDraft={denyNoteDraft} onNoteDraftChange={setDenyNoteDraft} />
+            )}
             {key === 'tailnet' && (
               <SettingsSection title={i18nT('pages.settings.securityPanel.tailnet_section')}>
                 <TailnetOriginCard />
@@ -316,7 +319,7 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
             )}
             {key === 'apps' && (
               <SettingsSection title={i18nT('pages.settings.securityPanel.third_party_apps_section')} hint={i18nT('pages.settings.securityPanel.trustedApps.description')}>
-                <ThirdPartyAppsCard />
+                <OwnerOnly action="security_policy.write" askAgent><ThirdPartyAppsCard /></OwnerOnly>
               </SettingsSection>
             )}
             {key === 'registries' && (
@@ -325,13 +328,13 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
               </SettingsSection>
             )}
             {key === 'redaction' && <RedactionSection />}
-            {key === 'bodyFields' && <BodyFieldsSection />}
+            {key === 'bodyFields' && <OwnerOnly action="security_policy.write"><BodyFieldsSection /></OwnerOnly>}
             {key === 'safety' && <SafetySwitchesSection />}
             {key === 'browser' && <BrowserSecuritySection />}
             {key === 'ssh_agent' && (
               <SettingsSection title={i18nT('pages.settings.securityPanel.ssh_agent_section')}>
                 <Suspense fallback={<div className="h-24" aria-hidden />}>
-                  <SshAgentConsentCard />
+                  <OwnerOnly action="owner_credentials.consent" askAgent><SshAgentConsentCard /></OwnerOnly>
                 </Suspense>
               </SettingsSection>
             )}

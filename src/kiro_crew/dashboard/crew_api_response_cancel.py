@@ -52,7 +52,6 @@ from kiro_crew.dashboard.chat_handlers import (
     _compaction_in_flight,
     stop_slot_turn,
 )
-from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.crew_api_approvals import stop_turn_refusing_its_approvals
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, route_refusal_now
 from kiro_crew.dashboard.crew_api_conversations import caller_of, refused
@@ -63,6 +62,7 @@ from kiro_crew.dashboard.crew_api_response_records import (
     STORE_KEY,
     ResponseStore,
     belongs_to,
+    running_grant,
 )
 from kiro_crew.dashboard.turn_dispatch import native_cancel_ack_timeout_secs
 
@@ -165,6 +165,20 @@ async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
     return stopped
 
 
+async def stop_turns_if_ended(request: web.Request, grant_id: str) -> None:
+    """After a revoke or a pause that raised: stop *grant_id*'s turns when the record holds
+    it stopped all the same, as after a write whose sync failed. Never raises."""
+    from kiro_crew.dashboard import local_authorization as la
+
+    try:
+        if await asyncio.to_thread(
+            lambda: la.gateway_local_authorization().stopped_in_memory(grant_id)
+        ):
+            await stop_turns_of_grant(request, grant_id)
+    except Exception:  # noqa: BLE001 - the caller answers for the failed write
+        logger.warning("could not stop the turns of an ended local grant", exc_info=True)
+
+
 async def _stop_turns_of_grant(
     state: Any,
     store: ResponseStore,
@@ -238,7 +252,7 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
     store: ResponseStore | None = getattr(state, "_crew_api_response_store", None)
     snapshot = [] if store is None else _running(state, store)
     # A grant's running workflow runs end with it, as its turns do.
-    running = ({grant_of(entry["slot"]) for entry in snapshot} | running_grants(state)) - {""}
+    running = ({running_grant(entry) for entry in snapshot} | running_grants(state)) - {""}
     if not running:
         return 0
     from kiro_crew.dashboard import local_authorization
