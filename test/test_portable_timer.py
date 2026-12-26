@@ -271,6 +271,34 @@ def test_an_id_the_first_release_took_meanwhile_loses_nothing(
     assert unread(store, "alice") == (0, 0, 2)
 
 
+def test_a_row_with_such_an_id_can_be_put_off(store: SqliteStore, clock: Clock) -> None:
+    """The one the first release took goes back to where the waiting one still is."""
+    alice = store.for_account("alice")
+    address = alice.ensure(key="k")["address"]
+    timed = {"address": address, "event": event("t"), "at": clock.now + 60}
+    sent = alice.send(**timed)
+    size = alice.backlog()["used_bytes"]
+    with store.transaction() as db:
+        said = db.execute("SELECT payload FROM timer").fetchone()[0]
+        db.execute(
+            """INSERT INTO delivery(id, address, sender, dedupe, digest, payload, created)
+               SELECT 'other', address, sender, dedupe, ?, payload, created FROM timer""",
+            (store_mod._digest(said),),
+        )
+        db.execute("UPDATE account SET unread=unread+?", (size,))
+    alice.release(**held(alice.claim(address=address)), reason="x", later=5)
+    # A repeat of either is still known while both wait.
+    assert alice.send(**timed) == sent
+    assert alice.send(address=address, event=event("t")) == {"delivery_id": "other"}
+    clock.now += 60
+    seen = []
+    while row := alice.claim(address=address):
+        seen.append(row["delivery_id"])
+        alice.ack(**held(row))
+    assert seen == ["other", sent["delivery_id"]] and waiting(alice, address) == []
+    assert unread(store, "alice") == (0, 0, 2)
+
+
 @pytest.mark.parametrize("bad", ["", "a" * 513, 5])
 def test_an_address_no_store_would_give_is_refused(monkeypatch: Any, bad: Any) -> None:
     port = Remote("http://127.0.0.1:1", "t" * 32)

@@ -464,11 +464,16 @@ async def test_a_store_whose_clock_is_ahead_brings_no_wake_early(night: Night) -
     assert night.turns == []
     rows, _ = await night.wakes.list(night.who)
     assert [row["due"] - night.now for row in rows] == [60, 90]
-    night.later(60)
-    await async_wait_until(lambda: len(night.turns) == 1)
+
+    def came(count: int) -> bool:
+        night.later(0)  # On this clock the store's times look further off than they are.
+        return len(night.turns) == count
+
+    night.now += 60
+    await async_wait_until(lambda: came(1))
     assert night.turns[0].endswith("] first") and "late" not in night.turns[0]
-    night.later(30)
-    await night.came(2)
+    night.now += 30
+    await async_wait_until(lambda: came(2))
 
 
 @pytest.mark.asyncio

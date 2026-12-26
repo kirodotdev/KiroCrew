@@ -273,8 +273,8 @@ class Account:
             known = {}
             for old in db.execute(
                 f"""SELECT seq, id, digest, done FROM delivery {mine} IN (?,?)
-                    UNION ALL SELECT NULL, id, digest, NULL FROM timer {mine}=?""",
-                (*named, _SECOND + event["id"], *named),
+                    UNION ALL SELECT NULL, id, digest, NULL FROM timer {mine} IN (?,?)""",
+                (*named, _SECOND + event["id"]) * 2,
             ).fetchall():
                 if old["done"] is not None and old["done"] < now - _KEEP_DONE_SECS:
                     # Kept longer than promised, because nothing was finished since.
@@ -484,7 +484,13 @@ class Account:
             ).fetchone()
             if row is None:
                 raise Fault("stale_lease")
-            db.execute(f"INSERT INTO timer({columns}, due) VALUES(?,?,?,?,?,?,?,?)", (*row, due))
+            values = [*row, due]
+            if db.execute(
+                "SELECT 1 FROM timer WHERE address=? AND sender=? AND dedupe=?",
+                (row["address"], row["sender"], row["dedupe"]),
+            ).fetchone():
+                values[3] = _SECOND + row["dedupe"]  # As in :meth:`_move_due`.
+            db.execute(f"INSERT INTO timer({columns}, due) VALUES(?,?,?,?,?,?,?,?)", values)
             db.execute("DELETE FROM delivery WHERE id=?", (delivery_id,))
 
     def park(self, *, delivery_id: str, lease: str, reason: str) -> None:

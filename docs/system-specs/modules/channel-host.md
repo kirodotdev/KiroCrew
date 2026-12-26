@@ -1329,11 +1329,11 @@ plain reminder and for work that needs no chat.
   sleeps until the next time, at most 30 s, as the store may be on a machine with another
   clock. After a start `backlog` says which ones to read. One whose name is not of this build
   is left alone, and those past the limit below get their reader when a place is free. A
-  service of the first release knows no times: no reader starts, and each call says to
-  upgrade it first. A conversation keeps its inbox. The limit is 100,000 for the gateway's own
-  wakes (`CHAT_INBOXES_MAX`) and 1,000 for every other user of an account. Whoever opens the
-  account decides which: the gateway for its file, and `--wakes-account NAME` of the service
-  for a remote one. At most 1,000 conversations can have a waiting wake at the same time.
+  service of the first release knows no times: no reader starts, and `set` says to upgrade
+  it first, as `list` and `cancel` do in a saved chat. A conversation keeps its inbox. The
+  limit is 100,000 for the gateway's own wakes (`CHAT_INBOXES_MAX`) and 1,000 for every other
+  user of an account. Whoever opens the account decides which: the gateway for its file, and
+  `--wakes-account NAME` of the service for a remote one. At most 1,000 conversations can have a waiting wake at the same time.
 - **Come.** As an inbox message does (above): once, by the signed id of the wake, after the
   running turn, never steered. The line says when it was due and how late it is. It comes only
   to its conversation, asked again with no wait before the turn starts. While that one's tab is

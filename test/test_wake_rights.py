@@ -70,6 +70,13 @@ def test_a_changed_wake_does_not_follow(changed: dict[str, Any]) -> None:
     assert wake_rights.wake_follows(CHAT, wake(**changed)) is None
 
 
+def test_a_whole_number_for_the_time_is_the_same_time() -> None:
+    """JSON on the way may write 5.0 as 5."""
+    assert wake_rights.wake_follows(CHAT, wake(due=int(DUE))) is True
+    for other in (int(DUE) + 1, 10**400, -(10**400)):
+        assert wake_rights.wake_follows(CHAT, wake(due=other)) is None
+
+
 def test_a_wake_moved_to_another_chat_does_not_follow() -> None:
     assert wake_rights.wake_follows("dashboard:other", wake()) is None
 

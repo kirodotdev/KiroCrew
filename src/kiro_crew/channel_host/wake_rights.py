@@ -13,6 +13,7 @@ moment. Every other wake still comes, as an untrusted turn, whatever that rule s
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -77,7 +78,10 @@ def wake_event(
 def wake_follows(inbox: str, event: dict[str, Any]) -> bool | None:
     """The answer this gateway signed for *event*, which came out of *inbox*. None, which gives no right, when it signed no such wake: anything
     missing, changed or moved. Blocking."""
-    data = event["data"]
+    data = dict(event["data"])
+    if type(data.get("due")) is int:
+        with contextlib.suppress(OverflowError):
+            data["due"] = float(data["due"])  # JSON on the way may write 5.0 as 5.
     given = data.get("mac")
     if (
         event["type"] != WAKE_TYPE
