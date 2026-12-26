@@ -282,7 +282,24 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   `<data home>/channel-host/builtin` (`boot.BUILTIN_DIRNAME`), and its facade passes
   `connect --builtin` to read its key file there, so a `channel_servers.servers`
   entry named `bot-messaging` shares nothing with it.
-- **Events.** `events_poll` keeps the Slack tool's shape; its events follow
+- **Events.** The server speaks the SEP-3415 Events extension itself
+  (`kirocrew_channel_kit/events.py`, served from `events.py`), with no `events_poll`
+  tool: `server/discover` advertises `io.modelcontextprotocol/events` to a bot's
+  events key only, and `events/*` from any other key (the model's action key, a UI
+  key, none) is refused `Forbidden` (-32024), so a harness with its own MCP events
+  and the auto events shim, which reach the server through the facade's action key,
+  never subscribe. `events/list` offers `message.received`, `message.posted`,
+  `reaction.added` and `member.changed`, each with `delivery: ["poll", "push"]`, an
+  `inputSchema` that takes no arguments and a flat-string `payloadSchema`; no
+  `message.stop` (there is no Stop button). An unknown name is `NotFound` (-32023),
+  a bad cursor or arguments `InvalidParams`, and `Mcp-Name` must equal
+  `params.name` on `events/poll` and `events/stream` (`HeaderMismatch`, HTTP 400).
+  The ack is the cursor a poll or a stream opens with, one floor per bot and event
+  name (`message.received` keeps the bot's own row); a stream ends itself after one
+  page (50 events), after 20 s, or when the server is told to stop, so the next
+  open acks what the host stored. `truncated` is true when the start moved past
+  the cursor sent (the stored floor, or `maxAgeMs`); `null` is "from now", and the
+  host opens with `"0"` the first time, so what waits arrives. Its events follow
   SEP-3415 (`{eventId, name, timestamp, data}`) as `message.posted`,
   `reaction.added` and `member.changed`, each with the message's whole text
   (at most `common.MAX_TEXT`; only the host polls events). The host scrubs that
@@ -290,14 +307,14 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   turn, so no cut splits a credential from the label the scrub finds it by; a
   message cut short reaches the Bot's turn with the host's
   note to read the rest with `read_history` and `before` one past its id (`bot_messaging.truncated_note`), which reaches it however many messages came since; `read_history` pages back with `before`, and the overflow notice names the first message it stands for. A Bot set to hear mentions only gets a `message.posted` only when it names
-  `@bot`. A poll for `message.received`, which the shim sends, gets every kind
+  `@bot`. A subscription to `message.received`, the shim's, gets every kind
   under that name with `data.kind` telling them apart.
 - **Switches.** Kiro bot messaging has one Feature Preview, `bot_messaging`
   (`dashboard.feature_previews.bot_messaging`, on by default through
   `FEATURE_PREVIEW_DEFAULT_ON`; the owner's saved `false` turns it off), and it is the only
   switch it needs: it has no `FEATURE_PREVIEW_REQUIRES` row, so neither
-  `mcp_events` nor `slack_v2` is needed. Its own host polls its server's events
-  (`events_poll`), so the events it needs start with it; `mcp_events` (the auto
+  `mcp_events` nor `slack_v2` is needed. Its own host streams its server's events
+  (`events/stream`), so the events it needs start with it; `mcp_events` (the auto
   events shim for kit servers) and the `slack_v2` servers stay off until they are
   set up. `bot_messaging.preview_on` is `edition_locks.preview_on`. There is no
   `bot_messaging` setting. It is read at gateway start: `start_channel_host` calls
@@ -704,7 +721,7 @@ keeps both directions under the `CHANNEL_FILE_MAX_BYTES` cap (20 MB by default):
   (created `O_EXCL|O_NOFOLLOW`, path kept inside it), and reads a relative upload
   path from it, so a received file can be sent back through the gate.
 
-`events_poll` is marked `_meta["io.kirocrew/audience"] = "harness"` and is
+On the Slack servers, `events_poll` is marked `_meta["io.kirocrew/audience"] = "harness"` and is
 listed and callable only with the bot's events key, which the host holds and the
 bot never sees. A `tools/call` naming an argument the tool does not declare is
 refused with the list of arguments it takes; the SDK would otherwise drop the
@@ -805,8 +822,17 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   where it may post, and like the rest of the entry it is read at start. On a
   server several entries share, each conversation goes to one bot instead
   (`ServerSpec.takes`; see One connection per chat app below).
-- **Shim.** `channel_host/shim.py`, one per (server, bot), long-polls
-  `events_poll` (`{name, cursor, timeoutMs}` in, `{events, cursor, hasMore,
+- **Shim.** `channel_host/shim.py`, one per (server, bot). For a server whose
+  `ServerSpec.push_events` is set (Bot messaging; set by name, never probed) it
+  opens `events/stream` for `message.received` on the `MODERN_PROTOCOL` era
+  (`mcp_http.McpHttpClient.stream`, with `Mcp-Method` and `Mcp-Name`) and takes
+  each pushed event as it comes; a heartbeat's cursor is saved only after every
+  event before it was taken, a held event closes the stream so no later frame is
+  read, and any end of a stream (its final result, none, or a drop) leads to a new
+  open from the saved cursor. Only Kiro Crew's own servers are supported: the two
+  Slack servers keep the tool path below until they move to the extension, and the
+  last of those changes deletes it and every `events_poll` left. On the tool path it
+  long-polls `events_poll` (`{name, cursor, timeoutMs}` in, `{events, cursor, hasMore,
   nextPollMs}` out, the SEP-3415 `events/poll` shape) with a 20 s wait. It stores
   the bot's cursor in `<data home>/channel-host/cursors/<server>.json` only after
   the session took the event, and drops a re-delivered `eventId`. A gateway
