@@ -297,6 +297,7 @@ class _ChatSlot:
         "_last_turn_model_refused_loop_gen",
         "_prestream_exhausted_cycles",
         "_poisoned_reset_used",
+        "_overflow_images_stripped",
         "_session_not_found_retry_used",
         "_empty_response_retries",
         "_empty_episode_productive",
@@ -829,6 +830,7 @@ class _ChatSlot:
     _last_turn_model_refused_loop_gen: int
     _prestream_exhausted_cycles: int
     _poisoned_reset_used: bool
+    _overflow_images_stripped: bool
     _session_not_found_retry_used: bool
     _empty_response_retries: int
     _empty_episode_productive: bool

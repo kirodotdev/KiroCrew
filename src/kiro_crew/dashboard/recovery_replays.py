@@ -52,6 +52,9 @@ class ReplayFamily(enum.Enum):
     #: The backend rejected an image retained in native history; the conversation
     #: is discarded and the turn replayed without it.
     IMAGE_HISTORY = "image_history"
+    #: The conversation was too big for one request; it was compacted in place and
+    #: the turn goes on once.
+    CONTEXT_OVERFLOW = "context_overflow"
     #: Preserved thinking was bound to another conversation prefix; the native
     #: conversation is discarded and the turn replayed once from the transcript.
     THINKING_BINDING = "thinking_binding"
@@ -175,6 +178,7 @@ class ReplayPolicy:
 SESSION_NOT_FOUND_CANCELLED_TEXT = "ℹ️ Session reconnect cancelled — nothing was run."
 IMAGE_RECOVERY_CANCELLED_TEXT = "ℹ️ Image-history recovery cancelled — nothing was run."
 THINKING_BINDING_CANCELLED_TEXT = "ℹ️ Model-session recovery cancelled — nothing was run."
+CONTEXT_OVERFLOW_CANCELLED_TEXT = "ℹ️ Oversized-chat recovery cancelled — nothing was run."
 
 #: What a no-reply continuation spent: the empty-response budget and what its episode
 #: recorded. One that never ran gives all of it back.
@@ -232,6 +236,14 @@ POLICIES: dict[ReplayFamily, ReplayPolicy] = {
         refunds_discard_one_shot=True,
         drain_log="Dropped unsupported-image recovery before dispatch for slot %s (%s)",
         consume_log="Unsupported-image recovery aborted at consume for slot %s (%s)",
+    ),
+    ReplayFamily.CONTEXT_OVERFLOW: ReplayPolicy(
+        consume_phase="before_allowances",
+        notice=CONTEXT_OVERFLOW_CANCELLED_TEXT,
+        # The compaction stays; only the shared one-shot is refunded.
+        refunds_discard_one_shot=True,
+        drain_log="Dropped oversized-conversation recovery before dispatch for slot %s (%s)",
+        consume_log="Oversized-conversation recovery aborted at consume for slot %s (%s)",
     ),
     ReplayFamily.THINKING_BINDING: ReplayPolicy(
         consume_phase="before_allowances",
@@ -326,6 +338,7 @@ _FIXED_CANCEL_TOKENS: dict[ReplayFamily, str] = {
     ReplayFamily.SESSION_NOT_FOUND: gn.GATEWAY_NOTICE_SESSION_RECONNECT_CANCELLED,
     ReplayFamily.IMAGE_HISTORY: gn.GATEWAY_NOTICE_IMAGE_RECOVERY_CANCELLED,
     ReplayFamily.THINKING_BINDING: gn.GATEWAY_NOTICE_MODEL_SESSION_RECOVERY_CANCELLED,
+    ReplayFamily.CONTEXT_OVERFLOW: gn.GATEWAY_NOTICE_CONTEXT_OVERFLOW_CANCELLED,
 }
 #: The ``meta.notice`` token per labelled family and reason.
 _LABELLED_CANCEL_TOKENS: dict[ReplayFamily, dict[str, str]] = {

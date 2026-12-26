@@ -11350,6 +11350,8 @@
         "compaction_retrying": "Sıkıştırma başarısız oldu — yeniden deneniyor…",
         "connection_lost_give_up": "Bağlantı kesildi{{detail}} — lütfen yeniden deneyin.",
         "connection_lost_retrying": "Bağlantı kesildi{{detail}} — yeniden deneniyor…",
+        "context_overflow_cancelled": "Aşırı büyük sohbet kurtarma iptal edildi — hiçbir şey çalıştırılmadı.",
+        "context_overflow_shrinking": "⟳ Bu sohbet tek istek için fazla büyüdü — küçültülüp devam ediliyor…",
         "conversation_rejected_restarting": "Model hizmeti bu konuşmayı reddetmeye devam ediyor — model oturumu yeniden başlatılıyor ve yeniden deneniyor (bu sohbetin mesajları korunur; model çalışma bağlamını onlardan yeniden oluşturur)…",
         "credentials_refused": "Model sağlayıcısı ajanın kimlik bilgilerini reddetti. Bunları yenileyin, ardından mesajınızı yeniden gönderin. Ayrıntılar: {{detail}}",
         "credentials_reload_failed": "Ajan, yeniden başlatmanın ardından bulut kimlik bilgilerini yine yükleyemedi. Önce bunları düzeltin, ardından mesajınızı yeniden gönderin. Sağlayıcının iletisi: {{detail}}",

@@ -28,6 +28,7 @@ from typing import (  # noqa: F401
     ParamSpec,
 )
 
+from kiro_crew import claude_image_strip  # noqa: F401
 from kiro_crew import (  # noqa: F401
     context_omissions,
     injection_receipts,
@@ -147,7 +148,9 @@ from kiro_crew.dashboard.chat_turn.account_identity import (
 )
 from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
     _binding_rebuild_allowed,
+    _has_strippable_images,
     _on_acp_binding_mismatch,
+    _on_acp_context_overflow,
     _on_acp_image_unsupported,
     _on_acp_posttoken_fallback,
     _on_acp_posttoken_transient,
@@ -157,7 +160,9 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
     _on_acp_transient_retry,
     _on_process_died,
     _on_request_timeout,
+    _overflow_recovered,
     _pre_token_transient_step,
+    _strippable_sid,
 )
 from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _ask_the_owed_cancel_answered,
@@ -320,6 +325,7 @@ from kiro_crew.dashboard.chat_turn.session_reset import _consume_pending_reset  
 from kiro_crew.dashboard.chat_turn.session_reset import _owed_teardown_stops_session  # noqa: F401
 from kiro_crew.dashboard.chat_turn.session_reset import (
     _arm_pending_reset_retry,
+    _strip_session_images,
     _turn_release_session,
     _wake_pending_reset_retry,
 )
@@ -1724,6 +1730,8 @@ async def _run_chat(
             turn
         ):
             await _on_acp_binding_mismatch(turn, exc)
+        elif getattr(exc, "context_overflow", False) is True and await _overflow_recovered(turn):
+            await _on_acp_context_overflow(turn, exc)
         elif (
             getattr(exc, "image_format_unsupported", False)
             and not _attachments

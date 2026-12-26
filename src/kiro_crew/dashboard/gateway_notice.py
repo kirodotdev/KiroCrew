@@ -73,6 +73,7 @@ GATEWAY_NOTICE_SESSION_RECONNECT_GIVE_UP = "session_reconnect_give_up"
 GATEWAY_NOTICE_CREDENTIALS_RELOADING = "credentials_reloading"
 GATEWAY_NOTICE_REASONING_MISMATCH_REBUILDING = "reasoning_mismatch_rebuilding"
 GATEWAY_NOTICE_IMAGE_HISTORY_RESTARTING = "image_history_restarting"
+GATEWAY_NOTICE_CONTEXT_OVERFLOW_SHRINKING = "context_overflow_shrinking"
 GATEWAY_NOTICE_CONVERSATION_REJECTED_RESTARTING = "conversation_rejected_restarting"
 GATEWAY_NOTICE_COMPACTION_RETRYING = "compaction_retrying"
 GATEWAY_NOTICE_SESSION_RESET_CONTINUING = "session_reset_continuing"
@@ -90,6 +91,7 @@ GATEWAY_NOTICE_FILTER_RETRY_CANCELLED_SUPERSEDED = "filter_retry_cancelled_super
 GATEWAY_NOTICE_FILTER_RETRY_CANCELLED_STOPPED = "filter_retry_cancelled_stopped"
 GATEWAY_NOTICE_SESSION_RECONNECT_CANCELLED = "session_reconnect_cancelled"
 GATEWAY_NOTICE_IMAGE_RECOVERY_CANCELLED = "image_recovery_cancelled"
+GATEWAY_NOTICE_CONTEXT_OVERFLOW_CANCELLED = "context_overflow_cancelled"
 GATEWAY_NOTICE_MODEL_SESSION_RECOVERY_CANCELLED = "model_session_recovery_cancelled"
 
 # End-of-turn ``notice`` rows (``chat_turn/turn_ending``).

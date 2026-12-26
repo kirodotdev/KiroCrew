@@ -1101,6 +1101,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # cards return for the fresh one (_run_chat's ``_native_session_lacks_the_prompt``).
     needs_conversation_discard = False
     turn.needs_conversation_discard = needs_conversation_discard
+    turn.strip_images_sid = ""
     _escalation = PoisonedConversationEscalation(slot)
     turn._escalation = _escalation
     _auth_required = False

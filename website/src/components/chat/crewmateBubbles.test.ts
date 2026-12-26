@@ -563,6 +563,7 @@ describe('the retries of a program wake that failed', () => {
     'credentials_reloading',
     'reasoning_mismatch_rebuilding',
     'image_history_restarting',
+    'context_overflow_shrinking',
     'conversation_rejected_restarting',
     'compaction_retrying',
     'content filter', // the retry on another model has words and no token

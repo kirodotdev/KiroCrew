@@ -117,6 +117,7 @@ class PoisonedConversationEscalation:
         """A turn that reached the model and completed: reset the streak and re-arm."""
         self._slot._prestream_exhausted_cycles = 0
         self._slot._poisoned_reset_used = False
+        self._slot._overflow_images_stripped = False
 
     def should_probe(self) -> bool:
         """True when the streak reached the threshold and the one-shot is unspent.
