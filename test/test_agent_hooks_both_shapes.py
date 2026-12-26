@@ -30,6 +30,7 @@ from kiro_crew.agent import (
     hook_documents_to_object_form,
     normalize_spec_hooks,
 )
+from kiro_crew.agent_materialization.kiro_hooks import _spec_hook_command
 
 
 def _hook_script(tmp_path: Path, name: str = "hook.sh") -> str:
@@ -115,7 +116,9 @@ class TestArrayFormRoundTrip:
     def test_array_form_reaches_the_generated_spec(self, tmp_path: Path) -> None:
         command = _hook_script(tmp_path)
         hooks = _apply([self._document(command)])
-        assert hooks == {"preToolUse": [{"command": command, "matcher": "execute_bash"}]}
+        assert hooks == {
+            "preToolUse": [{"command": _spec_hook_command(command), "matcher": "execute_bash"}]
+        }
 
     @pytest.mark.parametrize(
         ("trigger", "event"),
@@ -141,7 +144,7 @@ class TestArrayFormRoundTrip:
         hooks = _apply(
             [{"name": "h", "trigger": trigger, "action": {"type": "command", "command": command}}]
         )
-        assert hooks == {event: [{"command": command}]}
+        assert hooks == {event: [{"command": _spec_hook_command(command)}]}
 
     @pytest.mark.parametrize(
         "trigger",
@@ -325,14 +328,16 @@ class TestObjectFormUnchanged:
         )
         expected = (
             '{"postToolUse": [{"matcher": "execute_bash", "command": "audit.sh"}], '
-            '"preToolUse": [{"command": ' + json.dumps(command) + ', "matcher": "*"}]}'
+            '"preToolUse": [{"command": '
+            + json.dumps(_spec_hook_command(command))
+            + ', "matcher": "*"}]}'
         )
         assert json.dumps(hooks) == expected
 
     def test_extra_entry_keys_are_still_stripped(self, tmp_path: Path) -> None:
         command = _hook_script(tmp_path)
         hooks = _apply({"preToolUse": [{"command": command, "timeout_ms": 5, "cache_ttl": 9}]})
-        assert hooks == {"preToolUse": [{"command": command}]}
+        assert hooks == {"preToolUse": [{"command": _spec_hook_command(command)}]}
 
     def test_object_form_does_not_go_through_the_normalizer(
         self, tmp_path: Path, monkeypatch
@@ -346,7 +351,7 @@ class TestObjectFormUnchanged:
         monkeypatch.setattr(agent_mod, "hook_documents_to_object_form", _fail)
         command = _hook_script(tmp_path)
         hooks = _apply({"preToolUse": [{"matcher": "*", "command": command}]})
-        assert hooks == {"preToolUse": [{"command": command, "matcher": "*"}]}
+        assert hooks == {"preToolUse": [{"command": _spec_hook_command(command), "matcher": "*"}]}
 
     def test_the_normalizer_does_not_read_the_object_form(self, tmp_path: Path, sel_calls) -> None:
         """One reader owns the object form, so there is no second one to drift.
@@ -389,7 +394,7 @@ class TestANullOptionalReadsAsAbsent:
         command = _hook_script(tmp_path)
         document = self._document(matcher=None)
         document["action"] = {"type": "command", "command": command}
-        assert _apply([document]) == {"preToolUse": [{"command": command}]}
+        assert _apply([document]) == {"preToolUse": [{"command": _spec_hook_command(command)}]}
 
     def test_a_null_name_is_synthesized(self) -> None:
         (doc,) = normalize_spec_hooks([self._document(name=None)])
@@ -425,7 +430,7 @@ class TestLessExecutionIsNotDropped:
     def test_an_enabled_hook_is_emitted(self, tmp_path: Path) -> None:
         command = _hook_script(tmp_path)
         assert _apply([self._document(command, enabled=True)]) == {
-            "preToolUse": [{"command": command}]
+            "preToolUse": [{"command": _spec_hook_command(command)}]
         }
 
     def test_a_hook_asking_for_confirmation_is_not_emitted(
@@ -443,7 +448,7 @@ class TestLessExecutionIsNotDropped:
     def test_confirm_false_is_emitted(self, tmp_path: Path) -> None:
         command = _hook_script(tmp_path)
         assert _apply([self._document(command, confirm=False)]) == {
-            "preToolUse": [{"command": command}]
+            "preToolUse": [{"command": _spec_hook_command(command)}]
         }
 
     def test_a_dropped_timeout_is_named(self, tmp_path: Path, caplog) -> None:
@@ -558,12 +563,12 @@ class TestOffStaysOffThroughAutoimport:
         config: dict = {"hooks": {}}
         mc_cfg = {"agent": {"kiro_hooks_autoimport": True, "kiro_hooks_dir": str(script.parent)}}
         _apply_user_kiro_hooks(config, mc_cfg)
-        assert config["hooks"].get("preToolUse") == [{"command": str(script)}]
+        assert config["hooks"].get("preToolUse") == [{"command": _spec_hook_command(str(script))}]
 
     def test_autoimport_arms_the_script_when_the_hook_is_on(self, tmp_path: Path) -> None:
         script = self._script(tmp_path)
         hooks = self._run(tmp_path, self._document(script), script)
-        assert hooks.get("preToolUse") == [{"command": str(script)}]
+        assert hooks.get("preToolUse") == [{"command": _spec_hook_command(str(script))}]
 
     def test_a_disabled_hook_is_not_re_armed_by_autoimport(self, tmp_path: Path) -> None:
         script = self._script(tmp_path)
@@ -1008,7 +1013,7 @@ class TestSharedErrorPath:
             "action": {"type": "command", "command": command},
         }
         hooks = _apply([document, dict(document, name="h2")])
-        assert hooks == {"preToolUse": [{"command": command}]}
+        assert hooks == {"preToolUse": [{"command": _spec_hook_command(command)}]}
 
 
 class TestDiagnosticsCarryNoSecret:
@@ -1410,4 +1415,4 @@ class TestArrayFormGuards:
                 },
             ]
         )
-        assert hooks == {"stop": [{"command": command}]}
+        assert hooks == {"stop": [{"command": _spec_hook_command(command)}]}

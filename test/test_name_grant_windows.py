@@ -1146,23 +1146,23 @@ class TestAbsolutePathsNative:
     def test_the_system_program_by_full_path_needs_no_witness(self, win):
         system_dir, _, _ = win
         path = _file(system_dir, "whoami.exe")
-        assert name_grant.name_grant_refusal(f"{path} /user") is None
+        assert name_grant.name_grant_refusal(f'& "{path}" /user') is None
 
     def test_an_absolute_association_script_is_refused(self, win):
         _, user_dir, _ = win
         path = _file(user_dir, "tool.py", b"print('hi')\n")
-        refusal = name_grant.name_grant_refusal(f"{path} run")
+        refusal = name_grant.name_grant_refusal(f'& "{path}" run')
         assert refusal is not None
         assert refusal.code == name_grant.FILE_ASSOCIATION
 
     def test_an_absolute_non_system_program_needs_a_witness(self, win):
         _, user_dir, _ = win
         path = _file(user_dir, "tool.exe")
-        refusal = name_grant.name_grant_refusal(f"{path} run")
+        refusal = name_grant.name_grant_refusal(f'& "{path}" run')
         assert refusal is not None
         assert refusal.code == name_grant.UNWITNESSED
-        name_grant.pin_human_approval(f"{path} run")
-        assert name_grant.name_grant_refusal(f"{path} run") is None
+        name_grant.pin_human_approval(f'& "{path}" run')
+        assert name_grant.name_grant_refusal(f'& "{path}" run') is None
 
     def test_the_real_documents_folder_resolves(self):
         # The Known Folder API answers on a real Windows session; the profile
