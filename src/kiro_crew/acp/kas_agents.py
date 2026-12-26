@@ -830,17 +830,20 @@ def _audit_permission_decision(refs: str, outcome: str, reason: str, agent_id: s
         logger.debug("SEL audit unavailable for KAS projection decision", exc_info=True)
 
 
-def _audit_skill_scope(rules: tuple[dict[str, Any], ...], agent_id: str) -> None:
+def _audit_skill_scope(
+    rules: tuple[dict[str, Any], ...], agent_id: str, *, replaces: bool = False
+) -> None:
     """Record the skill-scope denies a projection adds in the security event log.
 
     They narrow only, so no ceiling decides them, but they are part of the session's
-    permission policy and the trail must be able to reconstruct it. Never fails the
-    projection on an audit error.
+    permission policy and the trail must be able to reconstruct it. *replaces*
+    says that *rules* took the place of those recorded for this agent before them. Never
+    fails the projection on an audit error.
     """
     try:
         sel().log_api_access(
             caller="system",
-            operation="kas_skill_scope_denied",
+            operation="kas_skill_scope_replaced" if replaces else "kas_skill_scope_denied",
             outcome="ok",
             source="kas_agent_projection",
             resources=f"{_skill_scope_summary(rules)} for agent {agent_id or '?'}",
@@ -1181,7 +1184,7 @@ def to_client_custom_agent(
         spec, authored_policy, tools_settings, "fs_write"
     ):
         out[CREW_ANSWERED_PATHS_KEY] = answered_paths
-    # The read tool's `allowedPaths`, answered alike (`gate_tiers._spec_read_granted`).
+    # The read tool's `allowedPaths`, answered alike (`gate_spec_tiers._spec_read_granted`).
     read_paths = crew_answered_read_paths(tools_settings)
     if read_paths and not _allowed_commands_withheld(
         spec, authored_policy, tools_settings, "fs_read"

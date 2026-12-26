@@ -96,7 +96,6 @@ src/kiro_crew/service/macos.py
 src/kiro_crew/skills_dedupe.py
 src/kiro_crew/skills_script_validator.py
 src/kiro_crew/testing/channel_fixtures.py
-src/kiro_crew/webhooks.py
 src/kiro_crew/weixin/client.py
 src/kiro_crew/workflows/context.py
 test/fake_mcp_app_server.py
@@ -281,7 +280,6 @@ test/test_file_raw.py
 test/test_file_read_resolve.py
 test/test_file_search.py
 test/test_file_search_dirs.py
-test/test_file_send_channel.py
 test/test_file_send_units.py
 test/test_file_stream.py
 test/test_fire_tool_hooks.py
@@ -398,12 +396,10 @@ test/test_project_git_status_log.py
 test/test_provider_dispatch.py
 test/test_publish_providers.py
 test/test_publish_sync.py
-test/test_queue_during_subagents.py
 test/test_quick_send.py
 test/test_read_bounded_json.py
 test/test_redact_meta_snapshot.py
 test/test_redaction_mirror_parity.py
-test/test_refresh_tokens.py
 test/test_registry_hero_fields.py
 test/test_release_promotion.py
 test/test_remote_artifacts.py

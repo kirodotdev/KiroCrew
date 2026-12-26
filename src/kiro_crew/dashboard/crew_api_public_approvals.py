@@ -82,6 +82,7 @@ from kiro_crew.dashboard.crew_api_response_records import (
     is_conversation_id,
     is_response_id,
 )
+from kiro_crew.remote_turn import SLOT_PREFIX as REMOTE_SLOT_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -89,9 +90,9 @@ LIST_PATH: Final = "/v1/crew/approvals"
 READ_PATH: Final = "/v1/crew/approvals/{approval_id}"
 
 #: What the turn route names a turn's session: a local grant's turn ``resp-g-`` and
-#: the hex of its ``resp_`` id, every other turn ``resp-`` and that hex. The longer
-#: prefix is first: the shorter one starts it.
-_SESSION_PREFIXES: Final = (GRANT_SLOT_PREFIX, "resp-")
+#: the hex of its ``resp_`` id, a remote credential's ``resp-r-``, every other turn
+#: ``resp-`` and that hex. The longer prefixes are first: the shorter one starts them.
+_SESSION_PREFIXES: Final = (GRANT_SLOT_PREFIX, REMOTE_SLOT_PREFIX, "resp-")
 
 
 def _unavailable(request: web.Request) -> web.Response:

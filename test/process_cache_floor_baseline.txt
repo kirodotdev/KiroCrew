@@ -37,14 +37,6 @@ apps/app_frame.py::_POINTS
 apps/backend_runtime/ports.py::_allocated_ports
 apps/backend_runtime/tracking.py::_lifecycle_generation
 apps/browser_sites.py::_granted
-apps/builtins/aws_control/backend/accounts.py::_snapshot
-apps/builtins/aws_control/backend/backup_parts/state.py::_unpersisted_runs
-apps/builtins/aws_control/backend/backup_parts/state.py::_unpersisted_uploads
-apps/builtins/aws_control/backend/backup_parts/state.py::_unpersisted_versions
-apps/builtins/aws_control/backend/routes_parts/common.py::_drive_key_lock_refs
-apps/builtins/aws_control/backend/routes_parts/common.py::_drive_key_locks
-apps/builtins/aws_control/backend/routes_parts/common.py::_usage_cache
-apps/builtins/aws_control/hooks.py::_task
 apps/dev_mode.py::_dev_apps_cache
 apps/dev_mode.py::_watch_task
 apps/execution.py::_shipped_cache
@@ -89,8 +81,6 @@ apps/teardown.py::_SLOT_CLOSE_UNDO_HOOKS
 apps/user_session_reach.py::_verdicts
 apps/worker_auto_approve.py::_held
 apps/worker_slots.py::_limits
-artifacts.py::_default_folder_store
-artifacts.py::_default_store
 artifacts.py::_root_locks
 atomic_write.py::_READ_DEGRADE_SEEN
 atomic_write.py::_default_mode
@@ -204,7 +194,6 @@ crew_log/slot_prime.py::_state
 crew_log/work_relay_feed.py::_thread
 crew_pause.py::_loaded_from
 crewmate_harness_notice.py::_TASK
-crewmate_prune_migration.py::_removed_cache
 crewmate_worktree.py::_LOCKS
 cron_script.py::_BRACE_OFF_SHELLS
 cron_script.py::_POSIX_STRICT_CACHE
@@ -262,7 +251,6 @@ dashboard/display_verdicts.py::_persist
 dashboard/display_verdicts.py::_worker
 dashboard/display_verdicts.py::_written
 dashboard/dist_file_response.py::_UNOPENABLE_LAST_LOGGED
-dashboard/full_chat_waits.py::_READERS
 dashboard/handlers/__init__.py::_prompt_cache
 dashboard/handlers/_bounded_read.py::_pool
 dashboard/handlers/artifact_download.py::_stash
@@ -328,7 +316,6 @@ dashboard/members_roster_goals.py::_state_ref
 dashboard/memory_breakdown.py::_confirmed_daemon
 dashboard/origin.py::_refusal_log_last
 dashboard/redaction_audience.py::_frames
-dashboard/refresh_tokens.py::_state_singleton
 dashboard/remote_dispatch_headroom.py::_login_cache
 dashboard/revocation_gen.py::_gen
 dashboard/revocation_gen.py::_written
@@ -377,7 +364,6 @@ dashboard/tailnet.py::_whois_cache
 dashboard/tailnet_live_allowlist.py::_SNAPSHOT
 dashboard/tailnet_proxy_proof.py::_daemon_uid_cache
 dashboard/terminal_commands.py::_probe_gate
-dashboard/token_auth_tokens.py::_revoked_store_singleton
 dashboard/token_secret.py::_EPHEMERAL_SECRET
 dashboard/token_secret.py::_SECRET
 dashboard/warm_task_brief.py::_skips_logged
@@ -533,10 +519,6 @@ metrics/crew_log_export.py::_install_ms
 metrics/crew_log_export.py::_last_values
 metrics/crew_log_health.py::_lost_seen
 metrics/crew_log_health.py::_lost_total
-metrics/inventory_gauges.py::_cache
-metrics/inventory_gauges.py::_lesson_store
-metrics/inventory_gauges.py::_probe_failures
-metrics/inventory_gauges.py::_skills_loader
 metrics/kiro_export.py::_session
 metrics/mcp_gateway_gauges.py::_pool
 metrics/notice.py::_notice_thread
@@ -651,8 +633,6 @@ session_scope_reap.py::_SCOPE_ERRORS_WARNED
 session_storage_parts/store_inventory.py::_cotenant_cache
 session_storage_parts/store_inventory.py::_scan_cache
 shared_crew/access.py::_tailnet_answer
-shared_crew/access_set.py::_SEED_LIMIT
-shared_crew/access_set.py::_STATE
 shared_crew/admission_gate.py::_ticker
 shared_crew/containment.py::_ACTIVE_SLICES
 shared_crew/containment.py::_HARD_MODE_REPORT
@@ -717,7 +697,6 @@ slack/code_channels/status.py::_approvals
 slack/code_channels/status.py::_held
 slack/code_channels/status.py::_slack_provider
 slack/code_channels/status.py::_status_locks
-slack/code_channels/store.py::_STORE
 slack/code_channels/surface.py::_slack_provider
 slack/code_channels/surface.py::_stopped_at
 slack/code_channels/surface.py::_turn_started_at
@@ -743,7 +722,6 @@ slack/code_channels/wrapup.py::_requests
 slack/conductor_thread.py::_told
 slack/enterprise.py::_revalidation_hold
 slack/events_home_tab.py::_home_tab_collect_sem
-slack/events_home_tab.py::_skills_loader
 slack/events_slash.py::SLASH_REGISTRY
 slack/interactions.py::_resume_locks
 slack/interactions_context.py::VIEW_REGISTRY

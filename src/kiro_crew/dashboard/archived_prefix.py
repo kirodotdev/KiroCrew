@@ -63,6 +63,20 @@ def count(conv_log: ConversationLog | None, key: str) -> int | None:
     return None if any(later != 0 for later in counts) else first
 
 
+def warm(conv_log: ConversationLog, key: str) -> None:
+    """Make ready for "load earlier" on *key*, a chat with archived rows. BLOCKING.
+
+    Never raises: the read that needs the rows reports what is wrong with them.
+    """
+    from kiro_crew.history_archive_rows import warm_newest_offsets
+
+    try:
+        first = (conv_log.chained_keys(key) or [key])[0]
+        warm_newest_offsets(conv_log._dir, conv_log._path(first).stem)
+    except Exception:
+        logger.debug("archive warm failed for %s", key, exc_info=True)
+
+
 def is_opener_row(row: dict[str, Any]) -> bool:
     """Whether *row* is a prompt that opened a turn: not a steer, which joined a running one."""
     if row.get("role") != "user" or not prompt_above.is_prompt_row(row):
@@ -77,7 +91,8 @@ class RequestMarks(NamedTuple):
     Read down to the prompt that opened the turn, or through all of them without one.
     """
 
-    #: A prompt or a steer in them is a Dashboard card's.
+    #: A row in them is a Dashboard card's: its prompt, a steer, or the row of a further
+    #: turn of its request (a late approval passed on).
     card: bool = False
     #: Whether the turn took no chat mode: the newest row that says so answers, else that
     #: prompt's author. ``None`` when nothing in them says.
@@ -91,11 +106,17 @@ class RequestMarks(NamedTuple):
     unknown: bool = False
     #: A prompt or a steer in them is an app's that may not run again on this session.
     app: bool = False
+    #: The teammates whose words reached these rows' turn (``turn_sender.of_row``).
+    senders: tuple[str, ...] = ()
+    #: A row says a teammate's words reached it and nobody here can say whose.
+    unnamed: bool = False
 
     def above(self, older: RequestMarks) -> RequestMarks:
         """These, completed from the marks of the rows before them."""
         if self.opened:
             return self
+        from kiro_crew.shared_crew.turn_sender import merge
+
         return RequestMarks(
             self.card or older.card,
             older.outside if self.outside is None else self.outside,
@@ -103,6 +124,8 @@ class RequestMarks(NamedTuple):
             older.opened,
             older.unknown,
             self.app or older.app,
+            merge(self.senders, older.senders),
+            self.unnamed or older.unnamed,
         )
 
     def is_card(self) -> bool:
@@ -128,28 +151,38 @@ def request_marks(
     from kiro_crew.dashboard import outside_text
     from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
     from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refused
+    from kiro_crew.shared_crew import turn_sender
 
-    card = app = False
+    card = app = unnamed = False
     outside: bool | None = None
     crew: bool | None = None
+    senders: list[turn_sender.Senders] = []
     for row in rows:
+        # Who the row's turn rested on, as *slot* remembers it (``turn_sender.note_row``).
+        named = turn_sender.of_row(slot, row)
+        unnamed = unnamed or named is None
+        senders.append(named or ())
         user = row.get("role") == "user"
         if outside is None or (crew is None and not user):
             said = outside_text._said(row)
             outside = said if outside is None else outside
             crew = said if crew is None and not user else crew
-        if not user:
-            continue
         meta = row.get("meta")
         card = card or (isinstance(meta, dict) and meta.get(CARD_ORIGIN_META_KEY) is True)
+        if not user:
+            continue
         app = app or app_row_replay_refused(slot, row)
         if app and app_seen is not None:
             app_seen.set()
         if is_opener_row(row):
             if outside is None:
                 outside = outside_text._another_persons_row(row, owner_id)
-            return RequestMarks(card, outside, crew, opened=True, app=app)
-    return RequestMarks(card, outside, crew, app=app)
+            return RequestMarks(
+                card, outside, crew, True, False, app, turn_sender.merge(*senders), unnamed
+            )
+    return RequestMarks(
+        card, outside, crew, False, False, app, turn_sender.merge(*senders), unnamed
+    )
 
 
 async def continued_request_marks(
@@ -291,12 +324,20 @@ def _marks_before(
     rows counts too. BLOCKING. Raises ``OSError`` when the archive breaks before the
     prompt that opened the turn is found, or when the files keep changing under the read.
     """
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
     from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
     from kiro_crew.history_archive_tail import newest_first, other_role
     from kiro_crew.history_schema import CHANNEL_ORIGIN_META_KEY
+    from kiro_crew.shared_crew.turn_sender import TEAMMATE_WORDS_META_KEY
 
     user = frozenset({"user"})
-    says = tuple(f'"{name}"'.encode() for name in (OUTSIDE_TEXT_META_KEY, CHANNEL_ORIGIN_META_KEY))
+    marks_read = (
+        OUTSIDE_TEXT_META_KEY,
+        CHANNEL_ORIGIN_META_KEY,
+        CARD_ORIGIN_META_KEY,
+        TEAMMATE_WORDS_META_KEY,
+    )
+    says = tuple(f'"{name}"'.encode() for name in marks_read)
 
     def silent(raw: bytes) -> bool:
         return other_role(raw, user) and not any(name in raw for name in says)
@@ -367,6 +408,8 @@ async def live_offset(
         if archived is not None and await asyncio.to_thread(
             _window_current, conv_log, key, generation, window_may_predate_rotation
         ):
+            if conv_log is not None:
+                await asyncio.to_thread(warm, conv_log, key)
             return archived
         return await _corpus_offset(conv_log, slot, key, live_total, page)
     except Exception:

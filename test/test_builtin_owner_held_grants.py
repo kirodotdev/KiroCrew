@@ -54,7 +54,7 @@ def _copy() -> dict:
     }
 
 
-def test_the_adoption_carries_exactly_its_eight_families_in_order() -> None:
+def test_the_adoption_carries_exactly_its_nine_families_in_order() -> None:
     assert checks.ADOPTION_CARRIED_FAMILIES == (  # flake-ok: the order is this test's contract
         "agentTools",
         "workflows",
@@ -64,6 +64,7 @@ def test_the_adoption_carries_exactly_its_eight_families_in_order() -> None:
         "pods",
         "pullRequests",
         "hosts",
+        "webhookConnections",
     )
 
 

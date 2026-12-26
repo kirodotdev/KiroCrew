@@ -679,8 +679,8 @@ async def test_a_bot_with_no_conversations_is_not_run_over_the_relay(
 
 
 def _relay_server(monkeypatch: pytest.MonkeyPatch, **env: str) -> Any:
+    from kirocrew_channel_kit.posture import PostureGate
     from kirocrew_channel_slack import relay_feed, server, socket_feed
-    from kirocrew_channel_slack.posture import PostureGate
 
     seen: list[str] = []
 
@@ -720,7 +720,7 @@ def test_a_relay_mode_server_needs_no_slack_token_and_has_no_file_tools(
     mcp, seen = _relay_server(monkeypatch)
     assert seen == ["http://127.0.0.1:9/api/ door-key", "relay feed"]
     names = {t.name for t in mcp._tool_manager.list_tools()}
-    assert {"send_message", "reply_in_thread", "events_poll"} <= names
+    assert {"send_message", "reply_in_thread"} <= names and "events_poll" not in names
     assert not {"upload_file", "download_file", "search"} & names
     assert "cannot be fetched or sent" in (mcp.instructions or "")
 
@@ -943,8 +943,8 @@ async def test_a_failed_inbox_save_asks_for_the_page_again_and_keeps_running(
 ) -> None:
     from kiro_crew import atomic_write
     from kiro_crew.testing.wait import async_wait_until
-    from kirocrew_channel_slack import inbox as inbox_module
-    from kirocrew_channel_slack.inbox import Inbox
+    from kirocrew_channel_kit import inbox as inbox_module
+    from kirocrew_channel_kit.inbox import Inbox
 
     row = {
         "update_id": 1,
@@ -991,7 +991,7 @@ def test_the_inbox_state_is_synced_before_the_feed_may_drop_its_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from kiro_crew import atomic_write
-    from kirocrew_channel_slack.inbox import Inbox
+    from kirocrew_channel_kit.inbox import Inbox
 
     seen: list[Any] = []
     write = atomic_write.atomic_write

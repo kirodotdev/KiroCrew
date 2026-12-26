@@ -13,7 +13,7 @@
  * a reconnect catch-up replay — by simply not dispatching the live event.
  */
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
-import { isSilencedNote } from '../store/notificationsSlice'
+import { isSilencedNote, noteShown, smartNotificationOn } from '../store/notificationsSlice'
 import type { Notification } from '../types'
 
 /** localStorage key holding the banner opt-out. Absent means ON: the banner is
@@ -142,6 +142,8 @@ export function targetsCurrentView(n: Notification, ctx: Pick<BannerGateContext,
 export function shouldBannerNote(n: Notification, ctx: BannerGateContext): boolean {
   if (!ctx.enabled) return false
   if (isSilencedNote(n)) return false
+  // Smart notification: a note the dashboard does not list announces nothing.
+  if (!noteShown(n, smartNotificationOn())) return false
   if (ctx.popoverOpen) return false
   // The feed shows the note, unless a relay Crew tab covers the page.
   if (!ctx.relayCovered && (ctx.pathname === '/notifications' || ctx.pathname.startsWith('/notifications/'))) return false

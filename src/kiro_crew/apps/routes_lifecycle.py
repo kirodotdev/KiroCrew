@@ -53,6 +53,7 @@ from kiro_crew.sel import sel
 if TYPE_CHECKING:
     # Annotation-only, so the routes facade does not serve them.
     from collections.abc import Awaitable, Callable
+    from pathlib import Path
 
 logger = logging.getLogger("kiro_crew.apps.routes")
 
@@ -371,8 +372,8 @@ async def _reinstall_from_registry(
     restores the app (:func:`_restore_app_after_failed_update`), or removes the kept
     specs of one that may not run. An install that makes a gateway-managed app
     self-managed (``resources: "app"``) skips the take-down, so once the record says so
-    the backend is stopped and the app fully deregistered: it registers its own from
-    then on.
+    the backend is stopped and the app fully deregistered, after a cancel too: it
+    registers its own from then on, and a retry reads it as self-managed already.
 
     ``after_failure`` is awaited once for a failed install, with whether the app was
     taken down, before anything starts the old app again. The update route puts a
@@ -384,6 +385,10 @@ async def _reinstall_from_registry(
     down, and returns the retryable ``app_busy`` refusal: the automatic updater's
     second look, made at the moment its update would cut work off.
     """
+    # Function-local, so the routes facade serves neither name.
+    from kiro_crew.apps.manager import app_dir
+    from kiro_crew.apps.registry import _probe_settled
+
     taken_down = False
     busy = ""
 
@@ -392,10 +397,7 @@ async def _reinstall_from_registry(
 
     loop = asyncio.get_running_loop()
 
-    async def _is_self_managed() -> bool:
-        return (await _read_app_record(name) or {}).get("resources") == "app"
-
-    was_self_managed = await _is_self_managed()
+    was_self_managed = (await _read_app_record(name) or {}).get("resources") == "app"
 
     async def _take_down() -> None:
         nonlocal taken_down, busy
@@ -409,11 +411,31 @@ async def _reinstall_from_registry(
         await loop.run_in_executor(subprocess_executor(), stop_app_backend, name)
         await _deregister_app_off_loop(name, keep_agents=True)
 
-    result = await install_from_registry(
-        registry_name, log_lines=log_lines, before_replace=_take_down
-    )
-    if not result.get("ok") and after_failure is not None:
-        await after_failure(taken_down)
+    async def _finish_switch_to_self_managed() -> None:
+        def drop(_app_dir: Path) -> None:
+            if (get_app(name) or {}).get("resources") == "app":
+                stop_app_backend(name)
+                deregister_app(name)
+
+        if taken_down or was_self_managed:
+            return
+        _, cancelled = await _probe_settled(drop, app_dir(name), executor=subprocess_executor())
+        if cancelled:
+            raise asyncio.CancelledError()
+
+    try:
+        result = await install_from_registry(
+            registry_name, log_lines=log_lines, before_replace=_take_down
+        )
+        if not result.get("ok") and after_failure is not None:
+            await after_failure(taken_down)
+    except asyncio.CancelledError:
+        try:
+            await _finish_switch_to_self_managed()
+        except Exception:
+            # The cancel is what the caller must see.
+            logger.warning("Could not finish handing app %s its registrations", name, exc_info=True)
+        raise
     if busy:
         return {
             "ok": False,
@@ -424,9 +446,7 @@ async def _reinstall_from_registry(
             "app": name,
         }
     if not taken_down:
-        if not was_self_managed and await _is_self_managed():
-            await loop.run_in_executor(subprocess_executor(), stop_app_backend, name)
-            await _deregister_app_off_loop(name)
+        await _finish_switch_to_self_managed()
         return result
     await _prune_dropped_resources(name)
     if result.get("ok"):
@@ -620,6 +640,8 @@ def _note_on_enable_failed_after_update_to(state: Any, name: str, reason: str) -
             meta={"app": name},
             url=f"/apps/detail/{name}",
             channel=NOTE_CHANNEL,
+            # The script runs again only when the person enables or updates the app.
+            waits_on_person=True,
         )
     except Exception:  # noqa: BLE001 - the update has landed
         logger.warning("could not deliver the onEnable failure note for %s", name, exc_info=True)

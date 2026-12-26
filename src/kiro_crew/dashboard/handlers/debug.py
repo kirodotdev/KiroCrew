@@ -181,6 +181,7 @@ SUBSYSTEM_OUTCOMES: Final[frozenset[str]] = frozenset(
         "rejected_invalid_isolate",
         "rejected_invalid_cwd",
         "rejected_card_origin_turn",
+        "rejected_remote_credential_turn",
         "refused_task_store",
         "rejected_policy_unresolved",
         "rejected_excluded",

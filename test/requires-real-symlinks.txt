@@ -269,8 +269,6 @@ test/test_work_ledger_projection_rebuild_store_changing.py::test_a_lock_link_to_
 # Create a real symlink in the test body (a linked home, staging dir, or vault
 # subdir the code under test must refuse). Without symlink privilege the setup
 # itself raises WinError 1314 before the refusal is ever exercised.
-test/test_aws_control_app_hardening.py::TestRound17Hardening::test_restore_refuses_a_symlinked_destination
-test/test_aws_control_app_hardening.py::TestRound18Hardening::test_restore_refuses_a_symlinked_staging_directory
 test/test_governance_distribution_cache_trust.py::TestTheCacheIsHiddenFromAgentSubprocesses::test_a_symlinked_home_costs_a_redundant_rule_never_a_missing_one
 test/test_kas_auth_store.py::test_linked_kas_dir_is_refused
 test/test_kas_auth_store.py::test_linked_vault_subdir_is_refused
@@ -327,3 +325,5 @@ test/test_artifacts_disk_safety.py::TestAReadNeverFollowsALinkOutOfTheStore::tes
 test/test_artifact_sharing_handlers.py::TestUnpublish::test_unpublish_an_artifact_whose_content_leads_outside_the_store
 test/test_artifact_sharing_handlers.py::TestUpdateSharingGovernance::test_narrowing_an_artifact_whose_content_leads_outside_the_store
 test/test_artifact_folder_handlers.py::TestFolderDelete::test_cascade_withdraws_a_copy_whose_content_leads_outside_the_store
+test/test_dashboard_page_refresh.py::test_a_refresh_link_the_resolver_refuses_is_refused_not_failed
+test/test_dashboard_page_refresh_reads.py::test_a_link_at_the_name_is_changed_even_to_the_approved_bytes

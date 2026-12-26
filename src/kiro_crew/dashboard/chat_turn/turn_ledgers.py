@@ -7,6 +7,8 @@ import inspect
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard import deferred_approvals
+from kiro_crew.dashboard.approval_opener import opener_it_had, opener_of_retry
 from kiro_crew.dashboard.chat_delivery import (
     EXPANSIONS_OFF_META_KEY,
     MIRROR_REPLY_ONLY_META_KEY,
@@ -30,10 +32,12 @@ from kiro_crew.dashboard.session_directive_apply import QUIET_END_REFUSED_USER_T
 from kiro_crew.dashboard.slot_queue_repository import (
     PROMPT_HOOKS_RAN_META,
     RECOVERY_SENDER_KEY,
+    stamp_approval_opener,
     stamp_live_sender,
     stamp_source_channels,
 )
 from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of, sole_user_segment
+from kiro_crew.shared_crew.turn_sender import of_retry
 from kiro_crew.wakatime.heartbeats import CADENCE_MIN_INTERVAL_SECS
 
 if TYPE_CHECKING:
@@ -55,6 +59,8 @@ if TYPE_CHECKING:
         _REPLAYS_COMPLETION_KEY,
         _RESTORED_RETRY_KEY,
         TURN_ACTOR_META_KEY,
+    )
+    from kiro_crew.dashboard.chat_turn.queue_report import (
         stamp_reported_agent,
         turn_reported_agent,
     )
@@ -201,6 +207,10 @@ def _queue_recovery(
     _recovery_owner_origin = getattr(turn.slot, "_turn_owner_sent", False) is True and bool(
         _directive_user_origin
     )
+    # The teammate mark the same way, with who sent it: the retry of a teammate's turn
+    # in a session keeps the owner's turn rights it held while they are admitted, and
+    # rests on everyone the turn ran (``turn_sender.of_retry``).
+    _recovery_teammate_origin = of_retry(turn.slot, _directive_user_origin)
     _on_consumed = turn._on_consumed
     _on_irreversibly_consumed = turn._on_irreversibly_consumed
     _recovery_turn_id = turn._recovery_turn_id
@@ -292,6 +302,15 @@ def _queue_recovery(
         from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 
         _recovery_meta[CARD_ORIGIN_META_KEY] = True
+    # And it is the same person's: charged to them, and its cards name them. An author read
+    # back from disk is nobody's word, so a restored turn's retry names none.
+    from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
+
+    _asked_by = ((_current_replay_message or {}).get("meta") or {}).get(MESSAGE_AUTHOR_META_KEY)
+    if turn._turn_provenance_restored:
+        _recovery_meta.pop(MESSAGE_AUTHOR_META_KEY, None)
+    elif isinstance(_asked_by, dict):
+        _recovery_meta[MESSAGE_AUTHOR_META_KEY] = dict(_asked_by)
     # A retry follows no mode when the turn it repeats followed none. Said either way:
     # a crew's steer takes the owner mark off this entry, and its text is still the crew's.
     _recovery_meta[OUTSIDE_TEXT_META_KEY] = not turn_follows_chat_mode(slot)
@@ -350,11 +369,19 @@ def _queue_recovery(
         directive_user_origin=_directive_user_origin,
         directive_channel_origin=_directive_channel_origin,
         directive_owner_origin=_recovery_owner_origin,
+        directive_teammate_origin=_recovery_teammate_origin,
     )
     # A recovery a Regenerate turn queues before it has any reply (a replay of
     # its message or a continuation) is the same Regenerate's next attempt: it
     # settles the previous reply, not this turn.
     carry_regenerate_target(slot, _recovery_qid)
+    # Whoever the turn rested on, whatever its retry's own marks say: what it starts
+    # rests on them too (``turn_sender.RESTS_ON_KEY``).
+    from kiro_crew.shared_crew.turn_sender import RESTS_ON_KEY, of_turn
+
+    for _item in slot._queue:
+        if _item.get("id") == _recovery_qid and of_turn(slot):
+            _item[RESTS_ON_KEY] = of_turn(slot)
     # A retry of a completion turn still reports on the same sub-agent runs, so
     # its trace joins theirs (tracing/subagents.py).
     from kiro_crew.tracing import subagents as trace_subagents
@@ -366,6 +393,8 @@ def _queue_recovery(
     stamp_source_channels(slot, _recovery_qid, getattr(turn, "_directive_source_channels", ()))
     # And a retry of the creator's send is still the creator's.
     stamp_live_sender(slot, _recovery_qid, turn._vouched_sender)
+    # And a late approval of this turn's call is its retry's to use.
+    stamp_approval_opener(slot, _recovery_qid, opener_of_retry(slot, turn))
     if _restamp:
         for _entry in slot._queue:
             if _entry.get("id") == _recovery_qid:
@@ -524,7 +553,11 @@ def _wt_maybe_cadence(turn) -> None:
 
 
 def _wt_note_approved(turn, event) -> None:  # noqa: ANN001 -- ACP event union
-    """Count one approved coding call without retaining its id."""
+    """Count one approved coding call without retaining its id, and spend the answer a
+    person gave this call after an earlier turn went on without it."""
+    slot = turn.slot
+    if getattr(slot, "_deferred_approvals", None) or getattr(slot, "_late_answers", None):
+        deferred_approvals.note_call_approved(slot, event, opener_it_had(slot, turn))
     if turn._wt_deciding_coding:
         turn._wt_coded_this_turn = True
         _wt_maybe_cadence(turn)

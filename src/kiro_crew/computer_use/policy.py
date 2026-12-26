@@ -678,7 +678,7 @@ SESSION_CHORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
         (
             "ctrl+esc",
             "ctrl+shift+esc",
-            *(f"win+{key}" for key in "ersxianvghkpuc"),
+            *(f"win+{key}" for key in "ersqxianvghkpuc"),
             "win+shift+s",
             "win+space",
             "win+period",

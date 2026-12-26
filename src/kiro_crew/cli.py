@@ -77,6 +77,7 @@ from kiro_crew.config.loader import (  # noqa: F401
 )
 from kiro_crew.config.paths import _default_home, _legacy_home  # noqa: F401
 from kiro_crew.config.superseded_defaults import hold_auto_adoption
+from kiro_crew.console_streams import move_console_off_loop, restore_console
 from kiro_crew.constants import (  # noqa: F401
     BANNER,
     MIN_NODE_VERSION,
@@ -579,6 +580,7 @@ def main() -> None:
     cli_parser_agent.register_chat_parser(sub, _jail_opts)
     cli_parser_gateway.register_doctor_parser(sub)
     cli_parser_gateway.register_ledger_sweep_parser(sub)
+    cli_parser_gateway.register_slack_posts_parser(sub)
     cli_parser_gateway.register_tmp_parser(sub)
 
     # gateway
@@ -1104,12 +1106,17 @@ def main() -> None:
             _start_gateway_log_after_lock()
             if live_target_exec:
                 logger.info("live target in use; handed over by exec")
+            # From here a print() that waits on a paused terminal would stall the loop.
+            move_console_off_loop()
             # Windows: every spawn on this loop builds its child off-loop.
             asyncio.run(_gateway(**gw_kwargs), loop_factory=gateway_loop_factory())
         except SignInRefused as refused:
             sign_in_refused = refused
         finally:
-            _gw_lock.release()
+            try:
+                _gw_lock.release()
+            finally:
+                restore_console()
         # Once the lock is released: the sign-in screen takes its own.
         _sign_in_after_refusal(args, sign_in_refused)
     elif args.command == "setup":
@@ -1141,6 +1148,10 @@ def main() -> None:
             purge=args.purge,
             older_than_days=args.older_than_days,
             purge_unreadable=args.purge_unreadable,
+        )
+    elif args.command == "slack-posts":
+        importlib.import_module("kiro_crew.slack.sent_log").run_command(
+            days=args.days, channel=args.channel, sender=args.sender, as_json=args.json
         )
     elif args.command == "tmp":
         importlib.import_module("kiro_crew.temp_reclaim").run_command(
@@ -1614,6 +1625,7 @@ sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew import console_streams  # noqa: F401
     from kiro_crew.cli_jail import (  # noqa: F401
         _JAILED_ENV_MARKER,
         _already_jailed,

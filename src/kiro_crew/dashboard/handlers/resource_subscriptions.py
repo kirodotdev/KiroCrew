@@ -202,8 +202,10 @@ def _require_internal(request: web.Request, operation: str) -> Optional[web.Resp
     return web.json_response({"error": "forbidden", "code": "internal_secret_required"}, status=403)
 
 
-async def _caller(request: web.Request, operation: str) -> tuple[str, Optional[web.Response]]:
-    """The vetted calling session, or the refusal to return.
+async def _caller(
+    request: web.Request, operation: str, thing: str = "resource subscriptions"
+) -> tuple[str, Optional[web.Response]]:
+    """The vetted calling session, or the refusal to return. *thing* names what it asks for.
 
     ``_recognize_session`` audits the recognition as allowed, so each refusal it
     lets through here is audited as denied with its reason, as
@@ -221,7 +223,7 @@ async def _caller(request: web.Request, operation: str) -> tuple[str, Optional[w
         return "", refusal
     if sk == "dashboard:ui":
         _audit(sk, operation, "denied", "dashboard_ui")
-        return "", _refused(REFUSED_IDENTITY, "a subscription belongs to a session, not the UI")
+        return "", _refused(REFUSED_IDENTITY, f"{thing} belong to a session, not the UI")
     # A bare X-Session-Key is the caller's own word, and any holder of the
     # internal secret can name another session's key. Attestation reads key
     # files, so it runs off the event loop.
@@ -230,9 +232,7 @@ async def _caller(request: web.Request, operation: str) -> tuple[str, Optional[w
         return "", _refused(REFUSED_IDENTITY, "this session could not be verified")
     if _is_restricted_session(state, request):
         _audit(sk, operation, "denied", "restricted_session")
-        return "", _refused(
-            REFUSED_IDENTITY, "resource subscriptions are not available in this session mode"
-        )
+        return "", _refused(REFUSED_IDENTITY, f"{thing} are not available in this session mode")
     return sk, None
 
 

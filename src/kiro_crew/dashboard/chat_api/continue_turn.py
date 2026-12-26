@@ -38,6 +38,7 @@ if TYPE_CHECKING:
         relay_archive_refusal,
         sel,
     )
+    from kiro_crew.shared_crew.turn_sender import Senders
 
 
 async def api_chat_slot_continue(request: web.Request) -> web.Response:
@@ -119,6 +120,7 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
         memory_ready_for_drain,
     )
     from kiro_crew.dashboard.outside_text import asked_by_owner
+    from kiro_crew.shared_crew.turn_sender import sender_of
 
     paused_text = bot_pause.paused_text(slot, "turn")
     if crew_pause.root_paused(slot.key) and crew_pause.slot_is_pause_root(slot):
@@ -170,6 +172,7 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
                 slot,
                 directive_user_origin=not bool(request.get("app", "")),
                 directive_owner_origin=asked_by_owner(request),
+                directive_teammate_origin=sender_of(request),
                 # The dashboard Resume button is a human-initiated action: allow
                 # the recovery on a slot whose queue is fully restored. The
                 # restored cards stay queued for the user to send; the drain never
@@ -226,6 +229,7 @@ async def continue_slot_turn(
     *,
     directive_user_origin: bool,
     directive_owner_origin: bool | None = None,
+    directive_teammate_origin: Senders = (),
     directive_channel_origin: bool = False,
     via: str = "",
     require_interrupted: bool = False,
@@ -263,7 +267,9 @@ async def continue_slot_turn(
     turn then takes the chat's Trust or YOLO as the continued request did, while no
     teammate exists (``deny_override.turn_opens_in_chat_mode``). Another
     person's or an app's Continue takes neither, and nor does anyone's of a request that
-    took neither (``dashboard/outside_text.py``).
+    took neither (``dashboard/outside_text.py``). ``directive_teammate_origin`` says a
+    Shared Crew teammate's own request asked for it: in a session their Continue is the
+    owner's (``deny_override.is_teammate_session``).
     ``directive_channel_origin`` stamps the recovery entry as channel text, so a
     resumed turn keeps the channel's narrower authority. ``via`` is recorded on the
     ``dashboard_continue`` audit line when set. ``extra_meta`` is merged into
@@ -331,7 +337,10 @@ async def continue_slot_turn(
                 or not (put_back or all(e.get(RESTORED_QUEUE_KEY) for e in slot._queue))
             ):
                 raise SlotContinueRefusal("queued messages pending", "slot_queue_pending")
-        if any(not f.done() for f in slot._approval_futures.values()):
+        # Imported here: this body runs on chat_handlers' globals.
+        from kiro_crew.dashboard.deferred_approvals import turn_waits_on_approval
+
+        if turn_waits_on_approval(slot):
             raise SlotContinueRefusal("approval pending", "slot_approval_pending")
         # A long turn can push the request it continues out of the window. The guard
         # below counts its tool rows over the older saved rows, as the slot row's
@@ -478,8 +487,26 @@ async def continue_slot_turn(
             _now = archived_prefix.request_marks(reversed(slot.messages), _owner_id, slot)
             _is_card = _now.card or marks.is_card()
             _card_meta = {card_send.CARD_ORIGIN_META_KEY: True} if _is_card else {}
-            _outside = directive_owner_origin is False or (
-                marks.is_outside() if _now.outside is None else _now.outside
+            from kiro_crew.dashboard.deny_override import (
+                is_teammate_session,
+                teammate_wrote_in_slot,
+            )
+            from kiro_crew.shared_crew import turn_sender as _senders
+
+            _teammate = bool(directive_teammate_origin) and is_teammate_session(slot)
+            # Everyone whose words the continued turn ran, which it runs again; None
+            # when this process cannot name them all (a restart), so no chat mode.
+            # A request the older rows could not show may be a teammate's too.
+            _unread = marks.unknown and teammate_wrote_in_slot(state, slot)
+            _reached = (
+                None
+                if _now.unnamed or marks.unnamed or _unread
+                else _senders.merge(_now.senders, marks.senders)
+            )
+            _outside = (
+                (directive_owner_origin is False and not _teammate)
+                or _reached is None
+                or (marks.is_outside() if _now.outside is None else _now.outside)
             )
             _resume_meta = {
                 **containment_meta(state, slot),
@@ -493,7 +520,7 @@ async def continue_slot_turn(
             # A Continue ends a Stop's hold: the reports it kept follow this turn.
             stop_report_hold.release(state, slot)
             if not put_back:
-                slot.queue_insert(
+                _queue_id = slot.queue_insert(
                     0,
                     resume,
                     kind=SYNTHETIC_RECOVERY_KIND,
@@ -503,8 +530,25 @@ async def continue_slot_turn(
                     directive_owner_origin=(
                         directive_owner_origin is True and not (_card_meta or _outside)
                     ),
+                    directive_teammate_origin=(
+                        _senders.UNNAMED
+                        if _reached is None
+                        else (
+                            _senders.merge(directive_teammate_origin if _teammate else (), _reached)
+                            if not (_card_meta or _outside)
+                            else ()
+                        )
+                    ),
                     directive_channel_origin=directive_channel_origin,
                 )
+                if (_outside or _card_meta) and _reached:
+                    # A turn that takes no mode still runs their words: whatever it
+                    # starts rests on them too (``turn_sender.RESTS_ON_KEY``).
+                    for _item in slot._queue:
+                        if _item.get("id") == _queue_id:
+                            _item[_senders.RESTS_ON_KEY] = _senders.merge(
+                                directive_teammate_origin if _teammate else (), _reached
+                            )
 
     # The queue entry is already committed; audit failure must not strand it.
     try:

@@ -182,6 +182,10 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("app_chat_launch_resume.py", "_newborn_taken_reason"),
                 ("handlers/members_thread_turns.py", "_turn_busy"),
                 ("handlers/members_thread_turns.py", "_turn_ends_within"),
+                # A webhook message to a busy chat is kept on disk first, and a new chat
+                # that cannot start its turn is released only while nothing runs on it.
+                ("handlers/webhook_connections.py", "_deliver_kept"),
+                ("handlers/webhook_connections.py", "_refuse_new_chat"),
                 # The agent route's transaction; the in-turn /agent command shares it.
                 ("chat_api/agent_switch.py", "switch_slot_agent"),
                 ("chat_api/turn_stop.py", "api_chat_slot_interrupt"),
@@ -381,9 +385,14 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A guide or card tool call is admitted only from the turn this
                 # slot is executing; a reservation has no tool call yet.
                 ("handlers/guide.py", "_resolve_agent_caller"),
+                # A schedule is set from inside the turn that calls, not from a reservation.
+                ("handlers/automation.py", "_calling_slot"),
                 # A responsive steer needs a turn executing now; a reserved
                 # slot keeps the queue path.
                 ("responsive_chat.py", "_steer_ready"),
+                # A choice is open only while no turn runs: the send that asks has the
+                # slot reserved itself, so the reservation says nothing here.
+                ("chat_api/send_gates.py", "_wait_over_refusal"),
                 # A restored note hold is flushed only while no turn executes:
                 # the caller's own reservation must not hold the note back.
                 ("slot_buffers.py", "flush_restored_hold"),

@@ -644,9 +644,7 @@ def _save_slot_to_history(
                 )
                 or (
                     expected_rotation_generation == 0
-                    and _write_guards.may_have_rotated_unseen(
-                        state.conversation_log, history_key, has_header=bool(existing_meta)
-                    )
+                    and _write_guards.may_have_rotated_unseen(state.conversation_log, history_key)
                 )
             ):
                 logger.warning(
@@ -731,6 +729,14 @@ def _save_slot_to_history(
                 # prefix grows between full writes), so it only keeps more rows.
                 meta_line["rows_before_window"] = disk_older  # ROWS_BEFORE_WINDOW_KEY
                 meta_str = json.dumps(meta_line) + "\n"
+                # A file whose rows are not UTF-8 is repaired first (its original
+                # kept, see ``repair_undecodable``): the reads composing the full
+                # write decode it strictly and would raise on every save. Only
+                # here, past every refusal above, and never on an append.
+                # Function scope: an owner imports only what the facade imports.
+                from kiro_crew.history_rewrite import repair_undecodable
+
+                repair_undecodable(state.conversation_log, history_key)
                 payload, frozen_prefix, foreign_lines, drop_archives = (
                     _transcript_merge.compose_payload(
                         state,
@@ -980,19 +986,35 @@ def _save_slot_to_history(
             # on the new generation. The next ordinary save rotates instead. Nor does
             # a save somebody waits for, or one during a turn, whose own writes would
             # wait: moving a long chat's prefix takes seconds, once.
+            from time import monotonic
+
             left = 0
             if messages is None and (not rotate or slot.running or slot.linked_turn_running):
                 from kiro_crew.history_rewrite import save_rotation_limit
 
                 slot._rotation_owed = save_rotation_limit(path, disk_older) > 0
+            elif messages is None and monotonic() < slot._rotation_retry_at:
+                # A rotation that could not write waits out its gap even when an
+                # edit brings a save here sooner: it stays owed and noted as failed.
+                pass
             elif messages is None:
                 slot._rotation_owed = False
+                failed = state.conversation_log.rotation_failed
+                failed.discard(path.stem)
                 try:
                     left = state.conversation_log._maybe_rotate(
-                        path, history_key, drop_at_most=disk_older
+                        path,
+                        history_key,
+                        drop_at_most=disk_older,
+                        may_drop=_transcript_merge.rows_before_kept_file_changes,
                     )
                 except Exception:
+                    failed.add(path.stem)
                     logger.warning("Could not rotate %s after its save", history_key, exc_info=True)
+                if path.stem in failed:
+                    # Owed still, and not on every flush: the disk may stay bad.
+                    slot._rotation_owed = True
+                    slot._rotation_retry_at = monotonic() + 300.0
             # The slot's count is re-based on the rotated file now, as the next save
             # would: a page read before that save checks the count against the file,
             # and a stale one sends every page to the archive-reading reader. Only a

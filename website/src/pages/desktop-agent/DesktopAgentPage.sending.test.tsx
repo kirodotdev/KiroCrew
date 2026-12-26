@@ -15,7 +15,7 @@ import { appendSlotMessage, confirmOptimisticSend, setQuestionCard, syncSlotRunn
 import { i18nT } from '../../i18n/t'
 import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import DesktopAgentPage from './DesktopAgentPage'
-import { speaksRepliesBySentence, speaksRepliesOf, speaksRepliesWithFallback } from '../../lib/autoSpeakSlots'
+import { silencesRepliesOf, speaksRepliesBySentence, speaksRepliesOf, speaksRepliesWithFallback } from '../../lib/autoSpeakSlots'
 import { INPUT_MODE_STORAGE_KEY, LIVE_ACK_TIMEOUT_MS, SUMMON_WAIT_TIMEOUT_MS } from './useDesktopAgentPanel'
 
 beforeEach(() => {
@@ -91,7 +91,7 @@ describe('desktop agent panel: sending', () => {
     // The error line widens the pill up to the panel's widest before it wraps.
     const notes = screen.getByTestId('desktop-agent-notes')
     expect(notes).toContainElement(screen.getByTestId('desktop-agent-error'))
-    expect(notes).toHaveClass('w-max', 'min-w-59', 'max-w-full')
+    expect(notes).toHaveClass('w-max', 'min-w-68', 'max-w-full')
   })
 
   it('words that pass the narrow field once Send shares its row take the wide face, given back by a refused send included', async () => {
@@ -360,12 +360,16 @@ describe('desktop agent panel: sending', () => {
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('idle', { speak_replies: false }))
     })
     await waitFor(() => expect(speaksRepliesOf(SLOT)).toBe(false))
+    // What it was reading, and the sentences waiting behind it, end with the switch.
+    expect(fx.stopSpeaking).toHaveBeenCalledTimes(1)
   })
 
   it('with Speak replies off, the chat is not read aloud', async () => {
     mount(state('idle'))
     await ready()
     expect(speaksRepliesOf(SLOT)).toBe(false)
+    // Nor by the dashboard's own auto-speak.
+    await waitFor(() => expect(silencesRepliesOf(SLOT)).toBe(true))
   })
 
   it('the shortcut ends a reading in typing mode too', async () => {
@@ -389,6 +393,8 @@ describe('desktop agent panel: sending', () => {
 
   it('Stop ends a reading', async () => {
     mount(state('running', { speak_replies: true }))
+    // Still on after the Stop, so only the Stop itself can end the reading.
+    vi.spyOn(api, 'stopDesktopAgent').mockResolvedValue(state('stopped', { speak_replies: true }))
     await viewIs('mark')
     fireEvent.click(screen.getByTestId('desktop-agent-stop'))
     await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))

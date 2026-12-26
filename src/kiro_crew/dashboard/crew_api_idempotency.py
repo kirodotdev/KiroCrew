@@ -11,7 +11,7 @@ therefore answer as they do without the header, an oversized body is refused bef
 anything here reads it, and a caller a check refuses (a revoked grant, a missing
 scope) is refused before any key is looked up. An app's request is judged again by its
 route's own row, then by the Bot or other thing the route had asked for beyond it
-(:func:`_refused_now`), once it holds its key and before the work; one sent without a
+(:func:`refused_now`), once it holds its key and before the work; one sent without a
 key is judged there too. Such a
 refusal keeps nothing and lets the key go, so once the owner gives the access back a
 retry with the same key runs.
@@ -27,7 +27,8 @@ the SHA-256 of the request (method, route, path values and body; never the body)
 first request's arrival, its status, and its result. A route's result is either its
 JSON body (:data:`BODY`, at most :data:`MAX_BODY_BYTES`) or, for ``POST
 /v1/responses`` (:data:`TURN`), the id of the turn, which the response records keep,
-so no reply text is written twice. Only a 2xx answer is kept: any other answer did
+so no reply text is written twice. A route whose answer holds a secret
+(:data:`SECRET`) keeps neither, and its retry is ``404``. Only a 2xx answer is kept: any other answer did
 nothing a retry would repeat, and a 5xx is retried with the same key by design.
 
 While the first request runs, its claim is held in memory with the request's hash.
@@ -68,6 +69,7 @@ from aiohttp import web
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
+from kiro_crew.dashboard.crew_api_owner_remote import REMOTE_KEY
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, JUDGE_AGAIN_KEY, LAST_CHECK_KEY
 from kiro_crew.sel import sel
 
@@ -100,6 +102,9 @@ SWEEP_EVERY_SECS: Final = 60 * 60
 #: What a route keeps as its result.
 BODY: Final = "body"
 TURN: Final = "turn"
+#: A route whose answer holds a secret: only that the key's request ran is kept, never the
+#: answer. It is a turn's record with no id, so a retry is ``404 idempotency_result_gone``.
+SECRET: Final = TURN
 #: What :func:`keep_first` keeps: the request began, and nothing says how it ended.
 UNFINISHED: Final = "unfinished"
 
@@ -170,8 +175,8 @@ class _Claim:
     created_at: float
     result_id: str | None = None
     stream: bool = False
-    #: Whether :func:`keep_first` wrote a record for it that a refusal removes.
-    kept_first: bool = False
+    #: The record :func:`keep_first` wrote for it, which a refusal removes.
+    kept_first: dict[str, Any] | None = None
 
 
 @dataclass
@@ -252,9 +257,14 @@ class IdempotencyStore:
     def keep_unwritten(self, caller: str, key: str, record: dict[str, Any]) -> None:
         """Hold *record* in memory: its file could not be written. A key whose first
         record (:func:`keep_first`) is on disk is counted already."""
-        if (caller, key) not in self.unwritten and not self._path(caller, key).exists():
-            self._counts[caller] = self._counted(caller) + 1
+        new = (caller, key) not in self.unwritten
         self.unwritten[(caller, key)] = record
+        try:
+            # A caller not counted yet is counted in full on its next request.
+            if new and caller in self._counts and not self._path(caller, key).exists():
+                self._counts[caller] += 1
+        except OSError:
+            pass  # the key is held; the next full count finds it
 
     def _prune_unwritten(self, caller: str | None = None) -> None:
         """Drop the in-memory results whose time is up: *caller*'s, or everyone's."""
@@ -281,7 +291,11 @@ class IdempotencyStore:
         return self._counts[caller]
 
     def save(self, caller: str, key: str, record: dict[str, Any]) -> None:
-        """Write *record* durably. Raises when it cannot be written."""
+        """Write *record* durably. Raises when it cannot be written, or when an unfinished
+        one may not outlast a power cut: its work has not begun, so it can still not begin.
+        A disk that cannot sync a folder (Windows, some network mounts) is no such failure:
+        ``fsync_dir`` returns quietly there, by its own rule, and refusing would refuse
+        every keyed request on it. There a power cut can lose the key."""
         path = self._path(caller, key)
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -299,15 +313,36 @@ class IdempotencyStore:
         if new:
             self._counts[caller] = counted + 1
         os.utime(path, (kept["created_at"], kept["created_at"]))
-        fsync_dir(path.parent, best_effort=True)
+        if kept["kind"] == UNFINISHED:
+            # Any folder up to the data home may be new too; a store a test put elsewhere
+            # ends at the folder that holds it.
+            from kiro_crew import member_records
+
+            home = member_records.records_root().parent
+            top = home if home in path.parents else self._dir().parent
+            for folder in path.parents:
+                fsync_dir(folder)
+                if folder == top:
+                    break
+        else:
+            fsync_dir(path.parent, best_effort=True)
         self.sweep()
 
-    def drop(self, caller: str, key: str) -> None:
-        """Remove the record of *key*: its request had no effect."""
+    def drop(self, caller: str, key: str, record: dict[str, Any]) -> None:
+        """Remove *record*, the one of *key*: its request had no effect. When the removal
+        cannot be synced a power cut may undo it, so the key stays kept, in memory, and this
+        raises."""
         path = self._path(caller, key)
-        if path.exists():
+        try:
             path.unlink()
-            self._uncount(caller)
+        except FileNotFoundError:
+            return
+        try:
+            fsync_dir(path.parent)
+        except OSError:
+            self.unwritten[(caller, key)] = record
+            raise
+        self._uncount(caller)
 
     def _ages(self, caller: str) -> list[tuple[float, Path]]:
         """``(created_at, path)`` of each of *caller*'s kept files, expired ones removed."""
@@ -359,25 +394,30 @@ class IdempotencyStore:
         return max(1, int(min(kept) + TTL_SECS - self.clock()) + 1)
 
     def sweep(self) -> int:
-        """Remove the records whose time is up; how many went. At most once an hour."""
+        """Remove the records whose time is up; how many went. At most once an hour. A
+        caller whose folder cannot be read is left out and keeps its count: the save this
+        runs after is done."""
         now = self.clock()
         if self._swept_at is not None and now - self._swept_at < SWEEP_EVERY_SECS:
             return 0
         self._swept_at = now
         removed = 0
         self._prune_unwritten()
-        callers: list[str] = []
+        on_disk: set[str] = set()
         try:
-            callers = [entry.name for entry in os.scandir(self._dir()) if _is_hex64(entry.name)]
-            for caller in callers:
-                names = os.listdir(self._dir() / caller)
-                before = sum(1 for name in names if name.endswith(_SUFFIX))
-                removed += before - len(self._ages(caller))
+            on_disk = {entry.name for entry in os.scandir(self._dir()) if _is_hex64(entry.name)}
         except OSError:
             pass  # the next sweep tries again
         # Every counted caller, one with results in memory only included.
-        for caller in set(self._counts) | set(callers):
-            self._recount(caller)
+        for caller in on_disk | set(self._counts):
+            try:
+                if caller in on_disk:
+                    names = os.listdir(self._dir() / caller)
+                    before = sum(1 for name in names if name.endswith(_SUFFIX))
+                    removed += before - len(self._ages(caller))
+                self._recount(caller)
+            except OSError:
+                continue
         return removed
 
 
@@ -411,15 +451,16 @@ async def keep_first(request: web.Request, result_id: str | None = None) -> None
     record = _record(request, claim, 202, UNFINISHED)
     record["result_id"] = result_id
     async with store.lock:
-        claim.kept_first = True
+        claim.kept_first = record
         await asyncio.to_thread(
             store.save, _digest(_caller(request)), _digest(request.headers[HEADER]), record
         )
 
 
 def _caller(request: web.Request) -> str:
-    """Whose keys the request's are: its grant for an app credential, else its person."""
-    credential = request.get(CREDENTIAL_KEY)
+    """Whose keys the request's are: its grant for an app credential or the owner's
+    ``owner_remote`` one, else its person."""
+    credential = request.get(CREDENTIAL_KEY) or request.get(REMOTE_KEY)
     if credential is not None:
         # nosemgrep: python.flask.security.audit.directly-returned-format-string.directly-returned-format-string -- an internal key, hashed before use, never a response body
         return f"grant:{credential.grant_id}"
@@ -482,7 +523,7 @@ def _kept_body(response: web.StreamResponse) -> tuple[str, str] | None:
         return None
 
 
-async def _refused_now(request: web.Request) -> web.Response | None:
+async def refused_now(request: web.Request) -> web.Response | None:
     """The refusal of an app's request whose access the owner took away while it waited
     here, or ``None``: by its route's own row, then by what the route needs beyond it."""
     denied: web.Response | None = None
@@ -504,14 +545,14 @@ async def run_once(
     """Answer the request once per key: run *work*, or answer the key's first result.
 
     *body* is the request's parsed body, checked by the route already. *result* is
-    :data:`BODY` or :data:`TURN`; a :data:`TURN` route passes *replay* and calls
+    :data:`BODY`, :data:`SECRET` or :data:`TURN`; a :data:`TURN` route passes *replay* and calls
     :func:`note_result` from its work. A route that names its effect to
     :func:`keep_first` passes *replay* too.
     """
     sent = request.headers.getall(HEADER, [])
     if not sent:
         # Reading the body off the loop, or its Bot, was a wait too.
-        denied = await _refused_now(request)
+        denied = await refused_now(request)
         return await work() if denied is None else denied
     route = _route(request)
     if len(sent) != 1 or not valid_key(sent[0]):
@@ -595,19 +636,19 @@ async def run_once(
     request[_CLAIM_KEY] = claim
     try:
         # Judged when it arrived and once its body was read; it waited for the key since.
-        denied = await _refused_now(request)
+        denied = await refused_now(request)
         if denied is not None:
             return denied
         response = await work()
         if 200 <= response.status < 300:
             await _keep(request, store, caller, key, claim, response, result)
         elif claim.kept_first:
-            await _drop(store, caller, key)
+            await _drop(store, caller, key, claim.kept_first)
         return response
     except web.HTTPException:
         # A refusal too. Any other exception may follow the effect: its record stays.
         if claim.kept_first:
-            await _drop(store, caller, key)
+            await _drop(store, caller, key, claim.kept_first)
         raise
     finally:
         # Every way out, a failure and a cancelled handler included: a claim left
@@ -621,13 +662,13 @@ def leave_unfinished(request: web.Request) -> None:
     effect came first, so the key must not run again."""
     claim = request.get(_CLAIM_KEY)
     if isinstance(claim, _Claim):
-        claim.kept_first = False
+        claim.kept_first = None
 
 
-async def _drop(store: IdempotencyStore, caller: str, key: str) -> None:
+async def _drop(store: IdempotencyStore, caller: str, key: str, record: dict[str, Any]) -> None:
     async with store.lock:
         try:
-            await asyncio.to_thread(store.drop, caller, key)
+            await asyncio.to_thread(store.drop, caller, key, record)
         except OSError as exc:  # the record must never change the answer
             logger.warning("Crew API idempotency record not removed: %s", type(exc).__name__)
 

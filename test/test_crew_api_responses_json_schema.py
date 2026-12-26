@@ -406,6 +406,8 @@ async def test_a_turn_without_a_result_is_asked_once_more(client, monkeypatch) -
         "_directive_user_origin": True,
         "_directive_owner_origin": True,
         "_message_is_typed": False,
+        "_commands_off": False,
+        "_expansions_off": False,
     }
 
 

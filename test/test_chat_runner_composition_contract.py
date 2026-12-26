@@ -498,6 +498,8 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_directive_channel_origin",
         "_directive_source_channels",
         "_directive_owner_origin",
+        "_directive_teammate_origin",
+        "_directive_rests_on",
         "_commands_off",
         "_expansions_off",
         "_recovery_echo_owed",
@@ -510,6 +512,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_turn_actor",
         "_sound_automation",
         "_live_sender_key",
+        "_approval_opener",
         "_outside_text",
         "_agent_started",
         "regenerate_hint",
@@ -1222,6 +1225,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     r"\b\w*redact\w*\(": (
         _RUNNER_HOME,
         "dashboard/chat_turn/acp_recovery.py",
+        "dashboard/chat_turn/approval_defer.py",
         "dashboard/chat_turn/builtin_tools_notice.py",
         "dashboard/chat_turn/deny_chokepoints.py",
         "dashboard/chat_turn/eager_spawn.py",
@@ -1262,6 +1266,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     ),
     r"\.reject_tool\(": ("dashboard/chat_turn/deny_chokepoints.py",),
     r"_reject_attributed\(": (
+        "dashboard/chat_turn/approval_defer.py",
         "dashboard/chat_turn/deny_chokepoints.py",
         "dashboard/chat_turn/permission_prompt.py",
         "dashboard/chat_turn/tool_approval.py",
@@ -1330,6 +1335,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     ),
     r"create_task\(": (
         "dashboard/chat_turn/account_identity.py",
+        "dashboard/chat_turn/approval_defer.py",
         "dashboard/chat_turn/background_compaction.py",
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/mcp_session.py",

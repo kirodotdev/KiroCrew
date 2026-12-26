@@ -30,13 +30,14 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # config.json, which the operator writes and the agent cannot (a READONLY
         # leaf). No shell, stdin DEVNULL, env built from that same entry.
         "channel_host/host.py::_start",
-        # Embedding child: this interpreter, -P, a fixed module; requests travel
-        # on its pipes as data, never as argv. No agent input reaches the spawn.
+        # Embedding child: this interpreter, -P, a fixed module and the gateway's
+        # own pid and creation token; requests travel on its pipes as data, never
+        # as argv. No agent input reaches the spawn.
         "embeddings_child.py::spawn",
         # Memory graph layout build: this interpreter, -P, the fixed module
         # `kiro_crew.memory_graph_build_child build`, the store database, a work file
-        # (pid + random part) and the gateway's pid, all derived by the gateway
-        # (`memory_graph_service._start_build`). stdin is a pipe the gateway writes,
+        # (pid + random part) and the gateway's pid and creation token, all derived
+        # by the gateway (`memory_graph_service._start_build`). stdin is a pipe the gateway writes,
         # carrying nothing (off Windows its end-of-file ends the child); stdout and
         # stderr are DEVNULL. No agent or model text reaches argv, env or cwd.
         "memory_graph_layout.py::spawn_rebuild",
@@ -85,8 +86,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # with no credentials that preflight enforces, a scrubbed env (PATH and
         # locale only), a time limit, and deletion of the run directory after.
         "eval/tasks.py::_run_check",
-        # Consolidation write child: this interpreter, -P, a fixed module; jobs travel
-        # on its pipes as data, never as argv. No agent input reaches the spawn.
+        # Consolidation write child: this interpreter, -P, a fixed module and the
+        # gateway's own pid and creation token; jobs travel on its pipes as data,
+        # never as argv. No agent input reaches the spawn.
         "consolidation_write_child.py::_spawn",
         # Pin scan child: this interpreter, -P, a fixed module and a fixed scan kind;
         # the reply is one JSON line on stdout. No agent input reaches the spawn.
@@ -96,7 +98,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # reaches the spawn.
         "crew_log/slot_backfill_child.py::backfill_group",
         # Recall pool child (both pools spawn through it): this interpreter, -P, a
-        # fixed module; jobs travel on its pipes as data, never as argv. No agent input
+        # fixed module and the gateway's own pid and creation token; jobs travel on its pipes as data, never as argv. No agent input
         # reaches the spawn.
         "recall_pool.py::spawn_child",
         # Page-cache read-ahead child: this interpreter, -I -c with a fixed program;
@@ -316,6 +318,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # ``capabilities.tailnet_origin`` ceiling at the enforcement call, and
         # never reached from a tool dispatch path.
         "dashboard/tailnet_serve.py::_run",
+        # macOS loopback proxy proof: a fixed argv, ``netstat -anv -p tcp``, with the
+        # binary resolved by ``platform_compat.trusted_system_bin`` from fixed system
+        # directories. Nothing the agent supplies reaches the argv, the cwd or the
+        # environment, and the gateway runs it for its own authentication decision
+        # on a request, never on behalf of an agent tool call.
+        "dashboard/tailnet_proxy_proof_darwin.py::_netstat",
         # PID-reuse guard for app-backend reap and source-stable Browser
         # descendant checks. Only the macOS/other-POSIX arm spawns, and it uses
         # the fixed ``ps -o lstart= -p <pid>`` argv: no shell, the binary comes
@@ -749,6 +757,33 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # Same classification as l0_probe: a CLI entry point driving an
         # in-process aiohttp sweep with asyncio.run.
         "connections/l1_smoke.py::main",
+        # NOT a gateway spawn: `cloud/host_pod_job.py` is never imported here. Its source
+        # is shipped in a Run Command and runs ON a host an app launched (`ctx.hosts.pod`),
+        # as that host's own user, where it spawns fixed argvs only: `git` against its own
+        # clone of the public repository, `systemctl`/`systemd-run --user`, `journalctl`,
+        # `loginctl show-user`, `sudo -n loginctl enable-linger` and the host's
+        # `kirocrew pod` verbs. Every variable part is checked against a fixed pattern by the gateway
+        # (`cloud/host_pod_scripts.py`) and again by the job, and no shell is used.
+        "cloud/host_pod_job.py::run",
+        # The same program starting ITSELF (`sys.executable` and its own file, with a verb
+        # and arguments it checked) as a detached job on a host not booted with systemd.
+        "cloud/host_pod_job.py::launch",
+        # The same program reading one process's start time and state with the host's own
+        # `ps` (a fixed path from `_PS_PATHS`, a pid it parsed as an int, no shell).
+        "cloud/host_pod_job.py::_ps_start",
+        # The same program reading this user's Linger property (fixed argv) once, before
+        # its own env exists, to pick its runner on a host where it runs no sudo.
+        "cloud/host_pod_job_env.py::linger_now",
+        # Its sibling, shipped beside it and imported by it on the host: the user's own
+        # login shell printing its PATH (a fixed argv: `$SHELL -l -c 'printf ...'`, no
+        # terminal, 10 s), and `node --version` (`_version`) for each node found on the two PATHs.
+        "cloud/host_pod_job_env.py::read_login_path",
+        "cloud/host_pod_job_env.py::_version",
+        # The gateway's own counterpart: the owner's login shell printing its PATH (fixed
+        # argv `$SHELL -l -c 'printf ...'`, no terminal, its own session, 10 s, nothing
+        # agent-influenced), read once a process to append its folders to the attach
+        # lane's ssh children only.
+        "cloud/owner_login_path.py::read_login_path",
         "cloud/source.py::_git_tracked_files",
         # `check-attr filter` over the same tracked list: reads attributes, runs
         # no driver, fixed argv, the hardened env. Same classification.
@@ -931,6 +966,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # _build_ssh_argv or the tunnel's _build_argv, in a process group of its
         # own so a ProxyCommand it leaves behind can be ended.
         "instances/token_mint.py::spawn_one_shot_ssh",
+        # Its blocking twin for the attach lane's pod transport: the same argv
+        # builders' output, the same env and group leader.
+        "instances/token_mint.py::popen_one_shot_ssh",
         # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run`` in the
         # desktop tunnel keeper's CLI entry point. The only child it creates is the
         # forward ``_SshTunnel.start`` spawns, listed just above.
@@ -1131,7 +1169,8 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # subprocess, so the AcpClient sandbox chokepoint does not apply and a
         # resource ceiling adds nothing to a fixed caffeinate/systemd-inhibit.
         "power.py::_spawn_posix_inhibitor",
-        "pod/cli.py::_logs",
+        # `pod logs`'s journal read, run by `_logs` under `--expect-checkout`'s lock.
+        "pod/cli.py::_logs_of",
         # `kirocrew pod create/up --env KIROCREW_KAS_ENGINE_DIR=<root>` asks the pod
         # checkout's own venv python (provision.venv_bin_dir, the interpreter
         # provision.py::_run built) to run the literal _ENGINE_PROBE through the

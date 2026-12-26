@@ -39,7 +39,9 @@ in the **same commit** when you change what it documents.
 | `config/` — the live watcher, `restart=True` marks, appliers, `config.json` writes | [config](docs/system-specs/modules/config.md) |
 | the security model as a whole, threat boundaries | [security-deep-dive](docs/architecture/security-deep-dive.md) |
 | `computer_use/` | [computer-use](docs/system-specs/modules/computer-use.md) |
+| `owner_actions/`, an app tool asking the owner for something, the `ownerActions` manifest block | [owner-actions](docs/system-specs/modules/owner-actions.md) |
 | monitoring loops, `monitoring/`, `irq.py`, watches | [monitor-architecture](docs/system-specs/modules/monitor-architecture.md) (the paradigm) + [agent-interrupt-controller](docs/system-specs/modules/agent-interrupt-controller.md) + [babysit-pr-watch](docs/system-specs/modules/babysit-pr-watch.md) |
+| `event_watch/`, `/api/watches` | [event-watch](docs/system-specs/modules/event-watch.md) |
 | registering or changing an HTTP route, a route's action name or tier | [route-access](docs/system-specs/modules/route-access.md) |
 | `acp/`, the ACP transport, providers | [acp-client](docs/system-specs/modules/acp-client.md) + [providers](docs/system-specs/modules/providers.md) |
 | picking or defaulting a model anywhere | [model-selection](docs/system-specs/common/model-selection.md) + [model-fallback](docs/system-specs/modules/model-fallback.md) |
@@ -47,7 +49,9 @@ in the **same commit** when you change what it documents.
 | an agent spec: `agent_discovery.py` and its `agent_discovery_parts/` owners, `agent_spec_format.py`, `agent.py`'s spec writers, its `agent_parts/` owners and `agent_materialization/`, `acp/kas_agents.py`, or any field a spec carries | [agent-spec-fields](src/kiro_crew/docs/agent-spec-fields.md) (what each field does, per backend) + [agent-host-contract](docs/system-specs/modules/agent-host-contract.md) (the per-harness table) |
 | the publicly selectable Claude backend | [claude-code-provider](docs/system-specs/modules/claude-code-provider.md) |
 | sessions, slots, session keys, PIDs | [session](docs/system-specs/modules/session.md) + [history](docs/system-specs/modules/history.md) |
+| the crew log: `crew_log/`, a fold, a carry, a savepoint, any code that reads a unit's entries | [crew-log-projection](docs/system-specs/modules/crew-log-projection.md) (the [delta-only rule](docs/system-specs/modules/crew-log-projection.md#41-read-budget)) + [Crew log reads](#crew-log-reads-continue-from-the-watermark) |
 | `shared_crew/`, attributing work to a person, per-person fair admission, presence, shared approvals | [shared-crew](docs/system-specs/modules/shared-crew.md) |
+| a feature that needs a permission, or what a teammate may do and the owner may not | [shared-crew § Adding a feature that needs a permission](docs/system-specs/modules/shared-crew.md#adding-a-feature-that-needs-a-permission) |
 | killing a runtime, leases and tenancies, sweeps and reapers, `runtime_ownership.py`, `runtime_reconcile.py`, the kill paths of `session_pid.py` and its `session_pid_*.py` owners | [runtime-ownership](docs/system-specs/modules/runtime-ownership.md) |
 | session summaries, the chat summary panel, intent extraction | [session-summary](docs/system-specs/modules/session-summary.md) |
 | memory, embeddings, vectors, lessons, skills, hooks | [memory-skills-hooks](docs/system-specs/modules/memory-skills-hooks.md) |
@@ -59,7 +63,7 @@ in the **same commit** when you change what it documents.
 | `stt/`, `transcribe.py` and its `transcribe_*.py` owners, `voice_reply.py`, the mic, dictation, TTS | [stt-streaming](docs/system-specs/modules/stt-streaming.md) + [voice-streaming](docs/system-specs/modules/voice-streaming.md) |
 | cron, learn, dashboard handlers | [learn-cron-dashboard](docs/system-specs/modules/learn-cron-dashboard.md) |
 | Slack, Discord, any channel, messaging, approvals | [messaging](docs/system-specs/modules/messaging.md) + [slack-gateway](docs/system-specs/modules/slack-gateway.md) |
-| `channel_host/`, `kirocrew_channel_slack/`, a chat app served as a channel MCP server | [channel-host](docs/system-specs/modules/channel-host.md) |
+| `channel_host/`, `kirocrew_channel_kit/`, `kirocrew_channel_slack/`, a chat app served as a channel MCP server | [channel-host](docs/system-specs/modules/channel-host.md) |
 | subagents, spawn, orphan recovery | [subagent](docs/system-specs/modules/subagent.md) |
 | crews, `select_crew`, crew bindings, conductor mode slots | [crew-mode](docs/system-specs/modules/crew-mode.md) |
 | the pipeline conductor agent or its skill | [pipeline-conductor](docs/system-specs/modules/pipeline-conductor.md) |
@@ -213,8 +217,12 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   without a new decision entry that quotes the owner and links their comment
   ([2026-12-22](docs/decisions/2026-12-22-only-the-owner-adds-an-approval-card.md)).
   A new kind of session or turn follows this table from its first version. A scope check that closes a leak to a caller the
-  decision does not name is allowed. A grant reaching a teammate's turn, a turn a
-  Dashboard card's reply, an app or an untrusted channel sender opened, or an app-bound
+  decision does not name is allowed. A grant reaching a Shared Crew teammate's turn
+  (except that, while Shared Crew roles are off, an admitted Shared Crew teammate's turn
+  in a session counts as the owner's turn; a session is a plain dashboard chat or a
+  conductor chat, never a Bot's chat), by
+  [2026-12-22](docs/decisions/2026-12-22-shared-crew-teammates-get-the-owners-permission-settings.md),
+  a turn a Dashboard card's reply, an app or an untrusted channel sender opened, or an app-bound
   slot, or skipping hooks, the transport floor or the audit, is still a defect. One
   exception: on a Bot connected to Slack through a channel server, a message its own server proved live, from a sender whose id is
   written in the Bot's `allow_senders`, starts a turn whose tool calls follow the
@@ -238,6 +246,18 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   live, an MCP event wake, every Slack turn under the `--approval yolo` launch
   grant), is still a defect.
   Rule: `yolo-and-trust-stay-unbound` in `AUTOSDE.yaml`.
+- **A teammate has the owner's rights, and one table holds the exceptions.** On a
+  Shared Crew a new feature is open to a teammate. It is the owner's alone only when
+  it is a security setting (who reaches the Crew, what an agent may do, credentials,
+  the code or account the host runs with; exporting or importing the whole Crew and
+  inviting people are such settings) or when it destroys something of the owner's
+  that nothing here can restore. Then it is one row in
+  `shared_crew/teammate_rules.py::OWNER_RULES` with that reason, and the dashboard
+  reads it through `useOwnerOnlyAction` / `<OwnerOnly>`. Never write a teammate check
+  or a list of owner-only paths in a handler or a page. What a teammate's turn may do
+  is the rule above, not this table. Steps:
+  [shared-crew](docs/system-specs/modules/shared-crew.md#adding-a-feature-that-needs-a-permission).
+  Rule: `teammate-security-rules-live-in-one-table` in `AUTOSDE.yaml`.
 - **Built-in deny rules stay opt-in.** Built-in and edition denied-command rules
   ship off; the owner turns each on (`enabled_ids`). Only the floors with no
   toggle, governance pins and the owner's own rules apply with nothing turned on.
@@ -276,9 +296,13 @@ core built-in table (`BUILTIN_NAMES`, `apps/manager_builtins.py`, the
 or internal-secret path row (`dashboard/server_internal_paths.py`) in core. A new
 app, first-party included, ships from a dedicated GitHub repository listed in the
 official registry ([kirodotdev/KiroCrewApps](https://github.com/kirodotdev/KiroCrewApps)).
-The built-ins that still ship are being moved out under #26967; fixing one in place
-until it leaves is fine, but once `src/kiro_crew/apps/adoption-pins.json` pins it the fix lands in its
-app repository first (PR Hygiene asks for the `App repo:` line). An app moves out COMPLETELY: no part of it (backend, UI,
+The 20 former built-ins that `src/kiro_crew/apps/adoption-pins.json` pins live in their
+own repositories now (#26967), and a fix to one lands there. Core still holds the
+`workflows` folder and the desktop windows of Crew Companion and Mochi
+(`website/src/apps/`, `website/electron/`), and fixing those in place until they leave is
+fine. PR Hygiene asks for an `App repo:` line for every added or changed non-test file
+under `website/src/apps/crew-companion/` and `website/src/apps/mochi/`; where the app's
+repository has the same file, the fix lands there first. An app moves out COMPLETELY: no part of it (backend, UI,
 scripts, CI, specs) stays in core, and core never imports or hard-codes a specific
 app (`kiro_crew.apps.builtins.<app>`, an app id) outside the built-in tables being
 emptied. A capability an app cannot get from outside core is an App Kit seam gap:
@@ -443,6 +467,14 @@ A test that asserts a credential is removed plants one from
 `kiro_crew.testing.synthetic_credentials`, never an `AKIA…` literal: the redactor
 keeps AWS key IDs visible. Rule:
 [testing-conventions § Rules](docs/system-specs/common/testing-conventions.md#rules).
+
+## Crew log reads continue from the watermark
+
+The crew log is append-only. A fold, carry, projection or maintenance read MUST
+continue from its saved state and watermark and read only what was appended since;
+a read or writer job that grows with a slot's retained units or entries is not
+allowed on any path, cold paths included. With no saved state, do less and log why.
+Full rule: [crew-log-projection § 4.1](docs/system-specs/modules/crew-log-projection.md#41-read-budget).
 
 ## Cross-platform
 

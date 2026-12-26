@@ -216,29 +216,39 @@ class TestImportSafety:
         """The one permitted spawn carries nothing agent-supplied.
 
         Asserted structurally: the argv builder must be exactly
-        ``platform_compat.isolated_python_argv("-P", "-m", module)``, and ``module``
-        must be one of the two child module constants, one per platform. The only
+        ``platform_compat.isolated_python_argv("-P", "-m", self._module())``, and
+        ``_module`` must answer one of the child module constants: the two cursors, one per
+        platform, and the drawing child of ``annotation.py``. The only
         agent-influenced values in the whole overlay subsystem are numeric
-        coordinates, and they travel as JSON on the child's stdin; a spawn that
+        coordinates (and what is drawn), and they travel as JSON on the child's stdin; a spawn that
         started interpolating anything into its argv would be a new, unreviewed
         injection surface.
         """
-        tree = ast.parse((_PACKAGE_ROOT / "overlay.py").read_text(encoding="utf-8"))
-
-        def assigned(name: str) -> list[ast.expr]:
-            return [
-                node.value
-                for node in ast.walk(tree)
-                if isinstance(node, ast.Assign)
-                and any(getattr(t, "id", None) == name for t in node.targets)
-            ]
-
-        argvs = [ast.unparse(value) for value in assigned("argv")]
-        assert argvs == ["platform_compat.isolated_python_argv('-P', '-m', module)"], argvs
-        [module] = assigned("module")
-        assert isinstance(module, ast.IfExp), ast.unparse(module)
-        chosen = {getattr(branch, "id", None) for branch in (module.body, module.orelse)}
-        assert chosen == {"OVERLAY_WIN_MODULE", "OVERLAY_MODULE"}, ast.unparse(module)
+        nodes = {
+            name: list(ast.walk(ast.parse((_PACKAGE_ROOT / name).read_text(encoding="utf-8"))))
+            for name in ("overlay.py", "annotation.py")
+        }
+        argvs = [
+            ast.unparse(node.value)
+            for node in nodes["overlay.py"]
+            if isinstance(node, ast.Assign)
+            and any(getattr(t, "id", None) == "argv" for t in node.targets)
+        ]
+        assert argvs == ["platform_compat.isolated_python_argv('-P', '-m', self._module())"]
+        chosen = {
+            name: {
+                ast.unparse(answer.value)
+                for node in found
+                if isinstance(node, ast.FunctionDef) and node.name == "_module"
+                for answer in ast.walk(node)
+                if isinstance(answer, ast.Return) and answer.value is not None
+            }
+            for name, found in nodes.items()
+        }
+        assert chosen == {
+            "overlay.py": {"OVERLAY_WIN_MODULE", "OVERLAY_MODULE"},
+            "annotation.py": {"DRAWING_MODULE"},
+        }
 
     def test_the_accessibility_child_spawn_is_a_fixed_module_launch(self):
         """The grant read's child carries nothing but this interpreter and its module.
@@ -276,15 +286,13 @@ def unsupported_backend(monkeypatch):
     """Pin the process to a driverless platform and install its backend.
 
     An operating system Kiro Crew does not know is the driverless platform: macOS,
-    Windows and Linux each have a driver (Linux runs its built-in one by default,
-    covered in ``test_computer_use_linux_driver.py``, and the upstream one only under
-    ``driver: upstream``, covered in ``test_computer_use_cua_backend.py``), so
-    pointing this fixture at any of them would assert a refusal no driver gives.
+    Windows and Linux each have a driver (Linux's is covered in
+    ``test_computer_use_linux_driver.py``), so pointing this fixture at any of them
+    would assert a refusal no driver gives.
     """
     monkeypatch.setattr(platform_compat, "IS_MACOS", False)
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(platform_compat, "IS_LINUX", False)
-    monkeypatch.setattr(backend_mod, "_driver_choice", lambda: "native")
     register_computer_use_backend(None)
     reset_shared_backend()
     service_mod.reset_shared_service()
@@ -322,11 +330,10 @@ class TestRefusalsOnUnsupportedPlatform:
         # Concrete rather than "not supported": a user should learn what is missing.
         assert status.reason == UNKNOWN_PLATFORM_REASON
 
-    def test_linux_native_selects_the_built_in_driver(self, monkeypatch):
+    def test_linux_selects_the_built_in_driver(self, monkeypatch):
         monkeypatch.setattr(platform_compat, "IS_MACOS", False)
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
         monkeypatch.setattr(platform_compat, "IS_LINUX", True)
-        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: "native")
         driver = select_default_backend()
         assert driver.platform_id == PLATFORM_LINUX
         assert not isinstance(driver, UnsupportedBackend)

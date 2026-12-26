@@ -109,6 +109,18 @@ class TestSlotFocusedFrame:
             assert _handle_slot_focused(state, "t1", None, owner=False) is None
         schedule.assert_not_called()
 
+    @pytest.mark.parametrize("agent,starts", [("kirocrew-guest", False), ("shop-helper", True)])
+    def test_a_channel_guests_session_is_left_to_the_channel(self, agent, starts):
+        """The channel refuses a guest whose session the tab started on another agent."""
+        from kiro_crew.dashboard.ws import _handle_slot_focused
+
+        slot = _ChatSlot("t1")
+        slot.linked_session_key = f"whatsapp:{agent}:direct:447700900000@s.whatsapp.net"
+        state = self._state(slot)
+        with patch.object(chat_runner, "schedule_eager_spawn") as schedule:
+            _handle_slot_focused(state, "t1", None, owner=True)
+        assert schedule.called is starts
+
     @pytest.mark.asyncio
     async def test_focus_change_cancels_previous_prefetch(self):
         from kiro_crew.dashboard.ws import _handle_slot_focused

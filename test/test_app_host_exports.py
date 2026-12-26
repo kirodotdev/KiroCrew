@@ -40,6 +40,7 @@ from kiro_crew.apps import host_exports_sdk as ex
 from kiro_crew.apps.context import build_app_context
 from kiro_crew.apps.official_catalog import _disclosed_permissions_manifest
 from kiro_crew.apps.permissions import format_permissions_summary
+from kiro_crew.snapshot_left_out import LeftOut
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.synthetic_credentials import github_classic
 
@@ -185,6 +186,7 @@ def bundle(monkeypatch) -> dict[str, Any]:
 
     class _Report:
         total = 3
+        left_out = LeftOut(["b.png", "a.png"])
 
     def _redact(outfile, workdir, *, for_app=False):
         seen["redacted"].append(Path(outfile).name)
@@ -218,6 +220,8 @@ def test_the_snapshot_is_always_redacted_and_only_the_copy_reaches_the_app(
     exported = homes["app"] / out.EXPORTS_DIR / name
     assert exported.read_bytes() == b"redacted-bytes"
     assert result["size"] == len(b"redacted-bytes") and result["redactions"] == 3
+    assert result["leftOut"] == 2
+    assert result["leftOutNames"] == ["a.png", "b.png"]
     assert Path(result["path"]) == exported
     assert rows[-1]["outcome"] == "allowed" and rows[-1]["operation"] == "host_export_snapshot"
     staging = homes["data"] / "transfer-staging"

@@ -396,8 +396,20 @@ async def api_skills(request: web.Request) -> web.Response:
             remaining = PROJECT_SKILL_BODY_CAP
             for row in matches:
                 item = {k: row[k] for k in ("key", "name", "description")}
+                if row.get("user_only"):
+                    item["user_only"] = True
                 if row.get("confine_root"):
-                    body = skills.load_skill(row["key"], project_dir, max_bytes=remaining)
+                    if row.get("user_only") and action == "list":
+                        # Browsing is not the user asking for it, so no body here.
+                        result.append(item)
+                        continue
+                    body = skills.load_selected_skill(
+                        row["key"],
+                        row["path"],
+                        row["confine_root"],
+                        project_dir=project_dir,
+                        max_bytes=remaining,
+                    )
                     item["content"] = (
                         body
                         or "Body unavailable or over budget; retry skill_search with this exact skill key."

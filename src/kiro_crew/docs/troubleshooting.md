@@ -640,7 +640,7 @@ already stores, which for installs created before this default changed is
 backend is the exception: at this global setting it decides when to compact
 on its own. A threshold set for one chat (its context meter) or by its agent
 makes Crew compact the chat at that threshold with `session.compaction_method`
-(below), when the KAS engine offers the compact command. The `background_compaction` Feature Preview
+(below), when the KAS engine offers the compact command. Background compaction (`session.background_compaction`, on by default)
 can take over instead, only for a KAS dashboard chat that is not a cron,
 Incognito or Temporary chat, whose model window is known and at least 400,000
 tokens, and whose effective auto-compact setting (the chat's, its agent's or
@@ -664,7 +664,7 @@ dropped, compacts as an ordinary KAS chat does (above). If compaction fires ofte
   transcript on screen stays whole. It does not change a Claude Code chat,
   which always compacts in place, an idle compaction, which always runs
   native, a KAS chat that follows the global threshold, where KAS summarizes on its
-  own (see above), or a KAS chat the background compaction preview covers,
+  own (see above), or a KAS chat background compaction covers,
   where Crew writes a summary in the background and switches sessions between
   turns. When the fresh session would not free enough context, or is not
   allowed (another chat type, held background work), native compaction runs

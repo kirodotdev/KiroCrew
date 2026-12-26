@@ -57,6 +57,9 @@ interface Options {
  *
  * Returns the panel's `onSubmitComments` (its boolean verdict tells the panel
  * whether to clear the batch) and the status line to render.
+ *
+ * The file pop-out window (`FilePopoutFrame`) sends its comments through this
+ * hook too, into the chat it was opened for, with the chat's title as the name.
  */
 export function useMemberDocumentComments({
   connected, slotRef, besideRef, crewmateLabel, showActionError, clearActionError,

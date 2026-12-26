@@ -197,6 +197,10 @@ class Features(BaseModel):
     }
     approvals: bool | None = None
     background: bool | None = None
+    chat_close: bool | None = None
+    """
+    Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: whether a chat can be closed and reopened (POST /v1/crew/chats/{chat_id}/close and /reopen). False to an app credential: only the machine owner can.
+    """
     chat_create: bool | None = None
     """
     Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed).
@@ -211,6 +215,10 @@ class Features(BaseModel):
     Whether POST /v1/files can be used (phase 2).
     """
     fork: bool | None = None
+    inbound_webhooks: bool | None = None
+    """
+    Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be used. False to an app credential: only the machine owner manages them.
+    """
     instance_events: bool | None = None
     mcp_tools: bool | None = None
     mid_turn_question: bool | None = None
@@ -229,6 +237,30 @@ class Limits(BaseModel):
     """
     Only for a delegated credential: the requests its grant may make in any 60 seconds across the routes that serve it, the Bot wake left out (RFC section 4.3, request limit; amendment, 2026-12-18, proposed).
     """
+
+
+class ChatClosed(BaseModel):
+    """
+    What a close did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.
+    """
+
+    already_closed: bool
+    """
+    True when the chat was closed before this request, which then changed nothing.
+    """
+    closed_workers: list[str]
+    """
+    The ids of the workers that closed with the chat. A worker the chat list does not show closes too and is not named.
+    """
+    failed_workers: list[str]
+    """
+    The ids of the workers that could not be closed. Each is still open; close it by its own id.
+    """
+    id: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
+    """
+    The chat's id. It stays the same while the chat is closed and once it is reopened.
+    """
+    object: Literal["chat.closed"]
 
 
 class ChatInstance(BaseModel):
@@ -282,6 +314,22 @@ class ChatMessageRequest(BaseModel):
     """
     The message, as typed in the dashboard. Not only white space.
     """
+
+
+class ChatReopened(BaseModel):
+    """
+    What a reopen did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.
+    """
+
+    already_open: bool
+    """
+    True when the chat was open before this request, which then changed nothing.
+    """
+    id: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
+    """
+    The chat's id, the one it had before it was closed.
+    """
+    object: Literal["chat.reopened"]
 
 
 class ChatSummaryCrew(BaseModel):
@@ -393,7 +441,7 @@ class CreateEntryGrantRequest(BaseModel):
     """
     client_name: Annotated[str, Field(max_length=80, min_length=1)]
     """
-    The app's name as the owner wants to read it in the grant list.
+    The app's name as the owner wants to read it in the grant list. The gateway takes only the printable ASCII characters from space to tilde (no tab, newline or other control character); any other name is 400 invalid_request (accepted amendment, 2026-12-22).
     """
     expires_in_days: Annotated[int | None, Field(ge=1, le=365)] = None
     """
@@ -414,6 +462,33 @@ class CreateFileRequest(BaseModel):
     purpose: Literal["user_data"]
 
 
+class Target(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str | None = None
+    """
+    chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the agent, by the id GET /v1/models lists; left out, the default agent. An agent that is a Bot is refused: use bot.
+    """
+    kind: Literal["chat", "bot", "new"]
+
+
+class CreateInboundWebhookRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    instruction: Annotated[str | None, Field(max_length=2000)] = None
+    """
+    What the agent is told about these messages, before each one.
+    """
+    label: Annotated[str, Field(max_length=64, min_length=1)]
+    require_signature: bool | None = False
+    """
+    Whether a message must also be signed. The answer then holds a signing secret.
+    """
+    target: Target
+
+
 class CreateNotificationRequest(BaseModel):
     """
     Dashboard bell only; the panel always labels it "from <app name>" and the app cannot change that label. Channels such as Slack need the owner.
@@ -427,6 +502,25 @@ class CreateNotificationRequest(BaseModel):
     Third parties cannot send critical.
     """
     title: Annotated[str, Field(max_length=500)]
+
+
+class CreateOwnerRemoteGrantRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    client_name: Annotated[str, Field(max_length=80, min_length=1)]
+    """
+    The program's name, as the owner wants to read it in the grant list. The gateway takes only the printable ASCII characters from space to tilde (no tab, newline or other control character), and at least one that is not a space; any other name is 400 invalid_request.
+    """
+    expires_in_days: Annotated[int | None, Field(ge=1, le=90)] = None
+    """
+    Left out, 30.
+    """
+    kind: Literal["owner_remote"]
+    scopes: Annotated[
+        list[Literal["responses:write", "approvals:answer", "bots:manage", "owner:read"]],
+        Field(min_length=1),
+    ]
 
 
 class Reasoning(BaseModel):
@@ -574,11 +668,11 @@ class GrantBots(BaseModel):
     """
     ids: list[str] | None = None
     """
-    With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only).
+    With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only). Left out for an owner_remote grant (accepted amendment, 2026-12-22).
     """
     mode: str
     """
-    selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice). Known values: selected, app_created, all. Open set: a later server may send others.
+    selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice). An owner_remote grant is always all, with no such page or notice: its scopes alone say what it may do with a Bot (accepted amendment, 2026-12-22). Known values: selected, app_created, all. Open set: a later server may send others.
     """
 
 
@@ -655,6 +749,25 @@ class Bots(BaseModel):
     mode: str | None = None
     """
     Known values: selected, app_created, all. Open set: a later server may send others.
+    """
+
+
+class InboundWebhookTarget(BaseModel):
+    """
+    The one place an inbound webhook sends to.
+    """
+
+    id: str | None
+    """
+    chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the agent, by the id GET /v1/models lists. Null when the chat is not listed now or no Bot has the name any more, so a message is refused until it is back, and for a new chat that uses the default agent.
+    """
+    kind: str
+    """
+    chat: one dashboard chat. bot: the Bot's own chat. new: a new chat for each message. Known values: chat, bot, new. Open set: a later server may send others.
+    """
+    label: str | None
+    """
+    The name of the chat, Bot or agent, redacted as the chat list redacts a title.
     """
 
 
@@ -1227,7 +1340,7 @@ class OwnerBotRegister(BaseModel):
     display_name: str | None = None
     kiro_agent: str | None = None
     """
-    The agent the Bot boots from. Required when the Bot is created.
+    The agent the Bot boots from. Required when the Bot is created. A remote owner credential is the exception and may not send it (accepted amendment, 2026-12-22).
     """
     model: str | None = None
     reasoning_effort: str | None = None
@@ -1262,6 +1375,25 @@ class OwnerBotRegistered(BaseModel):
 
 class OwnerBotRemoved(BaseModel):
     ok: bool
+
+
+class OwnerBotWake(BaseModel):
+    bot: str
+    """
+    The Bot's name, as bot in bot.turn.completed.
+    """
+    id: str
+    object: Literal["bot.wake"]
+    ref: str
+    slug: str
+    status: str
+    """
+    started when the Bot was idle and its turn starts now; queued when the ref waits, because the Bot is busy, stopped or paused. Known values: started, queued. Open set: a later server may send others.
+    """
+    waiting: int
+    """
+    How many refs wait for this Bot, this one included; 0 when status is started.
+    """
 
 
 class Plan(BaseModel):
@@ -1431,6 +1563,16 @@ class RecallResult(BaseModel):
     results: list[Result1]
 
 
+class RenewGrantRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    expires_in_days: Annotated[int | None, Field(ge=1, le=90)] = None
+    """
+    Days from now until the grant ends. Left out, 30.
+    """
+
+
 class Conversation1(BaseModel):
     id: Annotated[str | None, Field(pattern="^conv_")] = None
 
@@ -1464,6 +1606,16 @@ class IncompleteDetails(BaseModel):
     reason: str | None = None
     """
     Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch. Open set: a later server may send others.
+    """
+
+
+class RotateInboundWebhookRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    overlap_seconds: Annotated[int | None, Field(ge=0, le=3600)] = 0
+    """
+    How long the previous token also works.
     """
 
 
@@ -1856,7 +2008,7 @@ class ChatSummary(BaseModel):
     crew: ChatSummaryCrew | None = None
     id: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
     """
-    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events and the machine owner's routes under /v1/crew/chats/{chat_id} accept it.
+    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it.
     """
     instance: str
     """
@@ -1894,7 +2046,7 @@ class ChatSummary(BaseModel):
     """
     title: Annotated[str | None, Field(max_length=80)]
     """
-    Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet.
+    Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved.
     """
 
 
@@ -1955,6 +2107,13 @@ class CreateConversationRequest(BaseModel):
     Initial items are not accepted (they would put a conversation that never happened into history).
     """
     metadata: Metadata | None = None
+
+
+class CreateGrantRequest(RootModel[CreateEntryGrantRequest | CreateOwnerRemoteGrantRequest]):
+    root: CreateEntryGrantRequest | CreateOwnerRemoteGrantRequest
+    """
+    A grant for an app on another machine (kind entry), or, as an accepted amendment of 2026-12-22, the owner's own credential for a program there (kind owner_remote).
+    """
 
 
 class Error1(BaseModel):
@@ -2028,7 +2187,7 @@ class Error1(BaseModel):
     """
     limit: str | None = None
     """
-    Only on concurrency_limit and on a wake's rate_limited: which limit was hit. event_streams: too many event streams, and the client should close the ones it does not use; turns: running and queued turns are both full, and the client should retry after Retry-After; bot_wakes: this grant's wakes of this Bot in this hour are used up; grant_wakes: this grant's total wakes in this hour are used up. Open enum: later limits use this field too, and a client treats a value it does not know as turns. Known values: event_streams, turns, bot_wakes, grant_wakes. Open set: a later server may send others.
+    Only on concurrency_limit and on a wake's rate_limited or wake_queue_full: which limit was hit. event_streams: too many event streams, and the client should close the ones it does not use; turns: running and queued turns are both full, and the client should retry after Retry-After; bot_wakes: this grant's wakes of this Bot in this hour are used up; grant_wakes: this grant's total wakes in this hour are used up. On the owner's own wake (createOwnerBotWake, amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713): bot_wakes is the wakes of this Bot in the last 5 minutes, and waiting_wakes is the wakes that already wait for this Bot. Open enum: later limits use this field too, and a client treats a value it does not know as turns. Known values: event_streams, turns, bot_wakes, grant_wakes, waiting_wakes. Open set: a later server may send others.
     """
     message: str
     oldest_seq: int | None = None
@@ -2278,6 +2437,81 @@ class Pause1(BaseModel):
     reason: str | None = None
 
 
+class InboundWebhook(BaseModel):
+    """
+    A token that sends text to one place, without the token itself (amendment, 2026-12-25, proposed).
+    """
+
+    created_at: int
+    """
+    Unix seconds.
+    """
+    created_by: str
+    """
+    owner: the owner made it. chat: an agent made it for its own chat, for a limited time. app: an installed app made it for a chat or a Bot of its own; an approval in the turns it starts waits for the owner, whatever the chat's Trust or YOLO says. Known values: owner, chat, app. Open set: a later server may send others.
+    """
+    enabled: bool
+    """
+    False while the owner has it off; a message is then refused.
+    """
+    expires_at: int | None
+    """
+    When the token stops working. Null when it does not expire.
+    """
+    id: Annotated[str, Field(pattern="^wht_")]
+    instruction: str
+    """
+    What the agent is told about these messages, before each one. Empty when there is none.
+    """
+    label: str
+    """
+    The name the owner gave it. A message in the chat shows it.
+    """
+    last_used_at: int | None
+    """
+    When the token was last accepted.
+    """
+    object: Literal["inbound_webhook"]
+    previous_token_expires_at: int | None
+    """
+    Until when the token before the last rotate also works.
+    """
+    require_signature: bool
+    """
+    Whether a message must also be signed with the signing secret.
+    """
+    rotated_at: int | None
+    target: InboundWebhookTarget
+    url: str
+    """
+    Where a program sends to, at the address this request reached Kiro Crew at.
+    """
+
+
+class InboundWebhookList(BaseModel):
+    data: list[InboundWebhook]
+    first_id: str | None
+    has_more: Literal[False]
+    last_id: str | None
+    object: Literal["list"]
+
+
+class InboundWebhookSecrets(BaseModel):
+    """
+    The answer of a create and of a rotate. Nothing returns the two secrets again.
+    """
+
+    signing_secret: str | None
+    """
+    Null unless require_signature is true.
+    """
+    token: str
+    """
+    Sent as Authorization Bearer to the webhook's url. Keep it as a password is kept.
+    """
+    webhook: InboundWebhook
+
+
 class HistoryItem(BaseModel):
     at: int | None = None
     """
@@ -2298,7 +2532,7 @@ class KeyResult(BaseModel):
 
 class McpApprovalRequestItem(BaseModel):
     """
-    The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet.
+    The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet. Accepted amendment, 2026-12-22: a remote owner credential gets `name` and `arguments` as the owner does.
     """
 
     approval_url: AnyUrl | None = None
@@ -2727,7 +2961,7 @@ class Grant(BaseModel):
     id: Annotated[str, Field(pattern="^grt_")]
     kind: str | None = None
     """
-    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. Known values: remote, local, installed, entry. Open set: a later server may send others.
+    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. owner_remote (accepted amendment, 2026-12-22): the owner's own credential for a program on another machine, made with POST /v1/crew/owner/grants on this machine only. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. Known values: remote, local, installed, entry, owner_remote. Open set: a later server may send others.
     """
     last_used_at: int | None = None
     member: str | None = None
@@ -2828,7 +3062,7 @@ class GrantSelf(BaseModel):
 
 class McpCallItem(BaseModel):
     """
-    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused.
+    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused. Accepted amendment, 2026-12-22 - a remote owner credential (RFC, "Remote owner credential") gets the live output of its own turns as the owner does.
     """
 
     arguments: str | None = None
@@ -3012,7 +3246,7 @@ class CreateResponseRequest(BaseModel):
     metadata: Metadata | None = None
     model: str
     """
-    For a delegated credential: the template id of the app's capability bundle, <client_id>/<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found.
+    For a delegated credential: the template id of the app's capability bundle, <client_id>/<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found. Accepted amendment, 2026-12-22: a remote owner credential may pass any Bot or template name, as the owner may.
     """
     previous_response_id: Annotated[str | None, Field(pattern="^resp_")] = None
     """

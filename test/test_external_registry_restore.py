@@ -580,6 +580,7 @@ class TestInstallScriptFailurePreservesStaleCheckout:
             message = "installed"
             error = None
             notice = ""
+            warnings = ("a warning",)
 
         with (
             patch(
@@ -609,6 +610,7 @@ class TestInstallScriptFailurePreservesStaleCheckout:
             result = await install_from_registry("testapp")
 
         assert result["ok"], result
+        assert result["warnings"] == ["a warning"]
         assert (
             pkg_dir / "replacement.txt"
         ).exists(), "a durable success must keep the tree it installed"
@@ -616,6 +618,7 @@ class TestInstallScriptFailurePreservesStaleCheckout:
 
     @pytest.mark.asyncio
     async def test_self_managed_install_propagates_reconsent_notice(self, tmp_path):
+        from kiro_crew.apps.app_redaction import unknown_permissions_warnings
         from kiro_crew.apps.registry import install_from_registry
 
         pkg_dir = tmp_path / "testapp"
@@ -626,6 +629,7 @@ class TestInstallScriptFailurePreservesStaleCheckout:
                     "name": "testapp",
                     "version": "1.0.0",
                     "resources": "app",
+                    "permissions": {"chat": True},
                 }
             ),
             encoding="utf-8",
@@ -633,6 +637,11 @@ class TestInstallScriptFailurePreservesStaleCheckout:
 
         async def _fake_clone_build(git_url, app_name, log_lines, branch="main", **kwargs):
             return {"ok": True, "pkg_dir": pkg_dir}
+
+        def _off_the_loop(keys):
+            with pytest.raises(RuntimeError):
+                asyncio.get_running_loop()
+            return unknown_permissions_warnings(keys)
 
         registration = SimpleNamespace(
             ok=True,
@@ -669,11 +678,15 @@ class TestInstallScriptFailurePreservesStaleCheckout:
                 new=AsyncMock(),
             ),
             patch("kiro_crew.apps.registry.sel"),
+            patch("kiro_crew.apps.registry.unknown_permissions_warnings", new=_off_the_loop),
         ):
             result = await install_from_registry("testapp")
 
         assert result["ok"] is True
         assert result["notice"] == "session_approval_reconsent"
+        [ignored] = result["warnings"]
+        assert "permissions.chat" in ignored
+        assert ignored in result["log"]
 
     @pytest.mark.asyncio
     async def test_self_managed_install_republishes_config_keys_off_the_loop(self, tmp_path):
@@ -1011,14 +1024,8 @@ class TestBuildFailureRestoreRespectsRestorableStale:
         stale_dir.mkdir(parents=True)
         (stale_dir / "my-work.txt").write_text("important", encoding="utf-8")
 
-        real_to_thread = asyncio.to_thread
-
-        async def _to_thread_fail_rename(fn, *args, **kwargs):
-            # Fail only the restore rename (stale_dir.rename), pass everything
-            # else (the rmtree of the failed fresh clone) through.
-            if getattr(fn, "__name__", "") == "rename":
-                raise OSError("simulated restore rename failure")
-            return await real_to_thread(fn, *args, **kwargs)
+        def _fail_rename(_src, _dst):
+            raise OSError("simulated restore rename failure")
 
         with (
             patch("kiro_crew.apps.registry.app_source_dir", return_value=app_source),
@@ -1030,7 +1037,7 @@ class TestBuildFailureRestoreRespectsRestorableStale:
                 "kiro_crew.apps.registry._run_app_build",
                 new=AsyncMock(return_value={"ok": False, "name": "testapp"}),
             ),
-            patch.object(reg.asyncio, "to_thread", side_effect=_to_thread_fail_rename),
+            patch.object(reg, "rename_with_retry", _fail_rename),
             patch("kiro_crew.apps.registry.sel"),
         ):
             log_lines: list[str] = []

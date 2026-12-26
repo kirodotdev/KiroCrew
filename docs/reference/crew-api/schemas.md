@@ -605,6 +605,18 @@ Type: `mentions`, `all`.
 | `member` | string | yes |  |
 | `status` | `started`, `queued`, `coalesced`, `deferred`, `paused`, `rate_limited`, `waiting_for_person` | yes |  |
 
+## ChatClosed
+
+What a close did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `chat.closed` | yes |  |
+| `id` | string | yes | The chat's id. It stays the same while the chat is closed and once it is reopened. |
+| `already_closed` | boolean | yes | True when the chat was closed before this request, which then changed nothing. |
+| `closed_workers` | array of string | yes | The ids of the workers that closed with the chat. A worker the chat list does not show closes too and is not named. |
+| `failed_workers` | array of string | yes | The ids of the workers that could not be closed. Each is still open; close it by its own id. |
+
 ## ChatInstance
 
 | Field | Type | Required | Description |
@@ -658,16 +670,26 @@ The message to send. Amendment, 2026-12-23, proposed.
 |---|---|---|---|
 | `text` | string | yes | The message, as typed in the dashboard. Not only white space. |
 
+## ChatReopened
+
+What a reopen did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `chat.reopened` | yes |  |
+| `id` | string | yes | The chat's id, the one it had before it was closed. |
+| `already_open` | boolean | yes | True when the chat was open before this request, which then changed nothing. |
+
 ## ChatSummary
 
 One of the user's chats, metadata only: never a message, a preview, an option, a tool's label or input, a path or a file (amendment, 2026-12-06, proposed).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events and the machine owner's routes under /v1/crew/chats/{chat_id} accept it. |
+| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it. |
 | `object` | `chat` | yes |  |
 | `instance` | string | yes | The Kiro Crew the chat runs on, as GET /v1/crew/info names it, an id from the list's instances. |
-| `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet. |
+| `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved. |
 | `model` | string or null | yes | The agent or Bot that runs the chat, as an id GET /v1/models lists to the owner; never the LLM. Null when the chat runs an agent that list does not hold. |
 | `parent_id` | string or null | yes | The id of the listed chat that opened this one; null for a top-level chat or a parent this list does not show. |
 | `conductor` | boolean | yes | True on a Crew Mode conductor. |
@@ -834,7 +856,7 @@ Create a Bot from one of the App's own agents. The request cannot carry prompt t
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `kind` | `entry` | yes |  |
-| `client_name` | string | yes | The app's name as the owner wants to read it in the grant list. |
+| `client_name` | string | yes | The app's name as the owner wants to read it in the grant list. The gateway takes only the printable ASCII characters from space to tilde (no tab, newline or other control character); any other name is 400 invalid_request (accepted amendment, 2026-12-22). |
 | `scopes` | array of string | yes | Scopes that need no entitlement, except bots:chat and bots:wake. An entry grant cannot hold either yet; a body that asks for one is 400 invalid_request and makes nothing. |
 | `bots` | array of string | no | Bots of this Kiro Crew the app may use. Left out, none. |
 | `chat_titles` | boolean | no | Whether a grant that holds the chat list scope lists titles. Left out, it does. |
@@ -846,6 +868,21 @@ Create a Bot from one of the App's own agents. The request cannot carry prompt t
 |---|---|---|---|
 | `file` | string (binary) | yes | One file, at most 20 MB. |
 | `purpose` | `user_data` | yes |  |
+
+## CreateGrantRequest
+
+A grant for an app on another machine (kind entry), or, as an accepted amendment of 2026-12-22, the owner's own credential for a program there (kind owner_remote).
+
+Type: [CreateEntryGrantRequest](schemas.md#createentrygrantrequest) or [CreateOwnerRemoteGrantRequest](schemas.md#createownerremotegrantrequest).
+
+## CreateInboundWebhookRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `label` | string | yes |  |
+| `target` | object | yes |  |
+| `instruction` | string | no | What the agent is told about these messages, before each one. |
+| `require_signature` | boolean (default `false`) | no | Whether a message must also be signed. The answer then holds a signing secret. |
 
 ## CreateNotificationRequest
 
@@ -859,13 +896,22 @@ Dashboard bell only; the panel always labels it "from \<app name>" and the app c
 | `group_key` | string | no |  |
 | `conversation` | string | no |  |
 
+## CreateOwnerRemoteGrantRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `owner_remote` | yes |  |
+| `client_name` | string | yes | The program's name, as the owner wants to read it in the grant list. The gateway takes only the printable ASCII characters from space to tilde (no tab, newline or other control character), and at least one that is not a space; any other name is 400 invalid_request. |
+| `scopes` | array of `responses:write`, `approvals:answer`, `bots:manage`, `owner:read` | yes |  |
+| `expires_in_days` | integer (1 to 90) | no | Left out, 30. |
+
 ## CreateResponseRequest
 
 Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `model` | string | yes | For a delegated credential: the template id of the app's capability bundle, \<client_id>/\<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found. |
+| `model` | string | yes | For a delegated credential: the template id of the app's capability bundle, \<client_id>/\<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found. Accepted amendment, 2026-12-22: a remote owner credential may pass any Bot or template name, as the owner may. |
 | `input` | string or array of [InputItem](schemas.md#inputitem) | yes |  |
 | `instructions` | string | no | Appended after the agent's own prompt; cannot replace it. |
 | `conversation` | string | no | Omit to create a new conversation. |
@@ -1078,7 +1124,7 @@ Client-side tool. Needs the `client_tools` capability and must match the tool of
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `usage_7d` | array of object | no |  |
 | `monitor` | object | no |  |
-| `kind` | `remote`, `local`, `installed`, `entry` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. |
+| `kind` | `remote`, `local`, `installed`, `entry`, `owner_remote` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. owner_remote (accepted amendment, 2026-12-22): the owner's own credential for a program on another machine, made with POST /v1/crew/owner/grants on this machine only. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. |
 | `namespace` | string | no | Stored on every record of local authorization; one fixed value, `default`, today. |
 | `expires_at` | integer or null | no | A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. Null for an installed App's grant, which lasts while the App is installed (installed Apps amendment, accepted 2026-12-10). |
 
@@ -1088,8 +1134,8 @@ The owner's recorded Bot selection, returned by the grants list; GET /v1/crew/bo
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `mode` | `selected`, `app_created`, `all` | yes | selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice). |
-| `ids` | array of string | no | With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only). |
+| `mode` | `selected`, `app_created`, `all` | yes | selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice). An owner_remote grant is always all, with no such page or notice: its scopes alone say what it may do with a Bot (accepted amendment, 2026-12-22). |
+| `ids` | array of string | no | With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only). Left out for an owner_remote grant (accepted amendment, 2026-12-22). |
 | `app_created_ids` | array of string | no | With mode selected, the Bots this app created that it may use as well, none of them ticked by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed). |
 
 ## GrantList
@@ -1189,6 +1235,57 @@ Only these four values are used. Revoked grants are no longer listed.
 
 Type: `active`, `throttled`, `paused`, `revoked`.
 
+## InboundWebhook
+
+A token that sends text to one place, without the token itself (amendment, 2026-12-25, proposed).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `object` | `inbound_webhook` | yes |  |
+| `label` | string | yes | The name the owner gave it. A message in the chat shows it. |
+| `url` | string | yes | Where a program sends to, at the address this request reached Kiro Crew at. |
+| `target` | [InboundWebhookTarget](schemas.md#inboundwebhooktarget) | yes |  |
+| `instruction` | string | yes | What the agent is told about these messages, before each one. Empty when there is none. |
+| `enabled` | boolean | yes | False while the owner has it off; a message is then refused. |
+| `require_signature` | boolean | yes | Whether a message must also be signed with the signing secret. |
+| `created_by` | `owner`, `chat`, `app` | yes | owner: the owner made it. chat: an agent made it for its own chat, for a limited time. app: an installed app made it for a chat or a Bot of its own; an approval in the turns it starts waits for the owner, whatever the chat's Trust or YOLO says. |
+| `created_at` | integer | yes | Unix seconds. |
+| `last_used_at` | integer or null | yes | When the token was last accepted. |
+| `expires_at` | integer or null | yes | When the token stops working. Null when it does not expire. |
+| `rotated_at` | integer or null | yes |  |
+| `previous_token_expires_at` | integer or null | yes | Until when the token before the last rotate also works. |
+
+## InboundWebhookList
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [InboundWebhook](schemas.md#inboundwebhook) | yes |  |
+| `first_id` | string or null | yes |  |
+| `last_id` | string or null | yes |  |
+| `has_more` | `false` | yes |  |
+
+## InboundWebhookSecrets
+
+The answer of a create and of a rotate. Nothing returns the two secrets again.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `webhook` | [InboundWebhook](schemas.md#inboundwebhook) | yes |  |
+| `token` | string | yes | Sent as Authorization Bearer to the webhook's url. Keep it as a password is kept. |
+| `signing_secret` | string or null | yes | Null unless require_signature is true. |
+
+## InboundWebhookTarget
+
+The one place an inbound webhook sends to.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `chat`, `bot`, `new` | yes | chat: one dashboard chat. bot: the Bot's own chat. new: a new chat for each message. |
+| `id` | string or null | yes | chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the agent, by the id GET /v1/models lists. Null when the chat is not listed now or no Bot has the name any more, so a message is refused until it is back, and for a new chat that uses the default agent. |
+| `label` | string or null | yes | The name of the chat, Bot or agent, redacted as the chat list redacts a title. |
+
 ## IncompleteReason
 
 Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message.
@@ -1286,7 +1383,7 @@ Paged list. Page by id cursor: the next page passes `after=last_id`.
 
 ## McpApprovalRequestItem
 
-The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet.
+The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet. Accepted amendment, 2026-12-22: a remote owner credential gets `name` and `arguments` as the owner does.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1321,7 +1418,7 @@ The user's own credential (Owner) only. A delegated credential and the embed cre
 
 ## McpCallItem
 
-Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused.
+Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused. Accepted amendment, 2026-12-22 - a remote owner credential (RFC, "Remote owner credential") gets the live output of its own turns as the owner does.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1652,7 +1749,7 @@ The POST /api/agents fields a register may set. The path names the Bot, a new Bo
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `kiro_agent` | string | no | The agent the Bot boots from. Required when the Bot is created. |
+| `kiro_agent` | string | no | The agent the Bot boots from. Required when the Bot is created. A remote owner credential is the exception and may not send it (accepted amendment, 2026-12-22). |
 | `model` | string | no |  |
 | `reasoning_effort` | string | no |  |
 | `approval_mode` | string | no |  |
@@ -1678,6 +1775,18 @@ The POST /api/agents fields a register may set. The path names the Bot, a new Bo
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `ok` | boolean | yes |  |
+
+## OwnerBotWake
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `bot.wake` | yes |  |
+| `id` | string | yes |  |
+| `bot` | string | yes | The Bot's name, as bot in bot.turn.completed. |
+| `slug` | string | yes |  |
+| `ref` | string | yes |  |
+| `status` | `started`, `queued` | yes | started when the Bot was idle and its turn starts now; queued when the ref waits, because the Bot is busy, stopped or paused. |
+| `waiting` | integer | yes | How many refs wait for this Bot, this one included; 0 when status is started. |
 
 ## OwnerCard
 
@@ -1790,6 +1899,12 @@ Reasoning summary (phase 2). Present only when the request carries reasoning.sum
 |---|---|---|---|
 | `results` | array of object | yes |  |
 
+## RenewGrantRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `expires_in_days` | integer (1 to 90) | no | Days from now until the grant ends. Left out, 30. |
+
 ## Response
 
 Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period GET returns 404 not_found. Amendment, 2026-11-25, accepted by a maintainer on 2026-12-02: the `crew_api.retention_days` setting is not built yet; a response is kept 30 days.
@@ -1836,6 +1951,12 @@ SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?str
 | `message` | string | no |  |
 | `level` | `info`, `warning` | no | Only on crew.notice. |
 | `summary_index` | integer | no | Only on response.reasoning_summary_*. |
+
+## RotateInboundWebhookRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `overlap_seconds` | integer (0 to 3600, default `0`) | no | How long the previous token also works. |
 
 ## Schedule
 

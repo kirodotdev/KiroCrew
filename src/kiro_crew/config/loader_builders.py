@@ -1213,6 +1213,8 @@ def _build_session_config(session_data: dict) -> SessionConfig:
         autocompact_pct=section.read(
             "autocompact_pct", _safe_float, lo=AUTOCOMPACT_PCT_MIN, hi=AUTOCOMPACT_PCT_MAX
         ),
+        # Only a real bool counts: anything else reads as the declared default (on).
+        background_compaction=section.read("background_compaction", _safe_bool),
         context_cap=bool(section.get("context_cap")),
         # Opt-in and costs model calls, so only a real ``true`` turns it on:
         # a hand-edited "false" or 0 reads as the declared ``False``.
@@ -1602,6 +1604,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             "recent_tint_count", _safe_int, RECENT_TINT_COUNT_MIN, RECENT_TINT_COUNT_MAX
         ),
         warm_task_brief_away_minutes=_sections.read_warm_task_brief_away_minutes(section),
+        smart_notification=section.read("smart_notification", _safe_bool),
         show_unread_dot=section.read("show_unread_dot", _safe_bool),
         expand_linked_items=section.read("expand_linked_items", _safe_bool),
         command_bar_enabled=section.read("command_bar_enabled", _safe_bool),

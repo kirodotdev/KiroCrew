@@ -13,10 +13,11 @@ Instance fields written: ``_dead_reason``, ``_forward_id_seq``, ``_grant_callers
 ``_init_pending``, ``_lease_pending_riders``, ``_lease_release_waiters``,
 ``_lease_replacement_subscribes``, ``_orphaned_leases``, ``_pending_requests``,
 ``_rekey_generation``, ``_resource_subscriptions``, ``_served_tool_surfaces``,
-``_stub_agents``, ``_stub_inboxes``, ``last_attached_at``, ``refcount``.
+``_stale_tools``, ``_stub_agents``, ``_stub_inboxes``, ``last_attached_at``, ``refcount``.
 
 Instance fields read: ``_gone_broadcast``, ``_inbox_lock``, ``_lease_awaiting_release``,
-``exclusive_token``, ``last_used_at``, ``pool_key``, ``stdin``, ``supports_caller_identity``.
+``exclusive_token``, ``last_used_at``, ``launch_env_hash``, ``launch_hash``, ``pool_key``,
+``stdin``, ``supports_caller_identity``.
 """
 
 from __future__ import annotations
@@ -41,7 +42,9 @@ from kiro_crew.mcp_gateway.backend_wire import (
     TOOL_SURFACE_STUB_PREFIX,
     BackendGone,
     ForwardWithdrawn,
+    _apply_edition_call_meta,
     _carry_tool_call_id,
+    _edition_call_meta,
     _inject_caller_meta,
     _inject_tenant_meta,
     _PendingRequest,
@@ -141,6 +144,7 @@ async def detach_stub(self: Backend, stub_uuid: str) -> int:
     # keeping it here instead would grow one entry per session this backend
     # ever served.
     self._served_tool_surfaces.pop(stub_uuid, None)
+    self._stale_tools.pop(stub_uuid, None)
     # A departing stub parked as a rider expects no further reply. This
     # prune runs BEFORE the pending scan below: the scan promotes the
     # first parked rider into the departing stub's in-flight subscribe,
@@ -530,6 +534,21 @@ async def forward_from_stub(
         # identity on EVERY forwarded request regardless of method, then
         # inject the authoritative caller block when known.
         msg = _strip_caller_meta(msg)
+        # After the strip: the keys the edition names are the gateway's alone, set
+        # for this caller (``McpToolingProvider.mcp_call_meta``), whatever the stub
+        # sent. Looked up here, synchronously, with the same ``caller`` as the block
+        # below and the launch this process was spawned from (``launch_hash``,
+        # ``launch_env_hash``), so no await separates the two.
+        if method == "tools/call":
+            msg = _apply_edition_call_meta(
+                msg,
+                _edition_call_meta(
+                    self.pool_key.server_name,
+                    caller.session_key if caller is not None else "",
+                    self.launch_hash,
+                    self.launch_env_hash,
+                ),
+            )
         if self.supports_caller_identity and caller is not None:
             # Carry the harness ACP toolCallId (kiro-cli sends it as the
             # ``tools/call`` progressToken) through the gateway-authored caller
@@ -601,6 +620,46 @@ def carry_served_tool_surface(self: Backend, stub_uuid: str, surface: ToolSurfac
     respawn refuse over a tool no call could name.
     """
     self._served_tool_surfaces[stub_uuid] = surface
+
+
+def mark_stale_tools(
+    self: Backend, stub_uuid: str, served: ToolSurface, published: ToolSurface
+) -> frozenset[str]:
+    """Record which of the tools ``stub_uuid`` was told about *published* moved.
+
+    Called by the respawn path when it adopts a replacement whose tool set
+    differs from the one the session holds. Returns the stale names; an empty
+    set records nothing. Until the stub is served a fresh listing, a call naming
+    one of them is answered by :meth:`stale_tool_refusal` instead of forwarded:
+    its arguments were built against a schema this process does not publish.
+    """
+    from kiro_crew.mcp_gateway.tool_surface import stale_tool_names
+
+    stale = stale_tool_names(served, published)
+    if stale:
+        self._stale_tools[stub_uuid] = stale
+    else:
+        self._stale_tools.pop(stub_uuid, None)
+    return stale
+
+
+def stale_tool_refusal(self: Backend, stub_uuid: str, msg: Any) -> str:
+    """The error for *msg* when it calls a tool that moved under ``stub_uuid``,
+    else ``""``.
+
+    Only a ``tools/call`` naming a stale tool is refused; every other frame, and
+    a call to a tool that did not move, goes to the server as before.
+    """
+    from kiro_crew.mcp_gateway.tool_surface import describe_stale_call
+
+    stale = self._stale_tools.get(stub_uuid)
+    if stale is None or not isinstance(msg, dict) or msg.get("method") != "tools/call":
+        return ""
+    params = msg.get("params")
+    name = params.get("name") if isinstance(params, dict) else None
+    if not isinstance(name, str) or name not in stale:
+        return ""
+    return describe_stale_call(name)
 
 
 async def probe_tool_surface(

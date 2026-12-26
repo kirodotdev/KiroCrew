@@ -58,7 +58,11 @@ from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig, config_dir  # noqa: F401
 from kiro_crew.cron import referenced_skill_names  # noqa: F401
 from kiro_crew.dep_sync import normalize as normalize_distribution_name  # noqa: F401
-from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
+from kiro_crew.frontmatter import (  # noqa: F401
+    SKILL_LOADER,
+    invocation_disabled,
+    parse_frontmatter,
+)
 from kiro_crew.hooks import (  # noqa: F401
     FileTooLargeError,
     safe_read_file,
@@ -97,6 +101,7 @@ from kiro_crew.skill_runtime import listing as _listing
 from kiro_crew.skill_runtime import read_credit as _read_credit
 from kiro_crew.skill_runtime import scoped_memo as _scoped_memo
 from kiro_crew.skill_runtime import search as _search
+from kiro_crew.skill_runtime import served as _served  # noqa: F401
 from kiro_crew.skill_runtime import shared_walk as _shared_walk  # noqa: F401
 from kiro_crew.skill_runtime import versions as _versions
 from kiro_crew.skill_runtime.authoring import SkillHasNestedSkills
@@ -299,6 +304,9 @@ _DIR_FD_SUPPORTED = pinned_fs.supports_pinned_walk() and {
     os.rename,
     os.rmdir,
 }.issubset(os.supports_dir_fd)
+
+
+_IS_WINDOWS = os.name == "nt"
 
 
 def _unlink_clearing_readonly(path: str, stuck: list[str]) -> bool:
@@ -629,6 +637,8 @@ class SkillsLoader:
     _cached_frontmatter = _body_reads._cached_frontmatter
     _confined_frontmatter_and_size = _body_reads._confined_frontmatter_and_size
     load_skill = _body_reads.load_skill
+    load_selected_skill = _body_reads.load_selected_skill
+    load_visible_skill = _body_reads.load_visible_skill
     _read_global_skill_text = _body_reads._read_global_skill_text
     _emit_lazy_load_metric = staticmethod(_body_reads._emit_lazy_load_metric)
     read_scoped_skill = _body_reads.read_scoped_skill
@@ -856,6 +866,8 @@ class SkillsLoader:
             and not PurePosixPath(name).is_absolute()
             and not PureWindowsPath(name).is_absolute()
             and not PureWindowsPath(name).drive
+            # Windows drops a trailing dot or space, so "foo." would name skill "foo".
+            and not (_IS_WINDOWS and any(p.endswith((".", " ")) for p in PurePosixPath(name).parts))
         )
 
     def create_skill(self, name: str, content: str) -> bool:
@@ -1246,6 +1258,7 @@ class SkillsLoader:
         version: int,
         pinned: bool = False,
         pointer_only: bool = False,
+        user_only: bool = False,
     ) -> str:
         """Rebuild an update candidate's body as the new live SKILL.md."""
         return _versions._rewrite_update_frontmatter(
@@ -1255,6 +1268,7 @@ class SkillsLoader:
             version=version,
             pinned=pinned,
             pointer_only=pointer_only,
+            user_only=user_only,
         )
 
     def _versions_root(self, target_slug: str) -> Path:

@@ -126,6 +126,15 @@ prompt and waits:
 
 An unanswered prompt is **denied**, never approved — the timeout never means yes.
 
+The agent does not stop for that time. After 30 seconds (or after the whole window,
+when you set your own `agent.tool_approval_timeout_secs`) it goes on with work that
+does not need the call, and the prompt stays open. When you approve, the agent makes
+the same call again, which then runs. On Slack, Discord and Telegram the prompt stays
+open for up to 2 hours; past the time above it closes when you send the next message,
+so your message does not wait for it. On Teams, Webex and WhatsApp it closes after the
+300 seconds. On WhatsApp, answer with the number once the agent has gone on: a "yes"
+is then a message to the agent. A gateway restart closes open prompts.
+
 **WeCom, Weixin, iMessage and Feishu never prompt.** None of them can render
 approve/deny controls, so in `interactive` mode a tool needing permission is
 refused straight away: nothing is posted and there is no window to answer in. The
@@ -136,6 +145,16 @@ guide.
 `agent.tool_approval_timeout_secs` (default 600) governs the dashboard chat
 path, Slack and Discord only. Changing it will not lengthen or shorten the window on any
 other messaging channel.
+
+In a dashboard chat, whoever or whatever wrote the message (you, a teammate, an app, a
+linked channel), an unanswered card does not end anything: after 30
+seconds (or after the whole window, when you set your own value) the agent goes on
+with work that does not need the call, and the card stays open until you answer it.
+If you approve, the agent makes the same call again, which then runs; the approval is for
+that request alone, not for a message someone else sent. A turn that a second person wrote
+in while it ran still waits for the whole window. A gateway
+restart drops open cards; the agent's next try draws a new one. A question an MCP
+server asks itself still ends with the window.
 
 ## Owner DM targets
 

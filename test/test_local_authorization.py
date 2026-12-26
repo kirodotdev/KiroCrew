@@ -10,7 +10,7 @@ import json
 import threading
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
@@ -485,35 +485,40 @@ def test_redirect_query_preserves_parts(store, clock, suffix, outcome):
 def test_owner_decision_audits_only_gateway_request_id(store, audit, approve):
     request_id = _pending(store, client_id="private-client-id", client_name="private-client-name")
     store.decide(request_id, approve, caller=SUBJECT)
-    audit.log_api_access.assert_called_once_with(
+    row = dict(
         caller=SUBJECT,
         operation="local_auth.decide",
-        outcome="approved" if approve else "denied",
         source="local-authorization",
         resources=f"request={request_id}",
-        critical=True,
     )
+    done = "approved" if approve else "denied"
+    assert audit.log_api_access.call_args_list == [
+        call(**row, outcome="requested", critical=True),
+        call(**row, outcome=done, critical=False),
+    ]
     with pytest.raises(la.RequestAlreadyAnswered):
         store.decide(request_id, approve, caller=SUBJECT)
     with pytest.raises(la.UnknownRequest):
         store.decide("untrusted-request-text", approve, caller=SUBJECT)
-    assert audit.log_api_access.call_count == 1
+    assert audit.log_api_access.call_count == 2
 
 
 def test_owner_revoke_audits_only_gateway_grant_id(store, clock, audit):
     tokens = _tokens(store, clock)
     audit.reset_mock()
     assert store.revoke_grant(tokens["grant_id"], caller=SUBJECT)
-    audit.log_api_access.assert_called_once_with(
+    row = dict(
         caller=SUBJECT,
         operation="local_auth.revoke",
-        outcome="revoked",
         source="local-authorization",
         resources=f"grant={tokens['grant_id']}",
-        critical=True,
     )
+    assert audit.log_api_access.call_args_list == [
+        call(**row, outcome="requested", critical=True),
+        call(**row, outcome="revoked", critical=False),
+    ]
     assert not store.revoke_grant("untrusted-grant-text", caller=SUBJECT)
-    assert audit.log_api_access.call_count == 1
+    assert audit.log_api_access.call_count == 2
     assert store.verify(tokens["access_token"]) is None
 
 

@@ -1311,6 +1311,8 @@ def _declared_grant_entries(permissions: Any) -> dict[str, list[str]]:
 #: such a run off the owner's default harness.
 #: ``hosts``: machines the app launches in the owner's cloud account, which bill them. An
 #: install approves it only where its card showed it (``hosts_grant.approved_on_install``).
+#: ``ownerActions``: what an app's tools may ask the owner to do. An install approves only
+#: the kinds its card listed (``owner_actions_manifest.approved_kinds_on_install``).
 _OWNER_APPROVED_FAMILIES = (
     BOT_GRANT_FAMILY,
     "browserSites",
@@ -1321,6 +1323,7 @@ _OWNER_APPROVED_FAMILIES = (
     "agentTools",
     "harnessRequirements",
     "hosts",
+    "ownerActions",
 )
 
 
@@ -1730,6 +1733,7 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
         pods_grant,
         pull_requests_grant,
         slack_grant,
+        webhook_connections_grant,
     )
     from kiro_crew.apps.aws_cli_operations import GRANT_KEY as AWS_CLI_KEY  # noqa: PLC0415
     from kiro_crew.apps.github_cli_commands import GRANT_FAMILY as GITHUB_CLI_KEY  # noqa: PLC0415
@@ -1744,6 +1748,7 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
         pods_grant.GRANT_FAMILY,
         pull_requests_grant.GRANT_FAMILY,
         hosts_grant.GRANT_FAMILY,
+        webhook_connections_grant.GRANT_FAMILY,
     )
     for family in STAGED_GRANT_FAMILIES:
         if (
@@ -1754,7 +1759,8 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
             or family in (HOST_DATA_KEY, AWS_CLI_KEY, GITHUB_CLI_KEY)
         ):
             # ``permissions.workerAutoApprove``, ``members``, ``unattended``, ``slack``,
-            # ``pods``, ``pullRequests`` and ``hosts`` are flags, not entry lists, and
+            # ``pods``, ``pullRequests``, ``hosts`` and ``webhookConnections`` are flags, not
+            # entry lists, and
             # ``permissions.hostData``, ``awsCli`` and ``githubCli`` build their seams from
             # what is declared: each stays as declared, because every use re-reads the
             # owner's approval
@@ -1873,9 +1879,10 @@ class AppResult:
     #: left the app disabled pending consent). Serialized as ``notice`` so it can
     #: never be mistaken for the failure ``code``.
     notice: str = ""
-    #: What a SUCCESSFUL operation left for the owner to do by hand, each also in
-    #: ``message`` for the CLI. Not serialized here: the dashboard route that ran the
-    #: operation adds each to its own ``warnings`` list, which the dashboard shows.
+    #: What a SUCCESSFUL uninstall left for the owner to do by hand, each also in
+    #: ``message`` for the CLI, or the unknown ``permissions`` keys an enable or update
+    #: ignored. Not serialized here: the dashboard route that ran the operation adds
+    #: each to its own ``warnings`` list, which the dashboard and the CLI show.
     warnings: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:

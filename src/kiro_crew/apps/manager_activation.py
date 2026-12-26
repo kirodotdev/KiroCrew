@@ -17,7 +17,11 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.apps import protected_app_state
 from kiro_crew.apps.admission import app_admission_denied
-from kiro_crew.apps.execution import app_execution_denied, shipped_builtin_app_root
+from kiro_crew.apps.execution import (
+    app_execution_denied,
+    exempt_from_admission,
+    shipped_builtin_app_root,
+)
 from kiro_crew.apps.host_exec_grants import grant_host_exec, host_exec_granted, revoke_host_exec
 from kiro_crew.apps.manager_records import (
     INSTALLED_META_FILENAME,
@@ -201,7 +205,7 @@ def enable_app(
     # defaultEnabled=False, so a require_signature / non-empty allowlist policy
     # would otherwise make every core app permanently un-enableable. The gate
     # governs third-party install/enable, not first-party code — exempt builtins.
-    if meta.origin != "builtin":
+    if not exempt_from_admission(name, meta.origin):
         denied = app_admission_denied(name, manifest=get_app_manifest(name), action="enable")
         if denied:
             sel().log_api_access(
@@ -262,6 +266,13 @@ def enable_app(
 
     current_grants = _effective_approved_grants(name, meta) if grants_consent is not None else None
     approve_grants = grants_consent is not None and current_grants is not None
+    # Deferred: an MCP helper's boot path imports this module, not the redaction one.
+    from kiro_crew.apps.app_redaction import unknown_permissions_warnings  # noqa: PLC0415
+
+    declared_by = get_app_manifest(name)
+    warnings = unknown_permissions_warnings(
+        declared_by.permissions.unknown_keys if declared_by else []
+    )
     # A pending record still needs the consent written, even when it reads
     # enabled (one from before the consent marker existed).
     if meta.enabled and not approve_grants and not meta.sessionApprovalConsentPending:
@@ -278,7 +289,9 @@ def enable_app(
 
         if unwritten := after_enable(name):
             return _enable_without_grant(name, unwritten, _STILL_ON)
-        return AppResult(ok=True, name=name, message=f"{name} is already enabled")
+        return AppResult(
+            ok=True, name=name, message=f"{name} is already enabled", warnings=warnings
+        )
 
     still_staged = False
     approval_saved = False
@@ -430,6 +443,7 @@ def enable_app(
         ok=True,
         name=name,
         message=f"enabled {name}",
+        warnings=warnings,
     )
 
 

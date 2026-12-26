@@ -26,7 +26,7 @@ import { REACTION_EMOJI } from './reactionEmoji'
 import { HomeRow, asChatRows, channelName } from './BotHomeRows'
 import { EdgeFade } from '../../../app-sdk/ChatScrollChrome'
 import {
-  botMessagingView, isBotMessagingBlocked, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadError, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages, useTimeline,
+  botMessagingView, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadError, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages, useTimeline,
 } from './useBotMessaging'
 
 /** An action whose failure the surface shows: `run` starts it, `failed` says it failed. */
@@ -919,11 +919,6 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
       </div>
     )
   }
-  // Either list's policy refusal is the dialog's state: it says why, hides the
-  // pickers and turns Create off. Otherwise the Bot list's own failure shows.
-  const readError = useBotMessagingReadError(null)
-  const usersBlocked = isBotMessagingBlocked(readError)
-  const shownError = usersBlocked ? readError : usersError
   return (
     <Modal
       open={newOpen}
@@ -934,7 +929,7 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
       footer={(
         <div className="flex justify-end gap-2">
           <Btn onClick={close}>{t('pages.botMessaging.cancel')}</Btn>
-          <Btn primary disabled={!name.trim() || creating || usersBlocked || !loaded} onClick={() => void create()} data-testid="bot-messaging-create">
+          <Btn primary disabled={!name.trim() || creating || !loaded} onClick={() => void create()} data-testid="bot-messaging-create">
             {t('pages.botMessaging.create')}
           </Btn>
         </div>
@@ -951,19 +946,18 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
           message={error === 'name_taken' ? t('pages.botMessaging.new_name_taken') : error === 'bad_name' ? t('pages.botMessaging.new_name_bad') : error === 'failed' ? t('pages.botMessaging.create_failed') : null}
           testId="bot-messaging-create-error"
         />
-        {shownError && (
-          // No hand-off: the half-filled dialog would be lost. Blocking: here the
-          // policy's refusal turns Create off, which is what this dialog is for.
+        {usersError && (
+          // No hand-off: the half-filled dialog would be lost.
           <ErrorNotice
-            title={usersBlocked ? t('pages.botMessaging.policy_off_title') : t('pages.botMessaging.new_users_failed')}
-            message={usersBlocked ? t('pages.botMessaging.policy_off_body') : shownError.message || t('pages.botMessaging.new_users_failed')}
-            report={reportForError(shownError)}
+            title={t('pages.botMessaging.new_users_failed')}
+            message={usersError.message || t('pages.botMessaging.new_users_failed')}
+            report={reportForError(usersError)}
             testId="bot-messaging-new-users-error"
           />
         )}
         {/* A failed refresh keeps the list it had, so what is picked stays in view;
-            with no list, or under the policy, there is nothing to pick. */}
-        {usersBlocked || (usersError && !loaded) ? null : (
+            with no list there is nothing to pick. */}
+        {usersError && !loaded ? null : (
           <>
             <div className="flex flex-col gap-1 text-[12.5px] text-muted">{t('pages.botMessaging.new_bots')}{pickRow('bot')}</div>
             <div className="flex flex-col gap-1 text-[12.5px] text-muted">{t('pages.botMessaging.new_people')}{pickRow('person')}</div>

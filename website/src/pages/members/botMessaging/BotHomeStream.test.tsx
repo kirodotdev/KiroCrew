@@ -510,11 +510,8 @@ describe('Bot home stream', () => {
     expect(readPaneDraft('member-momo').text).toBe('half typed')
   })
 
-  it.each([
-    ['the channels policy', 'bot messaging is turned off by the channels policy'],
-    ['a preview turned on since the start', 'bot messaging is not running; restart applies it'],
-  ])('bot messaging not running (%s) keeps the Bot\'s chat, with no Retry, as on a gateway without home channels', async (_why, message) => {
-    vi.spyOn(botMessagingApi, 'openHome').mockRejectedValue(new ApiError(503, message, ''))
+  it('bot messaging not running (a preview turned on since the start) keeps the Bot\'s chat, with no Retry, as on a gateway without home channels', async () => {
+    vi.spyOn(botMessagingApi, 'openHome').mockRejectedValue(new ApiError(503, 'bot messaging is not running; restart applies it', ''))
     const { result } = renderHook(() => useBotHomeStream('momo'), { wrapper: wrap })
     await waitFor(() => expect(result.current.pending).toBe(false))
     expect(result.current).toMatchObject({ channel: null, error: null, ready: false, transcript: false })

@@ -1,11 +1,11 @@
 """Who is calling, what they may list, and what they may pass.
 
-The Slack server's guard (``kirocrew_channel_slack.guard``) with one more caller
+The Slack server's guard (``kirocrew_channel_kit.guard``) with one more caller
 kind. Three keys, told apart by the bearer key on each HTTP request:
 
 * a bot's action key: the model tools (send, read, react, list);
-* a bot's events key: ``events_poll`` and ``set_posting``, held by Kiro Crew's
-  channel host, never by the model;
+* a bot's events key: the SEP-3415 ``events/*`` methods and ``set_posting``,
+  held by Kiro Crew's channel host, never by the model;
 * a UI key: the Crew API's own routes (make a channel, add or remove a member,
   post or react as a person, read a channel's status);
 * anything else: nothing.
@@ -26,6 +26,8 @@ from typing import Any
 
 from mcp.server.context import CallNext, HandlerResult, ServerMiddleware, ServerRequestContext
 from mcp_types import CallToolResult, ListToolsResult, TextContent
+
+from kirocrew_channel_kit.events import gate as events_gate
 
 #: ``_meta`` key that marks which caller kind a tool is for.
 AUDIENCE = "io.kirocrew/audience"
@@ -123,9 +125,13 @@ class Guard(ServerMiddleware[Any]):
     async def __call__(
         self, ctx: ServerRequestContext[Any, Any], call_next: CallNext
     ) -> HandlerResult:
+        who = self.keys.lookup(request_headers(ctx))
+        # The Events extension: a bot's events key only (``kirocrew_channel_kit.events``).
+        answer = events_gate(ctx, call_next, who is not None and who[1] == AUDIENCE_HARNESS)
+        if answer is not None:
+            return await answer
         if ctx.method not in ("tools/list", "tools/call"):
             return await call_next(ctx)
-        who = self.keys.lookup(request_headers(ctx))
         if ctx.method == "tools/list":
             result = await call_next(ctx)
             audience = who[1] if who else None

@@ -1267,12 +1267,14 @@ async def _fire(
                         notes.append((r.hook_name, note))
                 injected.append(r.stdout)
                 logger.info("Hook %s stdout: %s", r.hook_name, r.stdout[:200])
+                # Nothing a hook prints goes into a session that others read.
+                fate = "withheld" if turn._shared_session else "injected"
                 state.broadcast_ws(
                     "activity_event",
                     {
                         "slot": slot.key,
                         "kind": "hook",
-                        "text": f"Hook {r.hook_name}: injected {len(r.stdout)} chars",
+                        "text": f"Hook {r.hook_name}: {fate} {len(r.stdout)} chars",
                     },
                 )
             elif event == HOOK_EVENT_PRE_TOOL_USE and r.exit_code != 0 and not r.pre_tool_blocks:
@@ -1554,7 +1556,10 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     # (streaming, completion persistence, or the hook _fire above) may have
     # resolved already -- stop_turn() reporting "idle" resets _stop_state --
     # and only the generation counter still says it happened.
-    if should_queue_hook_continuation(needs_session_reset, user_stopped=_stop_pressed(turn)):
+    # A session others read takes no hook's words (``_turn_dispatch_gates``), so none is queued.
+    if not turn._shared_session and should_queue_hook_continuation(
+        needs_session_reset, user_stopped=_stop_pressed(turn)
+    ):
         _hook_reasons = parse_hook_continuations(_stop_hook_out)
         # No block decision -> nothing to queue; skip the cap load and
         # arithmetic on the common empty path (also what the old

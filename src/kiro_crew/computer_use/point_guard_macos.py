@@ -187,18 +187,28 @@ class _Gesture:
         return macos_ffi.ax_element_at(self._system_wide, x, y, self.pid)
 
 
-def on_screen_windows() -> "tuple[macos_ffi.WindowInfo, ...]":
-    """The on-screen window list, front to back, without the agent cursor's window.
+def on_screen_windows(*, titles: bool = True) -> "tuple[macos_ffi.WindowInfo, ...]":
+    """The on-screen window list, front to back, without this gateway's own overlays.
 
     The cursor overlay sits at the normal level directly above the window being
     driven. Read raw, it would be the topmost window at the very point a click aims
     at, and an application of its own in ``apps_macos.list_apps``. Only the exact
     window number the live overlay child reported is left out, and only while that
     child's pid owns it, so a recycled number on another app's window is still seen.
+
+    The windows the desktop agent's drawings are on cover each display whole, so they are
+    left out too, by the pid of the live drawing child: a click aimed under a drawing goes
+    to the app below, as the click-through window lets it.
+
+    *titles* false reads no window's title.
+
     A lookup by window id (``apps_macos.window_bounds``) reads the raw list, because
     the overlay's number never names a target.
     """
-    windows = macos_ffi.window_list()
+    windows = macos_ffi.window_list() if titles else macos_ffi.window_list(titles=False)
+    drawing = overlay.drawing_pid()
+    if drawing:
+        windows = [info for info in windows if info.pid != drawing]
     own = overlay.overlay_window()
     if own is None:
         return tuple(windows)

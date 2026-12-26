@@ -276,7 +276,8 @@ These artifact reads are owner-only for dashboard callers in the same way:
 the library list, the session documents, and an artifact's detail, asset,
 named assets, comments, Word export, events, upstream status, versions and
 app preview. A Shared Crew teammate passes as
-it does on the other owner routes. The share panel's provider list names no
+it does on the other owner routes, and is refused the artifact's delete, which nothing
+restores (`teammate_rules`, `artifact.delete`). The share panel's provider list names no
 artifact and stays open. Pinned by
 `test/test_owner_or_teammate_route_gates.py`. The remote-artifact browse,
 detail and comment reads take the gate of the remote writes (`_non_owner_refusal`),
@@ -606,7 +607,7 @@ with a message before any request, and a given N always reads that version.
 | Method | Path | Notes |
 |---|---|---|
 | `GET` | `/api/artifacts` | `?tag&kind&q` filters + `?folder=` scoping (absent = all; empty = unfiled/root; id = that folder) + `?session=` scoping (same absent/empty distinction; validated like `origin_session_key`) + `?pinned=` (tri-state — unrecognized values don't scope); returns `{artifacts: […], output_cap}`. Each listed record carries `sweepable`, the auto-widget sweep's own `_is_sweepable_auto_widget` verdict, and `output_cap` is `MAX_AUTO_WIDGET_ARTIFACTS`, the count the sweep keeps |
-| `POST` | `/api/artifacts` | JSON body — creates, returns full artifact + content; optional `folder` key (id or human path, mkdir -p). A create by an app's own token records and answers `created_by_app`. On a `source_path` dedup an optional `expected_token` fences the bump as on `PATCH`: `409` and nothing written when a content write landed since that read (the file panel's Snapshot of a copied file sends it) |
+| `POST` | `/api/artifacts` | JSON body — creates, returns full artifact + content; optional `folder` key (id or human path, mkdir -p). A create by an app's own token records and answers `created_by_app`. On a `source_path` dedup an optional `expected_token` fences the bump as on `PATCH`: `409` and nothing written when a content write landed since that read (the file panel's Snapshot of a copied file sends it). `refuse_redacted: true` (the page's file import sends it) answers 400 `content_redacted` and stores nothing when a read would show part of the stored text as placeholders: the bytes of the `source_path` file when one is promoted, else `content`, on a new artifact and on a dedup alike. A gateway that does not know the flag stores the text, so the page compares the answer with what it sent and deletes the artifact when they differ |
 | `GET` | `/api/artifacts/{slug}` | Returns full artifact + content. A store read that is refused or fails (`ArtifactError`, `OSError`) answers 500 with a JSON `{error}`, as do `/versions/{n}` and `/events` |
 | `PATCH` | `/api/artifacts/{slug}` | Partial update; MCP-authenticated content updates snapshot by default, dashboard saves snapshot only with `snapshot: true`; optional `folder` key is metadata-only. A random `content_token` is stored with the artifact and replaced on every content write. An optional `expected_token` from a prior read makes a store-backed content write conditional: `409 {error, code: "artifact_conflict", current_token}` and nothing written when another content write landed since that read, `400` when malformed. A live file-backed artifact serves no token |
 | `DELETE` | `/api/artifacts/{slug}` | Permanent delete |
@@ -2331,7 +2332,15 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   detail read redacts credential values, and then sets `content_redacted`) stays
   editable. Its autosave sends the placeholders back, and `PATCH` puts each value
   back under the placeholder the save still carries
-  (`dashboard/artifact_masked_merge.py`, `restore_masked_values`).
+  (`dashboard/artifact_masked_merge.py`, `restore_masked_values`). A placeholder is
+  what the read wrote in a value's place: its tag, or the tag in the quote of its
+  JSON level where the read writes a whole JSON number or literal as a JSON string
+  (`{"X-API-Key": "[REDACTED: credential]"}` for a stored `123456789`). A tag in quotes
+  takes them only where the stored text holds no quotes there but such a number or
+  literal, so that value goes back bare; a hidden string's own quotes stay the
+  text's, and an edit next to them keeps them. A quote another tag is right beside
+  is the text's too (two hidden values around one quote, `sed 's"A"B"g'`): the read
+  writes quotes only around a bare JSON scalar, and no such value is beside another.
 
   **Only the editor's save built from a masked read is merged or refused; every
   other save is written exactly as sent, as it was before the merge.** The
@@ -2520,6 +2529,9 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   Cleanup of a leftover legacy staging file is best-effort: an `OSError` is logged
   at debug level and does not fail a save whose replacement already published.
   A missing legacy file is the normal case and is not logged.
+  A `create` or `create_image` whose write fails removes the folder it made, so
+  the slug is free for a retry; a removal that fails too is logged as a warning,
+  and the write's own error is the one raised.
 - **Tolerant load** — `ArtifactStore._read_meta_file()` hands the parsed file to
   `decode_meta` in `kiro_crew.artifact_store.records`, which ignores unknown keys
   and supplies defaults for missing keys, so future schema additions don't break
@@ -3511,7 +3523,12 @@ serves the app's local copy (`webapp_metadata.app_dir`) through a token-gated
 static route, working for every lifecycle state including expired and
 not-yet-deployed; (2) a sandboxed iframe of the **live CloudFront deployment**
 (`framablePreviewUrl` gate: https + `<dist-id>.cloudfront.net` host shape
-only, mirrored by the server CSP `frame-src https://*.cloudfront.net`);
+only, mirrored by the server CSP `frame-src https://*.cloudfront.net`), and
+only for the `remote_url` the gateway vetted: a host this install deployed
+(`deploy/deployed_hosts.py`, written from each `engine.deploy` result and from
+the owner's Deployments listing, never from artifact metadata), while it still
+equals the artifact's `public_url`; a hand-typed URL for a site this install
+never deployed gets the hero and a link;
 (3) a status hero.
 
 ### WebApp Metadata Schema
@@ -3541,7 +3558,7 @@ only, mirrored by the server CSP `frame-src https://*.cloudfront.net`);
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `GET` | `/api/artifacts/{slug}/app-preview` | standard dashboard auth | Validate the artifact + `app_dir` and mint a short-lived (15 min) HMAC path token. Returns `{available: true, base, expires_in}`. A caller that is not direct-local gets `{available: false}`; every other miss (no oracle) gets `{available: false, remote_framable}`, which tells the card whether it may frame the live deployment (a 3 s `HEAD` of the deployment's public URL, sent through the outbound proxy `http_proxy.resolve_proxy` picks for it, that finds no `X-Frame-Options` and no `frame-ancestors` shutting out a local origin; a failed request reads as not framable). Only Linux and macOS serve the local copy (`_PLATFORM_SUPPORTED`); elsewhere every mint is a miss. |
+| `GET` | `/api/artifacts/{slug}/app-preview` | standard dashboard auth | Validate the artifact + `app_dir` and mint a short-lived (15 min) HMAC path token. Returns `{available: true, base, expires_in}`. A caller that is not direct-local gets `{available: false}`; every other miss (no oracle) gets `{available: false, remote_framable}` (plus `remote_url` when true), which tells the card whether it may frame the live deployment (the host must be in `deploy/deployed_hosts.py`'s record of hosts this install deployed, then a 3 s `HEAD` of the deployment's public URL, sent through the outbound proxy `http_proxy.resolve_proxy` picks for it, that finds no `X-Frame-Options` and no `frame-ancestors` shutting out a local origin; a failed request reads as not framable). Only Linux and macOS serve the local copy (`_PLATFORM_SUPPORTED`); elsewhere every mint is a miss. |
 | `GET` | `/artifact-app/{slug}/{token}/{path}` | HMAC path token (auth-middleware bypass) | Serve one static file from the app's web root — **`app_dir/public` is mandatory** (deploy-contract layout); an app_dir without a contained `public/` directory reports the preview unavailable, it is never served directly. Sandboxed preview iframes carry no cookies, so the token IS the auth. |
 
 Serve-time security (fail-closed 404 for every rejection): allow-listed local

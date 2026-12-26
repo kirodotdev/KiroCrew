@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.dashboard.chat_delivery import (
     STEER_STATE_CONSUMED,
     STEER_STATE_REQUEUED,
+    STEER_STATE_WRITTEN,
     attachment_meta,
     find_written_steer_row,
     knowledge_meta,
@@ -37,9 +38,14 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     SUBAGENT_HEALTH_META,
     SUBAGENT_HEALTH_PROMPT_KIND,
     TEXT_INJECTED_META_KEY,
+    WEBHOOK_MESSAGE_KIND,
     WIRE_AUTOMATION_META_KEY,
 )
-from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, another_persons
+from kiro_crew.dashboard.deny_override import (
+    OUTSIDE_TEXT_META_KEY,
+    another_persons,
+    is_teammate_session,
+)
 from kiro_crew.dashboard.session_deliver import WAKE_GENERATION
 from kiro_crew.dashboard.slot_queue_repository import (
     LIVE_SENDER_KEY,
@@ -50,6 +56,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     stamp_live_sender,
 )
 from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
+from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -134,6 +141,24 @@ def _mark_steer_row_state(
     # the update path only reaches here with a ts or a mid, and only a mid is an
     # identity the drain can resolve.
     return _mid or ""
+
+
+def _steer_records(slot: "_ChatSlot") -> dict[str, dict]:
+    """What a pending steer was sent with, by its text, until it is consumed or requeued."""
+    from kiro_crew.dashboard.responsive_chat import turn_state
+
+    return {
+        "admission": slot._steer_admissions,
+        "attachments": slot._steer_attachment_meta,
+        "automation": slot._steer_automation,
+        "decision": slot._steer_decision_strips,
+        "user": slot._steer_user_origin,
+        "channel": slot._steer_channel_origin,
+        "owner": slot._steer_owner_origin,
+        "teammate": slot._steer_teammate_origin,
+        "wire": turn_state(slot).steers,
+        "entry": turn_state(slot).steer_entries,
+    }
 
 
 def _settle_consumed_steers(
@@ -260,24 +285,20 @@ def _settle_consumed_steers(
             state.clear_question_pending(slot.key, blocking=False)
     slot._pending_steers[:] = remaining
     from kiro_crew.dashboard.chat_handlers import crew_steer_consumed
+    from kiro_crew.dashboard.crew_api_owner_bot_wake import note_taken_steer
 
     consumed_wake = None
     # Send order, so the newest settled wake is the one kept.
     for settled_msg in [m for m in dict.fromkeys(previous) if m not in remaining]:
         # A person's steer into a Crew Mode crew member lands on its ledger now.
         crew_steer_consumed(state, slot, settled_msg)
-        responsive_chat.forget_steer(slot, settled_msg)
-        slot._steer_attachment_meta.pop(settled_msg, None)
-        slot._steer_act_now.discard(settled_msg)
-        wake = _steered_wake(slot._steer_automation.pop(settled_msg, None))
-        consumed_wake = wake or consumed_wake
         # Consumed by this turn, so no requeue will read them. The successful steer
         # RPC leaves the admission and both origin marks in place for that requeue.
-        slot._steer_admissions.pop(settled_msg, None)
-        slot._steer_user_origin.pop(settled_msg, None)
-        slot._steer_channel_origin.pop(settled_msg, None)
-        slot._steer_owner_origin.pop(settled_msg, None)
-        slot._steer_decision_strips.pop(settled_msg, None)
+        kept = _steer_records(slot)
+        sent = {name: kept[name].pop(settled_msg) for name in kept if settled_msg in kept[name]}
+        note_taken_steer(state, slot, settled_msg, sent, slot._steer_act_now & {settled_msg})
+        slot._steer_act_now.discard(settled_msg)
+        consumed_wake = _steered_wake(sent.get("automation")) or consumed_wake
         slot._steer_possibly_delivered.discard(settled_msg)
     if settled_count or newly_possibly_delivered:
         from kiro_crew.dashboard import steer_retract
@@ -350,18 +371,8 @@ def _tell_sender_unconfirmed(state: "DashboardState", slot: "_ChatSlot", steer_m
 
 def _release_delivered_peer_steer(slot: "_ChatSlot", steer_msg: str) -> None:
     """Drop every per-text record of a steer that is not being requeued."""
-    for name in (
-        "_steer_admissions",
-        "_steer_delivery_ids",
-        "_steer_send_ids",
-        "_steer_attachment_meta",
-        "_steer_automation",
-        "_steer_decision_strips",
-        "_steer_user_origin",
-        "_steer_channel_origin",
-        "_steer_owner_origin",
-    ):
-        getattr(slot, name).pop(steer_msg, None)
+    for kept in (slot._steer_delivery_ids, slot._steer_send_ids, *_steer_records(slot).values()):
+        kept.pop(steer_msg, None)
     slot._steer_act_now.discard(steer_msg)
     slot._steer_possibly_delivered.discard(steer_msg)
 
@@ -536,13 +547,18 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         # requeued steer's turn may read a peer crew's sessions only if the
         # owner sent it. Absent means not the owner.
         _owner = bool(getattr(slot, "_steer_owner_origin", {}).pop(steer_msg, False))
+        # A teammate's mark too, as who sent it: the requeued turn holds the owner's
+        # turn rights in a session while they are admitted. Absent means not a teammate.
+        _teammate = merge_senders(getattr(slot, "_steer_teammate_origin", {}).pop(steer_msg, ()))
         if _channel:
             # A channel steer that re-enters the queue runs as its own turn, so it
             # takes the mark the hand-off's queued entry carries: the text is the
             # sender's words, never a dashboard command to run on drain.
             _meta[COMMANDS_OFF_META_KEY] = True
-        if another_persons(_origin, _owner, _channel) or (
-            not _owner and getattr(slot, "_turn_foreign_steered", False) is True
+        # A teammate's words in a session are the owner's (``is_teammate_session``).
+        _rights = _owner or (bool(_teammate) and is_teammate_session(slot))
+        if another_persons(_origin, _owner, _channel, _rights) or (
+            not _rights and getattr(slot, "_turn_foreign_steered", False) is True
         ):
             # Another person's words take no chat mode as their own turn either: a dashboard
             # user's, or, in a turn such words reached, any text that is not the owner's.
@@ -579,6 +595,7 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
             directive_user_origin=_requeue_user_origin,
             directive_channel_origin=_channel,
             directive_owner_origin=_owner and _requeue_user_origin,
+            directive_teammate_origin=_teammate if _requeue_user_origin else (),
             **_channels,
         )
         stamp_live_sender(slot, qid, _live_sender)
@@ -668,6 +685,20 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
     )
 
 
+def put_back_consumed_steers(state: "DashboardState", slot: "_ChatSlot", taken: list) -> None:
+    """Queue again, as unread ones, the steers a turn had *taken* whose retry is dropped. One
+    at a time, newest first: their records are kept by text, and two can be alike."""
+    _requeue_unconsumed_steers(state, slot)  # the ones sent after them
+    for text, sent, act_now in reversed(taken):
+        for name, value in sent.items():
+            _steer_records(slot)[name][text] = value
+        slot._steer_act_now |= act_now
+        if row := find_written_steer_row(slot, text, [text], STEER_STATE_CONSUMED):
+            row["meta"] = {**row["meta"], "steerState": STEER_STATE_WRITTEN}
+        slot._pending_steers.append(text)
+        _requeue_unconsumed_steers(state, slot)
+
+
 def _queue_entry_is_orchestration(item: dict) -> bool:
     """True when a queue entry is runner/system orchestration, not user speech.
 
@@ -706,6 +737,8 @@ _QUEUE_KIND_ACTORS: dict[str, str] = {
     SUBAGENT_COMPLETION_KIND: "subagent",
     MCP_APP_MESSAGE_KIND: "app",
     RESOURCE_WAKE_KIND: "resource",
+    # Work an outside program started, as a resource wake is.
+    WEBHOOK_MESSAGE_KIND: "resource",
     # A re-routed automation or person-only refusal is the runtime talking, so
     # the turn it rides is attributed to the autonudge actor, never the person.
     AUTOMATION_NOTICE_KIND: "autonudge",

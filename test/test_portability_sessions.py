@@ -951,9 +951,16 @@ class TestRetainedRotation:
             )
         target = tmp_path / "target"
         target.mkdir()
-        _import(buf.getvalue(), target, tmp_path, monkeypatch)
+        summary = _import(buf.getvalue(), target, tmp_path, monkeypatch)
         assert {p.name for p in (target / "sessions" / "archive").iterdir()} == {
             "dashboard_a__20260101-000000-0.jsonl"
+        }
+        # A segment left out for its damaged header is named; a discarded one is not.
+        named = {i for i in summary["items"] if "header is damaged" in i}
+        assert named == {
+            f"sessions/archive/dashboard_a__20260101-000000-{i}.jsonl "
+            "(skipped: its header is damaged)"
+            for i in (4, 5, 6, 7, 8)
         }
 
 

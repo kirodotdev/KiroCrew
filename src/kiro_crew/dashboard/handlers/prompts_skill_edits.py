@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import threading
+import unicodedata
 from typing import Any
 
 from aiohttp import web
@@ -726,8 +727,13 @@ async def api_skills_create(request: web.Request) -> web.Response:
             {"error": "content is not valid UTF-8 text", "code": "content_not_encodable"},
             status=400,
         )
+    # Fold accents and compatibility letters to their plain ones, so 'Café' keeps its
+    # 'e'. NFC then rejoins what NFKD split without a mark: a Korean syllable is one hyphen.
+    folded = unicodedata.normalize("NFKD", name)
+    folded = "".join(c for c in folded if unicodedata.category(c) != "Mn")
+    folded = unicodedata.normalize("NFC", folded)
     # Sanitize name: lowercase, alphanumeric + hyphens + slashes for nesting
-    safe_name = re.sub(r"[^a-z0-9\-/]", "-", name.lower()).strip("-").strip("/")
+    safe_name = re.sub(r"[^a-z0-9\-/]", "-", folded.lower()).strip("-").strip("/")
     safe_name = re.sub(r"/+", "/", safe_name)  # collapse multiple slashes
     if not safe_name:
         return web.json_response(

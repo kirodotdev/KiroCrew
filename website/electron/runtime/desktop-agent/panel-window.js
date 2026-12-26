@@ -32,8 +32,11 @@
 //   it (`showInactive()`) or making it the key window does not activate the
 //   app. It is on every Space, above ordinary windows. A shortcut press or the
 //   tray's Ask also makes it the key window, so typing reaches it while the app
-//   in front stays in front. A click in the panel does activate the app as a
-//   rule; the gateway's takeover check allows for both.
+//   in front stays in front. A click in the panel does activate the app: the
+//   window server lets a click pass without that only for a real NSPanel, and
+//   Electron's "panel" is an NSWindow. The gateway's takeover check allows for
+//   both, and the app that was in front has the front back once the panel hides
+//   (front-return.js).
 // - Kiro Crew keeps its Dock tile, and stays the active app, while the panel
 //   shows and after it hides. On macOS the call that puts the panel on every
 //   Space and over full-screen apps would otherwise turn the app into an
@@ -80,6 +83,9 @@ const PANEL_MAX_HEIGHT = 360;
 const PANEL_FIRST_SIZE = Object.freeze({ width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE });
 const PANEL_TITLE = "Kiro Crew";
 const PANEL_PATH = "/desktop-agent";
+/** A press this soon, in ms, after the window got its keys is the one that gave
+ *  it them. */
+const FIRST_CLICK_MS = 200;
 /** Electron `screen` events after which a shown panel is placed again. */
 const DISPLAY_EVENTS = Object.freeze(["display-added", "display-removed", "display-metrics-changed"]);
 
@@ -157,6 +163,8 @@ function originOf(url) {
  *   reloading, its renderer died)
  * @param {() => void} [deps.onHidden] the panel's window hid, whatever hid it
  * @param {() => void} [deps.onShown] the panel's window shows, whatever showed it, or was placed again
+ * @param {{ pressed: () => void, keysLeft: () => void, shown: () => void, hiding: (hasKeys: boolean) => unknown }} [deps.front]
+ *   gives the front back to the app a click on the panel took it from (front-return.js)
  * @param {(line: string) => void} [deps.log]
  */
 function createPanelWindow({
@@ -172,6 +180,7 @@ function createPanelWindow({
   onGone = () => {},
   onHidden = () => {},
   onShown = () => {},
+  front = { pressed: () => {}, keysLeft: () => {}, shown: () => {}, hiding: () => {} },
   log = () => {},
 }) {
   const dashboardOrigin = originOf(backendUrl);
@@ -196,6 +205,8 @@ function createPanelWindow({
    *  another document, as it starts and as it commits. Never reused, so a
    *  number names one document only (`panelDocument`). */
   let documents = 0;
+  /** When `show` asked for keys that have not come yet. */
+  let focusedAt = -Infinity;
 
   const alive = () => Boolean(win) && !win.isDestroyed();
 
@@ -233,7 +244,10 @@ function createPanelWindow({
     const panel = new BrowserWindow({
       ...bounds,
       // "panel" is a macOS window type only; other platforms have no such value.
-      ...(platform === "darwin" ? { type: "panel" } : {}),
+      // The panel mostly shows without the keys, over the app the person is in.
+      // Without this macOS spends the first click on making it the key window and
+      // says nothing of it, and a close button needs two (`before-mouse-event`).
+      ...(platform === "darwin" ? { type: "panel", acceptFirstMouse: true } : {}),
       title: PANEL_TITLE,
       show: false,
       frame: false,
@@ -274,6 +288,59 @@ function createPanelWindow({
     });
 
     const wc = panel.webContents;
+    // The click that activates the panel does nothing on the page, as without
+    // `acceptFirstMouse`, whatever it lands on: a person may click only to get
+    // here, and a draft would go or a card be answered. One press for each time
+    // the keys come, heard before them or right after; the next one goes on,
+    // however soon, and keys the app gave itself (`show`) have none. The page is
+    // told where that press went down and came up: it is input on the panel, which
+    // is no takeover of the run's app, and one button takes such a click.
+    //
+    // The keys are told of by the contents and by the window, and either may stay
+    // silent on macOS: the contents as another window of this app takes the keys,
+    // the window as they come to a panel of an app that is not active. So both are
+    // heard, and no event is trusted to come: after one press was stopped every
+    // later one goes on until the keys are seen to go.
+    let hasKeys = false;
+    /** When keys came whose press is still to be heard, or null. */
+    let owedSince = null;
+    /** A press was stopped since the keys last went. */
+    let stopped = false;
+    /** The activating press is held. */
+    let first = false;
+    const tell = (down, { x, y }) => notify("desktop-agent:first-click", { down, x: x / zoomNow(), y: y / zoomNow() });
+    const recent = (at) => performance.now() - at < FIRST_CLICK_MS;
+    const keysCame = () => {
+      if (hasKeys) return;
+      hasKeys = true;
+      owedSince = recent(focusedAt) ? null : performance.now();
+      focusedAt = -Infinity;
+    };
+    const keysWent = () => {
+      front.keysLeft();
+      hasKeys = stopped = false;
+      owedSince = null;
+      focusedAt = -Infinity;
+    };
+    for (const from of [wc, panel]) {
+      from.on("focus", keysCame);
+      from.on("blur", keysWent);
+    }
+    wc.on("before-mouse-event", (event, mouse) => {
+      if (mouse.type === "mouseUp" && mouse.button === "left" && first) {
+        first = false;
+        tell(false, mouse);
+      }
+      if (mouse.type !== "mouseDown") return;
+      front.pressed();
+      const activates = !stopped && (!hasKeys || (owedSince !== null && recent(owedSince)));
+      owedSince = null;
+      first = activates && mouse.button === "left";
+      if (!activates) return;
+      stopped = true;
+      event.preventDefault();
+      tell(true, mouse);
+    });
     unadmit = admitLocalSurface(wc, panel);
     // The dashboard preload asks this on every load; only an explicit false
     // exposes its local-only bridges, as for a dashboard window.
@@ -422,6 +489,22 @@ function createPanelWindow({
     }
   }
 
+  /**
+   * Deliver `channel`, with *payload* if any, to the document the panel shows now, at
+   * once. Never kept for a document that loads later: it says what the
+   * window is doing now.
+   */
+  function notify(channel, ...payload) {
+    if (!alive()) return false;
+    try {
+      win.webContents.send(channel, ...payload);
+    } catch (err) {
+      log(`desktop agent panel: send ${channel} failed: ${err && err.message}`);
+      return false;
+    }
+    return true;
+  }
+
   function ensure() {
     return alive() ? win : create();
   }
@@ -436,15 +519,21 @@ function createPanelWindow({
      */
     show({ focus = false } = {}) {
       const panel = ensure();
+      front.shown();
       if (!panel.isVisible()) {
         panel.setBounds(boundsUnderPointer());
         panel.showInactive();
       }
-      if (focus === true) panel.focus();
+      if (focus === true) {
+        focusedAt = performance.now();
+        panel.focus();
+      }
       return panel;
     },
     hide() {
-      if (alive() && win.isVisible()) win.hide();
+      if (!alive() || !win.isVisible()) return;
+      void front.hiding(win.isFocused());
+      win.hide();
     },
     /**
      * Take the size the page reported, in CSS pixels. Not two finite numbers: ignored.
@@ -492,21 +581,7 @@ function createPanelWindow({
     drop(channel) {
       pending.delete(channel);
     },
-    /**
-     * Deliver `channel` (no payload) to the document the panel shows now, at
-     * once. Never kept for a document that loads later: it says what the
-     * window is doing now.
-     */
-    notify(channel) {
-      if (!alive()) return false;
-      try {
-        win.webContents.send(channel);
-      } catch (err) {
-        log(`desktop agent panel: send ${channel} failed: ${err && err.message}`);
-        return false;
-      }
-      return true;
-    },
+    notify,
     isPanelContents,
     /**
      * Which document the panel shows now, for `webContents` the panel's own: a

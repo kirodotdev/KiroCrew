@@ -805,6 +805,9 @@ class SubagentInfo:
     _usage_limit_wait: bool = False
     # True while the run waits for its own background jobs to end: the stall flag skips it.
     _jobs_wait: bool = False
+    # The run's approval cards its turns went on from, and the yeses it has not used
+    # (``late_approvals.LateApprovals``), while it executes.
+    _late_approvals: Any = None
     _force_dedicated: bool = False
     # Why the last sharing check said no ("" when it said yes), for the run's
     # placement log line (``run_start._should_use_session_sharing_impl``).
@@ -844,6 +847,15 @@ class SubagentInfo:
     # (``deny_override.stop_following_chat_mode``). Never persisted, so a run a restart
     # resumes reads False. None on a record no admission made.
     _deny_follows_chat_mode: bool | None = None
+    # The Shared Crew teammates whose words the turn that started this run ran
+    # (``turn_sender.Senders``), read with the flag above: the run follows the chat's mode
+    # only while each is still admitted (``answering_mode.run_senders_admitted``).
+    _spawn_senders: tuple[str, ...] = ()
+    # The steers into this run whose delivery is still open, and its senders and flag
+    # above before the first (``turn_sender.run_steered``): a refused one takes back only
+    # what it changed; a settled one folds into that state.
+    _steer_holds: dict[object, list[Any]] | None = None
+    _pre_steer: tuple[tuple[str, ...], bool | None] | None = None
     # Whether a non-owner's channel turn started, continued or steered this run or one
     # above it (``messaging.owner_grants``): the owner's YOLO, the room's Trust and the
     # spawn auto-approve hook do not reach it. Carried on its queued row.

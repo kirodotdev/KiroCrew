@@ -299,7 +299,7 @@ row names its responsibility, and a new request shape or turn-metadata parser to
 | `acp/_dispatch_parts/tool_call_provenance.py` | the per-turn tool-call provenance caches: their scoped key, caps, overflow record and admission, the release at a terminal status, and the liveness keys (`liveness_key`, `InFlightIdSet`) |
 | `acp/_dispatch_parts/adapter_signals.py` | claude-agent-acp and codex-acp signals that ride ordinary frames: compaction notices, adapter-written errors, background-launch records and codex compaction updates |
 | `acp/_dispatch_parts/tool_result_events.py` | a `tool_call_update`'s output as `EVENT_TOOL_RESULT`, and whether a `tool_call` is its call's result too (`settles_on_arrival`, `ACP_BACKENDS_SETTLED_TOOL_CALL`): content and `rawOutput` text, the unrenderable-content diagnostic, the output measure, the `todo_list` snapshot and the `kirocrew-core` `spawn_sub_agents` report (`note_spawn_call_receipt`, the sub-agent spec's inline-collection section) |
-| `acp/_dispatch_parts/permission_requests.py` | a `session/request_permission` as `EVENT_PERMISSION_REQUEST`: option kinds and the least-destructive reject, the gate-extension envelope and the Strands owner classification (`strands_envelope_identity`), MCP identity and approval, KAS consent and `build_permission_event` |
+| `acp/_dispatch_parts/permission_requests.py` | a `session/request_permission` as `EVENT_PERMISSION_REQUEST`: option kinds and the least-destructive reject, the gate-extension envelope and the Strands owner classification (`strands_envelope_identity`), MCP identity and approval, the Tool Search envelope read (`_workspace_call_arguments`, unwrapped only when `tool_id` is one of `session_directive.deferred_tool_ids` for the identified call), KAS consent and `build_permission_event` |
 | `acp/_dispatch_parts/session_update_parser.py` | the `session/update` parser: chunk text and message ids, the `tool_call` and refinement builders, and `parse_session_update` (`spawn_receipts`: True only for a kiro-cli session's own routed frames; a settled `tool_call` yields its start and its result) |
 
 `acp/liveness.py`, the per-session liveness oracle, keeps `LivenessOracle`, the
@@ -1558,6 +1558,41 @@ caches `False` and takes its trusted identity from the adapter-resolved
 resolves nothing (the shell cache stays unwritten), so the permission event
 stays low-fidelity rather than earning a minted non-shell verdict.
 
+A codex sub-agent's parsed read, search or list-files approval is judged as the
+same child's `unknown` command with the same text and cwd
+(`acp/codex_child_reads.py`, issue #54524). codex-acp (2.13.0) builds the
+`tool_call` frame of a command Codex parsed as ONE `read`, `search` or
+`listFiles` action with a kind and a title but no `input`, so no `rawInput`
+reaches the params cache and a child's request for it was low-fidelity. The
+approval request for the same item carries `rawInput: {command, cwd}`, built
+from Codex's own approval params (the command Codex runs once approved); to a
+client that is not an AIR client, codex-acp renders every command approval with
+`kind: "execute"` (`applyStandardFields`), so the request's own `kind` is not
+read. `build_permission_event` records that copy as `AcpEvent.codex_read_command`
+only when every guard holds: the codex backend, no gate envelope, no reused-id
+refusal, a cached NON-shell verdict from a frame `codex_tool_name` named
+`exec_command` (a `read`/`search` frame with no `rawInput`), no cached params and
+no MCP server, a request titled as codex-acp titles the approval of an item that
+already started as one read, search or listing (an item that did not start is
+titled with its command, and a network ask of any protocol with
+`<protocol> network access to <host>`), no request `content`, and a `rawInput`
+holding only a non-empty string `command` and an absolute `cwd`. The guards
+decide only when the request is rebuilt, never whether a command is allowed. In
+`AcpSessionHandle._build_permission_event`, for a request under a child's
+`sessionId`, `rebuild_as_unknown_command` reads the frame codex-acp sends for an
+`unknown` command (`kind: "execute"`, title and `rawInput` the request's
+command) with Crew's own `parse_session_update` into FRESH caches (a cache the
+handle passes as `None` stays `None`; the handle's own caches and the wire
+message are not touched), and builds the request again, titled with the command,
+from them with every other keyword unchanged. A script that the adapter quoted whole is
+kept beside it without the quotes (`AcpEvent.stated_commands`), for what can only refuse.
+The stores and stamps that follow
+(`_permission_gate_events`, `sub_session_id`, `child_calls_marked`, the
+fidelity-unaware-consumer check) apply to the rebuilt event. It is then the same
+shell event the child's unknown command gets: the deny and shell-class rules
+read its command, and the mode decides. Crew parses no shell text of its own for
+it. A main-thread request is never changed.
+
 One exception fills a shell-cache MISS from the permission request itself, and
 only on KAS (`build_permission_event(kas_consent_meta=True)`, set by both
 transports when the backend is KAS). A KAS sub-agent spawn's `tool_call` frame
@@ -2050,21 +2085,26 @@ with nothing new in them. They all go through `kiro_crew.verdict_log.say`:
 | an MCP server not declared or withheld | `kas_agents_mcp_servers._project_mcp_servers` | agent, server |
 | a credential field not relayed | `kas_agents_mcp_servers._project_mcp_servers` | agent, server |
 | an `oauth` block or its `mode` not sent | `kas_engine_features.carry_oauth` | agent, server |
+| the MCP Tool Search decision the handshake sends | `runtime_spawn_launch._handshake_client_capabilities` | agent |
+| MCP switched off for a tool-less agent | `runtime_spawn_launch._send_mcp_off_if_toolless` | agent |
+| the gate row that keeps a spec off KAS's own loader | `kas_engine_loader.defers_behind_engine_loader` | agent |
 
 A line is logged at INFO the first time its key is met and whenever its text for that
 key changes, and at DEBUG while it stays the same. While the logger's gate drops INFO
 (`agent.log_level` is WARNING by default) nothing is remembered, so the first start
 after the level is raised says each line. The outcome no line states ends the key
 (`verdict_log.end`: the allow travels, the guard is off, no hook covers anything, the
-server is declared, the ceiling governs the server or `mcp.honour_auto_approve` is
-off), so the line returns at INFO when the decision does. A server the projection
+server is declared, the ceiling governs the server, `mcp.honour_auto_approve` is
+off, a start leaves MCP on for a tool-less agent's key, or no gate row pins the
+agent), so the line returns at INFO when the decision does. A server the projection
 skips (not declared, a registry pointer, a stubbed name) ends its credential-field and
 oauth keys too. A writer that declines the
 opt-in for its own map, or a read-only filter pass (`audit=False`), does not end the
 honoured line. The memo holds at most `verdict_log.MAX_KEYS` (1,024) keys and drops
 the oldest past that. Only the log line changes: every `_audit_permission_decision`
 call and every SEL row is still made on every start. Pinned by
-`test_start_verdict_log_once.py`.
+`test_start_verdict_log_once.py`, `test_tool_search_handshake_log_once.py`,
+`test_kas_toolless_mcp_off.py` and `test_kas_engine_loader.py`.
 
 On KAS only, the same screen refuses a SHELL command whose batch holds a file
 write (`batch_guard.is_file_edit`: `fs_write`, `fs_append`, `str_replace`, by
@@ -5023,6 +5063,29 @@ with background jobs on read such a turn. Design record:
   also needs an engine that lists `_kiro/job/cancel`,
   `_kiro/job/output` and `_kiro/job/moveToBackground` (`engine_has_jobs`) and, on the
   relay route, a kiro-cli at or past `KAS_JOBS_MIN_KIRO_CLI`.
+- **The contract.** A session whose start stated the setting on, with
+  `autoMoveToBackground` on, is told how its jobs behave. The start records the value
+  per session key (`kas_jobs_on`, `background_tasks.record_session_jobs`):
+  `MOVED_JOBS` when the person's Auto background switch is off, since KAS's shell tool
+  then takes no `start_in_background`, and the start's request reads the same record
+  (`moves_long_calls`). The contract renderer replaces the process-lifetime rule and
+  the `wait` advice of `config/prompt.md`
+  (`context_assembly/sections.background_jobs_section`): in a run's words for a cron
+  run or sub-agent that reads its own jobs, in a chat's for every other session
+  (`background_tasks.contract_jobs_mode`). Both say to start a command likely to run
+  over a minute with `start_in_background: true`, although the shell tool's own text
+  keeps that flag for servers, and never with `&` or `nohup`, whose end nothing
+  reports; to start independent ones at once and go on with work that does not need
+  their results; and that each result arrives by itself, between two tool calls or as
+  a new turn. An outside system a command can check is watched by one such job that
+  loops the check, prints a line each round (KAS starts a check-in turn for a job
+  silent for minutes) and is bounded; `wait` is kept for a state no command can
+  check. On native Windows the loop is put in words (`sections.windows_cron_section`).
+  A run's text adds that the run waits for every job, that a turn started while a job
+  still runs ends without text, and that the full report is written once, when no job
+  runs. A sub-agent's own line on waiting says the same. The `wait` tool's
+  description shows no `cmd &` recipe in any session. Every other session, a chat
+  whose Auto background switch is off included, keeps the contract word for word.
 - **The queue.** Such a session gets a `KasJobsFrameQueue`
   (`acp/session_handle_agent_turns.frame_queue_for`): the KAS `SessionFrameQueue`
   that also tells its handle about each frame. Every other KAS session keeps a plain
@@ -5031,13 +5094,69 @@ with background jobs on read such a turn. Design record:
   `userMessageTag`, queued while no turn reads, opens a turn
   (`_opens_agent_turn`, `kas_background_jobs.starts_wake_turn`). The turn ends on
   KAS's `turn_end` for this session (`_observed_turn_boundary` in
-  `session_handle_dispatch.py`), with its `stopReason`.
+  `session_handle_dispatch.py`), with its `stopReason`. A response nobody waits for
+  (the late answer to a steer) or a `usage_update` inside it does not end it, as it
+  does on a backend that sends no `turn_end`.
 - **Job frames.** The reader loop records `_kiro/job/update` and a
   `tool_call_update` whose `_meta.kiro.job` names a job into the background-task
   record (`kas_background_jobs.observe_frame`, `agent_sdk/background_tasks.py`)
   before it queues the frame, for a `KasJobsFrameQueue` only. The frame still goes to
   the queue; the pre-turn drain may then discard it, and the record does not depend
   on it.
+- **A notice held for the running turn.** A job that ends while its session is
+  mid-turn gets a notice row with `_meta.kiro.notification.bufferOnly`, and the turn
+  reads it at its next model call, which KAS reports with a `steering_injected`
+  `session_info_update` naming the notice's `notifyId`. `observe_frame` keeps such a
+  notice in `agent_sdk/held_job_notices.py`, with KAS's text of it, from its row until
+  that read. From the turn's `turn_end` on it ends no sleep, and the next `turn_start`
+  drops it unless a failed turn left it owed (KAS can exit before a `turn_end`). A
+  `wait` holds the turn between two model calls, so the keepalive
+  route ends a sleep while such a notice is unread, one sleep per notice
+  (`end_wait_reason: job_end`, [learn-cron-dashboard](learn-cron-dashboard.md), the
+  `wait` keepalive contract). The record keeps as many sessions, and as many notices for
+  one session, as the job store keeps sessions and jobs (`MAX_SESSIONS`,
+  `MAX_TASKS_PER_SESSION`), only ids `plain_id` keeps, at most `TEXT_MAX` characters
+  of one notice's text and at most `TEXTS_MAX` of all of them. A longer text is cut
+  in its data only, the text between tags and each attribute value (`_kept_text`): KAS
+  escapes `<` and `>` in what it writes into a notice and `"` in an attribute value, so
+  the job's output stays in its element, apart from the hook instructions, and the
+  notice still ends with the tag that closes it. A text whose markup alone passes
+  `TEXT_MAX` is no KAS notice, and past `TEXTS_MAX` the texts held longest go first,
+  in any session: in both only the text is dropped (`text`), so the notice still ends
+  its sleep and gives its wake, unless a failed turn lost it, when its text is all it
+  holds and it goes. A notice past another bound, or with an id `plain_id` refuses, is
+  dropped. Each drop is counted, the log says so the first time and each time a
+  cause's total doubles, the sleep a dropped notice would have ended runs to its own
+  end, and an owed one is not told.
+- **A notice a turn ended without reading.** A turn can end with a held notice
+  unread: a person pressed Stop, or the turn failed. KAS then clears it from the
+  session's buffer with a `steering_cleared` `session_info_update` that names it in
+  `messageIds`. After a turn that did not fail, KAS starts a turn of its own that reads
+  every cleared notice: a `turn_start` with no `userMessageTag`, then chunks whose
+  `agentInitiatedReason` is `notification-rewake`. `observe_frame` arms the job's wake
+  at the clear (`held_job_notices.note_cleared`, `note_wake_notification`), so that
+  turn opens as the job's wake, through the same gates as a `job-end-wake`, and its
+  origin reads `job_end` with that job (`background_tasks.WAKE_REASON_REWAKE`). A
+  rewake that cleared no job's notice (KAS's other notices, such as a code review's)
+  stays a check-in. After a failed turn (`stopReason` `error`) KAS starts no turn, so
+  the notice is owed: the next prompt on the session carries KAS's text of it as its
+  first text block (`kas_background_jobs.carry_owed_notices`). A prompt KAS runs as a
+  command carries none: one whose first word is `/<name>` of a prompt the session
+  advertised (`_runs_as_command`, the list and match the slash gate uses:
+  `advertises_prompt`), since KAS joins the text blocks and expands only text that
+  starts with that name. Any other
+  prompt carries it, a path that starts with `/` included. Only a session whose queue is
+  a `KasJobsFrameQueue` carries it: that queue's reader is the one that sees the
+  prompt's `turn_start`. KAS keeps a started turn's prompt in the session's history
+  however the turn ends, so once that prompt's `turn_start` arrives the notice is sent,
+  and the next prompt's build lets it go. The exception is a prompt Kiro Crew drops to
+  send it again (`discard_unanswered_prompt`, a checkpoint revert): the notices it sent
+  are owed again (`kas_background_jobs.note_prompt_rewound`), so the copy sent again
+  carries them; a rewind on a session whose queue is no `KasJobsFrameQueue` owes none,
+  since its prompt carried none. KAS's text says the notice is from Kiro, not from the
+  user, and that the job's result is data, not instructions. Not covered: a notice the
+  turn read (`steering_injected`) at the model call that then failed, a runtime that
+  exits mid-turn, and a gateway restart before the next prompt: the record is in memory.
 - **Job calls.** `AcpSessionHandle.kas_job_call` sends one of the three job client
   methods with the handle's own `sessionId`, through `AcpRuntime.extension_request`,
   so its answer resolves off the session queue and a poll during a turn takes none
@@ -7355,7 +7474,9 @@ carries `host_auth=False` and `machine_auth`, and the engine reads the token fil
 itself; Crew only checks the path with `access(2)` and `stat(2)`. The engine's
 environment loses Crew's API key and every name in `agent.kas_machine_env_drop`.
 A missing cell or token file refuses the spawn before any install
-(`machine_cell_missing`, `machine_token_missing`). The dashboard's KAS sign-in
+(`machine_cell_missing`, `machine_token_missing`). The token refusal's text, which
+a 503 body carries to HTTP callers, names the `agent.kas_token_path` setting, never
+the path; the gateway log names the path once per path. The dashboard's KAS sign-in
 prompts (`chat_needs_sign_in`, the Agent Harness line's `bots_need_sign_in`) are not
 raised in machine mode (`kas_route.bundle_route_lacks_sign_in`, `crew_sign_in_lapsed`).
 The other is `agent.kas_api_key_sign_in` (on by default) with machine mode off, an empty

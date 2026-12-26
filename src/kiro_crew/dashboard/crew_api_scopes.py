@@ -153,7 +153,7 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", crew_api_chat_names.PATH): _pub(crew_api_chat_names.SCOPE),
     # No scope yet: the machine owner alone creates a chat.
     ("POST", crew_api_chat_names.PATH): _pub(),
-    # No scope yet: the machine owner alone reads a chat's items.
+    # No scope yet: no app reads a chat's items.
     ("GET", crew_api_chat_names.ITEMS_PATH): _pub(),
     # No scope: the machine owner alone changes a chat.
     ("PATCH", crew_api_chat_names.CHAT_PATH): _pub(),
@@ -161,6 +161,9 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", crew_api_chat_names.PATH + "/{chat_id}/stream"): _pub(),
     # No scope yet: the machine owner alone sends a message to a chat.
     ("POST", crew_api_chat_names.MESSAGES_PATH): _pub(),
+    # No scope yet: the machine owner alone closes a chat and opens a closed one again.
+    ("POST", crew_api_chat_names.CLOSE_PATH): _pub(),
+    ("POST", crew_api_chat_names.REOPEN_PATH): _pub(),
     # Bot messaging (crew_api_bot_messaging): owner only today, so no app reaches these.
     ("GET", "/v1/crew/bot-messaging/users"): _pub("bots:chat"),
     ("GET", "/v1/crew/bot-messaging/conversations"): _pub("bots:chat"),
@@ -211,6 +214,12 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/webhooks"): _pub("webhooks:manage"),
     ("POST", "/v1/crew/webhooks"): _pub("webhooks:manage"),
     ("DELETE", "/v1/crew/webhooks/{webhook_id}"): _pub("webhooks:manage"),
+    # No scope: the machine owner alone. An inbound webhook lets its holder start turns in
+    # the owner's chats, and creating or rotating one answers its token.
+    ("GET", "/v1/crew/inbound-webhooks"): _pub(),
+    ("POST", "/v1/crew/inbound-webhooks"): _pub(),
+    ("DELETE", "/v1/crew/inbound-webhooks/{webhook_id}"): _pub(),
+    ("POST", "/v1/crew/inbound-webhooks/{webhook_id}/rotate"): _pub(),
     # Planned (channels and work-ledger boards): no route serves these yet.
     ("GET", "/v1/crew/channels"): _pub("channels:read"),
     ("POST", "/v1/crew/channels"): _pub("channels:write"),
@@ -254,6 +263,7 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("PATCH", "/v1/crew/owner/grants/{grant_id}"): _own("grants:manage"),
     ("DELETE", "/v1/crew/owner/grants/{grant_id}"): _own("grants:manage"),
     ("POST", "/v1/crew/owner/grants/{grant_id}/resume"): _own("grants:manage"),
+    ("POST", "/v1/crew/owner/grants/{grant_id}/renew"): _own("grants:manage"),
     ("GET", "/v1/crew/owner/grants/{grant_id}/decisions"): _own("grants:manage"),
     ("GET", "/v1/crew/owner/grant-requests"): _own("grants:manage"),
     ("GET", "/v1/crew/owner/grant-requests/{request_id}"): _own("grants:manage"),
@@ -266,6 +276,7 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("PATCH", "/v1/crew/owner/bots/{slug}"): _own("bots:manage"),
     ("DELETE", "/v1/crew/owner/bots/{slug}"): _own("bots:manage"),
     ("POST", "/v1/crew/owner/bots/{slug}/avatar"): _own("bots:manage"),
+    ("POST", "/v1/crew/owner/bots/{slug}/wake"): _own("bots:manage"),
     ("GET", "/v1/crew/owner/bots/{slug}/goals"): _own("bots:manage"),
     ("PUT", "/v1/crew/owner/bots/{slug}/goals/long-term"): _own("bots:manage"),
     ("DELETE", "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}"): _own("bots:manage"),

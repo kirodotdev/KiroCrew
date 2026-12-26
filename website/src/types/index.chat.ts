@@ -374,7 +374,7 @@ export interface ChatSlot extends TurnIdentityFields {
   code_channel_pending?: boolean
   /** The crew's work-ledger summary (see `WorkAggregate`); null with no workers. */
   work_aggregate?: WorkAggregate | null
-  key: string; title?: string; messages: number; running: boolean; stopping?: boolean; pending_approval?: boolean; created?: string; last_ts?: string; last_turn_ts?: string; last_message?: string; agent?: string; model?: string; reasoning_effort?: string; mode?: string; surface?: string; workspace?: string; trust?: boolean; trust_scope?: string; trust_reads?: boolean; /** This chat's own YOLO: 0 off, -1 on until shutdown, else seconds left. */ chat_yolo_remaining_secs?: number; /** The chat's mode is its own pick, not the All chats default. */ mode_own_pick?: boolean; folder_id?: string; pinned?: boolean; /** Place in the gateway's pinned order, or null when it has none. */ pin_rank?: number | null; /** Revision of the pinned order the rank belongs to. */ pin_rev?: number; /** Place in the gateway's manual order (sort "Manual"), or null when it has none. */ manual_rank?: number | null; /** Revision of the manual order the rank belongs to. */ manual_rev?: number; /** Newest read the gateway stores for this session (any device), or null when none is stored. */ last_read_ts?: string | null; /** The gateway read store's creation: no reply at or before it badges from a slot list, and it never clears a badge. Null until stored. */ read_epoch?: string | null; tags?: string[]; tags_revision?: string; links?: SessionLink[]; slack_linked?: boolean; slack_channel?: string; slack_thread_ts?: string; /** The Slack thread a Slack-born session lives in (not a mirror; slack_linked stays false). */ slack_origin_channel?: string; slack_origin_thread_ts?: string; color_index?: number | null; color_hex?: string | null; memory_mode?: 'persistent' | 'incognito' | 'temporary'; project?: string; forked_from?: string | null; /** Where in the parent the fork was cut: that row's `meta.mid` and `ts`, and the direction. Null on a non-fork and on forks made before they were recorded. */ fork_point_mid?: string | null; fork_point_ts?: string | null; fork_direction?: 'head' | 'tail' | null; source_links?: { provider: SourceProviderId; number: number; url: string; label?: string; repo?: string; /** A self-managed GitLab's relative URL root, as on PullRequestLink. */ urlRoot?: string; ci?: 'running' | 'passed' | 'failed' | null; ciPending?: string; state?: 'open' | 'draft' | 'merged' | 'closed'; mergeable?: string; mergeStateStatus?: string; kind?: 'change' | 'issue'; identity?: string }[]; source_links_total?: number
+  key: string; title?: string; messages: number; running: boolean; stopping?: boolean; pending_approval?: boolean; created?: string; last_ts?: string; last_turn_ts?: string; last_message?: string; agent?: string; model?: string; reasoning_effort?: string; mode?: string; surface?: string; workspace?: string; trust?: boolean; trust_scope?: string; trust_reads?: boolean; /** This chat's own YOLO: 0 off, -1 on until shutdown, else seconds left. */ chat_yolo_remaining_secs?: number; /** The chat's mode is its own pick, not the All chats default. */ mode_own_pick?: boolean; folder_id?: string; pinned?: boolean; /** Place in the gateway's pinned order, or null when it has none. */ pin_rank?: number | null; /** Revision of the pinned order the rank belongs to. */ pin_rev?: number; /** Place in the gateway's manual order (sort "Manual"), or null when it has none. */ manual_rank?: number | null; /** Revision of the manual order the rank belongs to. */ manual_rev?: number; /** Newest read the gateway stores for this session (any device), or null when none is stored. */ last_read_ts?: string | null; /** The gateway read store's creation: no reply at or before it badges from a slot list, and it never clears a badge. Null until stored. */ read_epoch?: string | null; tags?: string[]; tags_revision?: string; links?: SessionLink[]; slack_linked?: boolean; /** A Shared Crew teammate holds the owner's approval controls in this chat (the server's `is_teammate_session`). */ teammate_session?: boolean; slack_channel?: string; slack_thread_ts?: string; /** The Slack thread a Slack-born session lives in (not a mirror; slack_linked stays false). */ slack_origin_channel?: string; slack_origin_thread_ts?: string; color_index?: number | null; color_hex?: string | null; memory_mode?: 'persistent' | 'incognito' | 'temporary'; project?: string; forked_from?: string | null; /** Where in the parent the fork was cut: that row's `meta.mid` and `ts`, and the direction. Null on a non-fork and on forks made before they were recorded. */ fork_point_mid?: string | null; fork_point_ts?: string | null; fork_direction?: 'head' | 'tail' | null; source_links?: { provider: SourceProviderId; number: number; url: string; label?: string; repo?: string; /** A self-managed GitLab's relative URL root, as on PullRequestLink. */ urlRoot?: string; ci?: 'running' | 'passed' | 'failed' | null; ciPending?: string; state?: 'open' | 'draft' | 'merged' | 'closed'; mergeable?: string; mergeStateStatus?: string; kind?: 'change' | 'issue'; identity?: string }[]; source_links_total?: number
   /** Provenance bucket from the backend `SlotOrigin` ("user" | "app" | "cron"
    * | "system"; absent/"" for untagged background slots). The session-pulse
    * survey shows only on a "user" slot, so an imported Slack thread, a
@@ -913,10 +913,17 @@ export interface ContentBlock {
 export interface Notification {
   kind: string; title: string; body: string; ts: string
   acked?: boolean; job_id?: string; task_id?: string; approval_id?: string
+  /** On a Task Runner note: the run is paused until the person acts. */
+  run_paused?: boolean
+  /** On a Task Runner note about a step the run is paused on: that step's index. */
+  task_index?: number
   /** On a cron result note: the job's `last_result_ts` for the result the note carries. */
   result_ts?: number
-  /** On a cron note: the job is a one-shot that is not run again, so the note offers Done. */
+  /** On a cron note: the job is removed after this run, so the note offers Done. */
   one_shot?: boolean
+  /** On a cron note delivered while Smart notification was off: the job's script ended
+   *  the job, so the bell offers Done once the setting is on. */
+  job_ended?: boolean
   /** OS-banner collapse tag the gateway stamps on every delivered note
    *  (`native_notification_tag`). The service worker's Web Push banner carries
    *  the same value, so one event shows one banner. Absent on client-made notes. */
@@ -927,9 +934,10 @@ export interface Notification {
   /** On a spawn approval row this tab raised: the sentence the gateway put ahead of
    *  `spawn_run(` (`spawnHoldReason`), drawn whole beside Approve and Reject. */
   approval_reason?: string
-  /** Set only on an approval row this tab raised itself (the `approval`
-   *  frame and the approvals reconcile). Client-only: the notification bus
-   *  drops every underscore-prefixed meta key, so no stored note carries it. */
+  /** Set only on a row this tab made itself: an approval row (the `approval`
+   *  frame and the approvals reconcile), or a notice of a failure the page hit.
+   *  Client-only: the notification bus drops every underscore-prefixed meta
+   *  key, so no stored note carries it. */
   _local?: true
   slot?: string; session_key?: string; slack_link?: string
   /** On a note an app sent through `POST /v1/crew/notifications`: the app name the
@@ -939,6 +947,15 @@ export interface Notification {
    *  on them, so "Silence chats opened by Bots and scheduled jobs"
    *  keeps it audible. */
   asks_user?: boolean
+  /** The stamp of the chat reply the note was cut from (in `slot`), set by the
+   *  gateway while Smart notification is on: the wait it mirrors, so the inbox
+   *  lists that wait once (`sameWait`, the server's `inbox.same_wait`). */
+  reply_ts?: string
+  /** The reply it was cut from offered choices (set by the gateway). */
+  offers_choices?: boolean
+  /** A KAS workflow step's ask this note stands for (set by the gateway): the chat's
+   *  own needs-input wait, so the inbox lists it once, as that chat. */
+  kas_ask?: string
   /** A Crew Mode crew member's approval: the key of the crew member that waits.
    *  `slot` then names its conductor, whose approval card is the only place it is
    *  decided, so the note offers no Approve or Reject of its own. Client-made. */
@@ -948,6 +965,10 @@ export interface Notification {
   deny_override?: boolean
   /** What approving covers for the rest of the session (`sessionAllowLabel`). Client-made. */
   session_allow?: string
+  /** On a local approval row: the request's soft-confirm row or first-use AWS mark,
+   *  each decided only on its chat's own card (`decidedInItsChat`). */
+  soft_confirm?: string
+  aws_first_use?: string
   /** Transcript identity used to resume a closed slot; the slot name alone may name no history. */
   history_key?: string
   // RFC Phase 3: schema-v2 routing + per-channel settings stamps
@@ -975,6 +996,19 @@ export interface Notification {
   /** The dashboard copy for a note the gateway wrote (`NotificationPayload.i18n`).
    *  Persisted rows are untrusted: read it through `noteText`. */
   i18n?: { id: string; params?: Record<string, string | number> }
+  /** Server-stamped while Smart notification is on: `waiting`
+   *  when the note waits on the person (the list Do Not Disturb exempts), `held`
+   *  for every other note, which the gateway then delivers as `passive`. Absent
+   *  on a note stored while Smart notification was off, and on one DnD or a session mute
+   *  silenced. While Smart notification is on, only a `waiting` note is listed anywhere
+   *  (`noteShown`). Reserved, so a producer's meta cannot set it. */
+  inbox?: 'waiting' | 'held'
+  /** On a note delivered while Smart notification was off: it waits on the person, so
+   *  the list has it once the setting is on (`noteWaits`). */
+  waits?: boolean
+  /** A held note's priority from before it was held; with Smart notification off
+   *  the note is shown and counted with it again (`restoreHeldPriorities`). */
+  held_priority?: string | null
 }
 
 /** One row from GET /api/notifications/channels. */
@@ -1042,6 +1076,10 @@ export interface PendingApproval {
    *  account and role the request resolved to), so a form shows it beside the
    *  approving choice or offers none. */
   aws_first_use?: string
+  /** "1" when the card stays open after its turn goes on without the answer. */
+  outlives_turn?: string
+  /** Every field of that card's row, for a page that does not hold the row. */
+  card?: Record<string, string>
   /** A held irreversible cloud command's catalog row and reason (soft confirm). */
   soft_confirm?: string
   soft_confirm_why?: string
@@ -1064,6 +1102,8 @@ export interface SubagentInfo {
 
 export interface SessionInfo {
   key: string; title?: string; messages: number; created?: string; modified?: number; agent?: string; memory_mode?: 'persistent' | 'incognito' | 'temporary'
+  /** Who started it, as an open slot's. Absent on an older gateway. */
+  attribution?: SessionAttribution | null
 }
 
 /** A paused crew, on the worker list while Pause all stands: the members the

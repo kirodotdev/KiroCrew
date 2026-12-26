@@ -24,6 +24,8 @@ vi.mock('../../api/client', () => ({
     kirocrewConfig: vi.fn(),
     patchConfig: vi.fn(),
     tailnetStatus: vi.fn(),
+    viewerOwnerOk: async () => true,
+    viewerOwnerOnlyActions: async () => ['config.access'],
   },
 }))
 
@@ -102,6 +104,14 @@ describe('SecurityPanel — tailnet origin', () => {
     const sw = screen.getByRole('switch', { name: TITLE })
     expect(sw).toHaveAttribute('aria-checked', 'true')
     expect(sw).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('active: a teammate reads the origin and copies it, and cannot turn it off', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(false)
+    await renderTailnet(status())
+    expect(await screen.findByTestId('owner-only-notice')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: TITLE })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('button', { name: /Copy/ })).toBeEnabled()
   })
 
   it('active: states the session-pin limitation plainly and links issue #1762', async () => {

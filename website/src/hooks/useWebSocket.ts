@@ -6,8 +6,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { applyBackgroundTaskMessage, clearWakeTurn, refetchAllBackgroundTasks } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { useAppDispatch } from '../store'
 import { sseTodoUpdate, sseMcpReportUpdate, sseSlotTitle, triggerRefresh, triggerRefreshExceptCatalog, triggerLiveRefresh, triggerCronRefresh, fetchSlots, remoteSlotRead } from '../store/dashboardSlice'
-import { addNotification, ackNotificationByTs, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications } from '../store/notificationsSlice'
-import { dispatchMcNotification, dispatchLiveNotification } from './notificationEvent'
+import { addNotification, ackNotificationByTs, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications, refetchFullRing } from '../store/notificationsSlice'
+import { dispatchLiveNotification } from './notificationEvent'
+import { ringNote } from './smartSound'
 import { NOTIFICATION_DND_KEY, notificationDndQueryOptions, parseNotificationDnd } from './useNotificationDnd'
 import { quietsWorkerNote } from './quietWorkerChats'
 import {
@@ -27,6 +28,7 @@ import { applyCardUpdate } from '../api/cards'
 import { coordinatorDenyOverrideMeta } from '../api/client/approvals'
 import type { Notification, TodoList, McpSessionReport, SubagentToolCallRecord } from '../types'
 import { i18nT } from '../i18n/t'
+import { BOTS_MISSING_QUERY_KEY } from '../pages/settings/botsMissingQuery'
 import { CONFIG_PENDING_QUERY_KEY } from '../pages/settings/configPendingQuery'
 import { MCP_GATEWAY_STATUS_QUERY_KEY } from '../pages/overview/mcpShareRefusedQuery'
 import { teamRoots } from '../pages/chat/command-center/model'
@@ -117,6 +119,7 @@ export { resolvedSince } from './websocket/retiredIds'
 export { UPDATE_RESTART_LATCH_KEY, UPDATE_RESTART_LATCH_TTL_MS, consumeUpdateRestartLatch, handleUpdateProgress } from './websocket/bundleReload'
 export { emitSlotFocused, endSplitPaneFocus } from './websocket/attention'
 export { handleDesktopAgentOpenFrame, listenDesktopAgentOpen, type DesktopAgentOpenRequest } from './websocket/desktopAgentOpen'
+export { markGatewayConnected } from './websocket/gatewayConnectivity'
 // The revision ledger is module state, so it has one home and is reached through
 // this facade like every other owner binding.
 // The crew-log panel's cache key and frame applier, reached through this facade
@@ -257,9 +260,10 @@ export function useWebSocket() {
       // which a restarted gateway's frames would all fall below. One re-read per
       // connection re-bases it on the process now serving.
       void queryClient.invalidateQueries({ queryKey: ['crew-log-projections'] }, { cancelRefetch: false })
-      // `config_pending_changed` is one-shot: a change while the socket was down
-      // is only seen by re-reading.
+      // `config_pending_changed` and `bots_missing_changed` are one-shot: a change
+      // while the socket was down is only seen by re-reading.
       void queryClient.invalidateQueries({ queryKey: CONFIG_PENDING_QUERY_KEY }, { cancelRefetch: false })
+      void queryClient.invalidateQueries({ queryKey: BOTS_MISSING_QUERY_KEY }, { cancelRefetch: false })
       // A refused share is recorded when the gateway starts, which this tab sees
       // as a new connection: the waiting-share count on Customize re-reads it here.
       void queryClient.invalidateQueries({ queryKey: MCP_GATEWAY_STATUS_QUERY_KEY }, { cancelRefetch: false })
@@ -367,6 +371,10 @@ export function useWebSocket() {
             // read this one query (pages/settings/configPendingQuery.ts).
             void queryClient.invalidateQueries({ queryKey: CONFIG_PENDING_QUERY_KEY })
             break
+          case 'bots_missing_changed':
+            // Owner-only frame: Bots went missing from the settings, or the owner answered.
+            void queryClient.invalidateQueries({ queryKey: BOTS_MISSING_QUERY_KEY })
+            break
           case 'skills.pending_changed': {
             // A skill candidate (new or an update proposal) was just staged for
             // review. Refresh the pending queue so an already-open Skills tab
@@ -444,6 +452,8 @@ export function useWebSocket() {
             const key = (data as { key?: string }).key
             if (key) {
               queryClient.invalidateQueries({ queryKey: ['session-summary', key] })
+              // The bell's inbox briefs carry the summary's intent.
+              queryClient.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
             }
             break
           }
@@ -493,7 +503,7 @@ export function useWebSocket() {
             // on, a note a worker chat published plays none either.
             if (!n.silenced && n.priority !== 'passive' && !n.quiet && !n.no_sound
               && !quietsWorkerNote(store.getState().dashboard.slots, n)) {
-              dispatchMcNotification(n.kind)
+              ringNote(n)
             }
             // The in-app banner hears LIVE arrivals only. A reconnect catch-up
             // replays every frame missed while the socket was down, and those
@@ -535,9 +545,11 @@ export function useWebSocket() {
             break
           case 'notification_ack':
             dispatch(ackNotificationByTs(data.ts))
+            dispatch(refetchFullRing())
             break
           case 'notification_unack':
             dispatch(unackNotificationByTs(data.ts))
+            dispatch(refetchFullRing())
             break
           case 'notification_dismiss':
             // The note's publisher withdrew it; every view drops it.
@@ -1257,6 +1269,8 @@ export function useWebSocket() {
               const retired = data.retired as { mids?: unknown; approval_ids?: unknown } | undefined
               if (retired) dispatch(retireSwappedRows({ slot: data.slot, mids: retired.mids, approvalIds: retired.approval_ids }))
               dispatch(refreshSlot(data.slot))
+              // The bell's briefs quote that chat's reply.
+              queryClient.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
             }
             break
           case 'chat_done': {

@@ -739,7 +739,7 @@ def test_persist_turn_writes_user_and_assistant_rows():
             self.rows: list[tuple[str, str]] = []
             self.title = ""
 
-        def append(self, key, role, text, mid=None, ingested_images=()):
+        def append(self, key, role, text, agent=None, mid=None, ingested_images=()):
             self.rows.append((role, text))
 
         def set_title(self, key, title):
@@ -752,6 +752,27 @@ def test_persist_turn_writes_user_and_assistant_rows():
     assert ("user", "remember this") in log.rows
     assert ("assistant", "stored") in log.rows
     assert log.title == "remember this"
+
+
+@pytest.mark.parametrize("is_operator,agent", [(True, "kirocrew"), (False, "kirocrew-guest")])
+def test_the_transcript_names_the_agent_the_turn_ran_on(monkeypatch, tmp_path, is_operator, agent):
+    """The dashboard starts the chat's session on it when the owner opens the tab."""
+    import kiro_crew.whatsapp.transport_dispatch as td
+    from kiro_crew.history import ConversationLog
+
+    turns: list[Any] = []
+
+    async def keep(turn, **_kw):
+        turns.append(turn)
+
+    monkeypatch.setattr(td, "drive_turn", keep)
+    d, _client, _sessions, transport = _make()
+    transport._is_operator = is_operator
+    d.conv_log = ConversationLog(base_dir=tmp_path)
+    asyncio.run(d.handle_message(_msg("hello")))
+    [turn] = turns
+    turn.persist("hello", "hello back", True)
+    assert d.conv_log.get_metadata(turn.session_key)["agent"] == agent
 
 
 def test_persist_turn_is_a_noop_without_a_conv_log():
@@ -1400,8 +1421,10 @@ def test_the_operators_own_group_turn_is_also_minimal(monkeypatch):
     in a group injected their memory, lessons and skills into that shared session,
     and ACP replays native history, so a member's own minimal-context turn could be
     answered out of it. A group turn is therefore minimal for everyone, including
-    the operator.
+    the operator. The group's dashboard tab reads the same answer from the session key.
     """
+    from kiro_crew.messaging.dispatch import is_shared_session_key
+
     d, _client, _sessions, transport = _make()
     d.transport.group_gate.verdict = GroupVerdict(respond=True, may_steer=True)
     transport.pending_verdicts.clear()
@@ -1412,6 +1435,7 @@ def test_the_operators_own_group_turn_is_also_minimal(monkeypatch):
     )
     assert turn is not None, "the operator's group turn should have been driven"
     assert turn.minimal_context is True
+    assert is_shared_session_key(turn.session_key) is True
 
 
 # ── restart safety: the generation counter is seeded from disk ──────────────
