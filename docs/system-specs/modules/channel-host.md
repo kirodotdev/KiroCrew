@@ -1339,8 +1339,9 @@ read from the turn, however the tool call was approved. The call names its sessi
 its turn, so the answer is yes only while the running turn itself has a `wake_me` call with
 these arguments open (`agent_sdk/open_calls.py`, looked at for up to 1 s). One open call
 vouches for one request. A late call of the turn before it gets a no, and so does any call
-whose frames do not all name the session, or do not name the server and the tool. With two
-tabs on the session a call that matches no open one is refused, `list` and `cancel` too. Such calls
+whose frames do not all name the session, or do not name the server and the tool. Two
+tabs on one session are one caller to the tool: a call of a turn that was stopped in one
+counts for the other when that runs a turn by then, and a wake set so asks. Such calls
 are remembered up to a bound, and past it no wake set in the rest of that turn follows. The key is derived from the
 token-signing key, which agents cannot read.
 

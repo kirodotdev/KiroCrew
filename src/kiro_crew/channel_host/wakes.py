@@ -352,12 +352,17 @@ class Wakes:
 def _is_gone(state: Any, chat: Conversation, late: float) -> bool:
     """Whether *chat*, with a wake *late* seconds past its time, never comes back: another
     conversation has its transcript's name, or that was deleted. Blocking."""
-    if state.conversation_log is None:
+    from kiro_crew.history_files import transcript_lock_stems
+
+    log = state.conversation_log
+    if log is None:
         return False
-    born = state.conversation_log.get_metadata_status(chat.history)[0].get("created_at")
-    if born and born != chat.born:
-        return True
-    return late >= _GONE_SECS and _was_deleted(state, chat.history)
+    # A Slack thread may be saved under its older name.
+    names = transcript_lock_stems(chat.history)
+    found = [log.get_metadata_status(name)[0].get("created_at") for name in names]
+    if chat.born in found:
+        return False
+    return any(found) or (late >= _GONE_SECS and all(_was_deleted(state, name) for name in names))
 
 
 def _was_deleted(state: Any, history: str) -> bool:

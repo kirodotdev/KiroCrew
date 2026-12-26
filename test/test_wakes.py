@@ -555,6 +555,23 @@ async def test_a_channels_tab_keeps_its_wakes_when_it_is_bound_to_its_session(
 
 
 @pytest.mark.asyncio
+async def test_a_closed_slack_thread_saved_under_its_older_name_keeps_its_wake(
+    night: Night,
+) -> None:
+    """Its file is named by the bare time of the thread."""
+    log = night.state.conversation_log
+    for key in ("1785370133.085469", "another"):
+        log.append(key, "user", "hello")
+    born = log.get_metadata_status("1785370133.085469")[0]["created_at"]
+    who = wakes.Conversation("slack_1785370133.085469", "slack_1785370133.085469", born)
+    assert not wakes._is_gone(night.state, who, 2 * wakes._GONE_SECS)
+    assert wakes._is_gone(night.state, who._replace(born="2026-01-01"), 0)
+    log._path("1785370133.085469").unlink()
+    assert wakes._is_gone(night.state, who, 2 * wakes._GONE_SECS)
+    assert not wakes._is_gone(night.state, who, 0)
+
+
+@pytest.mark.asyncio
 async def test_a_chat_with_a_long_name_can_set_a_wake(night: Night) -> None:
     tab = night.state.get_or_create_slot("x" * 180)
     await night.wakes.set(night.saved(tab), "go on", night.now + 10, follows=True)
@@ -1307,8 +1324,7 @@ async def test_of_two_tabs_on_one_session_the_running_one_is_the_caller(
     chat.state._wakes = kept = Kept()
     session = f"dashboard:{chat.slot.key}"
     other = SimpleNamespace(turn_running=False, linked_session_key=session, key="aaa")
-    calls: list[dict[str, Any]] | None = None
-    bodies = [{"action": "set", "text": "go", "in_seconds": 60}]
+    body = {"action": "set", "text": "go", "in_seconds": 60}
 
     async def both() -> list[str]:
         said: list[str] = []
@@ -1317,8 +1333,7 @@ async def test_of_two_tabs_on_one_session_the_running_one_is_the_caller(
             slots = chat.state._slots
             with pytest.MonkeyPatch.context() as patch:
                 patch.setattr(chat.state, "_slots", {"aaa": other, **slots})
-                for body in bodies:
-                    said.append(await _call(chat, body, open_calls=calls))
+                said.append(await _call(chat, body))
             yield _complete_event()
 
         chat.client.stream = MagicMock(side_effect=stream)
@@ -1329,9 +1344,6 @@ async def test_of_two_tabs_on_one_session_the_running_one_is_the_caller(
         return said
 
     assert (await both())[0].startswith("Set. ") and kept.set_with == [(session, "go", True)]
-    # A late call of the other tab reads, cancels and sets nothing here.
-    calls, bodies = [], [*bodies, {"action": "list"}, {"action": "cancel", "wake_id": "w1"}]
-    assert set(await both()) == {route._NO_CHAT} and len(kept.set_with) == 1
     # With two running turns nobody can say which one calls.
     other.turn_running = True
     assert (await both())[0] == route._NO_CHAT and len(kept.set_with) == 1
