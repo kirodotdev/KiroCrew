@@ -679,6 +679,18 @@ custom-rules:
           #59580). Put the pin into the child itself (its script, its env or
           a file it reads) (testing-conventions § What the host lends the
           suite, a fixture's patch does not reach a child process).
+      28. A test listener (`socket.listen(n)` on an `AF_UNIX` or TCP socket
+          that the test never `accept()`s) with a backlog smaller than the
+          number of connects the code under test makes while it is open.
+          A full backlog is `EAGAIN` on Linux and `ECONNREFUSED` on macOS,
+          so a probe that counts the first is green on Linux and red on
+          every macOS shard (#59552's `_Listening` in
+          `test_connected_computers_cov_protected.py` used `listen(1)`, and
+          the second probe in `test_a_runtime_bus_socket_is_enough` raised
+          "no session bus", six pull requests, run 51897699644). Give the
+          listener a backlog above the probe count, or accept each connect
+          (testing-conventions § What the host lends the suite, a socket
+          nobody accepts on fills up).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
