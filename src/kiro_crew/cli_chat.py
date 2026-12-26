@@ -1597,7 +1597,8 @@ async def _send_and_print(
     :mod:`kiro_crew.cli_chat_spec_hooks`; *new_session* says the message is the
     first of a session, which fires ``AgentSpawn`` and prints the spec's notices.
     """
-    from kiro_crew.cli_chat_spec_hooks import start, stop, switched
+    from kiro_crew.channel_spec_hooks import fire_stop
+    from kiro_crew.cli_chat_spec_hooks import start
 
     session_key = gate.session_key if gate is not None else _CLI_SESSION_KEY
     hooks, message = await start(
@@ -1653,7 +1654,8 @@ async def _send_and_print(
                     result.note_interrupted()
                 emit(quoted.feed(event.text))
             elif event.kind == EVENT_AGENT_SWITCHED and hooks is not None:
-                hooks = await switched(provider, hooks, event)
+                # The new agent's hooks, in place: calls already noted keep their names.
+                await hooks.switched(str(getattr(event, "text", "") or ""))
             elif event.kind == EVENT_TOOL_CALL:
                 # The call ends the line the quoted-marker filter holds, as in the
                 # channel driver: a marker quoted just before it is dropped, not run
@@ -1689,7 +1691,7 @@ async def _send_and_print(
                 if unfinished is not None:
                     raise unfinished
                 if hooks is not None:
-                    await stop(hooks, reply, str(event.stop_reason or ""))
+                    await fire_stop(hooks, str(event.stop_reason or ""), reply)
                 break
         if result is None:
             # A stream that ended without a complete event, and the newline.

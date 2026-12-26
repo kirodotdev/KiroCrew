@@ -81,11 +81,7 @@ class ChannelTurnHooks:
         self._provider = provider
         self.turn = turn
         self.spec = spec
-        self.observed = (
-            spec
-            if turn.store_hooks
-            else spec._replace(hooks=[h for h in spec.hooks if h.spec_origin != _USER_FILE_ORIGIN])
-        )
+        self.observed = self._observed(spec)
         # tool_call_id -> the title a Hooks-page PostToolUse hook matches, and the
         # names a spec one does. Turn-local, bounded by the turn's tool calls.
         self._titles: dict[str, str] = {}
@@ -126,6 +122,27 @@ class ChannelTurnHooks:
             await spec_hooks.turn_spec_hooks(provider, agent, project_hooks=project_hooks),
         )
 
+    def _observed(self, spec: TurnSpecHooks) -> TurnSpecHooks:
+        """*spec* as the events that cannot refuse a call fire it on this turn."""
+        if self.turn.store_hooks:
+            return spec
+        return spec._replace(hooks=[h for h in spec.hooks if h.spec_origin != _USER_FILE_ORIGIN])
+
+    async def switched(self, agent: str) -> None:
+        """Fire the hooks of *agent*, which a mid-turn switch moved the session to, from now on.
+
+        Swapped in place: the calls already noted keep their names, so a call that
+        started before the switch fires the new agent's ``postToolUse`` when it ends.
+        Nothing fires on the switch itself.
+        """
+        from kiro_crew.agent_sdk import spec_hooks  # deferred: see prepare
+
+        agent = spec_hooks.running_agent(
+            self._provider, spec_hooks.session_agent(self._provider, agent)
+        )
+        self.spec = await spec_hooks.turn_spec_hooks(self._provider, agent)
+        self.observed = self._observed(self.spec)
+
     def _acp_session_id(self) -> str:
         """The provider's ACP session id, read at fire time, or ``""``.
 
@@ -136,13 +153,23 @@ class ChannelTurnHooks:
         sid = getattr(self._provider, "session_id", "")
         return sid if isinstance(sid, str) else ""
 
-    async def prompt_context(self, *, is_new: bool) -> list[str]:
-        """Fire ``AgentSpawn`` (on a new session) and ``UserPromptSubmit``; their context."""
+    async def prompt_context(
+        self, *, is_new: bool, prompt_turn: ScriptHookTurn | None = None
+    ) -> list[str]:
+        """Fire ``AgentSpawn`` (on a new session) and ``UserPromptSubmit``; their context.
+
+        *prompt_turn* is the Hooks page's turn on the same message when its hooks
+        run beside this one's (a native Slack turn on the owner's DM): its
+        ``UserPromptSubmit`` fires instead, with the spec's hooks in the same fire, so
+        a script that is both a saved hook and a spec hook runs once.
+        """
         sid = self._acp_session_id()
         spawned = (
             await fire_agent_spawn(self.turn, self.observed, acp_session_id=sid) if is_new else []
         )
-        return spawned + await fire_prompt_submit(self.turn, self.observed, acp_session_id=sid)
+        return spawned + await fire_prompt_submit(
+            prompt_turn or self.turn, self.observed, acp_session_id=sid
+        )
 
     async def stop(self, reply: str) -> None:
         await fire_stop(self.turn, reply, self.observed, acp_session_id=self._acp_session_id())

@@ -83,10 +83,11 @@ READERS: dict[str, Reader] = {
         "an app chat's send passes whether its own composer was typed in; the turn is the "
         "app's (`_turn_actor`), which the sign-in gate already refuses",
     ),
-    "src/kiro_crew/cli_chat_spec_hooks.py::start": Reader(
+    "src/kiro_crew/channel_spec_hooks.py::open_prompt": Reader(
         {"SOURCE_USER": 1},
         0,
-        "writes the user segment of the CLI chat's own typed prompt; no dashboard turn",
+        "writes the user segment of an agent-channel or Slack turn's own message; no "
+        "dashboard turn",
     ),
     "src/kiro_crew/dashboard/chat_delivery.py::steer_into_running_turn": Reader(
         {"_shown_as_typed": 3},
