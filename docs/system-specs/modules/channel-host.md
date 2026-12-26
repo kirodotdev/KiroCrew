@@ -1397,10 +1397,17 @@ or another program's file, is refused untouched.
 ## Schedules a chat sets for itself (`channel_servers.wakes`)
 
 A chat's agent schedules a wake-up of its own chat: at the time, its text comes back in
-that chat as a background turn, with everything the chat knows. Off by default: with
-`channel_servers.wakes` empty the gateway imports nothing of it and the tools are not
-listed. Else it names one inbox store, `{path, account}` or `{url, token}` as an inbox entry
-does, and takes effect after a restart. Design: issue #59689; this part is #59751. Adapted
+that chat as a background turn, with everything the chat knows. On for every user: with
+`channel_servers.wakes` empty the inbox is one local file,
+`<data home>/channel-host/schedule-wakes.db` (account `crew`,
+`scheduling/default_store.py`), and nothing of it starts until a schedule exists. The file
+and the store are made at the first `schedule`; a later start finds them and starts the
+engine. Until then `list` returns nothing and `cancel` finds nothing. A set
+`channel_servers.wakes` names a remote or other inbox store instead, `{path, account}` or
+`{url, token}` as an inbox entry does, and takes effect after a restart; that one starts at
+boot. `KIROCREW_SCHEDULES=0` (or `false`, `no`, `off`) turns it all off: the tools are not
+listed and nothing starts. A home that cannot be written leaves the gateway up and logs one
+line; only the schedule tools fail. Design: issue #59689; this part is #59751. Adapted
 from the draft #59436 (`wake_me`), whose conversation, rights, reader and closed-chat rules
 it keeps; the time lives in cron instead of the inbox store.
 
@@ -1430,6 +1437,16 @@ it keeps; the time lives in cron instead of the inbox store.
   reader still looks, as the store may have taken it. A schedule runs on its minute
   (`strict_schedule`, no jitter), and its inbox is made before it is confirmed, so a full or
   unreachable store refuses it at once.
+- **Governance.** The `capabilities.cron` gate `cron_add` runs
+  (`mcp_cron._vet_cron_capability_governance`) judges each schedule for the chat's own
+  session (`session_key_for(tab)`): a policy or a profile of that surface that turns cron off
+  refuses `schedule` before anything is made. Each fire runs it again, with the gate a cron
+  job's fire runs (`vet_job_at_fire_time`, keyed `cron:<job>`). A refused fire sends nothing
+  and is a fire-time denial (`fire_time_denied`), as for a cron job
+  (`chat_wakes.governance_refusal`): a repeating schedule is kept and its next fire under a
+  looser policy goes through; a one-shot is parked, stays in `list` and fires no more, so the
+  chat cancels it and sets it again. An event a fire sent before the policy changed still
+  comes once.
 - **Once.** The event id is `sch_<job>_<occurrence>`: the one-shot's time or the cron
   minute. Its body is a pure function of that occurrence, so a send
   again after a crash is the same delivery (a `conflict` is logged and taken as stored). The
