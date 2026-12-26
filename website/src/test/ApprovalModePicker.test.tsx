@@ -413,15 +413,17 @@ describe('ApprovalModePicker — links and the YOLO scope', () => {
     await waitFor(() => expect(vi.mocked(api.viewerOwnerGateOk).mock.calls.length).toBeGreaterThan(reads))
   })
 
-  it("offers Retry in the menu when a teammate's access check fails, as Settings does", async () => {
+  it("offers Retry and the agent hand-off in the menu when a teammate's access check fails", async () => {
     vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
     vi.mocked(api.viewerOwnerGateOk).mockRejectedValue(new Error('down'))
     renderScoped({ status: { yolo_scope: 'chat' }, slots: [{ key: 'dashboard:1', teammate_session: true }] })
     await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'owner-gate-ok'])?.status).toBe('error'))
     open('Normal')
     await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'owner-gate-ok'])?.fetchStatus).toBe('idle'))
-    // Retry is the way on: the agent cannot check access for them.
-    expect(screen.queryByRole('menuitem', { name: /ask the agent/i })).toBeNull()
+    // The shared error surface, as the menu's other notices: the hand-off names the notice.
+    const handoff = screen.getByRole('menuitem', { name: /ask the agent/i })
+    const notice = screen.getAllByText("Couldn't check whether you can change approval modes here.")[0]
+    expect(handoff).toHaveAttribute('aria-describedby', notice.closest('[id]')?.id)
     const reads = vi.mocked(api.viewerOwnerGateOk).mock.calls.length
     vi.mocked(api.viewerOwnerGateOk).mockResolvedValue(true)
     fireEvent.click(screen.getByRole('menuitem', { name: 'Retry' }))

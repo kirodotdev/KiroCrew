@@ -503,6 +503,11 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
             >
               {i18nT('pages.settings.chatPanel.retry')}
             </DropdownMenuItem>
+            <ErrorNoticeMenuItem
+              Item={DropdownMenuItem}
+              message={i18nT('components.approvalModePicker.access_check_failed')}
+              describedBy={gateCheckFailedId}
+            />
           </>
         )}
         {pickFailed && (
