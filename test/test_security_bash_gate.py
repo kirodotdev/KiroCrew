@@ -202,6 +202,18 @@ class TestEnvDumpGrepAwsNarrowing:
         "conda env list | grep aws",
     )
 
+    # PowerShell reads of the same variables. Neither tier reads these spellings, on
+    # purpose: the agent environment scrub leaves an agent's inherited environment no
+    # such variable (security.md, "Stated residuals of the command-text checks").
+    RESIDUAL_POWERSHELL_READS = (
+        "echo $env:AWS_SECRET_ACCESS_KEY",
+        "echo $Env:AWS_SESSION_TOKEN",
+        "cat env:AWS_SECRET_ACCESS_KEY",
+        "Get-Content env:AWS_SECRET_ACCESS_KEY",
+        "gci env:AWS*",
+        "[Environment]::GetEnvironmentVariable('AWS_SECRET_ACCESS_KEY')",
+    )
+
     ALLOWED = (
         # A named non-secret variable.
         "env | grep AWS_REGION",
@@ -420,6 +432,13 @@ class TestEnvDumpGrepAwsNarrowing:
         assert self._keystone(cmd), cmd
         assert self._catalog_matches(cmd), cmd
 
+    @pytest.mark.parametrize("cmd", RESIDUAL_POWERSHELL_READS)
+    def test_powershell_environment_reads_are_a_stated_residual(self, cmd: str) -> None:
+        # Not refused by either tier. A change that refuses one of these changes the
+        # stated residual, so it updates the spec paragraph in the same commit.
+        assert not self._keystone(cmd), cmd
+        assert not self._catalog_matches(cmd), cmd
+
     @pytest.mark.parametrize("cmd", ALLOWED)
     def test_benign_commands_pass_both_tiers(self, cmd: str) -> None:
         assert not self._keystone(cmd), cmd
@@ -568,6 +587,20 @@ class TestIsSensitiveBashCommand:
         assert _check_imds_access("curl http://93.184.216.34/") is None
         assert canonicalize_ip("8.8.8.8") == "8.8.8.8"
 
+    def test_imds_ipv6_with_a_dotted_tail_blocked(self) -> None:
+        from kiro_crew.security import _check_imds_access
+
+        # RFC 4291 mixed notation: the IPv6 endpoint's last 32 bits as a dotted quad.
+        for cmd in (
+            "curl -g http://[fd00:ec2::0.0.2.84]/latest/meta-data/",
+            "curl -g http://[FD00:0EC2:0:0:0:0:0.0.2.84]/",
+            "ping -6 fd00:ec2::0.0.2.84",
+            "echo fd00:ec2::0.0.2.84.",
+        ):
+            assert _check_imds_access(cmd) is not None, cmd
+            assert is_sensitive_bash_command(cmd) is not None, cmd
+        assert _check_imds_access("curl -g http://[fd00:ec2::0.0.2.85]/") is None
+
     # ── IMDS via shell EXPANSION (GHSA-x2m8-5ff9-f479, CWE-185 / CWE-693) ──
     # The deny view stops BEFORE shell expansion, so a dotted token that splices an
     # expansion into an octet reaches the gate with the literal 169.254.169.254
@@ -602,6 +635,112 @@ class TestIsSensitiveBashCommand:
         ):
             assert _check_imds_access(cmd) is not None, cmd
             assert is_sensitive_bash_command(cmd) is not None, cmd
+
+    def test_imds_powershell_arithmetic_subexpression_blocked(self) -> None:
+        # PowerShell evaluates `$(254)`, `$(0xfe)` and `$(250+4)` to the integer, so
+        # a pure-arithmetic single-paren span resolves like bash `$((..))`.
+        from kiro_crew.security import _check_imds_access
+
+        for cmd in (
+            'iwr "http://169.254.169.$(254)/latest/meta-data/"',
+            'iwr "http://169.254.169.$(0xfe)/latest/meta-data/"',
+            'iwr "http://169.254.169.$(250+4)/latest/meta-data/"',
+            'Invoke-RestMethod "http://169.254.$(169).$(254)/latest/"',
+            'iwr "http://169.254.169.$(508/2)/latest/"',  # exact division stays an int
+        ):
+            assert _check_imds_access(cmd) is not None, cmd
+            assert is_sensitive_bash_command(cmd) is not None, cmd
+        # a non-arithmetic or non-254 subexpression keeps an unknown or other value
+        for cmd in (
+            'iwr "http://169.254.169.$(253)/x"',
+            'iwr "http://10.0.0.$(254)/x"',
+            'iwr "http://169.254.169.$(Get-Octet)/x"',
+            # PowerShell division yields a Double (254.5), so no whole octet forms
+            'iwr "http://169.254.169.$(509/2)/x"',
+            'iwr "http://169.254.169.$(255/2*2)/x"',  # PowerShell: 255, not 254
+            'iwr "http://169.254.169.$(127/2*4)/x"',  # Double math: an unmodelled residual
+            'iwr "http://169.254.169.$(509//2)/x"',  # not a PowerShell operator
+            # past Int32 PowerShell widens to Int64/Double, which is not modelled
+            'iwr "http://169.254.169.$(4294967550%4294967296)/x"',
+            "echo " + "$(" * 5000,  # many unbalanced $( -> bounded scan, returns
+        ):
+            assert _check_imds_access(cmd) is None, cmd
+            assert is_sensitive_bash_command(cmd) is None, cmd
+
+    def test_imds_powershell_arithmetic_matches_octet_reevaluation(self) -> None:
+        from kiro_crew.security.exfil import _arith_span, _resolve_octet, _safe_arith
+
+        for expr, expected in (
+            ("508/2", 254),
+            ("-508/-2", 254),
+            ("255%2+253", 254),
+            ("-255%2+255", 254),  # remainder has the dividend's sign
+            ("255%-2+253", 254),
+            ("-255%-2+255", 254),
+            ("2147483647-2147483393", 254),
+            ("-2147483647+2147483647+254", 254),
+        ):
+            expansion = f"$({expr})"
+            assert _safe_arith(expr, pwsh=True) == expected, expr
+            assert _safe_arith(expr) == expected, expr
+            assert _arith_span(expansion, 0, pwsh=True) == (len(expansion), expr)
+            assert _resolve_octet(expansion, pwsh=True) == expected, expr
+            # bash runs a single-paren ``$(..)`` as a command: no span, no value
+            assert _arith_span(expansion, 0, pwsh=False) is None, expr
+            assert _resolve_octet(expansion, pwsh=False) is None, expr
+        for expr in (
+            "255/2*2",
+            "127/2*4",
+            "509//2",
+            "1/0",
+            "1%0",
+            "2147483648-2147483394",  # literal outside the supported range
+            "0xffffffff%255+254",  # signed hex literal in PowerShell
+            "2147483647+1-2147483394",  # intermediate promotes, final value fits
+            "65536*65536%255+253",  # multiplication promotes too
+            "-2147483647-1+2147483647+255",  # conservative negative bound
+        ):
+            assert _safe_arith(expr, pwsh=True) is None, expr
+            for pwsh in (False, True):
+                assert _arith_span(f"$({expr})", 0, pwsh=pwsh) is None, expr
+                assert _resolve_octet(f"$({expr})", pwsh=pwsh) is None, expr
+
+    def test_imds_arithmetic_span_preserves_bash_parsing_and_bound(self) -> None:
+        from kiro_crew.security.exfil import _ARITH_MAX_LEN, _arith_span, _resolve_octet
+
+        # A $(( prefix always takes the existing bash branch, even when the final
+        # two characters are not )). Do not reinterpret it as a PowerShell span.
+        for pwsh in (False, True):
+            for expansion in ("$((253)+1)", "$((508)/2)", "$((254) )"):
+                span = _arith_span(expansion, 0, pwsh=pwsh)
+                assert span == (len(expansion), expansion[3:-2])
+                assert _resolve_octet(expansion, pwsh=pwsh) is None
+            assert _resolve_octet("$((255/2*2))", pwsh=pwsh) == 254  # bash truncates
+            assert _resolve_octet("$((100+(154)))", pwsh=pwsh) == 254
+            for prefix, suffix in (("$(", ")"), ("$((", "))")):
+                expansion = prefix + "1" + " " * (_ARITH_MAX_LEN + 4) + suffix
+                assert _arith_span(expansion, 0, pwsh=pwsh) is None
+                assert _arith_span(prefix * 5000, 0, pwsh=pwsh) is None
+
+    def test_imds_bash_command_substitution_does_not_join_octet(self) -> None:
+        # Bash runs a single-paren ``$(0)`` as a command (empty output), so it must
+        # not extend the token: ``...$((254))$(0)`` is ``.254`` to bash, ``.2540`` to
+        # PowerShell. The gate refuses when EITHER reading reaches IMDS.
+        from kiro_crew.security import _check_imds_access
+
+        for cmd in (
+            "curl http://169.254.169.$((254))$(0)/latest/meta-data/",
+            "curl http://169.254.169.25$((2+2))$(1)/latest/meta-data/",
+            "curl http://$(1)169.254.169.$((254))/latest/meta-data/",
+            "curl http://$(1)169.254.169.$((254))$(0)/x",
+            "curl http://169.254.169.$[254]$(7)/x",
+        ):
+            reason = _check_imds_access(cmd)
+            assert reason is not None, cmd
+            assert is_sensitive_bash_command(cmd) is not None, cmd
+            assert "$((" in reason or "$[" in reason, reason  # the unexpanded token
+        # the PowerShell splice still resolves under its own reading
+        assert _check_imds_access('iwr "http://$(1)69.254.169.$(254)/x"') is not None
 
     def test_imds_expansion_reason_names_unexpanded_token(self) -> None:
         # The deny reason carries the UNEXPANDED token, never expanded bytes.

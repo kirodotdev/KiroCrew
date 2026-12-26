@@ -11,7 +11,7 @@ All selectable recognisers implement streaming (`stt_stream._STREAMING_PROVIDERS
 | `local` (default) | this process, whisper.cpp held loaded by [`kiro_crew.stt`](../../../src/kiro_crew/stt/__init__.py) | free | desktop builds include the runtime; select a model and click **Download now** |
 | `apple` | the OS, on-device SpeechAnalyzer | free | macOS 26 or later, and a Swift toolchain to build the helper |
 | `transcribe` | AWS Transcribe Streaming | billed per audio-second | the `voice` extra, and a recorded AWS consent |
-| `codex` | OpenAI through Codex's ChatGPT-authenticated WebRTC transport | account-dependent usage and limits | Codex adapter (`@agentclientprotocol/codex-acp`, or `CODEX_PATH`) with voice access, ChatGPT login, and `pip install "kirocrew[voice-codex]"` |
+| `codex` | OpenAI through Codex's ChatGPT-authenticated WebRTC transport | account-dependent usage and limits | Codex adapter (`@agentclientprotocol/codex-acp`, or `CODEX_PATH`) with voice access, ChatGPT login, and the `voice-codex` extra (`aiortc`) |
 | `off` | nowhere | free | none. Every speech path answers `stt_disabled`, exactly as `stt.enabled = false` does; the live socket returns a `stt_streaming_disabled` error frame because `off` is not in `_STREAMING_PROVIDERS`. Also the value an unknown stored provider degrades to ([Legacy provider values](#legacy-provider-values)) |
 
 The batch path at `POST /api/stt/transcribe` (`transcribe.transcribe_audio`)
@@ -135,9 +135,12 @@ New work goes to the owner of its responsibility:
 | `transcribe_aws` | the `transcribe` provider: its client-library availability, the profile credential resolver, the streaming transcription and the custom-vocabulary listing |
 | `transcribe_local` | the on-device providers: the `local` recogniser's WAV read, transcode and language, and the `apple` lane |
 
-The `local` recogniser's WAV read (`transcribe_local._pcm_from_wav`) folds a
-multichannel 16 kHz int16 file to mono in slices of `_WAV_SLICE_BYTES` (8 MiB) of
-raw int16. The frames per slice shrink as the channel count grows, so one slice's
+The `local` recogniser's WAV read (`transcribe_local._pcm_from_wav`) reads a 16 kHz
+int16 file of any channel count in slices of `_WAV_SLICE_BYTES` (8 MiB) of raw int16,
+folds a multichannel one to mono, and writes each slice into one float32 buffer of
+the result's length, no longer than the bytes from the data's start to the end of
+both the file and its RIFF chunk can fill. The frames per slice shrink as the
+channel count grows, so beyond the result one slice's
 memory stays bounded whatever the channel count. Tests patch that constant down to
 kilobytes to cross a slice boundary without holding tens of MiB on an xdist worker.
 
@@ -194,7 +197,8 @@ A Codex session's `error` event keeps its own code when that code is in
 `stt.codex.SESSION_ERROR_CODES`, the seven `stt_codex_*` codes the dashboard has
 text for. `run_codex_session` passes them to `_drive_helper_session` as
 `relayed_codes`. A registered provider keeps the shorter
-`stt_stream.RELAYED_SESSION_ERROR_CODES` list.
+`stt_stream.RELAYED_SESSION_ERROR_CODES` list and
+`stt_provider_unavailable` ("A provider that cannot run now").
 Recorded clips use the same connection, are limited to 300 seconds, and fail
 loudly over that cap. The shared decoder takes an optional shorter bound without
 loading the local recognizer. WebRTC input is paced 16 kHz mono PCM16 in 20 ms
@@ -332,6 +336,27 @@ opens the selected input, or the system default, and shows its live level throug
 an `AnalyserNode` only -- no recorder, upload or transcription -- releasing
 capture on Stop, on a device change, and on unmount.
 
+Every capture, the test strip's included, asks `getUserMedia` for
+`echoCancellation`, `noiseSuppression` and `autoGainControl`
+(`CAPTURE_PROCESSING` in `hooks/mic.ts`), with `deviceId: { exact }` added for a
+chosen device. These are Chromium's defaults, made explicit so the desktop agent's
+full-duplex session can rely on them: a reply played in the same renderer is the
+echo canceller's reference. A start passed `duplex` (`useVoiceInput.start`,
+`useComposerVoice.startVoice`) does not dispatch `voice-stop`, so a reply being
+read aloud keeps playing while the microphone is open; every other start still
+stops it. A duplex start also opens its stream with `?endpoint=vad` and skips AI
+Cleanup ([The model-free endpoint](#the-model-free-endpoint)), and its capture can
+carry many utterances: `cut()` (`useStreamingStt`, `useVoiceInput`,
+`useComposerVoice.cutUtterance`) starts the next utterance's transcript at the
+field's end on the same stream. A duplex stream also follows its composer to a new
+chat (`useVoiceInput`'s `follows`, while it starts, records or drains): the chat
+change neither stops it nor resets its span, and the words heard from then on, and
+its capture, are the new chat's. The desktop agent's field is one field whichever
+chat it asks, and its first ask with no chat, or after New chat, makes one. Every
+other capture still ends when its chat changes (pinned by
+`useComposerVoice.duplexFollows.test.tsx`). Only the desktop agent's hands-free
+session starts that way (computer-use.md, "The hands-free voice session").
+
 The capture worklet keeps resampling phase across render blocks and applies a
 63-tap low-pass filter before downsampling, preventing high-frequency input from
 aliasing into speech. Precomputed fractional-phase kernels preserve non-integer
@@ -375,11 +400,17 @@ Audio start-up has two failure messages, one per step. A rejected
 not finish loading and points at the connection; a rejected
 `AudioContext.resume()`, which happens after the module loaded, reports that the
 browser could not start audio and offers dictating again or reloading the page.
-Either one releases the microphone and ends the start.
+Either one releases the microphone and ends the start. A stream the audio graph
+refuses (a microphone that opened with no audio track, which
+`createMediaStreamSource` rejects with `InvalidStateError`) ends the start the same
+way, with the microphone's own message (`humanizeMicError`), and the start still
+resolves to `false`, so no caller sees a rejection. A device switch makes the new
+device's source before it takes the old one off, so a refused stream fails the switch
+and the capture goes on with the old device.
 
 | Component | File | Role |
 |---|---|---|
-| WS endpoint | `src/kiro_crew/dashboard/stt_stream.py` | One provider session per connection, plus the caps and the SEL audit pair |
+| WS endpoint | `src/kiro_crew/dashboard/stt_stream.py` | One provider session per connection and the session cap; a facade over `stt_stream_wire.py` (the limits, error codes, redaction and the SEL audit pair every session shares), `stt_stream_endpointer.py` (the semantic endpointer and the model-free `_VadEndpointer`) and `stt_stream_local.py` (the `local` session and its model fetch) |
 | Local recogniser | `src/kiro_crew/stt/engine.py` | One resident whisper.cpp context, serialised decodes, idle eviction |
 | Native preflight | `src/kiro_crew/stt/preflight.py` | Decides before the first native call whether this build can run on this CPU, and the load fuse that stops a crash loop |
 | Local session | `src/kiro_crew/stt/session.py` | Turns a PCM stream into partials and a final |
@@ -471,6 +502,7 @@ or the next recording starts capturing. Tests: `CommentVoiceButton.test.tsx`,
 
 Client to server:
 
+- The start option `?endpoint=vad` on the socket's URL: end each utterance with no model (see [The model-free endpoint](#the-model-free-endpoint)). A duplex capture (`useStreamingStt.start({ endpoint: 'vad' })`, sent by the desktop agent's hands-free session) asks for it; no other client does.
 - Binary frames: raw 16 kHz mono, little-endian Int16 PCM; `test/test_stt_stream.py` and `test/test_stt_stream_local_session.py` pin the transport format and frame limits.
 - Text frame `{"type":"stop"}`: the user released the mic. The server finishes
   the utterance and closes, so trailing finals still arrive.
@@ -491,17 +523,98 @@ Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider'
   otherwise silent to the client, so the transport announces it with a single
   `preparing` frame (zero byte counts, empty `code`) before starting the load. The
   pre-check (`pending_load()`) is advisory: a model resident when it ran can be
-  evicted before the load, so while `prepare()` runs without a transfer the
-  transport asks again and, when a load is now pending, sends that single
-  `preparing` frame late rather than leaving the wait on the short budget. A
+  evicted before the load, so while `prepare()` runs without a transfer of its own
+  model the transport asks again and, when a load is now pending, sends that single
+  `preparing` frame late rather than leaving the wait on the short budget. The
+  store's shown status follows whichever transfer runs, so another model's (a picker
+  fetch through `POST /api/stt/prepare`) is never relayed as this session's bytes:
+  the session is loading its own model or queued behind that transfer, so each poll
+  sends a `preparing` frame in their place, at the same 2 s cadence. The load that
+  follows the session's own transfer is announced again, so the line leaves the last
+  byte count. A
   session with nothing to report -- neither a download nor a load, because the model
   is already resident -- emits no status frame at all and goes straight to `ready`.
 - `{"type":"partial","text":"..."}`: an in-progress hypothesis that replaces the
   previous one.
 - `{"type":"final","text":"..."}`: the committed transcript for the utterance. An empty final explicitly retracts the previous partial, including a hypothesis removed by hallucination filtering or redaction. It contributes no text to semantic endpointing. The client clears that live hypothesis so disconnect recovery cannot restore it.
-- `{"type":"endpoint","complete":true}`: the semantic endpointer judged the
-  utterance a finished request, so the composer may submit without a keypress.
-  Only when `stt.endpointing` is on.
+- `{"type":"endpoint","complete":true}`: the utterance ended. On a stream opened
+  with `?endpoint=vad`, silence alone ended it, whatever `stt.endpointing` says;
+  on any other stream the semantic endpointer judged it a finished request, so the
+  composer may submit without a keypress, and only when `stt.endpointing` is on.
+  `"next_began":true` is added when the next utterance had already begun as the
+  frame went (below); every other frame carries no such key.
+
+### The model-free endpoint
+
+The semantic endpointer sends each finished phrase to a background session-LLM
+turn (`run_bg_oneliner`, `sel_source="stt_endpointing"`). That is fine for the
+person's own dictation, which they chose to send, and wrong for a capture that hears
+the room: the desktop agent's hands-free session must keep what it hears on this
+machine until its addressee check has judged it. So a stream opened with
+`?endpoint=vad` (`stt_stream_endpointer.ENDPOINT_QUERY`, `ENDPOINT_VAD`) gets
+`_VadEndpointer` from `_build_endpointer` before `stt.endpointing` is read, on every
+streaming path (`local`, `apple`, `transcribe`, a registered provider, and the
+adapted streams), and never the semantic `_Endpointer`. It calls no model:
+
+- On `local`, the recogniser finalises an utterance only after `stt.silence_ms` of
+  silence, so its final (`note_audio_final`) ends the utterance in wire order: the
+  relay sends the final, then `after_audio_final` sends its frame, before any newer
+  transcript. That holds while the decoder is still behind speech heard since:
+  that speech followed the silence and is the next utterance's, so holding the
+  frame for it would make the client take both as one, and a leading name on the
+  first would carry the second to the agent with no check of its own. Speech past
+  that final's audio already confirmed (`can_submit` false) means the next
+  utterance began before the frame went, so the frame says `next_began`: the
+  client cannot date that utterance by when the frame arrived. A final the
+  recogniser's length ceiling forced (`DEFAULT_MAX_UTTERANCE_MS`; `SttEvent.cut`,
+  from `vad.Endpointer.capped`) is not silence: the person may still be talking, so
+  its words are kept and its frame waits until the audio is quiet, as read by the
+  `note_audio` detector the next item describes, which `local` also feeds every
+  chunk it receives, and until `can_submit` says the decoder has caught up with
+  every confirmed speech frame (the acknowledgement the semantic path uses below,
+  where submitting while later speech is undecoded would cut a request short). A
+  final silence ended waits on neither.
+- On every other path a recogniser's final can land at a short pause, so the frame
+  waits `stt.silence_ms` after it, and a partial in that time cancels it. That
+  timing alone can end an utterance mid-request: a final can land in a hesitation
+  and the partial for the words after it later than `stt.silence_ms`. So the helper
+  driver (`apple`, a registered provider, Codex) and `transcribe` hand each audio
+  chunk they receive to `note_audio`, whose own `stt.vad.Endpointer` (the one the
+  `local` path runs, built with no length ceiling, so the end it reads is always
+  silence) holds the frame while that audio holds speech. Once the audio
+  has been quiet for `stt.silence_ms`, the frame a final owes goes after
+  `stt.silence_ms` more with no new transcript, so recognition can catch up, and
+  speech with no words after the final (a cough) still ends the utterance. That
+  later wait supersedes the final's own, so the frame never goes before it. Audio
+  that never held speech leaves the recogniser timing as it was.
+- On every path a nonempty partial holds the frame until its final lands, because
+  that final can still correct or extend the words the frame would submit: the
+  audio going quiet while a continuation's final is late sends nothing. The final
+  starts the `stt.silence_ms` wait again, and so does an empty final that retracts
+  the partial. Every driver sends that empty final to the client, which clears the
+  retracted partial, before the frame it lets through.
+- Every utterance that showed words, in a partial or a final, ends with exactly one
+  frame once the audio is quiet, whether or not its final kept any. One place pays
+  it (`_pay`, through the `_owed` mark a nonempty partial or final sets), for the
+  local final, a provider's final and the quiet after either alike. The client
+  reads the frame as the utterance's end: one whose final took its only words back
+  sends nothing there, and the next utterance begins at its own sound rather than
+  at the retracted partial. An utterance with no words owes no frame.
+- One stream carries many utterances: each frame spends what was owed, so silence
+  after it sends nothing more.
+
+The client never runs AI Cleanup on a duplex capture either
+([Tidying a finished transcript](#tidying-a-finished-transcript)), so on such a
+stream the speech recognizer is the only thing the words reach before the
+addressee check. Tests: `test_stt_endpointing.py` (the vad tests: two utterances on
+one stream with `stt.endpointing` on and off and zero judgments, a local final that lands after the next onset still ending its own utterance first with `next_began`, no mark once the decoder has caught up, the decoder hold for a cut final,
+the silence wait, a request spoken across the `local` length ceiling and the builder), `test_stt_vad_endpoint_audio.py` (the hold while
+the audio holds speech or a partial waits for its final, through the helper driver
+and `transcribe` too, each sending an empty final ahead of the frame, the one frame
+an utterance whose final took its words back still ends with, on each of the three
+ends and through the helper driver, the audio both hand over, speech past two
+minutes, and a local final its ceiling forced or silence ended) and `test_speech_provider_dispatch.py`
+(`test_a_vad_stream_ends_each_utterance_with_no_model`, the registered path).
 - `{"type":"error","message":"...","code":"..."}`: a setup failure, a refusal,
   the cap, or a `transcribe` result stream that Amazon Transcribe ended before the
   client stopped (`_CODE_SESSION_FAILED`; the read loop would otherwise keep
@@ -751,7 +864,7 @@ whisper.cpp is not a streaming recogniser: it decodes a buffer. Live text is
 therefore produced by decoding repeatedly as audio arrives, and the interesting
 question is *what* to re-decode.
 
-**Endpointing.** `stt.vad.Endpointer` consumes the same PCM as the recogniser and tracks an adaptive noise floor rather than a fixed dBFS threshold. A frame must clear `SPEECH_MARGIN_DB`, speech must persist for `MIN_SPEECH_FRAMES`, and quiet for `stt.silence_ms` ends an utterance; `DEFAULT_MAX_UTTERANCE_MS` bounds a session that never becomes quiet. `test/test_stt_vad.py` pins the frame, threshold, and endpointing behavior. The floor falls quickly and rises slowly so sustained speech does not raise it enough to terminate the speaker mid-sentence.
+**Endpointing.** `stt.vad.Endpointer` consumes the same PCM as the recogniser and tracks an adaptive noise floor rather than a fixed dBFS threshold. A frame must clear `SPEECH_MARGIN_DB`, speech must persist for `MIN_SPEECH_FRAMES`, and quiet for `stt.silence_ms` ends an utterance; `DEFAULT_MAX_UTTERANCE_MS` bounds a session that never becomes quiet, and `capped` says that ceiling, not silence, ended it. `max_utterance_ms=None` builds a detector with no ceiling, for a caller that only reads whether the audio holds speech and keeps no buffer to bound. `test/test_stt_vad.py` pins the frame, threshold, and endpointing behavior. The floor falls quickly and rises slowly so sustained speech does not raise it enough to terminate the speaker mid-sentence.
 
 **Partials.** The detector that decides when the utterance ended also decides
 where to cut it. On a pause too short to end the utterance, the audio so far is
@@ -778,7 +891,8 @@ the final never honors that predicate. Overflow reports a coded error;
 audio is never silently dropped to meet the memory budget. The receiver and
 deadline tasks are joined on teardown.
 
-When semantic endpointing is enabled, a second cheap VAD runs synchronously at
+When an endpointer runs (semantic endpointing enabled, or a stream opened with
+`?endpoint=vad`), a second cheap VAD runs synchronously at
 receipt, before queued inference can wait. Newly confirmed speech invalidates
 pending judgments even when backpressure suppresses partial decodes. Each local
 final carries an internal cumulative PCM sample position (never sent on the wire);
@@ -811,9 +925,12 @@ model to detect the spoken language. `SttConfig.language_code` keeps that stored
 preference through provider changes and unrelated configuration saves, including
 theme changes. Apple and Transcribe require an explicit locale, so their batch and
 streaming calls and the STT settings response use `effective_language_code`, which
-resolves `auto` to `en-US` only for those providers. Switching back to local restores
+resolves `auto` to `en-US` for them. Switching back to local restores
 automatic detection. Explicit choices such as `en-US` and `zh-CN` remain unchanged
-in both storage and recognition; only the local provider offers `auto` in its picker.
+in both storage and recognition. The picker offers `auto` for the local provider
+("Detect language automatically") and for a registered one ("Auto"): what an unset
+language means there is that provider's to decide, so the response serves the stored
+`auto` rather than a locale nobody chose (`core_stt_settings._offers_auto`).
 
 **The final.** One decode of the entire buffer, so the text that reaches the
 message box has the full context the model would have had if it had never been
@@ -829,6 +946,29 @@ to latch the detector, so any other text is kept; a filler the detector heard sp
 or one in a session's first utterance, is kept too. The accepted residual is a lone
 filler really said after a noise-gated pause. `test/test_stt_session.py` pins each
 condition.
+
+A recording with nothing said in it at all, quiet-room noise near -60 dBFS for many
+seconds, clears the same floor, and whisper turns it into an invented sentence of any
+length, so no text rule can catch it. So before the final decode of any utterance,
+the first too, whose detector never latched speech, `stt.session._holds_speech`
+judges the audio itself: its quiet floor is the 10th percentile of the energies of
+every frame but exact zeros, so a microphone warming up does not stand in for the room,
+and the faint background of a low-gain one, below `ABSOLUTE_SILENCE_DB`, still does.
+The recording holds speech when `MIN_SPEECH_EVIDENCE_FRAMES` frames clear that floor,
+held no lower than `ABSOLUTE_SILENCE_DB`, by `SPEECH_MARGIN_DB`, or as many in a row are
+above `ABSOLUTE_SILENCE_DB` and clear the floor itself by the lower `SUSTAINED_RISE_DB`.
+The second rule keeps a quiet word that never reaches the detector's margin; steady
+noise does not stay that far above its own floor. Under `MIN_DECODE_SECS` of nonzero
+frames may be nothing but a word between noise-gated zeros, which would be its own
+floor, so there the first rule uses the percentile of every frame. If neither rule
+holds, the final is empty and no decode runs. The floor is the whole recording's, not
+the streaming detector's, so a word too short to latch the detector, or one whose first
+frame seeded its floor, still has frames above it. One click is a single frame and does
+not count. A recording under `MIN_DECODE_SECS` is always decoded, since too few frames
+tell a floor from a word. The accepted residual is speech with no quieter frame in
+it at all, such as a hum that starts with the recording and is held to its end, and
+a word that rises less than `SUSTAINED_RISE_DB` above the room. Noise that swells,
+such as deep rumble, can still pass and be decoded.
 
 Both batch and final recognition retry an empty decode only when the resident
 model key changed. Silence does not pay for the same inference twice; all-zero
@@ -905,7 +1045,11 @@ and the acceleration actually compiled into the installed runtime. Having a GPU
 does not establish that the recognizer uses it; a CPU-only runtime can make a large
 model much slower than real time even after warming. Streaming cadence is a limit
 on cosmetic work, not a real-time performance guarantee. `stt.idle_evict_secs`
-releases weights after a quiet spell to bound resident memory. Decodes run on
+releases weights after a quiet spell to bound resident memory. The idle sweep does
+not know about live sessions; a session's next cosmetic decode that finds NOTHING
+resident starts loading them again in the background (`LocalSession._reload_if_released`,
+`restore_only`: never over another caller's model, never fetching a missing file), and
+cosmetic decodes skip until it lands. A failed one waits for the next utterance. Decodes run on
 `executors.stt_executor()` and hold `WhisperEngine._decode_lock`: `whisper_full`
 mutates the context, so two concurrent decodes on one context corrupt each other,
 and a superseded partial aborts rather than queueing.
@@ -990,7 +1134,7 @@ harm than good:
   the native binding, measured at 169 ms.
 - It does not block boot and does not run on the event loop: the delay plus
   `asyncio.to_thread` for the import, exactly as the idle sweep does it.
-- It does not run when memory is short: `subagent._available_memory_gb` must report at
+- It does not run when memory is short: `subagent._gateway_available_memory_gb` must report at
   least twice the model's size, and a reading that could not be taken is treated as
   "do not speculate". `large-v3-turbo` measured 1861 MB resident on a reviewer's Mac,
   and a desktop install restarts the gateway with the app -- so without this an 8 GB
@@ -1001,10 +1145,10 @@ harm than good:
   one that matters in a container: `/proc/meminfo` reports the HOST there, so a 1.6 GB
   model clears a host-wide check and is then OOM-killed against the cgroup limit, and
   because this step runs on every boot that is a crash loop no config change escapes.
-  `subagent._available_memory_gb` already takes the minimum of the host reading and the
-  tightest visible cgroup headroom on every platform, so it answers the question this
-  gate is asking; `resource_status` reuses it across modules the same way, which is why
-  this does not add a second implementation.
+  `subagent._gateway_available_memory_gb` takes the minimum of the host reading and the
+  tightest visible headroom of this process's whole cgroup ancestry on every platform
+  (the model loads in-process, so a pod unit's `MemoryMax` counts), so it answers the
+  question this gate is asking without a second implementation.
 - It cannot fail the gateway. Every reason it gives up -- no model, no recognizer, a
   load that timed out -- is a state the gateway is expected to run in, so its
   done-callback consumes the exception rather than re-raising the way the sweep's
@@ -1056,9 +1200,12 @@ the fuse exists to break; a directory that cannot take a small file cannot take 
 model download either, so the cost falls only on a host that already could not use
 speech.
 
-`WhisperEngine.capabilities()` is gated on the same verdict, because reading the build
-is itself a native call. On a refused host the status endpoint's acceleration block
-comes from the child's copy of the feature string, or reads `unknown`.
+`WhisperEngine.capabilities()` reads the build only through the same verdict, never in
+the gateway process: reading the build is itself a native call, and it holds the GIL
+until it returns, so a stall there (Metal device init on macOS) would freeze every
+thread past every timeout. The acceleration block is parsed from the child's copy of
+the feature string; a refused host, or a child that timed out or exited with an error,
+leaves that copy empty and reads `unknown`.
 
 **Deliberately not a worker process.** Running the recogniser in its own process would
 also survive a fault mid-decode, but it means shipping PCM frames, partial results and
@@ -1235,6 +1382,13 @@ carries on. `pttKeyCouldStartMuteChord` reads the chord as the user has it
 bound, so a rebind moves the rule with it. Every other binding still stops on
 the press.
 
+The key opens capture when it goes down, before the press is known to be
+dictation. A capture that fails while its press is still undecided holds back
+its error and its stopped sound (`holdReports` on `useVoiceInput`'s `start`).
+A press that becomes a hold, or a tap that turns dictation on, reports them
+(`VoiceControls.confirm`); a press discarded first (another key joins it, as
+Option+Left Arrow does; a hold-only tap; focus loss) drops them with its capture.
+
 The microphone stays open while muted. Releasing it would mean re-acquiring the
 device on unmute, which is slow and can prompt for permission again.
 
@@ -1310,7 +1464,12 @@ The switch is the consent, so `POST /api/stt/polish` refuses with 403
 `stt_polish_disabled` when it is off rather than quietly passing the transcript
 through -- a setting that is honoured only sometimes is a decoration.
 Polish runs only in the chat composer (`useComposerVoice.polishDictation`):
-comment-box dictation skips it ([Comment-box dictation](#comment-box-dictation)).
+comment-box dictation skips it ([Comment-box dictation](#comment-box-dictation)),
+and so does a duplex capture (`startVoice({ duplex: true })`, the desktop agent's
+hands-free session), at both of its sites: its words may be other people talking
+until the addressee check takes them, and the `stt.polish` consent covers the
+person's own dictation only. The skip is per capture, so the next ordinary capture
+polishes again.
 
 Why it is an endpoint and not a frame on the speech websocket, which is the design
 decision worth recording: that socket closes shortly after the final (the server has
@@ -1399,10 +1558,10 @@ Five properties, each with a test:
   runs first, which bounds the alignment's cost on a pathological reply.
 
   `GET /api/stt/status` skips the acceleration probe unless the local provider is BOTH
-  selected and enabled. Reading it calls `whisper_print_system_info()`, which on macOS
-  runs `ggml_metal_device_init` -- +31.8 MB resident held for the process lifetime and
-  a one-off 6.4 s library build on a cold cache -- so an operator who turned voice off
-  would otherwise pay that for one visit to Settings. The `backend` block is ABSENT
+  selected and enabled. Reading it runs the preflight child, whose
+  `whisper_print_system_info()` on macOS runs `ggml_metal_device_init` and a one-off
+  6.4 s library build on a cold cache, so an operator who turned voice off would
+  otherwise pay that for one visit to Settings. The `backend` block is ABSENT
   rather than null in that case, so the panel renders nothing instead of an unknown.
 
   The PROMPT is narrow for the same reason. Asking a model to fix "words the recogniser
@@ -1540,7 +1699,11 @@ transcription surfaces are deliberately open to an app token):
   recent load episode split into
   `hash_ms` / `load_ms` / `first_decode_ms` plus recent per-decode costs. `timings`
   holds durations, counts and the model name only: never audio, never a transcript,
-  no paths and no host identity, so it is safe to quote in a bug report. Splitting
+  no paths and no host identity, so it is safe to quote in a bug report. A decode
+  names no model, so its figures belong to the model `last_load` names: a load of
+  another model drops them, and while `last_load` names a model other than the
+  payload's `model` (a Settings switch nothing has loaded yet) `last_final`,
+  `last_decode` and `decodes` are empty and the partial counts zero. Splitting
   the load episode is what makes a cold start legible -- a 1.6 GB model spends
   seconds in its digest verification before the recognizer is asked to do anything,
   and one total cannot tell that apart from a slow model.
@@ -1554,7 +1717,7 @@ transcription surfaces are deliberately open to an app token):
   against another machine and the agent hand-off has to name the host that needs
   fixing. `ffmpeg_missing` on `GET /api/config/stt` is kept for compatibility.
 - `POST /api/stt/prepare`: starts or joins the transfer and returns its current state. Concurrent callers share one transfer behind the store's lock, and a call after a cancelled one follows the transfer that call left running instead of starting another.
-- `POST /api/stt/prewarm`: starts local-provider preparation without waiting for completion. `useVoiceInput` calls it while the user reaches for the microphone so local initialization can overlap capture.
+- `POST /api/stt/prewarm`: starts local-provider preparation without waiting for completion. `useVoiceInput` calls it while the user reaches for the microphone so local initialization can overlap capture. It passes `stt.idle_evict_secs`, `stt.timeout_secs` and `stt.threads` as the boot warm does, so a press with no recording leaves the model to the configured idle window.
 - `POST /api/stt/ffmpeg/download`: starts or joins the decoder fetch, 202 then
   poll, the same contract as `prepare`. Refused 409 on a bundled interpreter
   (`stt_decoder_bundled`) and on a platform with no pinned artifact
@@ -1588,6 +1751,24 @@ module's policy for a url that is a source constant or the operator's environmen
 override (the default model host answers with a redirect to its own download host),
 and a hop that leaves https is refused. The ffmpeg decoder fetch shares the same
 streamer (`stream_pinned_payload`) and so the same policy.
+
+A transfer's own cleanup removes its staging file, and a process that ends mid-transfer
+(killed, stopped past its budget, restarted) never runs it. So
+`models.remove_stale_staging` (the shared `asset_downloader.sweep_stale_staging` for the
+names `mkstemp` gives) deletes a staging name only where it finds a regular file, named as
+`mkstemp` names one, six hours without a write (`asset_downloader._STALE_STAGING_SECS`),
+whose lock it can take. Each transfer holds its file's lock (`platform_compat.try_acquire_lock`),
+where it can take one, from just after its create until its close, and the age covers the
+two moments outside it, unless a suspend or a clock jump of six hours lands inside one. A
+filesystem that cannot lock keeps every file; over NFS on Linux a lock is the process's, so
+there a transfer in the sweeping process is kept by its age alone. A model download sweeps
+every catalog model's names before it stages, and so does a load that accepts a file on
+disk (catalog or custom): a retry soon after a cut-off transfer keeps the young file, and
+no download follows. The decoder's fetch sweeps its own name, and once it lands the retired
+pins' names and the wheels those releases staged; its accepted load sweeps all of them, as
+an install already on the current pin may never fetch again. A symlink or directory under a
+staging name is left alone, a name changed after the check may go in its place, and a
+removal unlinks only that name.
 
 A file already on disk is verified against the pin too, on every model LOAD. Not once
 per session, because `WhisperEngine.ensure_loaded` settles residency before asking the store. It is not memoised against size and mtime because
@@ -1685,12 +1866,12 @@ restated here, because a copied constant goes stale silently.
 | Constant | Module | Bounds |
 |---|---|---|
 | `_MAX_CONCURRENT_SESSIONS` | `dashboard/stt_stream.py` | Sessions per gateway process |
-| `_MAX_STREAM_DURATION_SECS` | `dashboard/stt_stream.py` | Wall-clock life of one connection |
-| `_MAX_WS_MSG_SIZE` | `dashboard/stt_stream.py` | One inbound audio frame |
-| `_MAX_TEXT_FRAME_BYTES` | `dashboard/stt_stream.py` | One inbound control frame |
-| `_MAX_LOCAL_BUFFER_BYTES`, `_MAX_LOCAL_BUFFER_FRAMES` | `dashboard/stt_stream.py` | PCM awaiting local inference, by bytes and frame count |
-| `_MAX_MODEL_PREPARE_SECS` | `dashboard/stt_stream.py` | The one-time model fetch a first-ever `local` session waits on |
-| `_CAP_READER_GRACE_SECS` | `dashboard/stt_stream.py` | After the cap, how long an `apple` or `transcribe` reader may stay inside the frame it is forwarding before it is cancelled |
+| `_MAX_STREAM_DURATION_SECS` | `dashboard/stt_stream_wire.py` | Wall-clock life of one connection |
+| `_MAX_WS_MSG_SIZE` | `dashboard/stt_stream_wire.py` | One inbound audio frame |
+| `_MAX_TEXT_FRAME_BYTES` | `dashboard/stt_stream_wire.py` | One inbound control frame |
+| `_MAX_LOCAL_BUFFER_BYTES`, `_MAX_LOCAL_BUFFER_FRAMES` | `dashboard/stt_stream_local.py` | PCM awaiting local inference, by bytes and frame count |
+| `_MAX_MODEL_PREPARE_SECS` | `dashboard/stt_stream_local.py` | The one-time model fetch a first-ever `local` session waits on |
+| `_CAP_READER_GRACE_SECS` | `dashboard/stt_stream_wire.py` | After the cap, how long an `apple` or `transcribe` reader may stay inside the frame it is forwarding before it is cancelled |
 | `heartbeat` on `WebSocketResponse` | `dashboard/stt_stream.py` | Idle liveness ping interval |
 | `MAX_SESSION_SECS` | `stt/session.py` | Audio one local session buffers |
 | `MAX_PHRASE_SECS` | `stt/session.py` | Phrase length before a commit is forced |
@@ -1791,6 +1972,13 @@ release, the live value is compared with the value dictation last wrote:
   the mic is labelled "Stop recording". Batch capture remains editable as on main: a
   release still sends text typed before the stop, while a composer change between the
   stop and transcript settlement keeps the result as a draft.
+- A duplex capture (`startVoice({ duplex: true })`, the desktop agent's hands-free
+  session) keeps its span through an edit that lies wholly before or wholly after the
+  dictated words (`keepsSpanOnEdit` on the span's `start`): the span moves with the
+  edit, and later partials and the final still replace the words in place, including
+  a final that comes after the stop or during a composition beside them. An edit that
+  reaches the words takes them over as above. Typing ends that session, so its late
+  final would otherwise land next to the partial it revises.
 - A host that renders a frame behind its state can show the value from before dictation's
   own last write; that is not read as an edit.
 - While an IME composition is active in the composer, partials and finished remainders
@@ -1820,7 +2008,8 @@ A composed edition can add STT providers through the `speech` slot on `PlatformC
 - **Streaming.** A registered provider joins the streaming grant only when its `streaming` attribute is true. Positive membership stays the rule.
 - **A session limit the backend owns.** A streaming provider whose backend decides how long one session runs may set the optional `owns_session_limit = True` (`speech_providers.owns_session_limit`; exactly `True` only, as for `streaming`). Core then arms no deadline for its sessions and its `ready` frame carries no `max_duration_ms`, so the backend's limit is the only one and can change without a client release. When the backend ends a session at its limit, the provider emits an `error` event with `code: "stt_max_duration_exceeded"` after any trailing `final`. Core relays that code, so the dashboard shows its length-limit message, and audits the end as `timeout`, as it does its own cap. Such a provider must bound its own I/O (connect and read timeouts), because no core deadline will end a session whose backend stops answering. Without the attribute, `_MAX_STREAM_DURATION_SECS` applies, as it does to the built-in providers.
 - **A provider that reads only PCM WAV.** `transcribe_file` gets the clip as it was recorded: webm from the dashboard, ogg/Opus from Slack. A provider that reads only 16 kHz mono 16-bit PCM WAV may set the optional `needs_pcm_wav = True` (`speech_providers.needs_pcm_wav`; exactly `True` only). `transcribe_audio` then passes a clip already in that form unchanged and converts any other one into a temporary WAV with the decoder the built-in providers use (`_registered_clip`, through `_extract_segment`), which it removes after the call. The copy is bounded at `_MAX_AUDIO_SECS` plus one second, and a longer clip is refused rather than cut short. No decoder, a clip whose suffix the decoder pins to no demuxer (`_DEMUXER_BY_SUFFIX`; it is never converted, since a sniffed playlist would open the files it names), a failed decode or an over-length clip returns None without calling the provider, so the user sees the usual transcription failure: `batch_duration_cap_secs` stays None for a registered provider, so no caller probes the length up front and an over-length clip gets that failure, not the too-long message. Without the attribute, the provider gets the clip unchanged.
-- **Error codes a session may relay.** An `error` event's `code` reaches the client only when it is in `stt_stream.RELAYED_SESSION_ERROR_CODES`, today `stt_max_duration_exceeded` alone. Any other code, or none, is sent as `stt_session_failed`, so a provider can name a condition the dashboard already renders but cannot invent one it has no text for.
+- **Error codes a session may relay.** An `error` event's `code` reaches the client only when it is in `stt_stream.RELAYED_SESSION_ERROR_CODES`, today `stt_max_duration_exceeded` alone, or is `stt_provider_unavailable` (below). Any other code, or none, is sent as `stt_session_failed`, so a provider can name a condition the dashboard already renders but cannot invent one it has no text for.
+- **A provider that cannot run now.** The dashboard shows the provider's own reason at the first failure and, after it, the sentence Settings shows under the provider's row (`speechProviderRefusal`). It arrives as `stt_provider_unavailable`, with the reason as `message` (empty when there is none: the page then says its own sentence) and what to sign in to as `account`. When a registered session's `start()` answers a reason, or its `feed()` takes no more audio, core asks the provider's `check()` once (`speech_providers.check_status`, bounded): an answered "not available" gives the two, and a provider that can run, or whose check timed out or raised, keeps `stt_session_failed`. A live session that loses its sign-in emits an `error` event with that code and gives the two itself, each cut to one short line; core asks nothing then. No judgment of the words said so far goes out while core asks after a refused `feed()`. An event that goes out before core's own frame stands alone, and none follows core's. Such a provider makes its `check()` say the same first, so Settings agrees.
 
 ### The capability `providers` list
 

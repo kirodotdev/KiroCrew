@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import resource_status
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import paths
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import ContextBuilder
@@ -64,7 +65,7 @@ def _write_language(home: Path, language: str) -> None:
     data.setdefault("dashboard", {})["preferred_language"] = language
     staged = home / "config.json.tmp"
     staged.write_text(json.dumps(data))
-    staged.replace(config)
+    replace_with_retry(staged, config)
 
 
 def _package_loads(monkeypatch: pytest.MonkeyPatch) -> list[str]:

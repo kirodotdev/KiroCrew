@@ -13,7 +13,6 @@ import { capWhitespaceRuns, rehypeBoundRawDepth } from '../utils/markdownDepthBo
 import { REMARK_BASE_PLUGINS } from './markdown/remarkBase'
 import { canonicalChatHref, chatHrefSid, namesASession, rosterKeyFrom } from '../utils/sessionKeys'
 import { propsEqualExceptRoster } from '../utils/sessionRoster'
-import ReactMarkdown from 'react-markdown'
 import type { Components, ExtraProps } from 'react-markdown'
 import remarkAutolinkRules from '../utils/remarkAutolinkRules'
 import remarkLinkPreviewText from '../linkPreview/remarkLinkPreviewText'
@@ -37,7 +36,8 @@ import { useLinkMeta, type LinkMeta } from '../lib/linkMeta'
 import { LinkChip, LinkCard } from './LinkPreview'
 import { parseSourceLinkUrl, forgeChipLabel, type PullRequestLink } from '../utils/pullRequestLinks'
 import { JiraHostsCtx } from '../lib/jiraHosts'
-import { rearmConfigScanBudget } from '../utils/autolinkRules'
+import { autolinkRulesGeneration, configScanBudgetExhausted, rearmConfigScanBudget } from '../utils/autolinkRules'
+import { parseMarkdown } from './markdown/parseCache'
 import JiraLogo from './icons/JiraLogo'
 import SourceProviderMark from './SourceProviderMark'
 import DiffBlock from './DiffBlock'
@@ -92,10 +92,12 @@ import {
   type SessionActions,
 } from './markdown/contexts'
 import { useGatewayPlatform } from '../hooks/useGatewayPlatform'
-import { artifactSlugFromHref, classifySessionLink, soleLinkInParagraph, useSessionChip, useUnfurlHref } from './markdown/linkTargets'
+import { artifactSlugFromHref, authoredLinkLabel, classifySessionLink, soleLinkInParagraph, useSessionChip, useUnfurlHref } from './markdown/linkTargets'
 import { dashboardPreviewRef, dashboardPreviewTargetFromHref } from '../utils/dashboardPreview'
+import { claimChatKey, claimChatLink } from '../app-sdk/chatLinkClaims'
 import { openInternalLink } from '../utils/internalNav'
 import { ClosedSessionNotice } from './markdown/ClosedSessionNotice'
+import { withPeerMarkdown } from './markdown/PeerMarkdown'
 import { activatePath, isFileLinkDest, isPathCandidate, splitLineRef, usePathResolution } from './markdown/pathReferences'
 import { ELEMENT_OVERRIDES, sp, textOf } from './markdown/elements'
 import { wearsRefusedLinkCue } from './markdown/refusedLinkCue'
@@ -104,7 +106,7 @@ import { MD_FLOW_ROOT_CLS, MD_PARAGRAPH_CLS } from './markdown/typography'
 import { InlineCode } from './markdown/InlineCode'
 import { MarkdownTable } from './markdown/MarkdownTable'
 import { ImgWithFallback, parentDirOf } from './markdown/ImgWithFallback'
-import { WINDOWS_ABS_PATH_RE } from '../utils/urlTransform'
+import { WINDOWS_ABS_PATH_RE, decodeLocalPath } from '../utils/urlTransform'
 import { DeferredMedia, MdSourceEl } from './markdown/remoteMedia'
 import { MermaidBlock } from './markdown/MermaidBlock'
 import { PlantUmlBlock } from './markdown/PlantUmlBlock'
@@ -113,6 +115,7 @@ import { FormattedPayloadCard } from '../pages/chat/ToolDetails'
 import { isGenericLang, looksLikeMarkdown } from './markdown/markdownSniff'
 import { ALLOWED_TAGS, VERBATIM_CONTENT_TAGS, rehypeSanitize, remarkVerbatimUnknownTags } from './markdown/sanitize'
 import { rehypeMarkSvgWithoutWidth } from './markdown/markSvgWithoutWidth'
+import { directionProps, rehypeContentDirection } from './markdown/contentDirection'
 import { holdsSessionRef, rehypeMarkFencedCode, rehypeSessionRefPunctuation, rehypeSourcepos, rehypeStableRootKeys, rehypeUnwrapBlocks, remarkSoftBreaks, SESSION_REF_TRAILING } from './markdown/treeTransforms'
 import { GLOW_TAIL_CHARS, REVEAL_IDLE_SETTLE_MS, rehypeStreamingCaret, rehypeStreamingGlow, rehypeStreamingReveal } from './markdown/streamingEffects'
 import { deferIncompleteStreamingTable, holdPartialTableRow } from './markdown/streamingTable'
@@ -170,7 +173,7 @@ function MdAnchor(props: MdAnchorProps) {
   const claimed = href && override ? override({ href, children }) : null
   // `InsideLinkCtx`: a code span in the label renders as text, so the press
   // reaches the link instead of copying the label.
-  if (!claimed && isGuideLinkHref(href)) return <GoLink href={href as string}><InsideLinkCtx.Provider value="local">{children}</InsideLinkCtx.Provider></GoLink>
+  if (!claimed && isGuideLinkHref(href)) return <GoLink href={href as string} {...directionProps(props.node)}><InsideLinkCtx.Provider value="local">{children}</InsideLinkCtx.Provider></GoLink>
   return <MdAnchorBody {...props} />
 }
 
@@ -219,11 +222,23 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   // directly in the home folder. null when no rooted document names itself, or
   // when this host has no open handler and so nothing could follow the link.
   const docDir = basePath && (actions.onFileOpen || actions.onFolderOpen) && (basePath.startsWith('/') || basePath.startsWith('~/') || WINDOWS_ABS_PATH_RE.test(basePath)) ? parentDirOf(basePath) : null
+  // A drive path (`C:/…`, or `C:\…` as micromark's `C:%5C…`) is the Windows
+  // form of a rooted `/…` link: the same probe and file-panel open.
+  // shortcut: in the backslash form CommonMark reads a backslash before ASCII
+  // punctuation as an escape, so `C:\me\.kiro\a.md` arrives as `C:\me.kiro\a.md`
+  // and the probe names a different path (`<…>` destinations unescape too).
+  // The forward-slash form has no such loss. Upgrade only if agents commonly
+  // emit backslash links into dot- or underscore-led folders: that needs a
+  // remark pass that reads the raw source offsets.
+  const driveHref = href ? decodeLocalPath(href) : ''
+  const isDriveLink = WINDOWS_ABS_PATH_RE.test(driveHref)
   if (href?.startsWith('/')) {
     try {
       const decodedHref = decodeURIComponent(href)
       if (!decodedHref.startsWith('//')) localHref = decodedHref
     } catch { /* keep it a normal link */ }
+  } else if (isDriveLink) {
+    localHref = driveHref
   } else if (href && !URL_SCHEME_RE.test(href) && !href.startsWith('#') && !href.startsWith('?')) {
     // A scheme-less, unrooted destination shaped like a path (`src/a.ts`,
     // `~/notes.md`) is the same file reference the inline chip resolves: the
@@ -268,7 +283,7 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   // Where the link goes, for the code spans in its label (`InsideLinkCtx`): a
   // scheme or a protocol-relative `//host` leaves the dashboard; anything else
   // is a local address.
-  const linkKind: InsideLink = href && (URL_SCHEME_RE.test(href) || href.startsWith('//')) ? 'external' : 'local'
+  const linkKind: InsideLink = href && !isDriveLink && (URL_SCHEME_RE.test(href) || href.startsWith('//')) ? 'external' : 'local'
   // Decoded but NOT narrowed to root-relative: the app mints its own share links
   // absolute, and the recognizer's origin check is what refuses a foreign one.
   let sessionCandidate: string | null = null
@@ -346,6 +361,9 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
     // external link and keeps navigating as before, never a dead no-op.
     if (sessionLink) {
       e.preventDefault()
+      // Claim before switching: a pinned panel would switch straight back. Open
+      // chats only; a closed one keeps its click-time check and failure notice.
+      if (sessionActions.claimChatLinks && sessionActions.sessions?.has(sessionLink.key) && claimChatKey(sessionLink.key)) return
       sessionLink.open(sessionLink.key)
     } else if (sessionHrefNamesSession && sessionRouting) {
       e.preventDefault()
@@ -355,7 +373,9 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   // opens when the block closes.
   const probeable = !claimed
     && !!localHref
-    && !artifactSlugFromHref(localHref)
+    // `C:/artifacts/x` parses as scheme `c:` with path `/artifacts/x`, which is
+    // not an artifact route: a drive link is always a file reference.
+    && (isDriveLink || !artifactSlugFromHref(localHref))
     && !!(actions.onFileOpen || actions.onFolderOpen)
   const pathResolution = usePathResolution(localHref ?? '', probeEnabled && probeable)
   // A path-shaped link to a FILE (not a route, see `isFileLinkDest`) whose probe
@@ -523,7 +543,7 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   }
   if (target && meta) {
     return keep(
-      <LinkChip meta={meta} href={target}>
+      <LinkChip meta={meta} href={target} authored={authoredLinkLabel(textOf(children), target)}>
         <InsideLinkCtx.Provider value={linkKind}>{children}</InsideLinkCtx.Provider>
       </LinkChip>,
     )
@@ -553,6 +573,7 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
         <FilePathMenu
           filePath={pathResolution.path}
           kind={pathMenuKind ?? undefined}
+          line={pathResolution.line}
           disabled={!pathMenuKind}
           onFileOpen={actions.onFileOpen && pathMenuKind ? () => activatePath(pathResolution.path, pathMenuKind, false, actions, reveal.onError, pathResolution.line, pathResolution.endLine) : undefined}
           onFolderOpen={actions.onFolderOpen}
@@ -574,7 +595,14 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
     <>
     {withPathMenu(<a
       {...sp(node)}
-      href={sessionHref ?? href}
+      // A drive path in the DOM would parse as a one-letter `c:` scheme, which
+      // a click the probe does not take (a modified click, a non-file answer)
+      // would hand to the OS as an external protocol. Rooting it on the
+      // dashboard origin gives it what an unopened `/home/…` link has: a
+      // same-origin address. With no file handler, a plain click opens a new
+      // dashboard tab at `/C:/…`; it never reaches the OS as a `c:` protocol.
+      // website/docs/frontend-conventions.md (URL sanitization) rests on this.
+      href={sessionHref ?? (isDriveLink ? `/${href}` : href)}
       // A `/chat?sid=` href is never a path, so the session branch wins outright.
       // One predicate gates the handler, because a link that RESOLVES necessarily
       // names a session too (shape or roster key) — so the two branches inside the handler
@@ -690,7 +718,7 @@ function MdParagraph({ node, children }: React.HTMLAttributes<HTMLParagraphEleme
       />
     )
   }
-  if (unfurl && meta) return <LinkCard meta={meta} href={unfurl} />
+  if (unfurl && meta) return <LinkCard meta={meta} href={unfurl} authored={authoredLinkLabel(sole?.text, unfurl)} />
   // A paragraph holding a session reference draws a slot right after itself,
   // where that reference's closed-session notice renders (`ClosedSessionNotice`
   // portals into it). Below the paragraph, the notice leaves the sentence whole
@@ -770,7 +798,7 @@ const MD_COMPONENTS = {
     // block-relative sourcepos does not map to a document line without the
     // block-offset dance — so these stay non-commentable rather than growing a
     // gutter that can't anchor.
-    const block = <CodeBlock code={codeStr} lang={lang} complete={true} {...sp(props.node)} />
+    const block = <CodeBlock code={codeStr} lang={lang} complete={true} data-sourcepos={sp(props.node)['data-sourcepos']} />
     return lang === 'plantuml' ? <PlantUmlBlock code={codeStr}>{block}</PlantUmlBlock> : block
   },
   pre({ children }) { return <>{children}</> },
@@ -1029,16 +1057,19 @@ const STREAMING_LINK_HOLD: RedactionMarkers = Object.freeze({
  * One parse of a block's prepared text. react-markdown parses again on every
  * render, and the streaming tail block renders on every animation frame, so
  * this is memoized on what the parse reads: the text, the plugin switches and
- * the redaction records. A frame that leaves all of them alone skips the parse.
+ * the redaction records. A frame that leaves all of them alone skips the parse,
+ * and a block that mounts again reuses it through `parseMarkdown` (./markdown/parseCache).
  * The gates that change without the text (`live`, `typing`, link unfurl) reach
  * the rendered elements through the contexts MarkdownBlock provides.
  */
 const ParsedMarkdown = memo(function ParsedMarkdown({ text, sourcePos, glow, smooth, softBreaks, markers }: { text: string; sourcePos?: boolean; glow?: boolean; smooth?: boolean; softBreaks?: boolean; markers?: RedactionMarkers }) {
-  useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
+  const languageGen = useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Parse again once KaTeX lands, only where the text may hold math.
-  useSyncExternalStore(mayHoldMath(text) ? subscribeKatex : noSubscribe, katexGeneration, katexGeneration)
+  const math = mayHoldMath(text)
+  const katexGen = useSyncExternalStore(math ? subscribeKatex : noSubscribe, katexGeneration, katexGeneration)
   // A change to an app's text patterns moves this context, which re-parses.
-  const textPreviews = useContext(TextPreviewsCtx) > 0 && !sourcePos
+  const previewsGen = useContext(TextPreviewsCtx)
+  const textPreviews = previewsGen > 0 && !sourcePos
   const baseRehype = sourcePos ? REHYPE_PLUGINS_WITH_SOURCEPOS : REHYPE_PLUGINS
   // Streaming tail block only (see MarkdownRenderer's `glow` prop):
   //   - in immediate mode: append the glow plugin for trailing-word shimmer;
@@ -1063,12 +1094,24 @@ const ParsedMarkdown = memo(function ParsedMarkdown({ text, sourcePos, glow, smo
   // Last, so it wraps the root shape every other plugin has finished producing:
   // an earlier position would let a later plugin read `div` where it expects the
   // block itself.
-  rehypePlugins = [...rehypePlugins, rehypeStableRootKeys]
-  return (
-    <ReactMarkdown remarkPlugins={textPreviews ? (softBreaks ? REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS : REMARK_PLUGINS_TEXT_PREVIEWS) : (softBreaks ? REMARK_PLUGINS_WITH_BREAKS : REMARK_PLUGINS)} rehypePlugins={rehypePlugins} urlTransform={urlTransform} components={MD_COMPONENTS}>
-      {text}
-    </ReactMarkdown>
-  )
+  rehypePlugins = [...rehypePlugins, rehypeContentDirection, rehypeStableRootKeys]
+  // Only blocks that can mount again with the same text are shared. Not the
+  // streaming tail (new text every frame), not a block with redaction records
+  // (per-message records), and not a source-position document (the file panel,
+  // where every keystroke of an edit is a new text and nothing remounts).
+  const cacheKey = glow || markers || sourcePos
+    ? null
+    : `${languageGen}:${math ? katexGen : 0}:${textPreviews ? previewsGen : 0}:${autolinkRulesGeneration()}:${softBreaks ? 1 : 0}:${text}`
+  // Not kept: a parse that ran out of the operator link rules' scan budget
+  // (some text left unlinked), and math parsed before KaTeX loaded (that parse
+  // is what starts a KaTeX retry, so the next mount must run it again).
+  return parseMarkdown(cacheKey, () => !configScanBudgetExhausted() && !(math && katexGen === 0), {
+    remarkPlugins: textPreviews ? (softBreaks ? REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS : REMARK_PLUGINS_TEXT_PREVIEWS) : (softBreaks ? REMARK_PLUGINS_WITH_BREAKS : REMARK_PLUGINS),
+    rehypePlugins,
+    urlTransform,
+    components: MD_COMPONENTS,
+    children: text,
+  })
 })
 
 const MarkdownBlock = memo(function MarkdownBlock({ content, sourcePos, startLine, glow, smooth, softBreaks, live, typing, unfurl, markers }: { content: string; sourcePos?: boolean; startLine?: number; glow?: boolean; smooth?: boolean; softBreaks?: boolean; live?: boolean; typing?: boolean; unfurl?: boolean; markers?: RedactionMarkers }) {
@@ -1373,7 +1416,7 @@ function BlockRenderer({ block, prevBlock, onFileOpen, sourcePos, messageTs, slo
   }
 }
 
-export default memo(function MarkdownRenderer({ content, streaming = false, onFileOpen, onFolderOpen, onArtifactOpen, onSessionOpen, sessions, activeSession, rawMode = false, sourcePos = false, messageTs, slotKey, glow = false, smooth, softBreaks = false, compactImages = false, linkPreviews = false, textPreviews = false, textPreviewsPaused = false, collapseDiffs = false, mdCardToggle = false, runYourselfCards, readOnlyCode = false, blockedLinks, redactions, redactionCoach = false, redactionSlot }: { content: string; streaming?: boolean; onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void; onFolderOpen?: (path: string) => void; onArtifactOpen?: (slug: string) => void; onSessionOpen?: (key: string) => void; sessions?: ReadonlyMap<string, string>; activeSession?: string; rawMode?: boolean; sourcePos?: boolean; messageTs?: string; slotKey?: string; glow?: boolean; smooth?: boolean; softBreaks?: boolean; compactImages?: boolean; linkPreviews?: boolean; /** Chat transcript only: wrap text an enabled app's `contributes.linkPreviews[].textPatterns` match in a hoverable span. */ textPreviews?: boolean; /** With `textPreviews`: keep the chat scope but scan nothing yet. A streaming reply passes it so each frame's growing tail is not queued as new text (the scan cache is bounded); the final text is scanned once. */ textPreviewsPaused?: boolean; /** Chat transcript only: render a ```diff fence collapsed to a chip. Off everywhere else, where the patch IS the content rather than a retelling of it. */ collapseDiffs?: boolean; /** Chat transcript only: give a ```markdown content card a Formatted | Raw view toggle. Off everywhere else, where the fence IS the source being shown. */ mdCardToggle?: boolean; /** Assistant chat turns only: draw a closed ```run-yourself fence as the run-it-yourself card (RunYourselfCard). Off everywhere else, so text from outside the agent (an issue, a PR, a skill description) cannot pass as the agent's own hand-over; there the fence is a plain code block. */ runYourselfCards?: boolean; /** Render fenced code with the plain CodeBlock (copy only) instead of RunnableCodeBlock. For content the reader must not act on in place -- an approval's command beside its Approve control. */ readOnlyCode?: boolean; /** Raw `meta.link_blocks` off the assistant message: the links the server decided are not rendered live (`security/blocked_links.py`). Validated here; a link whose address matches one is drawn as a Blocked link chip, and the text keeps the address as written. */ blockedLinks?: unknown; /** Raw `meta.redactions` off the assistant message: one record per credential placeholder, validated here. */ redactions?: unknown; /** This reply is the session's first with removed values: show the one-time coach after its first such block. */ redactionCoach?: boolean; /** The LOCAL slot the reply's removed credentials were kept for, so the lock-tag card can offer the owner's reveal; falls back to `slotKey`. A host drawing another gateway's rows (the crew window) passes neither. */ redactionSlot?: string }) {
+export default withPeerMarkdown(memo(function MarkdownRenderer({ content, streaming = false, onFileOpen, onFolderOpen, onArtifactOpen, onSessionOpen, sessions, activeSession, rawMode = false, sourcePos = false, messageTs, slotKey, glow = false, smooth, softBreaks = false, compactImages = false, linkPreviews = false, textPreviews = false, textPreviewsPaused = false, collapseDiffs = false, mdCardToggle = false, runYourselfCards, readOnlyCode = false, blockedLinks, redactions, redactionCoach = false, redactionSlot, claimChatLinks = false }: { content: string; streaming?: boolean; onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void; onFolderOpen?: (path: string) => void; onArtifactOpen?: (slug: string) => void; onSessionOpen?: (key: string) => void; sessions?: ReadonlyMap<string, string>; activeSession?: string; rawMode?: boolean; sourcePos?: boolean; messageTs?: string; slotKey?: string; glow?: boolean; smooth?: boolean; softBreaks?: boolean; compactImages?: boolean; linkPreviews?: boolean; /** Chat transcript only: wrap text an enabled app's `contributes.linkPreviews[].textPatterns` match in a hoverable span. */ textPreviews?: boolean; /** With `textPreviews`: keep the chat scope but scan nothing yet. A streaming reply passes it so each frame's growing tail is not queued as new text (the scan cache is bounded); the final text is scanned once. */ textPreviewsPaused?: boolean; /** Chat transcript only: render a ```diff fence collapsed to a chip. Off everywhere else, where the patch IS the content rather than a retelling of it. */ collapseDiffs?: boolean; /** Chat transcript only: give a ```markdown content card a Formatted | Raw view toggle. Off everywhere else, where the fence IS the source being shown. */ mdCardToggle?: boolean; /** Assistant chat turns only: draw a closed ```run-yourself fence as the run-it-yourself card (RunYourselfCard). Off everywhere else, so text from outside the agent (an issue, a PR, a skill description) cannot pass as the agent's own hand-over; there the fence is a plain code block. */ runYourselfCards?: boolean; /** Render fenced code with the plain CodeBlock (copy only) instead of RunnableCodeBlock. For content the reader must not act on in place -- an approval's command beside its Approve control. */ readOnlyCode?: boolean; /** Raw `meta.link_blocks` off the assistant message: the links the server decided are not rendered live (`security/blocked_links.py`). Validated here; a link whose address matches one is drawn as a Blocked link chip, and the text keeps the address as written. */ blockedLinks?: unknown; /** Raw `meta.redactions` off the assistant message: one record per credential placeholder, validated here. */ redactions?: unknown; /** This reply is the session's first with removed values: show the one-time coach after its first such block. */ redactionCoach?: boolean; /** The LOCAL slot the reply's removed credentials were kept for, so the lock-tag card can offer the owner's reveal; falls back to `slotKey`. A host drawing another gateway's rows (the crew window) passes neither. */ redactionSlot?: string; /** Chat message text only: offer a plain click on a chat link to a routed app page's `useClaimChatLinks` claim before the in-app navigator. Off everywhere else, so a link in a notification body or other overlay still navigates and closes that overlay. */ claimChatLinks?: boolean }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // One message = one config-rule scan pool. The blocks below each mount their
   // OWN remark tree, so the rearm cannot live at the plugin's tree entry — a
@@ -1439,28 +1482,19 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
     // handler above or on the anchor (a session link, a file path) took the
     // click. A plain click only: a modified or middle click keeps the anchor's
     // own new-tab target, and a link `openInternalLink` refuses keeps it too.
+    // In chat message text, a routed app page on screen may show a chat link itself (`useClaimChatLinks`).
     if (!e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-      const anchor = el.closest('a[href]')
-      if (anchor && openInternalLink(anchor.getAttribute('href'))) e.preventDefault()
+      const href = el.closest('a[href]')?.getAttribute('href')
+      if (href && ((claimChatLinks && claimChatLink(href)) || openInternalLink(href))) e.preventDefault()
     }
-  }, [onArtifactOpen])
+  }, [onArtifactOpen, claimChatLinks])
 
   // Repeated headings get GitHub's -1/-2 suffixes so each `#` link has one target.
   // `ids` remembers each heading's [own slug, id written here]: an id that still
   // equals what we wrote keeps its slug; anything else is React's fresh slug.
+  // The pass itself runs below, once the values that decide the rendered tree exist.
   const rootRef = useRef<HTMLDivElement>(null)
   const ids = useRef(new WeakMap<Element, [string, string]>())
-  useLayoutEffect(() => {
-    const seen = new Map<string, number>()
-    rootRef.current?.querySelectorAll('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]').forEach(h => {
-      const prev = ids.current.get(h)
-      const slug = prev && prev[1] === h.id ? prev[0] : h.id
-      const n = seen.get(slug) ?? 0
-      seen.set(slug, n + 1)
-      h.id = n ? `${slug}-${n}` : slug
-      ids.current.set(h, [slug, h.id])
-    })
-  })
 
   /** Stable identity so every chip in a long transcript doesn't re-render when
    *  this component does. */
@@ -1517,9 +1551,10 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
         sessions,
         activeSession,
         writtenAtEpoch: when ? Math.floor(when.getTime() / 1000) : undefined,
+        claimChatLinks,
       }
     },
-    [onSessionOpen, sessions, activeSession, messageTs],
+    [onSessionOpen, sessions, activeSession, messageTs, claimChatLinks],
   )
 
   // Index of the last markdown block — the streaming tail that gets the glow
@@ -1576,6 +1611,34 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
     })
   }, [blocks, credentialOrdinals, ownBlocked, heldDomains, credentialMap, streaming])
 
+  // The heading-id pass declared above. It is keyed on what can move a
+  // heading's id, because the scan is one full-document `querySelectorAll` plus
+  // one write per heading (571 of them on a 200 KB document) and a render that
+  // cannot have changed a heading has nothing for it to redo: React writes an
+  // `id` attribute only when its OWN slug prop changes, so the suffixes written
+  // here survive any commit that leaves the markdown alone.
+  // Two values cover every re-parse this component drives. `blockMarkers` moves
+  // with the block list — so with `content`, `streaming` and the streaming
+  // split — and with the redaction records. `textPatternGen` moves with an
+  // app's text patterns, which re-parse through `TextPreviewsCtx` and can
+  // change a heading's own text. A late KaTeX or Mermaid parse is outside both:
+  // `ParsedMarkdown` holds that subscription, so it re-renders inside a
+  // memoized block without re-rendering this component at all. `rawMode`
+  // swaps the rendered tree for the source and back, and the tree that
+  // mounts again carries only React's own slugs, so a return to the
+  // rendered view needs the pass too.
+  useLayoutEffect(() => {
+    const seen = new Map<string, number>()
+    rootRef.current?.querySelectorAll('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]').forEach(h => {
+      const prev = ids.current.get(h)
+      const slug = prev && prev[1] === h.id ? prev[0] : h.id
+      const n = seen.get(slug) ?? 0
+      seen.set(slug, n + 1)
+      h.id = n ? `${slug}-${n}` : slug
+      ids.current.set(h, [slug, h.id])
+    })
+  }, [blockMarkers, textPatternGen, rawMode])
+
   // Settle the reveal edge once the content stops changing, and NEVER un-settle
   // it. One-way is the whole point: `.ft-word` spans persist across chunks
   // (hast-util-to-jsx-runtime keys element children by per-parent ordinal, and
@@ -1603,7 +1666,7 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
 
   if (rawMode) {
     // The raw view is the message's content too: its source is what a message action reads.
-    return <pre data-message-body="" className="text-[13px] font-mono whitespace-pre-wrap break-words leading-relaxed text-muted">{content}</pre>
+    return <pre dir="auto" data-message-body="" className="text-[13px] font-mono whitespace-pre-wrap break-words leading-relaxed text-muted text-start [unicode-bidi:plaintext]">{content}</pre>
   }
 
   // Root class drives the per-char entrance keyframe (.ft-word descendants
@@ -1709,4 +1772,4 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
   )
 // A sidebar change rebuilds the roster; only a renderer whose text names a
 // changed session has anything new to draw.
-}, (prev, next) => propsEqualExceptRoster(prev, next, [next.content]))
+}, (prev, next) => propsEqualExceptRoster(prev, next, [next.content])))

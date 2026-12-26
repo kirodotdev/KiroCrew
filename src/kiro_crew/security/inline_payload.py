@@ -17,6 +17,7 @@ import string
 import token
 import tokenize
 import unicodedata
+from collections.abc import Iterator
 
 from .call_views import once_per_call
 from .shell_normalizer import (
@@ -53,8 +54,10 @@ _MINT_SURFACE_RE = re.compile(
 # A simple statement begins at the start of input, after ``;``, after a newline,
 # or after the ``:`` that closes a compound header (``if x:``, ``for``, ``try:``,
 # ``def f():``). Python's grammar has exactly those four, so the class is closed.
+# The skip after it leaves out ``\n``: a newline is itself a start, so a match
+# across one starts at the last newline and a newline run is scanned once.
 _PRODUCT_IMPORT_RE = re.compile(
-    r"(?:^|[;\n:])\s*(?:from\s+kiro_crew(?:\.[\w.]*)?\s+import\b"
+    r"(?:^|[;\n:])[^\S\n]*(?:from\s+kiro_crew(?:\.[\w.]*)?\s+import\b"
     r"|import\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*)*kiro_crew\b)"
 )
 # Only consulted INSIDE a loader argument, never beside an unrelated loader.
@@ -104,11 +107,14 @@ _LOADER_ARG_DELIMITERS_RE = re.compile(
     r"""^\s*(?:[rbfu]{1,2})?(?:\"\"\"|'''|[\"'])|(?:\"\"\"|'''|[\"'])\s*$"""
 )
 _MINT_VERB_RE = re.compile(r"(?<![a-z0-9])(?:token|secret)(?![a-z0-9])")
+_PLAIN_LITERAL_RE = re.compile(r"""(["'])([^"'\\\n]*)\1""")
 #: A decoder's input after folding. Surrounding parentheses are accepted because
 #: a constant span excludes them: ``b64decode(('a' 'b'))`` folds to a literal
 #: still inside the call's own parens, and the group is balanced by the parse.
+#: The whitespace after the parens is optional as a unit with them, so input with
+#: no paren never meets two adjacent ``\s*``, which backtrack quadratically.
 _INLINE_B64_LITERAL_RE = re.compile(
-    r"""\s*\(*\s*(?:[bBrRuU]{1,2})?(["'])([A-Za-z0-9+/=_-]{8,})\1\s*\)*\s*"""
+    r"""\s*(?:\(+\s*)?(?:[bBrRuU]{1,2})?(["'])([A-Za-z0-9+/=_-]{8,})\1\s*(?:\)+\s*)?"""
 )
 #: The cheap precondition for any decode: a decoder has to be NAMED somewhere,
 #: whether it is called directly or bound to an alias first. Gating on a base64
@@ -253,10 +259,25 @@ def _fold_inline_literals(payload: str) -> str:
     emitted literal has to remain one line and remain quotable, or the fold could
     manufacture a statement boundary the payload never had.
     """
+    return next(_literal_folds(payload))
+
+
+def _literal_folds(payload: str) -> Iterator[str]:
+    """Yield the fold of *payload*, then the plain-only fold when the lexical one ran.
+
+    The lexical fold reads every literal form, so a run it joins can be wider than the
+    plain-only fold's: ``(u'x' 'kiro_' 'crew.cli' u'x')[1:-1]`` folds to one literal
+    that names no module, where the plain-only fold keeps ``'kiro_crew.cli'`` whole
+    between the prefixed pieces. A caller that judges every view refuses whatever
+    either fold names, so reading more literal forms only adds refusals. The generator
+    is lazy: a caller that takes the first view never computes the second.
+    """
     view = _PY_LINE_CONTINUATION_RE.sub(" ", payload)
     spans = _constant_spans(view)
     if not spans:
-        return _fold_literals_lexically(view)
+        yield _fold_literals_lexically(view)
+        yield _fold_plain_literals_lexically(view)
+        return
     raw = view.encode("utf-8")
     out: list[bytes] = []
     cursor = 0
@@ -273,7 +294,7 @@ def _fold_inline_literals(payload: str) -> str:
         out.append(f"{quote}{text}{quote}".encode("utf-8", "surrogatepass"))
         cursor = right
     out.append(raw[cursor:])
-    return b"".join(out).decode("utf-8", "replace")
+    yield b"".join(out).decode("utf-8", "replace")
 
 
 def _literal_value(source: str) -> str | None:
@@ -340,6 +361,37 @@ def _fold_literals_lexically(payload: str) -> str:
         end = right
     if pieces:
         flush()
+        cursor = end
+    out.append(view[cursor:])
+    return "".join(out)
+
+
+def _fold_plain_literals_lexically(payload: str) -> str:
+    """Join adjacent plain literals only: no prefix, no escape and no quote character.
+
+    The narrow reading :func:`_literal_folds` yields beside the lexical fold. Only
+    whitespace or a plus may join tokens, and a run takes the quote of its first piece.
+    """
+    view = payload
+    out: list[str] = []
+    pieces: list[str] = []
+    start = end = cursor = 0
+    quote = "'"
+    for item, left, right in _lex(view):
+        literal = _PLAIN_LITERAL_RE.fullmatch(item.string) if item.type == token.STRING else None
+        if literal is None:
+            continue
+        if pieces and view[end:left].strip() not in ("", "+"):
+            out.extend((view[cursor:start], quote, "".join(pieces), quote))
+            cursor = end
+            pieces = []
+        if not pieces:
+            start = left
+            quote = literal.group(1)
+        pieces.append(literal.group(2))
+        end = right
+    if pieces:
+        out.extend((view[cursor:start], quote, "".join(pieces), quote))
         cursor = end
     out.append(view[cursor:])
     return "".join(out)
@@ -877,8 +929,9 @@ def _inline_payload_reaches_cli(
     carries them is data (the pool never decoded them), and a payload with no
     decoder call at all borrows nothing.
     """
-    view = _fold_inline_literals(payload)
-    if _names_the_mint(view):
+    folds = _literal_folds(payload)
+    view = next(folds)
+    if _names_the_mint(view) or any(_names_the_mint(plain) for plain in folds if plain != view):
         return True
     # Do not attach another command's decoding to a payload with no decoder call.
     if not _decoder_call_names(view):

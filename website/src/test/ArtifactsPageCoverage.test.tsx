@@ -6,12 +6,19 @@ import { defaultScheduler, notifyManager } from '@tanstack/react-query'
 import type { ComponentType } from 'react'
 import ArtifactsPage from '../pages/ArtifactsPage'
 import { renderWithProviders, createTestStore } from './helpers'
-import { sseConnected } from '../store/dashboardSlice'
+import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
 
 /** The move submenu is gateway-gated, so these fixtures must be connected. */
 function connectedStore() {
   const s = createTestStore()
   s.dispatch(sseConnected())
+  return s
+}
+
+/** A socket that opened and dropped: the outage wording, not the first-socket "Connecting" one (#53269). */
+function droppedStore() {
+  const s = createTestStore()
+  s.dispatch(sseDisconnected())
   return s
 }
 import { api } from '../api/client'
@@ -1080,7 +1087,7 @@ describe('ArtifactsPage — artifact rows', () => {
   it('refuses the row star offline instead of dead-clicking it', async () => {
     const user = userEvent.setup()
     const m = seed({ artifacts: [mkArtifact('cr-queue', { pinned: false })] })
-    renderWithProviders(<ArtifactsPage />)
+    renderWithProviders(<ArtifactsPage />, { store: droppedStore() })
     await waitFor(() => expect(screen.getByText('cr queue')).toBeInTheDocument())
     await user.click(screen.getByLabelText(/Star artifact.*gateway offline/i))
     expect(m.setArtifactPinned).not.toHaveBeenCalled()
@@ -1089,7 +1096,7 @@ describe('ArtifactsPage — artifact rows', () => {
   it('refuses the row delete offline instead of dead-clicking it', async () => {
     const user = userEvent.setup()
     const m = seed({ artifacts: [mkArtifact('cr-queue')] })
-    renderWithProviders(<ArtifactsPage />)
+    renderWithProviders(<ArtifactsPage />, { store: droppedStore() })
     await waitFor(() => expect(screen.getByText('cr queue')).toBeInTheDocument())
     await user.click(screen.getByLabelText(/Remove from artifacts library.*gateway offline/i))
     expect(m.deleteArtifact).not.toHaveBeenCalled()

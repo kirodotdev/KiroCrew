@@ -55,7 +55,6 @@ describe('SchedulePage — a job whose schedule never runs', () => {
     const badge = screen.getByTestId('cron-never-runs-badge')
     expect(badge).toHaveTextContent('Never runs')
     expect(badge).toHaveAttribute('title', expect.stringMatching(/matches no calendar date .* pick a schedule that runs/))
-    expect(screen.queryByText('Ready')).not.toBeInTheDocument()
     expect(screen.getByTestId('cron-never-runs-note')).toHaveTextContent('No date matches · edit the schedule')
     // 11px text: the raw `--warn` is about 3.4:1 on the table, `--warn-text` clears 4.5:1.
     expect(screen.getByTestId('cron-never-runs-note')).toHaveClass('text-warn-text')
@@ -76,6 +75,6 @@ describe('SchedulePage — a job whose schedule never runs', () => {
 
     expect(screen.queryByTestId('cron-never-runs-badge')).not.toBeInTheDocument()
     expect(screen.queryByTestId('cron-never-runs-note')).not.toBeInTheDocument()
-    expect(screen.getAllByText('Ready')).toHaveLength(2)
+    expect(screen.queryByText('Never runs')).not.toBeInTheDocument()
   })
 })

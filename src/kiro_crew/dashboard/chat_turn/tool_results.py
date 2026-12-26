@@ -60,7 +60,7 @@ if TYPE_CHECKING:
         _wt_maybe_cadence,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
-    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _fire
+    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _fire, _record_stop_hook_call
 
 
 async def _on_tool_result(turn: _ChatTurn, event) -> None:
@@ -179,7 +179,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         terminal=_tool_terminal,
     )
     if _loop_notice:
-        await _steer_repeat_loop_notice(client, _redact_tool_field(_loop_notice))
+        await _steer_repeat_loop_notice(client, _redact_tool_field(_loop_notice), slot)
     if event.tool_output_credentials and _tcid_identifies:
         # The call's own input (already redacted) names the source;
         # the fingerprints say which credentials it produced. An id
@@ -195,6 +195,9 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 )
                 break
     if _tool_terminal:
+        from kiro_crew.dashboard import background_tasks as _bg_tasks
+
+        _bg_tasks.call_finished(event.tool_call_id)  # its result is in: no job to tie
         _git_repo_touches.finish_tool_call(
             slot,
             event.tool_call_id or "",
@@ -1001,6 +1004,12 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # The spec's own hooks match a tool in kiro-cli's names, which KAS's
         # call title is not; the id the turn learned for the call names it.
         _post_identity = turn._pending_tool_ids.pop(event.tool_call_id, None)
+        _post_input = turn._pending_tool_inputs.pop(event.tool_call_id, None)
+        # The call as the turn's Stop hook lists it (``turn_transcript``),
+        # redacted and bounded as it is kept; a native sub-agent's call (a flat
+        # frame on a backend whose children are not consumed) is not the turn's.
+        if event.tool_call_id not in turn._native_child_tc:
+            _record_stop_hook_call(turn, _tool_name, _post_input, _redacted_out)
         try:
             from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
 
@@ -1021,6 +1030,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 turn,
                 HOOK_EVENT_POST_TOOL_USE,
                 tool_name=_tool_name,
+                tool_input=_post_input,
                 tool_response=bounded_hook_output(_redacted_out),
                 extra_hooks_tool_response=spec_hook_output(_spec_out, _spec_cut),
                 tool_id=(_post_identity.tool_id or None) if _post_identity else None,
@@ -1040,7 +1050,11 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # working. Compaction waits for the turn to end, so say so to
         # the person, once per turn.
         _compact_after_turn_noticed = await _notice_compaction_after_turn(
-            state, slot, client, session_key
+            state,
+            slot,
+            client,
+            session_key,
+            rotation_method=turn._rotation_method,
         )
         turn._compact_after_turn_noticed = _compact_after_turn_noticed
 
@@ -1060,11 +1074,13 @@ async def _on_child_tool_finished(turn: _ChatTurn, event) -> None:
     """
     from kiro_crew.agent_sdk.kas_child_finished import is_finished_child_call
     from kiro_crew.agent_sdk.spec_hooks import post_tool_identity
+    from kiro_crew.dashboard import background_tasks as _bg_tasks
     from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
     from kiro_crew.platform.context import redact_log_via_context
 
     if not is_finished_child_call(event, turn.client):
         return
+    _bg_tasks.call_finished(event.tool_call_id)  # its result is in: no job to tie
     _raw = getattr(event, "hook_subject", "") or ""
     if _raw.startswith("Running: "):
         _raw = _raw[9:]
@@ -1096,6 +1112,8 @@ async def _on_child_tool_finished(turn: _ChatTurn, event) -> None:
             turn,
             HOOK_EVENT_POST_TOOL_USE,
             tool_name=_raw,
+            # What the call's permission request gave its PreToolUse, if it raised one.
+            tool_input=turn._pending_tool_inputs.pop(event.tool_call_id, None),
             tool_response=bounded_hook_output(_output),
             extra_hooks_tool_response=spec_hook_output(_spec_output, event.hook_tool_output_cut),
             tool_id=(_named.tool_id or None) if _named else None,

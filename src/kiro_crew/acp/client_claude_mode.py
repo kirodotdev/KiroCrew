@@ -24,7 +24,8 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_claude_auto_mode_turned_off``, ``_claude_auto_withdrawn``,
 ``_claude_confirmed_mode``, ``_claude_mode_restore_due``, ``_claude_mode_settling``,
-``_claude_mode_watched``, ``_claude_policy_deny_due``, ``claude_mode_pinned_notice``.
+``_claude_mode_watched``, ``_claude_policy_deny_due``, ``_claude_reported_mode``,
+``claude_mode_pinned_notice``.
 
 Instance fields read: ``_mcp_notifications``, ``_process``, ``_session_id``.
 """
@@ -39,11 +40,8 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat, process_identity
 from kiro_crew.acp import batch_guard
-from kiro_crew.acp.client_claude_session import (
-    _CLAUDE_MODE_PINNED_NOTICE,
-    _CLAUDE_PINNED_MODE,
-    _set_claude_pinned_mode_or_stop,
-)
+from kiro_crew.acp.client_claude_session import _CLAUDE_MODE_PINNED_NOTICE, _CLAUDE_PINNED_MODE
+from kiro_crew.acp.client_claude_starting_mode import _set_claude_pinned_mode_or_stop
 from kiro_crew.acp.client_permissions import _scrub_observed
 from kiro_crew.acp.client_tool_events import (
     _settle_unsettled_unasked_tool_calls,
@@ -464,7 +462,8 @@ def _track_claude_starting_mode(
     Runs right after :meth:`_pin_claude_starting_mode` on every path that establishes
     a session, and ``pinned`` is what that returned: when the pin moved the session,
     it is in ``pinned``, not in the mode ``resp`` still reports. Otherwise it is in
-    ``modes.currentModeId``, and with no ``modes`` block nothing is known.
+    ``modes.currentModeId``, and with no ``modes`` block nothing is known. That mode
+    is recorded as both ``_claude_confirmed_mode`` and ``_claude_reported_mode``.
 
     For a session that requested :data:`CC_PERMISSION_MODE_AUTO` and has a
     callable tool surface, it also turns on ``_claude_mode_watched``: from here on
@@ -482,6 +481,7 @@ def _track_claude_starting_mode(
     if current is None and isinstance(modes, dict):
         current = _bounded_adapter_mode_id(modes.get("currentModeId"))
     self._claude_confirmed_mode = current
+    self._claude_reported_mode = current
     self._claude_mode_restore_due = False
     self._claude_policy_deny_due = False
     self._claude_auto_withdrawn = False
@@ -522,7 +522,7 @@ def _note_claude_mode_report(
         reported == CC_PERMISSION_MODE_AUTO
         and (
             bool(getattr(self, "_claude_auto_withdrawn", False))
-            or self._claude_session_excludes_local()
+            or self._session_excludes_local_settings()
         )
     )
     if not getattr(self, "_claude_mode_settling", False) and (
@@ -540,7 +540,8 @@ def _claude_settled_report_needs_a_stop(client: ClaudeAcpClient, reported: str) 
     ``acceptEdits`` and ``bypassPermissions`` approve calls on their own and were never
     requested. ``auto`` was requested, so it may be held unless Crew withdrew it
     (``_claude_auto_withdrawn``), the session left a foreign ``settings.local.json``
-    out (:meth:`_claude_session_excludes_local`: that path cannot keep ``auto``, and its
+    out that is not another Crew session's seed
+    (:meth:`_session_excludes_local_settings`: that path cannot keep ``auto``, and its
     unasked calls get no SEL row), or the ``approval_modes`` ceiling does not permit
     ``trust`` (:func:`_claude_auto_permitted`, which also answers no while a ceiling
     that narrows the scope is still being installed). An asking mode needs no stop.
@@ -554,7 +555,7 @@ def _claude_settled_report_needs_a_stop(client: ClaudeAcpClient, reported: str) 
     if reported == CC_PERMISSION_MODE_AUTO:
         return (
             bool(getattr(client, "_claude_auto_withdrawn", False))
-            or client._claude_session_excludes_local()
+            or client._session_excludes_local_settings()
             or not _claude_auto_permitted()
         )
     return False
@@ -850,8 +851,8 @@ async def _apply_claude_requested_mode(self: ClaudeAcpClient, resp: dict) -> Non
 
     Acts only when this session requested :data:`CC_PERMISSION_MODE_AUTO`, is
     neither a Side Chat session nor a zero-tool spec (both must stay narrow),
-    did not leave a foreign ``settings.local.json`` out
-    (:meth:`_claude_session_excludes_local`), has a permission surface Crew
+    did not leave a foreign ``settings.local.json`` out, other than another Crew
+    session's seed (:meth:`_session_excludes_local_settings`), has a permission surface Crew
     governs, is permitted by the enterprise ``approval_modes`` ceiling, and lists
     ``auto`` among ``modes.availableModes``. A session already confirmed in ``auto``
     needs no write. Any other mode is retained: an asking or narrower mode such as
@@ -862,7 +863,7 @@ async def _apply_claude_requested_mode(self: ClaudeAcpClient, resp: dict) -> Non
     that starts or resumes in ``bypassPermissions`` to ``default`` first, so that
     ``auto`` can then be applied; the pin does not move ``acceptEdits``. A missing mode
     report is kept with a warning because Crew cannot safely replace an unconfirmed
-    mode. An excluded
+    mode. Any other excluded
     session cannot keep ``auto`` (:meth:`_exclude_foreign_local_settings`), so
     it keeps the mode the pin left it in (``default`` from an approving start,
     as its ``claude_mode_pinned_notice`` tells the chat), and
@@ -936,9 +937,10 @@ async def _apply_claude_requested_mode(self: ClaudeAcpClient, resp: dict) -> Non
     """
     if not _claude_requested_auto_has_callable_surface(self):
         return
-    # The exclusion path runs a requested ``auto`` pinned to ``default`` and says
-    # so in the chat; moving it back would make that notice false.
-    if self._claude_session_excludes_local():
+    # Beside a file that is not another Crew session's seed, the exclusion path runs a
+    # requested ``auto`` pinned to ``default`` and says so in the chat; moving it back
+    # would make that notice false.
+    if self._session_excludes_local_settings():
         return
     confirmed = getattr(self, "_claude_confirmed_mode", None)
     if confirmed == CC_PERMISSION_MODE_AUTO:
@@ -1107,16 +1109,17 @@ async def _apply_claude_requested_mode(self: ClaudeAcpClient, resp: dict) -> Non
 
 
 def _unasked_call_attribution(self: ClaudeAcpClient, kind: str) -> dict[str, Any]:
-    """What let an unasked call of a requested-``auto`` session run, for its SEL row.
+    """What let an unasked call of an ``auto`` session run, for its SEL row.
 
     Read from the mode the session is confirmed in (``_claude_confirmed_mode``, which
-    follows its mode reports, :meth:`_note_claude_mode_report`): ``decided_by``
+    follows the mode reports of a session that requested ``auto``,
+    :meth:`_note_claude_mode_report`): ``decided_by``
     ``claude_classifier`` in a confirmed ``auto``; ``claude_permission_mode`` in a
     confirmed ``bypassPermissions``, which approves every call, and for a file edit
     (:data:`_CLAUDE_ACCEPT_EDITS_KINDS`) in a confirmed ``acceptEdits``; and
     ``claude_unattributed`` for any other call in ``acceptEdits``, which that mode does
-    not approve and which one of Claude's own rules let run. A session confirmed in
-    ``default``, ``plan``, ``dontAsk`` or no mode still gets its row, with
+    not approve and which one of Claude's own rules let run. A requested-``auto`` session
+    confirmed in ``default``, ``plan``, ``dontAsk`` or no mode still gets its row, with
     ``decided_by`` ``claude_unattributed``: the asking rules or one of Claude's own
     rules let the call run, and neither the classifier nor a mode approved it.
     ``permission_mode`` names the mode in every row.

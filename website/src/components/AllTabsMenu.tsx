@@ -45,6 +45,8 @@ export interface AllTabsMenuProps {
   label: string
   /** Set while the gateway is unreachable, to what a pick would do. Refused picks keep the menu open: closing it would read as though they ran. */
   offlineVerb?: string
+  /** `useGatewayConnecting()`: refused rows say the page is still connecting. */
+  connecting?: boolean
   /** One action below the rows (e.g. close every tab), after a separator. It
    *  may open a dialog (a confirm), so it runs after the menu has closed and
    *  focus returns to the trigger once its promise settles. */
@@ -66,7 +68,7 @@ export const ALL_TABS_SECONDARY_CLASS = 'truncate text-[11px] leading-4 text-mut
 export const ALL_TABS_MARK_SLOT_CLASS = 'flex w-[13px] shrink-0 items-center justify-center'
 export const ALL_TABS_CURRENT_TITLE_CLASS = 'text-accent'
 
-export function AllTabsMenu({ groups, currentId, onSelect, label, offlineVerb, footer, trigger, children, guideScope, guideProbe, onCloseAutoFocus }: AllTabsMenuProps): JSX.Element {
+export function AllTabsMenu({ groups, currentId, onSelect, label, offlineVerb, connecting, footer, trigger, children, guideScope, guideProbe, onCloseAutoFocus }: AllTabsMenuProps): JSX.Element {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   // In state, not a ref: the portalled content mounts after `open` flips, and its arrival must re-run the scroll effect.
@@ -132,6 +134,7 @@ export function AllTabsMenu({ groups, currentId, onSelect, label, offlineVerb, f
               currentId={currentId}
               onSelect={onSelect}
               offlineVerb={offlineVerb}
+              connecting={connecting}
               rowEls={rowEls.current}
               focusedIdRef={focusedIdRef}
               contentEl={contentEl}
@@ -161,12 +164,13 @@ export function AllTabsMenu({ groups, currentId, onSelect, label, offlineVerb, f
   )
 }
 
-function GroupRows({ group, separatorBefore, currentId, onSelect, offlineVerb, rowEls, focusedIdRef, contentEl }: {
+function GroupRows({ group, separatorBefore, currentId, onSelect, offlineVerb, connecting, rowEls, focusedIdRef, contentEl }: {
   group: AllTabsGroup
   separatorBefore: boolean
   currentId: string | null
   onSelect: (id: string) => void
   offlineVerb?: string
+  connecting?: boolean
   rowEls: Map<string, HTMLElement>
   focusedIdRef: { current: string | null }
   contentEl: HTMLDivElement | null
@@ -183,7 +187,7 @@ function GroupRows({ group, separatorBefore, currentId, onSelect, offlineVerb, r
             value={row.id}
             data-row-id={row.id}
             title={row.tooltip}
-            {...offlineMenuRow(!refused, offlineVerb ?? '', row.tooltip ?? '', () => onSelect(row.id))}
+            {...offlineMenuRow(!refused, offlineVerb ?? '', row.tooltip ?? '', () => onSelect(row.id), connecting)}
             ref={(el: HTMLDivElement | null) => {
               if (el) rowEls.set(row.id, el)
               else rowEls.delete(row.id)

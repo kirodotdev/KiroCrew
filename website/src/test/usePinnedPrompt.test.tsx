@@ -1098,13 +1098,13 @@ describe('usePinnedPrompt publishes the transcript top inset for sticky code hea
     expect(h.result.current.pinned?.bannerH).toBe(60)
     // Fold 100px below the scroller's top; the card's settled 60px sits between
     // the band's 4px paddings, so the mask ends 168px down.
-    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('168px')
+    expect(g.scroller.dataset.transcriptTopInset).toBe('168px')
     act(() => {
       h.result.current.pinEnabledRef.current = false
       h.result.current.updatePinnedPrompt()
     })
     expect(h.result.current.pinned).toBeNull()
-    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('100px')
+    expect(g.scroller.dataset.transcriptTopInset).toBe('100px')
   })
 
   it('follows an expanded card down, so its mask never covers a stuck header', () => {
@@ -1117,7 +1117,7 @@ describe('usePinnedPrompt publishes the transcript top inset for sticky code hea
     setRect(g.card, 104, 200)
     act(() => { h.result.current.updatePinnedPrompt() })
     expect(h.result.current.pinned?.bannerH).toBe(60)
-    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('308px')
+    expect(g.scroller.dataset.transcriptTopInset).toBe('308px')
   })
 
   it('rises with a card the next prompt is pushing up, so no gap opens under it', () => {
@@ -1133,7 +1133,32 @@ describe('usePinnedPrompt publishes the transcript top inset for sticky code hea
     act(() => { h.result.current.updatePinnedPrompt() })
     expect(h.result.current.pinned?.idx).toBe(2)
     expect(h.result.current.pinned?.push).toBe(24)
-    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('144px')
+    expect(g.scroller.dataset.transcriptTopInset).toBe('144px')
+  })
+
+  it('writes the property on the code headers that stick in the scroller, never on the scroller', () => {
+    // On the scroller the property was inherited by every mounted row, so each
+    // write while the pinned prompt moved restyled all of them mid-scroll. The
+    // scroller carries the value as an attribute no selector reads; only the
+    // headers CodeBlock marked as sticking in it carry the property.
+    const h = renderPin()
+    const g = mountGeometry(5)
+    const stuck = document.createElement('div')
+    stuck.setAttribute('data-transcript-sticky-header', '')
+    const nested = document.createElement('div')
+    g.rows[1].append(stuck, nested)
+    setRect(g.card, 104, 60)
+    const styleBefore = g.scroller.getAttribute('style')
+    wire(h, g)
+    expect(stuck.style.getPropertyValue('--mc-transcript-top-inset')).toBe('168px')
+    expect(nested.style.getPropertyValue('--mc-transcript-top-inset')).toBe('')
+    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('')
+    expect(g.scroller.getAttribute('style')).toBe(styleBefore)
+    // The card expanding moves the line; the header follows in the same call.
+    setRect(g.card, 104, 200)
+    act(() => { h.result.current.updatePinnedPrompt() })
+    expect(stuck.style.getPropertyValue('--mc-transcript-top-inset')).toBe('308px')
+    expect(g.scroller.getAttribute('style')).toBe(styleBefore)
   })
 
   it('writes it on a scroller that mounts while nothing is pinned', () => {
@@ -1149,6 +1174,6 @@ describe('usePinnedPrompt publishes the transcript top inset for sticky code hea
       h.result.current.updatePinnedPrompt()
     })
     expect(h.result.current.pinned).toBeNull()
-    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('100px')
+    expect(g.scroller.dataset.transcriptTopInset).toBe('100px')
   })
 })

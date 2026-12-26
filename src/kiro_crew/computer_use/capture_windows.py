@@ -2,7 +2,9 @@
 
 The counterpart of :mod:`capture_macos`, and it makes the same trade: the
 accessibility tree is the primary channel and the image is corroboration, so a
-capture failure degrades the result rather than failing the observation.
+capture failure degrades the result rather than failing the observation. The owner's
+live stream (:mod:`live_capture_windows`) captures through :func:`capture_window_frame`,
+the same floor and capture without the spool.
 
 **No new dependency.** GDI+ is used rather than WIC because ``gdiplus.dll``
 exposes a FLAT C API — no COM vtable dispatch, so none of the slot-index hazards
@@ -787,6 +789,27 @@ def capture_snapshot_image(
     Never raises. The tree is the primary channel, so a capture failure degrades
     the result rather than failing the observation.
     """
+    captured = capture_window_frame(snap, max_px=max_px, quality=quality)
+    # A withheld window comes back as the same object, an omitted frame with its reason.
+    if captured is snap or not captured.image_jpeg:
+        return captured
+    path = persist_jpeg(captured.image_jpeg)
+    if not path:
+        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
+    # The live-view mirror is offered by ``service.snapshot`` once the frame is
+    # spooled, from one place for every backend; nothing is relayed from here.
+    return replace(captured, image_path=path)
+
+
+def capture_window_frame(snap: Snapshot, *, max_px: int, quality: int) -> Snapshot:
+    """Capture *snap*'s window into memory: the floor, the minimized check, the encode.
+
+    The half of :func:`capture_snapshot_image` before the spool, and the capture of the
+    owner's live stream (:mod:`live_capture_windows`), which never writes a file. The
+    snapshot comes back unchanged when the floor withholds the window, with
+    ``image_omitted`` set when an attempted capture attached nothing, and otherwise
+    with the JPEG and its encoded size. Never raises.
+    """
     # The shared always-on floor (``floors.screenshot_permitted``); applied again by
     # ``service.snapshot`` to every backend's result.
     if not floors.screenshot_permitted(snap):
@@ -843,30 +866,16 @@ def capture_snapshot_image(
         return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
     if not raw:
         return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
-    path = persist_jpeg(raw)
-    if not path:
-        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
     # out_w/out_h are the ACTUAL encoded dimensions (see _encode_jpeg): the encode
     # may have declined to scale, so recomputing from max_px here could mislabel a
     # full-size image as downscaled.
-    # A DISTINCT name from ``captured`` above, which is the ``_capture_window_bitmap``
-    # tuple: reusing it type-checked as "bitmap tuple" for the rest of the function and
-    # made the relay call below look like it was handed a bitmap rather than a Snapshot.
-    attached = replace(
-        snap,
-        image_jpeg=raw,
-        image_path=path,
-        image_width=out_w,
-        image_height=out_h,
-    )
-    # The live-view mirror is offered by ``service.snapshot`` once the frame is
-    # spooled, from one place for every backend; nothing is relayed from here.
-    return attached
+    return replace(snap, image_jpeg=raw, image_width=out_w, image_height=out_h)
 
 
 __all__ = [
     "PW_RENDERFULLCONTENT",
     "capture_snapshot_image",
+    "capture_window_frame",
     "ensure_shots_dir",
     "shots_dir",
 ]

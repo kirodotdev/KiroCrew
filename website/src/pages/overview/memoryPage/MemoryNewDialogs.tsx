@@ -13,6 +13,7 @@ import Modal from '../../../components/Modal'
 import SegmentedControl from '../../../components/SegmentedControl'
 import { semanticWriteErrorMessage } from '../embeddingStatusText'
 import { errorText } from '../memoryRecordParts'
+import { lessonDedupedText } from '../lessonDedupedText'
 import { facetLabel } from './memoryListView'
 
 // Keys a fact can take (`vector_memory._BUILTIN_PREFIXES` is pref.*, project.*, user.*),
@@ -53,7 +54,7 @@ export function NewMemoryDialog({ initialRule = '', onClose, onSaved, onLessonSa
     onSuccess: result => {
       if (result.outcome === 'inserted' || result.outcome === 'enriched') { onLessonSaved(); return }
       if (result.outcome === 'unchanged') setAnswer({ tone: 'info', text: t('pages.overview.memoryTab.lesson_already_stored') })
-      else if (result.outcome === 'deduped') setAnswer({ tone: 'warning', text: t('pages.overview.memoryTab.lesson_already_covered', { reason: result.reason }) })
+      else if (result.outcome === 'deduped') setAnswer({ tone: 'warning', text: lessonDedupedText(result) })
       else setAnswer({ tone: 'error', text: t('pages.overview.memoryTab.lesson_not_saved', { reason: result.reason }) })
     },
   })
@@ -86,7 +87,7 @@ export function NewMemoryDialog({ initialRule = '', onClose, onSaved, onLessonSa
           <textarea rows={3} aria-label={t('pages.overview.memoryTab.rule')} className="w-full rounded-lg border border-border bg-bg-elevated p-3 text-[14px] leading-5 text-text focus-ring" value={rule} placeholder={t('pages.overview.memoryTab.rule_e_g_always_use_tabs_not_spaces')} disabled={pending} onChange={event => { setRule(event.target.value); setAnswer(null) }} /></label>
         <div className="space-y-1.5"><span className="block text-[12px] font-medium text-muted">{t('pages.overview.memoryTab.category')}</span>
           <SegmentedControl collapse={false} layoutId="memory-new-lesson-category" value={category} onChange={setCategory} segments={CATEGORIES.map(k => ({ key: k, label: facetLabel('category', k) }))} /></div>
-        {answer && answer.tone !== 'error' && <p role="status" className={`rounded-lg px-3 py-2 text-[13px] leading-5 ${answer.tone === 'warning' ? 'bg-warn-subtle text-warn-text' : 'bg-bg-hover text-text'}`}>{answer.text}</p>}
+        {answer && answer.tone !== 'error' && <p role="status" className={`rounded-lg px-3 py-2 text-[13px] leading-5 [overflow-wrap:anywhere] ${answer.tone === 'warning' ? 'bg-warn-subtle text-warn-text' : 'bg-bg-hover text-text'}`}>{answer.text}</p>}
         {/* No hand-off: the rule being typed is an unsaved draft. */}
         <ErrorNotice message={answer?.tone === 'error' ? answer.text : null} />
         {/* No hand-off: the rule being typed is an unsaved draft. */}

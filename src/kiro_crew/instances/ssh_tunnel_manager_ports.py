@@ -71,10 +71,12 @@ def _reclaim_identity_key() -> bytes | None:
     """Derive the forwarder-identity signing subkey, or ``None`` when absent.
 
     Anchored on the SEL trust root (``sel_hmac_key_path()``), which only the
-    gateway creates and which sits on the sensitive-path deny list — an agent
-    can neither read nor replace it, which is the entire point: a signature
-    under this key is a claim only the GATEWAY can have made. Never creates
-    the key (a first-touch race would mint a root the SEL then distrusts);
+    gateway creates and which sits on the sensitive-path deny list, so the
+    agent's file tools can neither read nor replace it: a signature under
+    this key is meant as a claim only the GATEWAY can have made. The leaf is
+    ``VISIBLE`` inside the sandbox, though, so a sandboxed shell can read it;
+    that is the residual ``AGENTS.md`` carries. Never creates the key (a
+    first-touch race would mint a root the SEL then distrusts);
     when it cannot be read the reclaim protocol degrades to "never reclaim"
     (fail closed) rather than trusting unsigned registry state.
     """
@@ -574,12 +576,14 @@ async def _reclaim_orphan_forwarder(
     itself is agent-writable, so a recorded claim is honored only when it
     AUTHENTICATES: the record must carry the gateway's own MAC over
     (instance id, pid, start time, port), computed at spawn under a key
-    derived from the SEL trust root — which an agent can neither read nor
-    replace — so a record written or re-pointed by anything but this
-    gateway fails verification outright. Behind the MAC, defense in depth
-    from kernel-owned facts: the candidate must be a genuine ORPHAN — not
-    a pid this manager currently supervises, and whose spawning gateway is
-    gone (:func:`_forwarder_orphan_state`: reparented to init on POSIX; on
+    derived from the SEL trust root — which the agent's file tools can
+    neither read nor replace (a sandboxed shell can read it: see
+    :func:`_reclaim_identity_key`) — so a record written or re-pointed by
+    anything but a holder of that key fails verification outright. Behind
+    the MAC, defense in depth from kernel-owned facts: the candidate must be
+    a genuine ORPHAN — not a pid this manager currently supervises, and
+    whose spawning gateway is gone (:func:`_forwarder_orphan_state`:
+    reparented to init on POSIX; on
     Windows, a recorded parent that is dead or was replaced by a later
     process), which no live gateway's forwarder is. Then the
     recorded pid is trusted only behind a STRICT identity check, both
@@ -638,12 +642,12 @@ async def _reclaim_orphan_forwarder(
         return
     # The registry is agent-writable state, so its identity claims are
     # UNTRUSTED until authenticated: the record must carry the MAC this
-    # gateway (and only this gateway — the key derives from the SEL trust
-    # root, which sits on the sensitive-path deny list) computed when it
-    # spawned the child. A record an agent wrote, edited, or re-pointed at
-    # someone else's process fails verification and is refused before any
-    # process attribute is even read. Key unreadable -> refuse (never
-    # trust unsigned state).
+    # gateway computed when it spawned the child (the key derives from the
+    # SEL trust root, which the file tools' sensitive-path deny list refuses;
+    # a sandboxed shell can read it, see ``_reclaim_identity_key``). A record
+    # an agent wrote, edited, or re-pointed at someone else's process fails
+    # verification and is refused before any process attribute is even read.
+    # Key unreadable -> refuse (never trust unsigned state).
     key = await asyncio.to_thread(_reclaim_identity_key)
     if key is None:
         return

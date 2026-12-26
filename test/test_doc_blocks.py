@@ -711,3 +711,26 @@ def test_extraction_reads_through_a_supplied_handle(tmp_path):
     with open(f, "rb") as fobj:
         blocks, _ = extract_blocks(str(f), fileobj=fobj)
     assert blocks == [{"type": "heading", "level": 1, "text": "Heading"}]
+
+
+def test_a_text_walk_checks_its_caller_at_every_row_and_cell_of_a_blank_table(tmp_path):
+    """A table of empty cells charges no text, yet the caller's check still runs per row and cell."""
+    import zipfile
+
+    rows, cols = 40, 3
+    blank = "<w:tc><w:p/></w:tc>" * cols
+    f = tmp_path / "blank.docx"
+    write_docx(str(f), "<w:tbl>" + f"<w:tr>{blank}</w:tr>" * rows + "</w:tbl>")
+    calls: list[int] = []
+
+    class Stop(Exception):
+        pass
+
+    def check() -> None:
+        calls.append(1)
+        if len(calls) > rows:  # past the deadline part way through the table
+            raise Stop()
+
+    with zipfile.ZipFile(f) as zf, pytest.raises(Stop):
+        doc_blocks.docx_text(zf, check=check)
+    assert len(calls) == rows + 1

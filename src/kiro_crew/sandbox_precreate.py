@@ -37,8 +37,8 @@ from kiro_crew.sandbox_leaves import (
 #:    * ``browser-harness`` — an empty dir means the engine is not installed,
 #:      exactly as a missing dir does; its directory bind shows a later gateway
 #:      install while withholding every agent-side write;
-#:    * ``computer-use`` — an empty dir means the desktop driver is not installed
-#:      and setup has no progress, exactly as a missing dir does;
+#:    * ``computer-use`` — an empty dir means no desktop check has run, exactly as
+#:      a missing dir does;
 #:    * ``computer_use.json`` — ``computer_use.enable_state.load_state`` reads ``{}``
 #:      as DISABLED, which is what an absent keystone means;
 #:    * ``oauth_endpoints.json`` — ``security._validate_operator_oauth_entries``
@@ -52,6 +52,8 @@ from kiro_crew.sandbox_leaves import (
 #:      as NOT CONSENTED, which is what an absent keystone means;
 #:    * ``memory_provider_consent.json`` — ``memory_provider.consent.read_grants``
 #:      reads ``{}`` as no grant, so every remote provider still asks for consent;
+#:    * ``duplex_voice_choice.json`` — ``voice_choice.read`` reads ``{}`` as no
+#:      provider picked, so nobody else hears the microphone;
 #:    * ``memory_provider_migrations`` — an empty directory holds no move job, so
 #:      there is nothing to resume or roll back;
 #:    * ``memory_provider_bench`` — an empty directory holds no run or eval set, so
@@ -135,10 +137,9 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # the owner presses Install, and an absent target is a name the agent may create
     # and fill with code the gateway later imports. Empty reads as "not installed".
     "extras",
-    # The computer-use driver runtime, for the ``browser-harness`` reason: absent until
-    # the owner installs the driver, and an empty directory reads as "not installed"
-    # (``driver_runtime.install.install_state``) with no setup progress, exactly as an
-    # absent one does.
+    # The Computer Use leaf, for the ``browser-harness`` reason: absent until the first
+    # desktop check, and an empty directory reads as "no check has run"
+    # (``computer_use.check_record.read_entries``), exactly as an absent one does.
     "computer-use",
     # The KAS engine bundle root, for the ``browser-harness`` reason: on an install
     # that has never run ``kirocrew kas install`` the directory is absent, and an
@@ -241,6 +242,15 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # Without this entry the seal skips the directory on every install that has not
     # installed an app yet, and a sandboxed shell could create it and plant a checkout.
     "app-sources",
+    # The channel host's state. Every reader finds a file by name, so an empty directory
+    # is "no server ran yet", exactly as an absent one, and the bind is live, so the
+    # key files and state a later host start writes are seen. Without this entry a
+    # sandboxed shell could create it before the preview's first start and plant state.
+    "channel-host",
+    # The deployed-hosts record. Its reader treats an absent file as "no host deployed",
+    # so an empty directory reads the same; without this entry a sandboxed shell could
+    # create the directory before the first deploy and plant a host.
+    "deployed-hosts",
 )
 #: Read-only directory leaves whose NAME must remain the mounted name. A resolving
 #: symlink is unsafe here: the mount follows its target and leaves the lexical name
@@ -275,6 +285,8 @@ _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "seed-provenance",
     "config-provenance",
     "app-sources",
+    "channel-host",
+    "deployed-hosts",
 )
 assert set(_CREW_NOFOLLOW_READONLY_DIR_LEAVES) <= set(_CREW_PRECREATE_READONLY_DIR_LEAVES)
 #: Read-only FILE leaves whose NAME must remain the sealed name, for the same reason
@@ -311,9 +323,8 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
         "the agent could replace the channel SDK code the gateway imports",
     ),
     "computer-use": (
-        "sealed desktop driver",
-        "the agent could replace the desktop driver the gateway runs against the user's "
-        "own apps, or forge its install record and setup check",
+        "sealed desktop check",
+        "the agent could write a desktop check record that says a check passed when none ran",
     ),
     "engines": (
         "sealed agent engine",
@@ -425,6 +436,14 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
         "sealed app source checkouts",
         "the agent could rewrite the code an installed app runs on its next start",
     ),
+    "channel-host": (
+        "sealed channel host state",
+        "the agent could plant a message a channel server delivers to a bot's chat",
+    ),
+    "deployed-hosts": (
+        "sealed deployed-hosts record",
+        "the agent could add a foreign host and have a webapp card frame that site",
+    ),
 }
 assert set(_DELEGATED_OVERLAP_LEAF_REASONS) == set(_CREW_NOFOLLOW_READONLY_FILE_LEAVES) | set(
     _CREW_NOFOLLOW_READONLY_DIR_LEAVES
@@ -471,6 +490,8 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
     # chosen, and while absent a sandbox could create it holding a grant. Its writer
     # rewrites in place, so a sandboxed reader sees the owner's record under the seal.
     "memory_provider_consent.json",
+    # The duplex voice provider the owner picked, absent until the first pick.
+    "duplex_voice_choice.json",
     # The update armed for the next start: ``update_next_start.read`` answers an
     # absent, empty and unreadable record alike as nothing armed, so a pre-created
     # ``{}`` means what an absent file means (criterion 1); the writer publishes
@@ -630,6 +651,10 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
 #: any clone, so materialising it early changes nothing it relies on.
 _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     "transfer-staging",
+    # The file viewer's diff cache and snapshot store, made on first use while
+    # sessions already run; made empty first so their masks keep a target.
+    "file-diff-cache",
+    "file-snapshots",
     # The staging leaf the AWS Control app's own copies stage under, made exactly like
     # the one above so its mask keeps a target, until a later change confirms no host
     # still holds data under it.
@@ -672,6 +697,9 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # The self-update wheel staging directory, by the same rule: the engine first creates it
     # at an update, which can start while a sandbox is already running.
     _UPDATE_STAGING_LEAF,
+    # The pending update approval, by the same rule: the first arm can come while a sandbox
+    # is already running.
+    "update-approval",
     # The first dashboard import may start after a sandbox; its mask needs a target now.
     "import-staging",
     # ``crew-panels`` is the same requirement seen from the mirror side of the
@@ -749,6 +777,14 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # the spool's own ``restrict_to_owner=True`` writes already require of it; its
     # readers open the leaf inside, so an empty root reads exactly as an absent one.
     "inbound-spool",
+    # The private desktop's root: created by the gateway when it first registers the
+    # desktop, which may be after a sandbox started, so it is made empty at 0700 for the
+    # mask to cover. Every start makes its own directory inside, so an empty root reads
+    # as "never started".
+    "computer-use-desktop",
+    # The attach lane's ssh control sockets: made on the first run on an attached host,
+    # usually while sessions already run, so made empty at 0700 for the mask to cover.
+    "ssh-attach",
     # The resource-subscription store has the same lazy first-write shape. Its
     # empty directory is absent-equivalent because readers key on subscriptions.json;
     # precreation gives the hidden mask a target before an agent can plant records.

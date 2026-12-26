@@ -10,8 +10,12 @@ from __future__ import annotations
 import difflib
 import hashlib
 import logging
+import typing
+from collections.abc import Callable
 from dataclasses import fields, is_dataclass
 from pathlib import Path
+
+from kiro_crew.user_json import wide_encoding
 
 logger = logging.getLogger("kiro_crew.config.loader")
 
@@ -73,6 +77,7 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "stt",
         "computer_use",
         "aws",
+        "pods",
         "instances",
         "mcp_gateway",
         "mcp",
@@ -86,6 +91,8 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "cron_history",
         "decisions",
         "browser",
+        "files",
+        "app_hosts",
         "knowledge",
         "heartbeat",
         "monitoring",
@@ -93,6 +100,7 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "session_summary",
         "session_environments",
         "telemetry",
+        "channel_servers",
         "snapshot_dir",
         "timezone",
         "auto_update",
@@ -170,7 +178,12 @@ _SECTION_KEYS_RETIRED: dict = {
     # RETIRED: agent.subagent_cpu_cost_cores priced a subagent start in CPU
     # cores. CPU never sizes subagent concurrency (memory does), so nothing read
     # it, and every saved config carried its 1.0 default.
-    "agent": frozenset({"conductor_skill", "subagent_cpu_cost_cores"}),
+    # RETIRED: agent.subagent_max_turns was a gateway-wide tool-call limit per
+    # subagent. A run is bounded by its own spawn `max_turns`, the credit budget
+    # (subagent_max_credits) and the optional deadline (subagent_timeout_secs),
+    # so nothing reads it. Named once at load (warn_retired_section_keys) when
+    # the value differs from the written defaults or the operator acknowledged it.
+    "agent": frozenset({"conductor_skill", "subagent_cpu_cost_cores", "subagent_max_turns"}),
     # RETIRED: auto_discover_folder, auto_discover_dirname,
     # auto_ingest_chunk_budget, auto_register_project_docs and max_sources all
     # configured the automatic folder-registration paths, which are gone, so
@@ -206,7 +219,20 @@ _SECTION_KEYS_RETIRED: dict = {
 _MAP_ENTRIES_RETIRED: dict = {
     # RETIRED: the layout_harness preview switch gated nothing;
     # /developer/layout-editor opens with no switch.
-    ("dashboard", "feature_previews"): frozenset({"layout_harness"}),
+    # RETIRED: dashboard_stale_wake; dashboard_stale_fields turned the wake on too.
+    # RETIRED: kas_background_jobs graduated; KAS background jobs are always on.
+    # RETIRED: dashboard_stale_fields; the out-of-date mark and the wake are always on
+    # outside the LTS edition (dashboard_agentic.stale_fields_enabled).
+    # RETIRED: webhooks graduated; Settings > Webhooks is always there.
+    ("dashboard", "feature_previews"): frozenset(
+        {
+            "layout_harness",
+            "dashboard_stale_wake",
+            "kas_background_jobs",
+            "dashboard_stale_fields",
+            "webhooks",
+        }
+    ),
 }
 _SECTION_KEYS_DELIBERATELY_DROPPED: dict = {
     section: _SECTION_KEYS_RENAMED.get(section, frozenset())
@@ -215,11 +241,12 @@ _SECTION_KEYS_DELIBERATELY_DROPPED: dict = {
 }
 
 #: The subset of ``_SECTION_KEYS_RETIRED`` worth ONE load-time warning: keys an
-#: operator set by hand whose feature is gone. Each maps to the default the last
-#: build that modelled it wrote into every config it saved, so a key still at
-#: that value is Kiro Crew's own and is dropped without a notice.
-_RETIRED_SECTION_KEYS_WARNED: dict = {
-    "dashboard": {"use_builtin_browser": True, "browser_view_port": 0},
+#: operator set by hand whose feature is gone. Each maps to every default a build
+#: that modelled it wrote into the configs it saved, so a key still at one of
+#: those values is dropped without a notice unless the operator explicitly kept that value.
+_RETIRED_SECTION_KEYS_WARNED: dict[str, dict[str, tuple]] = {
+    "agent": {"subagent_max_turns": (0, 100, 1000)},
+    "dashboard": {"use_builtin_browser": (True,), "browser_view_port": (0,)},
 }
 
 
@@ -233,6 +260,28 @@ _RETIRED_SECTION_KEYS_WARNED: dict = {
 _RECORD_MAP_SECTIONS: frozenset = frozenset(
     {"agents", "workspaces", "memory_stores", "apps", "templates"}
 )
+
+#: A map of named records NESTED in a modelled section, captured like
+#: ``_RECORD_MAP_SECTIONS`` under its dotted path (``slack.channels`` is rebuilt
+#: from ``cfg.slack_channels`` with ``asdict``, so an unmodelled key inside a
+#: channel record was dropped on save). Value: the ``cfg`` attribute holding the
+#: records.
+_NESTED_RECORD_MAPS: dict[str, str] = {"slack.channels": "slack_channels"}
+
+
+def _is_record_map(section: str) -> bool:
+    return section in _RECORD_MAP_SECTIONS or section in _NESTED_RECORD_MAPS
+
+
+def _walk(document: dict, path: str) -> object:
+    """``document[a][b]`` for a dotted *path*, or None when a step is not a dict."""
+    node: object = document
+    for part in path.split("."):
+        if not isinstance(node, dict):
+            return None
+        node = node.get(part)
+    return node
+
 
 #: Digests of the ``(section, key list)`` pairs :func:`capture_extra_section_keys` has
 #: logged in this process. The gateway rebuilds the config several times a second from
@@ -265,6 +314,8 @@ def capture_extra_section_keys(data: dict, cfg: object) -> dict:
     ``{key: value}``. A map of named records (``_RECORD_MAP_SECTIONS``) yields
     ``{record_name: {key: value}}``, because each record is itself parsed
     field-by-field and would otherwise lose its unmodelled keys the same way.
+    A record map nested inside a section (``_NESTED_RECORD_MAPS``, today only
+    ``slack.channels``) takes the record shape under its dotted path.
     ``hooks`` is neither: it is emitted raw and round-trips whole.
 
     A key is recognized — and so NOT captured — when it is a field of the
@@ -286,7 +337,7 @@ def capture_extra_section_keys(data: dict, cfg: object) -> dict:
     if not logger.isEnabledFor(logging.DEBUG):
         return captured
     for section, unknown in captured.items():
-        record_map = section in _RECORD_MAP_SECTIONS
+        record_map = _is_record_map(section)
         names = (
             ", ".join(f"{n}.{k}" for n, ks in sorted(unknown.items()) for k in ks)
             if record_map
@@ -328,8 +379,8 @@ def warn_misspelled_section_keys(data: dict, cfg: object) -> None:
     """
     hints: list[str] = []
     for section, unknown in sorted(_collect_extra_section_keys(data, cfg).items()):
-        owner = getattr(cfg, section, None)
-        if section in _RECORD_MAP_SECTIONS:
+        owner = getattr(cfg, _NESTED_RECORD_MAPS.get(section, section), None)
+        if _is_record_map(section):
             for name, keys in sorted(unknown.items()):
                 record = owner.get(name) if isinstance(owner, dict) else None
                 hints.extend(_misspelling_hints(f"{section}.{name}", keys, record))
@@ -343,25 +394,34 @@ def warn_misspelled_section_keys(data: dict, cfg: object) -> None:
         )
 
 
-def warn_retired_section_keys(data: dict) -> None:
-    """One WARNING naming retired keys the operator changed from their old default.
+def warn_retired_section_keys(
+    data: dict, *, read_acks: Callable[[], dict[str, object]] | None = None
+) -> None:
+    """Warn once per load about retired keys the operator changed or explicitly kept.
 
     The keys are inert (nothing reads them) and the next ``save()`` or locked write
-    to ``config.json`` drops them (:data:`_SECTION_KEYS_DELIBERATELY_DROPPED`); this
-    line is the only notice an operator who set one gets. Silent when none is
-    present, and for a key still at the default an older build wrote into every
-    config it saved.
+    to ``config.json`` drops them (:data:`_SECTION_KEYS_DELIBERATELY_DROPPED`).
     """
     found: list[str] = []
+    acks: dict[str, object] | None = None
     for section, defaults in sorted(_RETIRED_SECTION_KEYS_WARNED.items()):
         raw = data.get(section)
         if not isinstance(raw, dict):
             continue
-        found.extend(
-            f"{section}.{key}"
-            for key, written_default in sorted(defaults.items())
-            if key in raw and raw[key] != written_default
-        )
+        for key, written_defaults in sorted(defaults.items()):
+            if key not in raw:
+                continue
+            dotted = f"{section}.{key}"
+            stored = raw[key]
+            if stored in written_defaults:
+                if acks is None:
+                    acks = read_acks() if read_acks is not None else {}
+                if dotted not in acks:
+                    continue
+                kept = acks[dotted]
+                if not (type(kept) is type(stored) and kept == stored):
+                    continue
+            found.append(dotted)
     if found:
         logger.warning(
             "Config: %s no longer exist and are ignored; they are dropped from "
@@ -441,6 +501,23 @@ def _collect_extra_section_keys(data: dict, cfg: object) -> dict:
                 captured[section] = per_record
             continue
 
+        for dotted, attr in _NESTED_RECORD_MAPS.items():
+            head, _, sub = dotted.partition(".")
+            records = getattr(cfg, attr, None)
+            entries = raw.get(sub) if head == section else None
+            if not isinstance(entries, dict) or not isinstance(records, dict):
+                continue
+            per_record = {}
+            for name, entry in entries.items():
+                record = records.get(name)
+                if not isinstance(entry, dict) or record is None or not is_dataclass(record):
+                    continue
+                unknown = _unknown_keys_of(entry, record, frozenset())
+                if unknown:
+                    per_record[name] = unknown
+            if per_record:
+                captured[dotted] = per_record
+
         if section_obj is None or isinstance(section_obj, type) or not is_dataclass(section_obj):
             continue
         unknown = _unknown_keys_of(raw, section_obj, extra)
@@ -459,10 +536,10 @@ def restore_extra_section_keys(emitted: dict, extra_keys: dict) -> None:
     two shapes cannot drift apart.
     """
     for section, unknown in extra_keys.items():
-        node = emitted.get(section)
+        node = _walk(emitted, section)
         if not isinstance(node, dict):
             continue
-        if section in _RECORD_MAP_SECTIONS:
+        if _is_record_map(section):
             for name, record_unknown in unknown.items():
                 record = node.get(name)
                 if not isinstance(record, dict):
@@ -486,10 +563,10 @@ def drop_extra_section_keys(document: dict, extra_keys: dict) -> None:
     shape handling as :func:`restore_extra_section_keys`.
     """
     for section, unknown in extra_keys.items():
-        node = document.get(section)
+        node = _walk(document, section)
         if not isinstance(node, dict):
             continue
-        if section in _RECORD_MAP_SECTIONS:
+        if _is_record_map(section):
             for name, record_unknown in unknown.items():
                 record = node.get(name)
                 if isinstance(record, dict):
@@ -498,6 +575,96 @@ def drop_extra_section_keys(document: dict, extra_keys: dict) -> None:
             continue
         for k in unknown:
             node.pop(k, None)
+
+
+#: Unmodelled keys whose readers merge config.local.json over config.json, so the
+#: overlay's value is the one in effect and ``to_dict(live=True)`` reports it. Every
+#: other unmodelled key's reader takes config.json alone (``connections``,
+#: ``dashboard.export_include_layer_b``), so it is reported as config.json's copy.
+#: ``None`` is a whole section (or a top-level list); a set, keys of a modelled one.
+OVERLAY_READ_UNMODELLED_KEYS: dict[str, frozenset[str] | None] = {
+    "voice_reply": None,  # slack/handler_runtime/voice.py::load_voice_reply_config
+    "sel": None,  # sel_rotation.py::_read_operator_keep
+    "channel_presets": None,  # dashboard/handlers_channel.py::_load_presets
+    # dashboard/state_parts/dashboard_services.py::effective_max_background_turns
+    "dashboard": frozenset({"max_background_turns"}),
+}
+
+
+def overlay_read_view(data: dict, base_shadow: dict) -> dict | None:
+    """``build_config``'s ``{**data, **base_shadow}`` with each key above as it loads, or
+    None when config.local.json shadows none of their sections, where the views agree."""
+    shadowed = [s for s in OVERLAY_READ_UNMODELLED_KEYS if s in base_shadow and s in data]
+    if not shadowed:
+        return None
+    view = {**data, **base_shadow}
+    for section in shadowed:
+        keys, merged, base = OVERLAY_READ_UNMODELLED_KEYS[section], data[section], view[section]
+        if keys is None:
+            view[section] = merged
+            continue
+        # Each listed key as the merged document holds it, or absent, as its reader sees it.
+        part = {k: v for k, v in base.items() if k not in keys} if isinstance(base, dict) else {}
+        if isinstance(merged, dict):
+            part.update((k, merged[k]) for k in keys if k in merged)
+        view[section] = part
+    return view
+
+
+#: A legacy top-level section name the loader still reads, mapped to its current
+#: name: ``build_config`` takes the legacy section from the merged document when
+#: that document has no section under the current name.
+_LEGACY_SECTION_ALIASES: dict[str, str] = {"wechat": "wecom"}
+
+
+def overlay_keys_not_in_effect(
+    overlay: dict, config_cls: type, base: dict | None = None
+) -> set[tuple[str, ...]]:
+    """The unmodelled key paths of *overlay* whose value no reader takes.
+
+    The readers of :data:`OVERLAY_READ_UNMODELLED_KEYS` merge the overlay over
+    config.json. The paths returned are the other unmodelled keys: a top-level key
+    outside the modelled sections, and a key the capture lists directly inside a
+    modelled section or a named record. Such a key is kept in the file and not in
+    effect; its reader, where it has one, takes config.json alone. Each path names
+    the key itself, as segments, and stands for everything under it. A key deeper
+    inside a modelled field's own object is not judged here.
+
+    The capture is run against the model's shape, not a loaded config:
+    *config_cls* built with its defaults gives each section, and each record the
+    overlay names stands in by its map's record type. Whether the loader builds
+    that record is not asked (it skips an empty ``apps`` or ``templates`` name and
+    drops an unsafe ``agents`` row), so a modelled field of a record it does not
+    build is not listed.
+
+    A legacy section alias (:data:`_LEGACY_SECTION_ALIASES`) is in effect, and not
+    listed, when neither *overlay* nor *base* (config.json) holds its current name.
+    """
+    shape = config_cls()
+    hints = typing.get_type_hints(config_cls)
+    record_maps = [(name, name) for name in _RECORD_MAP_SECTIONS] + list(
+        _NESTED_RECORD_MAPS.items()
+    )
+    for dotted, attr in record_maps:
+        records = _walk(overlay, dotted)
+        if isinstance(records, dict):
+            setattr(shape, attr, dict.fromkeys(records, typing.get_args(hints[attr])[1]))
+    present = set(overlay) | set(base or ())
+    paths: set[tuple[str, ...]] = {
+        (top,)
+        for top in overlay
+        if top not in _KNOWN_CONFIG_SECTIONS
+        and top not in OVERLAY_READ_UNMODELLED_KEYS
+        and not (top in _LEGACY_SECTION_ALIASES and _LEGACY_SECTION_ALIASES[top] not in present)
+    }
+    for section, unknown in _collect_extra_section_keys(overlay, shape).items():
+        head = tuple(section.split("."))
+        if _is_record_map(section):
+            paths.update(head + (name, key) for name, keys in unknown.items() for key in keys)
+        else:
+            merged = OVERLAY_READ_UNMODELLED_KEYS.get(section) or frozenset()
+            paths.update(head + (key,) for key in unknown if key not in merged)
+    return paths
 
 
 def _deep_merge(base: dict, overlay: dict) -> dict:
@@ -735,6 +902,62 @@ def reset_degraded_observations() -> None:
     which is the same ceremony every other boot-time config decision requires.
     """
     _OBSERVED_DEGRADED_SECTIONS.clear()
+    _LOGGED_NOT_UTF8.clear()
+
+
+#: LogRecord attribute, true for a notice the gateway's terminal gets from the start
+#: report or the live watcher, which know which settings are in effect.
+NOT_UTF8_NOTICE = "kirocrew_not_utf8_notice"
+NOT_UTF8_AT = "is not UTF-8 text at line"
+
+#: What :func:`log_unread_config` logged. :func:`reset_degraded_observations` clears it.
+_LOGGED_NOT_UTF8: set[str] = set()
+
+
+class ConfigNotUtf8Error(UnicodeDecodeError):
+    """A config file that does not decode, named by its path, line and column.
+
+    The text quotes nothing from the file: the line can hold a credential. A file
+    saved as UTF-16 or UTF-32 (Windows PowerShell 5.1's ``>``, Notepad's "Unicode")
+    is named as such, from its first byte: no single character in it is wrong.
+    """
+
+    def __init__(self, path: Path, error: UnicodeDecodeError) -> None:
+        super().__init__(error.encoding, error.object, error.start, error.end, error.reason)
+        self.path = path
+        #: ``"UTF-16"`` or ``"UTF-32"`` when the whole file is in that encoding, else None.
+        self.wide_encoding = wide_encoding(bytes(error.object))
+        if self.wide_encoding is not None:
+            self.line, self.column = 1, 1
+            self.fix = "open the file in a text editor and choose UTF-8 as the encoding"
+            return
+        before = error.object[: error.start].decode("utf-8", "replace").removeprefix("\ufeff")
+        lines = before.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        self.line = len(lines)
+        self.column = len(lines[-1]) + 1
+        self.fix = (
+            "open the file in a text editor, check the character there "
+            "and choose UTF-8 as the encoding"
+        )
+
+    def summary(self) -> str:
+        at = f"{self.path} {NOT_UTF8_AT} {self.line}, column {self.column}"
+        if self.wide_encoding is not None:
+            return f"{at}: it is saved as {self.wide_encoding}."
+        return f"{at}."
+
+    def __str__(self) -> str:
+        return f"{self.summary()} To fix it: {self.fix}, then save it."
+
+
+def log_unread_config(log: logging.Logger, message: str, error: Exception) -> None:
+    """Log *message* and *error*; a file that is not UTF-8 once for each such place."""
+    if not isinstance(error, ConfigNotUtf8Error):
+        log.warning("%s: %s", message, error)
+    elif str(error) not in _LOGGED_NOT_UTF8:
+        _LOGGED_NOT_UTF8.add(str(error))
+        text = "Failed to load config: %s Until then Kiro Crew ignores this file."
+        log.warning(text, error, extra={NOT_UTF8_NOTICE: True})
 
 
 def _mark_file_degraded(path: Path) -> None:
@@ -774,7 +997,10 @@ def _coerced_section(data: dict, key: str, degraded: set[str]) -> dict:
         return value
     degraded.add(key)
     _OBSERVED_DEGRADED_SECTIONS.add(key)
-    logger.warning(
+    # Once per disk read of the config files: ``load()`` runs this on every call.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+    _warn_agent_field_once(
         "config: '%s' section is not a JSON object (got %s) — using defaults; "
         "any setting it carried is NOT in effect",
         key,

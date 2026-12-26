@@ -28,9 +28,11 @@ from kiro_crew.validation import (
     _MODEL_NAME_RE,
     CRON_ADD_SCHEMA,
     MCP_CRON_SCHEMAS,
+    MODEL_NAME_HINT,
     SESSION_CREATE_SCHEMA,
     SPAWN_CONTINUE_SCHEMA,
     SPAWN_RUN_SCHEMA,
+    WORK_DISPATCH_SCHEMA,
     ValidationError,
     validate_tool_args,
 )
@@ -262,6 +264,25 @@ class TestSchemas:
         with pytest.raises(ValidationError):
             validate_tool_args(make(name), schema)
 
+    @pytest.mark.parametrize(
+        "label,schema,make,read",
+        [
+            *SCHEMAS,
+            (
+                "work_dispatch",
+                WORK_DISPATCH_SCHEMA,
+                lambda m: {"title": "t", "acceptance": {}, "agent": "a", "seed": "s", "model": m},
+                lambda c: c["model"],
+            ),
+        ],
+        ids=[*SCHEMA_IDS, "work_dispatch"],
+    )
+    def test_a_malformed_id_is_refused_with_the_shape_and_the_list(self, label, schema, make, read):
+        with pytest.raises(ValidationError) as refused:
+            validate_tool_args(make("bad;rm"), schema)
+        assert refused.value.message == f"invalid format ({MODEL_NAME_HINT})"
+        assert "`kirocrew models` lists the available names" in refused.value.message
+
     @pytest.mark.parametrize("label,schema,make,read", SCHEMAS, ids=SCHEMA_IDS)
     def test_a_control_character_never_survives_into_the_cleaned_value(
         self, label, schema, make, read
@@ -295,6 +316,19 @@ def _run_tool(args: dict[str, Any]) -> list[dict]:
 
 
 class TestTaskBatchWire:
+    def test_a_malformed_model_starts_no_sub_agent_and_names_the_shape(self):
+        from kiro_crew import mcp_core
+
+        posts: list[str] = []
+        with (
+            patch.object(mcp_core, "_post", side_effect=lambda path, body: posts.append(path)),
+            patch.object(mcp_core, "_resolve_session_key", return_value="dashboard:chat-1"),
+            patch.object(mcp_core, "sel", MagicMock()),
+        ):
+            out = mcp_core._call_tool("spawn_run", {"task": "x", "model": "bad;rm"})
+        assert out == f"Error: model: invalid format ({MODEL_NAME_HINT})"
+        assert posts == []
+
     def test_each_task_carries_its_own_qualified_model_and_backend_unchanged(self):
         bodies = _run_tool(
             {
@@ -316,19 +350,19 @@ class TestTaskBatchWire:
 
 @pytest.fixture
 def backends(monkeypatch):
-    """Kiro, Claude, OpenCode and Pi selectable and installed; no model list advertised."""
+    """KAS, Claude, OpenCode and Pi selectable and installed; no model list advertised."""
     from kiro_crew import acp_backends
     from kiro_crew.agent_sdk import backend_install
     from kiro_crew.agent_sdk.backend_install import INSTALLED, BackendInstallState
 
-    values = ["", "claude", "opencode", "pi"]
+    values = ["kas", "claude", "opencode", "pi"]
     monkeypatch.setattr(acp_backends, "selectable_backend_values", lambda: sorted(values))
     monkeypatch.setattr(
         backend_install,
         "probe_backend",
         lambda b: BackendInstallState(
             b,
-            b or "kiro",
+            b,
             INSTALLED,
             missing_components=(),
             install_command="",
@@ -403,7 +437,7 @@ class TestSpawnEndpoint:
 
     @pytest.mark.asyncio
     async def test_a_backend_that_does_not_resolve_from_a_list_refuses_a_qualified_id(self):
-        resp, mgr = await self._spawn(backend="kiro", model="provider/model")
+        resp, mgr = await self._spawn(backend="kas", model="provider/model")
         assert resp.status == 400
         payload = json.loads(resp.body)
         assert payload["code"] == "model_unavailable"
@@ -419,7 +453,7 @@ class TestSpawnEndpoint:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("name", ["deepseek-3.2", "gpt-6-astra[high]", "never-advertised"])
-    @pytest.mark.parametrize("backend", ["kiro", "opencode"])
+    @pytest.mark.parametrize("backend", ["kas", "opencode"])
     async def test_legacy_names_get_no_new_gate_on_any_backend(self, name, backend):
         _advertise("opencode", ["ollama/qwen3:8b"])
         resp, mgr = await self._spawn(backend=backend, model=name)

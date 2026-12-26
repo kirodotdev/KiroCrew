@@ -91,6 +91,8 @@ __all__ = [
     "bounded_for_delivery",
     "iter_fence_spans",
     "close_open_fence",
+    "cut_head_fence_safe",
+    "cut_tail_fence_safe",
     "rewrite_outside_fences",
     "iter_fence_lines",
     "rebalance_fenced_cuts",
@@ -1001,6 +1003,14 @@ def chunk_utf8_bytes(
             # whole overshoots the budget by a couple of bytes; dropping it
             # would lose content and looping would never terminate.
             piece = remaining[0]
+        else:
+            # Back off to a grapheme boundary so a mark, flag half or ZWJ tail does
+            # not open the next chunk; a cluster wider than the budget keeps the cut.
+            back = len(piece)
+            while back > 0 and joins_previous(remaining, back):
+                back -= 1
+            if back > 0:
+                piece = piece[:back]
         chunks.append(piece)
         remaining = remaining[len(piece) :]
     return chunks
@@ -1022,7 +1032,10 @@ def split_markdown_bytes(text: str, max_bytes: int, *, reserve: int = 0) -> list
     beats reasoning about worst-case bytes per character, which would divide the
     budget by four and fragment every ASCII answer into quarters.
 
-    A chunk that still does not fit after the ladder is byte-sliced through
+    A chunk that still does not fit after the ladder goes through it again on
+    its own, from one character under its length (never under the ladder's
+    16-character floor), and the chunks that fit are kept as they are. A chunk
+    this second pass leaves over is byte-sliced through
     :func:`chunk_utf8_bytes`, and only that chunk: a fence spanning a cut is a
     rendering defect, but a lost tail is data loss, so the byte cap wins when
     the two conflict. This is reachable for input the character splitter itself
@@ -1042,28 +1055,47 @@ def split_markdown_bytes(text: str, max_bytes: int, *, reserve: int = 0) -> list
     if len(text.encode("utf-8")) <= budget:
         return [text]
 
-    limit = budget
+    out: list[str] = []
+    for chunk in _shrink_to_bytes(text, budget, budget):
+        if len(chunk.encode("utf-8")) <= budget:
+            out.append(chunk)
+            continue
+        # The ladder hands back whole a chunk with no more characters than the
+        # limit. Cut one still over on its own, from the larger of one character
+        # under its length and the floor, so the splitter cuts it by its own
+        # rules and seals a fence it cuts; a smaller limit for the whole text
+        # could cut lines in the chunks that fit.
+        start = max(_MIN_BYTE_SHRINK_LIMIT, len(chunk) - 1)
+        for piece in _shrink_to_bytes(chunk, budget, start, cut_worst=True):
+            if len(piece.encode("utf-8")) <= budget:
+                out.append(piece)
+            else:
+                out.extend(chunk_utf8_bytes(piece, budget))
+    return out
+
+
+def _shrink_to_bytes(text: str, budget: int, limit: int, *, cut_worst: bool = False) -> list[str]:
+    """Split *text* at a character *limit* shrunk until every chunk fits *budget* bytes.
+
+    It stops after ``_BYTE_SHRINK_ROUNDS`` re-splits, so a chunk can still measure
+    over. With *cut_worst* every new limit above the floor is also under the
+    worst chunk's own length, so that chunk is cut rather than handed back whole.
+    """
     chunks = split_markdown_safe(text, limit)
     for _ in range(_BYTE_SHRINK_ROUNDS):
-        widest = max(len(c.encode("utf-8")) for c in chunks)
-        if widest <= budget:
-            return chunks
-        if limit <= _MIN_BYTE_SHRINK_LIMIT:
+        worst = max(chunks, key=lambda c: len(c.encode("utf-8")))
+        widest = len(worst.encode("utf-8"))
+        if widest <= budget or limit <= _MIN_BYTE_SHRINK_LIMIT:
             break
         # Scale the character budget by how far the worst chunk overshot, and
         # always make progress: integer rounding on a near-miss could otherwise
         # reproduce the same limit and spin out the rounds for nothing.
         scaled = limit * budget // widest
+        if cut_worst:
+            scaled = min(scaled, len(worst) - 1)
         limit = max(_MIN_BYTE_SHRINK_LIMIT, min(scaled, limit - 1))
         chunks = split_markdown_safe(text, limit)
-
-    out: list[str] = []
-    for chunk in chunks:
-        if len(chunk.encode("utf-8")) <= budget:
-            out.append(chunk)
-        else:
-            out.extend(chunk_utf8_bytes(chunk, budget))
-    return out
+    return chunks
 
 
 def _lines(text: str) -> list[_Frag]:
@@ -1208,6 +1240,85 @@ def fence_line_safe_offset(text: str, offset: int) -> int:
     if partial and _DELIMITER_PREFIX_RE.match(text, offset):
         return line_start
     return offset
+
+
+def cut_head_fence_safe(text: str, limit: int) -> tuple[str, int]:
+    """The head of *text* in at most *limit* chars, with a fence the cut left open closed.
+
+    Returns ``(kept, carried)``: *kept* is the text to show and *carried* how many
+    characters of *text* it holds, so a caller's omission count stays exact. A cut
+    inside a fenced block ends with that block's closer on its own line, so the notice
+    a caller appends after it is not read as code. The closer is charged to *limit*:
+    *kept* is never longer than a bare ``text[:limit]``. A cut whose last line part
+    would open or close a block, as the fence reader reads it, moves to that line's
+    start; any other cut stays put.
+    """
+    if len(text) <= limit:
+        return text, len(text)
+    cut = max(0, limit)
+    while True:
+        line_start = text.rfind("\n", 0, cut) + 1
+        if line_start < cut:
+            fence: _Fence | None = None
+            for line, _full, _terminated in _lines(text[:line_start]):
+                fence = _advance(fence, line)
+            if (_advance(fence, text[line_start:cut]) is None) != (fence is None):
+                cut = line_start
+        kept = close_open_fence(text[:cut])
+        over = len(kept) - limit
+        if over <= 0:
+            return kept, cut
+        cut = max(0, cut - over)
+
+
+def cut_tail_fence_safe(text: str, limit: int) -> str:
+    """The tail of *text* in at most *limit* chars, reopening a fence the cut starts inside.
+
+    When the cut lands inside a fenced block that closes later in *text*, the block's
+    own opener line is put back in front of the tail, so the kept text never starts
+    with a closer that has no opener (which would turn everything after it into code).
+    A block that never closes is not reopened: its closer is not in the tail either.
+    The opener is charged to *limit*: the result is never longer than a bare
+    ``text[-limit:]``, and paying for it never moves the cut past the end of a line. A
+    cut that would split a delimiter line, or leave a line part that reads as one,
+    starts at the next line instead. Any other cut stays where ``text[-limit:]`` puts
+    it, so a long line keeps its tail. ``""`` when nothing fits.
+    """
+    if len(text) <= limit:
+        return text
+    # (line start, line end, role, index of the fence open before the line). Only
+    # "\n" ends a line, as in the fence reader, so the offsets line up with it.
+    lines: list[tuple[int, int, str, int | None]] = []
+    openers: list[str] = []
+    closed: set[int] = set()
+    pos = 0
+    fence: int | None = None
+    for segment, (line, role) in zip(text.split("\n"), iter_fence_lines(text)):
+        end = min(len(text), pos + len(segment) + 1)
+        lines.append((pos, end, role, fence))
+        if role == FENCE_OPEN:
+            openers.append(line)
+            fence = len(openers) - 1
+        elif role == FENCE_CLOSE and fence is not None:
+            closed.add(fence)
+            fence = None
+        pos = end
+    start = len(text) - max(0, limit)
+    index = 0
+    while start < len(text):
+        while lines[index][1] <= start:
+            index += 1
+        line_start, line_end, role, before = lines[index]
+        mid_line = start > line_start
+        if mid_line and (role in (FENCE_OPEN, FENCE_CLOSE) or _OPENER_LEAD.match(text, start)):
+            start = line_end
+            continue
+        prefix = openers[before] + "\n" if before in closed else ""
+        over = len(prefix) + len(text) - start - limit
+        if over <= 0:
+            return prefix + text[start:]
+        start = min(start + over, line_end)
+    return ""
 
 
 def rebalance_fenced_cuts(pieces: Sequence[str]) -> list[str]:

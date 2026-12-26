@@ -15,7 +15,7 @@ import { Card, CardTitle, Btn, Input, EmptyState, Badge } from './ui'
 import InfoTip from './InfoTip'
 import Clickable from './Clickable'
 import { useImeGuard } from '../hooks/useImeGuard'
-import { useConnected } from '../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 import { offlineProps } from '../utils/offline'
 import { recordEvent } from '../rum'
 
@@ -126,6 +126,7 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
   // while it is offline (offlineProps names why); opening the add form and the
   // repository link stay live.
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   const offlineVerb = i18nT('utils.offline.manage_apps')
 
   const { data, isLoading, isFetching, error: loadError, refetch } = useQuery({
@@ -444,7 +445,7 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
                 className={`text-muted hover:text-accent transition-colors opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 aria-disabled:cursor-not-allowed aria-disabled:[&>svg]:opacity-30 ${refreshMutation.isPending ? 'pointer-events-none opacity-30 [@media(hover:none)]:opacity-30' : '[@media(hover:none)]:opacity-100'}`}
                 onClick={() => { if (connected) refreshMutation.mutate(reg.repo) }}
                 aria-label={i18nT('components.registryManager.refresh_registry', { name: reg.label || reg.name || reg.repo })}
-                {...offlineProps(connected, offlineVerb, i18nT('components.registryManager.refresh_registry', { name: reg.label || reg.name || reg.repo }))}
+                {...offlineProps(connected, offlineVerb, i18nT('components.registryManager.refresh_registry', { name: reg.label || reg.name || reg.repo }), connecting)}
               >
                 <RefreshCw size={14} className={refreshMutation.isPending && refreshMutation.variables === reg.repo ? 'animate-spin' : ''} />
               </Clickable>
@@ -453,7 +454,7 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
                   className={`text-muted hover:text-danger transition-colors opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 aria-disabled:cursor-not-allowed aria-disabled:[&>svg]:opacity-30 ${mutation.isPending ? 'pointer-events-none opacity-30 [@media(hover:none)]:opacity-30' : '[@media(hover:none)]:opacity-100'}`}
                   onClick={() => handleRemove(reg.repo)}
                   aria-label={i18nT('components.registryManager.remove_registry', { name: reg.name })}
-                  {...offlineProps(connected, offlineVerb, i18nT('components.registryManager.remove_registry', { name: reg.name }))}
+                  {...offlineProps(connected, offlineVerb, i18nT('components.registryManager.remove_registry', { name: reg.name }), connecting)}
                 >
                   <Trash2 size={14} />
                 </Clickable>
@@ -524,7 +525,7 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
               className="border-border-strong bg-bg-elevated"
               onClick={handleAdd}
               disabled={mutation.isPending || !connected || listUnread}
-              {...offlineProps(connected, offlineVerb, i18nT('components.registryManager.add_registry'))}
+              {...offlineProps(connected, offlineVerb, i18nT('components.registryManager.add_registry'), connecting)}
             >
               {mutation.isPending ? i18nT('components.registryManager.adding') : i18nT('components.registryManager.add_registry')}
             </Btn>
@@ -541,7 +542,7 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
                 onClick={() => { if (connected) refreshMutation.mutate(undefined) }}
                 disabled={refreshMutation.isPending || !connected}
                 aria-label={i18nT('components.registryManager.sync_registry_apps')}
-                {...offlineProps(connected, offlineVerb, i18nT('components.registryManager.sync_registry_apps'))}
+                {...offlineProps(connected, offlineVerb, i18nT('components.registryManager.sync_registry_apps'), connecting)}
               >
                 <RefreshCw size={14} className={refreshMutation.isPending && !refreshMutation.variables ? 'animate-spin' : ''} />
                 {refreshMutation.isPending && !refreshMutation.variables ? i18nT('components.registryManager.syncing') : i18nT('components.registryManager.sync_apps')}

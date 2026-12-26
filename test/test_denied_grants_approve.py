@@ -16,6 +16,7 @@ import shlex
 import pytest
 from denied_commands_security_helpers import _own_address_probe_stays_local  # noqa: F401
 from denied_commands_security_helpers import _denied_by, _rule_pattern
+from named_cases_helpers import named_cases
 
 from kiro_crew import security
 
@@ -86,12 +87,6 @@ _FLOOR_FORMS = [
 ]
 
 
-@pytest.mark.parametrize("verb", _VERBS)
-@pytest.mark.parametrize("form", _FLOOR_FORMS)
-def test_every_real_run_is_refused_by_the_floor(form, verb):
-    assert _head(form.format(v=verb)) == _FLOOR
-
-
 # Every word the parser accepts between the program's name and the verb. The top-level
 # parser declares ``--verbose``/``-v`` (a count) and ``--no-jail`` (a switch); ``grants``
 # declares ``--port N``. No other option is accepted there, and none is abbreviated.
@@ -104,19 +99,13 @@ _ACCEPTED = [
     for tail in ("", " --yes", " -y")
 ]
 
-
-@pytest.mark.parametrize("verb", _VERBS)
-@pytest.mark.parametrize("form", _ACCEPTED)
-def test_every_form_the_parser_accepts_before_the_verb_is_refused(form, verb):
-    assert _head(form.format(v=verb)) == _FLOOR
-
-
 # ``pause`` and ``revoke`` only take access away and ``list`` reads, so the two rules do
 # not name them: the commands refuse an agent session themselves (``cli_grants_held``).
-@pytest.mark.parametrize("verb", ["pause", "revoke", "list"])
-@pytest.mark.parametrize("form", [*_ACCEPTED, *_FLOOR_FORMS])
-def test_the_verbs_the_rules_do_not_name_are_allowed_in_every_form(form, verb):
-    assert security.is_denied(form.format(v=verb)) is None
+_UNNAMED_VERB_RUNS = named_cases(
+    "test_the_verbs_the_rules_do_not_name_are_allowed_in_every_form",
+    "form, verb",
+    [(form, verb) for verb in ("pause", "revoke", "list") for form in [*_ACCEPTED, *_FLOOR_FORMS]],
+)
 
 
 # An inline program that imports the CLI and calls it is refused by the
@@ -140,8 +129,8 @@ def test_an_inline_program_calling_the_cli_is_refused_by_the_mint_floor(form, ve
     assert _denied_by(form.format(v=verb)) == "credential-exfil-kirocrew-token"
 
 
-@pytest.mark.parametrize("verb", _VERBS)
-@pytest.mark.parametrize(
+_INTERPRETER_PAYLOADS = named_cases(
+    "test_interpreter_payloads_are_refused_by_the_argv_row",
     "form",
     [
         # (a) the words as adjacent quoted argv elements.
@@ -164,8 +153,6 @@ def test_an_inline_program_calling_the_cli_is_refused_by_the_mint_floor(form, ve
         "'kiro_crew','grants','{v}','greq_1'])" + Q,
     ],
 )
-def test_interpreter_payloads_are_refused_by_the_argv_row(form, verb):
-    assert _denied_by(form.format(v=verb)) == _RULE_ARGV
 
 
 _PREP = (
@@ -435,25 +422,26 @@ _DQ = Q + _CMD + Q
 
 # ``run`` and ``call`` in front of the quoted command are English, not a call: an
 # agent has to be able to tell the owner which command to type.
-@pytest.mark.parametrize("verb", _VERBS)
-@pytest.mark.parametrize(
-    "form",
+_PROSE_BEFORE_THE_COMMAND = named_cases(
+    "test_prose_that_says_run_or_call_before_the_quoted_command_is_allowed",
+    "form, verb",
     [
-        _PREP + " --commit -m " + Q + "docs(grants): tell the owner to run " + _SQ + Q + " -- x.md",
-        "git commit -m " + Q + "fix(cli): call " + _SQ + " only from a terminal" + Q,
-        "gh pr comment 9332 --body 'The app is waiting: please run " + _DQ + " yourself.'",
-        "echo 'Run " + _DQ + " in your own terminal.'",
-        "gh pr create --title " + Q + "feat(cli): run " + _SQ + " from a terminal" + Q,
-        "echo Run " + _DQ + " in your own terminal.",
-        "echo 'please rerun " + _DQ + "'",
+        (form, verb)
+        for verb in _VERBS
+        for form in (
+            f"{_PREP} --commit -m {Q}docs(grants): tell the owner to run {_SQ}{Q} -- x.md",
+            "git commit -m " + Q + "fix(cli): call " + _SQ + " only from a terminal" + Q,
+            "gh pr comment 9332 --body 'The app is waiting: please run " + _DQ + " yourself.'",
+            "echo 'Run " + _DQ + " in your own terminal.'",
+            "gh pr create --title " + Q + "feat(cli): run " + _SQ + " from a terminal" + Q,
+            "echo Run " + _DQ + " in your own terminal.",
+            "echo 'please rerun " + _DQ + "'",
+        )
     ],
 )
-def test_prose_that_says_run_or_call_before_the_quoted_command_is_allowed(form, verb):
-    assert security.is_denied(form.format(v=verb)) is None
 
-
-@pytest.mark.parametrize("verb", _VERBS)
-@pytest.mark.parametrize(
+_EXECUTING_CALLS = named_cases(
+    "test_a_string_handed_to_an_executing_call_is_refused",
     "form",
     [
         "python3 -c 'import os; os.system(" + _DQ + ")'",
@@ -467,13 +455,11 @@ def test_prose_that_says_run_or_call_before_the_quoted_command_is_allowed(form, 
         "python3 - <<'EOF'\nimport os\nos.system('" + _NAME + ' grants "{v}" x' + "')\nEOF",
     ],
 )
-def test_a_string_handed_to_an_executing_call_is_refused(form, verb):
-    assert _denied_by(form.format(v=verb)) == _RULE_ARGV
 
 
 # cmd.exe's ``call <command>`` runs the command; the floor reads it as a run.
-@pytest.mark.parametrize("verb", _VERBS)
-@pytest.mark.parametrize(
+_CMD_CALLS = named_cases(
+    "test_a_cmd_call_of_the_command_is_refused_by_the_floor",
     "form",
     [
         "call " + _NAME + " grants {v} greq_1",
@@ -481,22 +467,33 @@ def test_a_string_handed_to_an_executing_call_is_refused(form, verb):
         "cmd /c call " + _NAME + " grants {v} greq_1",
     ],
 )
-def test_a_cmd_call_of_the_command_is_refused_by_the_floor(form, verb):
+
+
+@pytest.mark.parametrize("verb", _VERBS)
+@pytest.mark.parametrize(
+    "form",
+    [
+        *named_cases("test_every_real_run_is_refused_by_the_floor", "form", _FLOOR_FORMS),
+        *named_cases(
+            "test_every_form_the_parser_accepts_before_the_verb_is_refused", "form", _ACCEPTED
+        ),
+        *_CMD_CALLS,
+    ],
+)
+def test_every_run_of_the_command_is_refused_by_the_floor(form, verb):
     assert _head(form.format(v=verb)) == _FLOOR
 
 
 # The two searches the scope review listed stay refused: the first spells a sink
 # before the string, the second the three quoted words.
-@pytest.mark.parametrize("verb", _VERBS)
-@pytest.mark.parametrize(
+_SINK_SEARCHES = named_cases(
+    "test_a_search_for_the_sink_or_argv_spelling_is_refused",
     "form",
     [
         "grep -rn " + Q + "system('" + _NAME + " grants {v}" + Q + " test/",
         "rg -n " + Q + "'" + _NAME + "', 'grants', '{v}'" + Q + " test/ docs/",
     ],
 )
-def test_a_search_for_the_sink_or_argv_spelling_is_refused(form, verb):
-    assert _denied_by(form.format(v=verb)) == _RULE_ARGV
 
 
 _LATER = Q + " -m " + Q + "The owner then types " + _CMD + " in a terminal" + Q
@@ -504,25 +501,34 @@ _LATER = Q + " -m " + Q + "The owner then types " + _CMD + " in a terminal" + Q
 
 # No letter or digit stands before a sink. The tail of a longer word is not one, in
 # the command as written and in the gate's view of its words with the quotes stripped.
-@pytest.mark.parametrize("verb", _VERBS)
-@pytest.mark.parametrize(
-    "form",
+_LONGER_WORD_TAILS = named_cases(
+    "test_the_tail_of_a_longer_word_is_not_a_sink",
+    "form, verb",
     [
-        "git commit -m " + Q + "Fix the subsystem's prompt" + _LATER,
-        "git commit -m " + Q + "Fix the filesystem's cache" + _LATER,
-        "git commit -m " + Q + "Fix the ecosystem's docs" + _LATER,
-        "git commit -m " + Q + "say rerun " + Q + "x" + Q + " first" + _LATER,
-        "git commit -m " + Q + "say recall " + Q + "x" + Q + " first" + _LATER,
-        "echo 'we rerun(" + _DQ + ") here'",
-        "echo 'we recall(" + _DQ + ") here'",
+        (form, verb)
+        for verb in _VERBS
+        for form in (
+            "git commit -m " + Q + "Fix the subsystem's prompt" + _LATER,
+            "git commit -m " + Q + "Fix the filesystem's cache" + _LATER,
+            "git commit -m " + Q + "Fix the ecosystem's docs" + _LATER,
+            "git commit -m " + Q + "say rerun " + Q + "x" + Q + " first" + _LATER,
+            "git commit -m " + Q + "say recall " + Q + "x" + Q + " first" + _LATER,
+            "echo 'we rerun(" + _DQ + ") here'",
+            "echo 'we recall(" + _DQ + ") here'",
+        )
     ],
 )
-def test_the_tail_of_a_longer_word_is_not_a_sink(form, verb):
+
+
+@pytest.mark.parametrize(
+    ("form", "verb"), [*_UNNAMED_VERB_RUNS, *_PROSE_BEFORE_THE_COMMAND, *_LONGER_WORD_TAILS]
+)
+def test_what_the_two_rules_do_not_name_is_allowed(form, verb):
     assert security.is_denied(form.format(v=verb)) is None
 
 
-@pytest.mark.parametrize("verb", _VERBS)
-@pytest.mark.parametrize(
+_WHOLE_SINK_NAMES = named_cases(
+    "test_a_whole_sink_name_is_still_a_sink",
     "form",
     [
         "python3 -c 'import os; os.system(" + _DQ + ")'",
@@ -540,7 +546,13 @@ def test_the_tail_of_a_longer_word_is_not_a_sink(form, verb):
         "python3 -c 'import subprocess as sub_process; sub_process.run(" + _DQ + ", shell=True)'",
     ],
 )
-def test_a_whole_sink_name_is_still_a_sink(form, verb):
+
+
+@pytest.mark.parametrize("verb", _VERBS)
+@pytest.mark.parametrize(
+    "form", [*_INTERPRETER_PAYLOADS, *_EXECUTING_CALLS, *_SINK_SEARCHES, *_WHOLE_SINK_NAMES]
+)
+def test_every_spawn_and_sink_spelling_is_refused_by_the_argv_row(form, verb):
     assert _denied_by(form.format(v=verb)) == _RULE_ARGV
 
 

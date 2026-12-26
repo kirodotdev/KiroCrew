@@ -87,13 +87,15 @@ _SETTLED_TEXT = {
 }
 #: No report names the server. That is not proof it is absent: some hosts report
 #: none of their servers, and a name may be misspelt. So the text sends the model
-#: to its tool list and never says the server is missing.
+#: to its tool list and never says the server is missing. A host that loads tools
+#: on demand lists none of them until loaded, hence the load step (in both texts).
 _UNKNOWN_TEXT = (
     "Kiro Crew has no report of an MCP server named {server} in this session{hint}. "
     "That does not mean it is missing: {why}. Check your tool list: if the server's "
-    "tools are there, use them. If the name was misspelt, call this again with the "
-    "right one. Otherwise tell the user you cannot see that server in this session. "
-    "Do not say it does not exist."
+    "tools are there, use them; if your tool list lacks them, load them as the "
+    "[TOOL NAMES] block says first. If the name was misspelt, call this again with "
+    "the right one. Otherwise tell the user you cannot see that server in this "
+    "session. Do not say it does not exist."
 )
 #: Why no report names the server: the host may report none, or (the second) Kiro
 #: Crew kept some of its reports out at its bound and says how many.
@@ -109,8 +111,10 @@ _TIMED_OUT_TEXT = (
 )
 _UNREADABLE_TEXT = (
     "Kiro Crew could not read this session's MCP servers{why}. Check your tool "
-    "list: if the server's tools are there, use them; if not, tell the user the "
-    "server is not ready yet and that they can ask again in a moment."
+    "list: if the server's tools are there, use them; if your tool list lacks "
+    "them, load them as the [TOOL NAMES] block says first; if they are still not "
+    "there, tell the user the server is not ready yet and that they can ask again "
+    "in a moment."
 )
 
 

@@ -577,13 +577,15 @@ class TestOverlappingRunCannotEatTheCancel:
 
 
 class TestCommandOutputUsesLocaleDecoding:
-    """A cron's output must not be UTF-8-decoded with replacement.
+    """A cron's output must not be pinned to UTF-8 with replacement.
 
     A command cron runs an ARBITRARY command, so its output carries the host's
     encoding. ``encoding="utf-8", errors="replace"`` turns every non-UTF-8 byte
     into U+FFFD before the output is persisted and delivered -- the original byte
     is gone, so this is irreversible corruption of the thing the user asked to
-    see, not a display quirk.
+    see, not a display quirk. An ungranted script run is read as bytes instead,
+    and ``_script_text`` puts U+FFFD only in a line that neither UTF-8 nor the
+    locale's encoding reads.
     """
 
     @pytest.fixture

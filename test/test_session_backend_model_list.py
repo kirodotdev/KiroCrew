@@ -61,7 +61,11 @@ async def test_backend_param_serves_that_backends_list_under_a_kiro_default(monk
         body = await resp.json()
 
     assert resp.status == 200
-    assert body == claude_rows
+    # The [1m] row is one the wake judge's pin refuses at save, so the list marks it.
+    assert body == [
+        {"model_name": "auto"},
+        {"model_name": "global.anthropic.claude-opus-5-5[1m]", "judge_pinnable": False},
+    ]
 
 
 @pytest.mark.asyncio
@@ -76,14 +80,15 @@ async def test_backend_param_refuses_a_backend_this_build_cannot_select(monkeypa
 
 @pytest.mark.parametrize(
     ("configured", "requested", "bundle_list"),
-    [("claude", "kas", True), ("kas", "kiro", False)],
+    [("claude", "kas", True), ("kas", "kiro", True)],
 )
 @pytest.mark.asyncio
 async def test_backend_param_takes_the_bundle_route_of_the_requested_backend(
     monkeypatch, configured, requested, bundle_list
 ):
     """The KAS bundle route is decided for the backend the list is FOR: a kas session
-    under a claude default runs the bundle, a kiro-cli one under a kas default does not."""
+    under a claude default runs the bundle, and so does a stored kiro-cli pick, which runs
+    on KAS."""
     monkeypatch.setattr(
         agents.KiroCrewConfig,
         "load",

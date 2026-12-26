@@ -24,7 +24,7 @@ import re
 import shlex
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from kiro_crew import agent as agent_mod
 from kiro_crew import platform_compat
@@ -469,6 +469,41 @@ def _hook_document_action(action: object, *, index: int, entry: object = None) -
         _document_rejected(f"action.{payload_key}", payload, f"{payload_key} too long", entry)
         return None
     return {"type": action_type, payload_key: payload}
+
+
+def declares_pre_tool_use_hook(hooks: object) -> bool:
+    """Whether a spec's *hooks* field, as written, declares an enabled ``preToolUse`` hook.
+
+    Read from the declaration, not from what a conversion kept, so no cap, length
+    limit or matcher rule applies. Object form: a ``preToolUse`` list holding an
+    object with a non-empty string ``command``. Document form: a trigger that
+    :func:`_hook_document_from_document`'s normalization reads as ``PreToolUse``,
+    ``enabled`` not ``false`` and a ``command`` action with a non-empty command; a
+    ``confirm: true`` document counts.
+    """
+    if isinstance(hooks, dict):
+        entries = hooks.get("preToolUse")
+        return isinstance(entries, list) and any(
+            isinstance(e, dict) and isinstance(e.get("command"), str) and e["command"].strip()
+            for e in entries
+        )
+    if not isinstance(hooks, list):
+        return False
+    for doc in hooks:
+        if not isinstance(doc, dict) or doc.get("enabled") is False:
+            continue
+        raw = doc.get("trigger")
+        trigger = _KAS_TRIGGER_CANONICAL.get(raw.lower()) if isinstance(raw, str) else None
+        action = doc.get("action")
+        if (
+            _event_for_hook_trigger(trigger) == "preToolUse"
+            and isinstance(action, dict)
+            and action.get("type") == "command"
+            and isinstance(action.get("command"), str)
+            and action["command"].strip()
+        ):
+            return True
+    return False
 
 
 def _hook_document_from_document(
@@ -1221,41 +1256,76 @@ def _windows_cmd_prefix() -> str:
     return f'{platform_compat.trusted_system_bin_quiet("cmd") or "cmd"} /d /c "'
 
 
+def _windows_bash_prefix() -> str | None:
+    """How :func:`_spec_hook_command` opens a Windows ``.sh`` script, or ``None``.
+
+    System32's ``cmd.exe`` calls Git for Windows' ``bin\\bash.exe`` under one of its fixed
+    install roots, never a ``bash`` found on ``PATH`` or in the working directory (System32's
+    own ``bash.exe`` is the WSL launcher). ``call`` stops cmd.exe from stripping the first
+    and last quote of what follows ``/c``, so both quoted paths reach bash whole.
+    """
+    cmd = platform_compat.trusted_system_bin_quiet("cmd")
+    if cmd is None:
+        return None
+    for directory in platform_compat._WINDOWS_GIT_DIRS:
+        bash = str(PureWindowsPath(directory).parent / "bin" / "bash.exe")
+        if os.path.isfile(bash) and os.access(bash, os.X_OK):
+            return f'{cmd} /d /c call "{bash}" "'
+    return None
+
+
 def _spec_hook_command(path: str) -> str:
     """The command a validated hook *path* is written into a kiro-cli spec as.
 
     kiro-cli runs it through ``$SHELL -c`` on POSIX, so there it is shell-quoted. On
     Windows kiro-cli runs it through ``cmd.exe /d /s /c`` (engine v3) or ``powershell
-    -Command`` (v2), and Kiro Crew through ``%ComSpec% /c``. A path with a space is
-    handed to System32's ``cmd.exe /d /c`` double-quoted, the one form all three run as
-    the one program it names; any other Windows path is written as it is.
+    -Command`` (v2), and Kiro Crew through ``%ComSpec% /c``. A ``.sh`` script is handed
+    to Git for Windows' bash (:func:`_windows_bash_prefix`): cmd.exe would open it through
+    the file association, which gives the script neither the event on stdin nor its exit
+    code. Without that bash it is written like any other path, with a warning. A path with
+    a space is handed to System32's ``cmd.exe /d /c`` double-quoted, the one form all three
+    run as the one program it names; any other Windows path is written as it is.
     """
     if not platform_compat.IS_WINDOWS:
         return shlex.quote(path)
+    if path.lower().endswith(".sh"):
+        prefix = _windows_bash_prefix()
+        if prefix is not None:
+            return f'{prefix}{path}"'
+        agent_mod.logger.warning(
+            "kiro_hooks: %s is a shell script but System32's cmd.exe or Git for Windows' bash "
+            "in its install folder is missing, so Windows opens it by file association: it "
+            "gets no hook event and its exit code is not read",
+            agent_mod._hook_diagnostic(path),
+        )
     if " " not in path:
         return path
     return f'{_windows_cmd_prefix()}{path}"'
 
 
 def _spec_hook_script(command: str) -> str:
-    """A spec hook's *command* with :func:`_spec_hook_command`'s Windows ``cmd.exe`` form read back.
+    """A spec hook's *command* with each Windows form :func:`_spec_hook_command` writes read back.
 
     Applied to an agent spec's own hooks only, so a ``~/.kiro/hooks/*.json`` file or a
     Hooks-page hook that names an autoimported script by exactly its path still matches
-    the spec's copy when that absolute path, an existing file, has a space. Every other command
-    comes back as it is.
+    the spec's copy when that absolute path, an existing file, has a space or is a ``.sh``
+    script. Every other command comes back as it is.
     """
     if platform_compat.IS_WINDOWS and command.endswith('"'):
-        prefix = _windows_cmd_prefix()
-        inner = command[len(prefix) : -1]
-        if (
-            command.startswith(prefix)
-            and " " in inner
-            and os.path.isabs(inner)
-            and not _hook_command_reaches_a_share(inner)
-            and os.path.isfile(inner)
-        ):
-            return inner
+        bash_prefix = _windows_bash_prefix()
+        for prefix in (_windows_cmd_prefix(), bash_prefix):
+            if prefix is None or not command.startswith(prefix):
+                continue
+            inner = command[len(prefix) : -1]
+            # Each form wraps only the paths the writer gives it.
+            written = inner.lower().endswith(".sh") if prefix == bash_prefix else " " in inner
+            if (
+                written
+                and os.path.isabs(inner)
+                and not _hook_command_reaches_a_share(inner)
+                and os.path.isfile(inner)
+            ):
+                return inner
     return command
 
 

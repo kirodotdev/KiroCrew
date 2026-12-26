@@ -2,13 +2,12 @@
  * Capture page: the conductor mode Board's Status view with the worker guidance
  * chip, and its popover once opened.
  *
- * Two guidance files (one usable, one missing its description) and one
- * conductor.md. `?ticked=1` starts with the usable file allowed; `?theme=light`
- * for the light palette. The panel and the chip are the real components; only
+ * Three guidance files (a workspace one hiding a global one of the same name, a
+ * usable global one, and one missing its description) and one conductor.md.
+ * `?theme=light` for the light palette. The panel and the chip are the real components; only
  * the crew list, the board, the summary and the guidance reads are fixtures.
  *
- * `?scene=steering`: both files usable, one allowed and the default, and the
- * popover's "See steering in this chat" link does what SidePanel's handler does:
+ * `?scene=steering`: every file usable, and the popover's "See steering in this chat" link does what SidePanel's handler does:
  * it asks for the steering list to be brought into view (when this build has that
  * request) and switches the frame to the real Context breakdown tab, whose
  * steering list sits below a several-turn breakdown.
@@ -23,7 +22,7 @@ import { initI18n } from '../src/i18n/all'
 import { sseSlots } from '../src/store/dashboardSlice'
 import ConductorModeCrewPanel from '../src/pages/chat/command-center/ConductorModeCrewPanel'
 import { ContextBreakdownTab } from '../src/pages/ContextBreakdownPanel'
-import { PREVIEW_CONDUCTOR_WORKER_GUIDANCE } from '../src/utils/previewFlags'
+import { noteFeaturePreviewLockKnown } from '../src/utils/editionLocks'
 import '../src/index.css'
 
 // The reveal request exists only on builds that have it; a glob over a missing
@@ -34,7 +33,8 @@ const requestSteeringReveal = Object.values(revealModules)[0]?.requestSteeringRe
 const params = new URLSearchParams(location.search)
 const steeringScene = params.get('scene') === 'steering'
 document.documentElement.setAttribute('data-theme', params.get('theme') === 'light' ? 'light' : 'dark')
-localStorage.setItem(PREVIEW_CONDUCTOR_WORKER_GUIDANCE, '1')
+// The guidance chips draw where conductor mode is offered, known once the edition lock is.
+noteFeaturePreviewLockKnown()
 
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString()
 const BOARD = {
@@ -52,17 +52,20 @@ const BOARD = {
 const WORKERS = [
   { key: 'w-poster', title: 'Opening poster', agent: 'kirocrew-worker', status: 'working', group: 'working', last_activity: ago(1), ledger_item: 'it_poster', created_by: 'root' },
 ]
-let guidance = {
+const guidance = {
   files: [
-    { name: 'test-writer', description: 'Writes and runs the tests for a change.', path: '/home/me/project/.kiro/crew/workers/test-writer.md', layer: 'project', ignored_keys: [], error: '' },
+    { name: 'docs-writer', description: 'Updates the user docs when behaviour changes.', path: '/home/me/.kiro/crew/workers/docs-writer.md', layer: 'global', ignored_keys: [], error: '', hides: '' },
+    { name: 'test-writer', description: 'Writes and runs the tests for a change.', path: '/home/me/project/.kiro/crew/workers/test-writer.md', layer: 'project', ignored_keys: [], error: '', hides: '/home/me/.kiro/crew/workers/test-writer.md' },
     steeringScene
-      ? { name: 'reviewer', description: 'Reviews a diff before it ships.', path: '/home/me/.kiro/crew/workers/reviewer.md', layer: 'global', ignored_keys: [], error: '' }
-      : { name: 'reviewer', description: '', path: '/home/me/.kiro/crew/workers/reviewer.md', layer: 'global', ignored_keys: [], error: 'no_description' },
+      ? { name: 'reviewer', description: 'Reviews a diff before it ships.', path: '/home/me/.kiro/crew/workers/reviewer.md', layer: 'global', ignored_keys: [], error: '', hides: '' }
+      : { name: 'reviewer', description: '', path: '/home/me/.kiro/crew/workers/reviewer.md', layer: 'global', ignored_keys: [], error: 'no_description', hides: '' },
   ],
   omitted: 0,
   rules: ['/home/me/.kiro/crew/conductor.md'],
-  allowed: params.get('ticked') === '1' || steeringScene ? ['test-writer'] : [],
-  default: steeringScene ? 'test-writer' : '',
+  rule_layers: [
+    { layer: 'global', path: '/home/me/.kiro/crew/conductor.md', state: 'found' },
+    { layer: 'project', path: '/home/me/project/.kiro/crew/conductor.md', state: 'missing' },
+  ],
   workspace: '/home/me/project',
 }
 const BLOCKS = [
@@ -108,7 +111,6 @@ Object.assign(api, {
   crewBoard: async () => BOARD,
   sessionSummary: async () => ({ enabled: false, stale: false, intents: [], constraints: [], generated_at: null, user_turns: null, last_activity: null }),
   workerGuidance: async () => guidance,
-  setWorkerGuidance: async (_c: string, allowed: string[], fallback: string) => { guidance = { ...guidance, allowed, default: fallback }; return guidance },
   telemetryContextTrace: async () => TRACE,
   chatSlotSelectionCapabilities: async () => ({ known: true, backend: '' }),
   chatSlotSteering: async () => STEERING,

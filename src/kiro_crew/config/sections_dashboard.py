@@ -32,10 +32,99 @@ EXTERNAL_TERMINAL_APPS: tuple[str, ...] = (
     "xfce4-terminal",
 )
 
-# The values ``dashboard.default_approval_mode`` takes: the mode a plain chat the
-# owner starts from the dashboard opens on (``dashboard.chat_default_mode``).
-# ``yolo`` is process-wide, never one chat's start mode.
-DEFAULT_APPROVAL_MODES: tuple[str, ...] = ("normal", "trust_reads", "trust")
+# The modes ``dashboard.default_approval_mode`` can turn on: the picker's "All
+# chats" mode, which a plain chat the owner starts from the dashboard opens on
+# (``dashboard.chat_default_mode``) and which every open chat the owner drives
+# takes when it is set (``dashboard.mode_scope``). ``yolo`` is set in
+# Settings > Security, never as All chats.
+DEFAULT_APPROVAL_MODES: tuple[str, ...] = ("normal", "trust_reads", "approve_for_me", "trust")
+# All chats is off: no pill is lit, new chats open on Normal, and no open chat is
+# changed. Pressing the lit pill stores it; a config with no value reads as it.
+ALL_CHATS_OFF = "off"
+# Normal turned on for all chats by a press. Stored apart from a bare "normal",
+# which every config saved before ``off`` existed holds as the old default (a
+# full save writes each field), so a bare "normal" reads as off.
+ALL_CHATS_NORMAL = "normal_all_chats"
+# Every value ``dashboard.default_approval_mode`` stores.
+ALL_CHATS_VALUES: tuple[str, ...] = (
+    ALL_CHATS_OFF,
+    ALL_CHATS_NORMAL,
+    *(mode for mode in DEFAULT_APPROVAL_MODES if mode != "normal"),
+)
+# What the picker and ``PUT /api/dashboard/config`` name: ``off`` or a mode.
+ALL_CHATS_CHOICES: tuple[str, ...] = (ALL_CHATS_OFF, *DEFAULT_APPROVAL_MODES)
+
+
+def all_chats_stored(choice: str) -> str:
+    """The stored value for *choice* (``off`` or a mode): Normal is its own token."""
+    return ALL_CHATS_NORMAL if choice == "normal" else choice
+
+
+def all_chats_choice(stored: str) -> str:
+    """The picker's name for a stored value: ``off`` or the mode that is on."""
+    return "normal" if stored == ALL_CHATS_NORMAL else stored
+
+
+# Feature previews that run only while each preview they name is on too. The
+# stored switches are never changed for it: a dependent whose prerequisite is off
+# stays saved and reads as off (``edition_locks.preview_on``) until the person
+# turns the prerequisite on. ``PREVIEW_REQUIRES`` in
+# ``website/src/utils/previewFlags.ts`` is the dashboard's copy, and
+# test_feature_previews_config.py pins the two equal.
+#: A renamed Feature Preview: a config that saved the old name reads as the new one
+#: (``loader_builders._feature_previews``), so the person's switch survives.
+LEGACY_FEATURE_PREVIEW_ALIASES: dict[str, str] = {"channel_servers": "slack_v2"}
+
+FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
+    "slack_v2": ("mcp_events",),
+}
+
+#: Feature previews that read as on while the config does not name them. A person's
+#: own ``false`` still turns one off, and an LTS build still reads every preview as
+#: off (``edition_locks.feature_previews``). The dashboard reads the loaded value
+#: from the config, so it has no copy of this list. ``installed_app_crew_api`` is
+#: on by the owner's decision in docs/decisions (an App that declares no
+#: ``permissions.crewApi`` gets no grant, so it changes nothing for one).
+FEATURE_PREVIEW_DEFAULT_ON: tuple[str, ...] = ("installed_app_crew_api",)
+
+#: Feature previews that read as off while a config layer cannot be read, since it may
+#: hold the owner's ``false`` (``edition_locks.effective_previews``): each default-on one,
+#: and ``ask_kiro_crew``, whose desktop app holds a global shortcut on this answer.
+FEATURE_PREVIEW_NEEDS_WHOLE_CONFIG: tuple[str, ...] = (
+    *FEATURE_PREVIEW_DEFAULT_ON,
+    "ask_kiro_crew",
+)
+
+
+def previews_replacing_non_object(previews: dict) -> dict:
+    """*previews* as it replaces a stored ``dashboard.feature_previews`` that is not an object.
+
+    Such a value reads as every preview off (``loader_builders._feature_previews``), so
+    each ``FEATURE_PREVIEW_DEFAULT_ON`` name the new map does not set, under its own or
+    an older name, is set to ``false`` and keeps reading as off.
+    """
+    named = set(previews) | {
+        new for old, new in LEGACY_FEATURE_PREVIEW_ALIASES.items() if old in previews
+    }
+    return {
+        **{name: False for name in FEATURE_PREVIEW_DEFAULT_ON if name not in named},
+        **previews,
+    }
+
+
+def dashboard_replacing_non_object(dashboard: dict) -> dict:
+    """*dashboard* as it replaces a stored ``dashboard`` section that is not an object.
+
+    Such a section reads as every default-on preview off, so the new map's
+    ``feature_previews`` keeps them off: a map there goes through
+    :func:`previews_replacing_non_object`, an absent one becomes each of them ``false``
+    and any other value is kept, since it reads as off already.
+    """
+    previews = dashboard.get("feature_previews", {})
+    if not isinstance(previews, dict):
+        return dashboard
+    return {**dashboard, "feature_previews": previews_replacing_non_object(previews)}
+
 
 # The local editors the Markdown panel's "Open in <editor>" row can target
 # (``dashboard.remote_editor.editor``). Each id is the URL scheme of an editor
@@ -66,23 +155,33 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # and every permissions.browser verb.
     "app_browser_sdk",
     "artifact_deploy",
+    # Has server behavior: dashboard.handlers.computer_use_desktop_agent refuses a new
+    # ask while it is off, and its State tells the desktop app whether to offer the panel.
+    "ask_kiro_crew",
+    # Has server behavior: dashboard.handlers.automations answers GET /api/automations
+    # (the read-only Automations tab of Customize) only while it is on.
+    "automations",
+    # Has server behavior: kiro_crew.background_compaction_scope.preview_on turns on
+    # background compaction for KAS dashboard chats (not cron) and stops Crew's own
+    # threshold compaction on them.
+    "background_compaction",
     "bot_chat_app_tools",
+    # Has server behavior: kiro_crew.channel_host.bot_messaging.preview_on gates bot
+    # messaging whole: its server's start, its /v1/crew/bot-messaging routes and its tools.
+    "bot_messaging",
     "bridge_approvals",
     "chat_runtime_sharing",
-    # Has server behavior: kiro_crew.worker_guidance.enabled gates every guidance
-    # file read, conductor.md, work_dispatch(guidance=) and the chat's guidance route.
-    "conductor_worker_guidance",
     # Has server behavior: kiro_crew.connected_computers.flag gates enrollment,
     # the connector socket, the chat choice and every start on it.
     "connected_computers",
+    "crew_api_data",
     # Has server behavior: kiro_crew.auth.login.endpoints asks the edition for its
     # IAM Identity Center sign-in profiles only while it is on.
     "crew_client",
     "crew_oauth",
     "crew_reply_status",
-    "dashboard_stale_fields",
-    "dashboard_stale_wake",
     "explore",
+    "first_run_cards",
     "folder_conductor",
     # Has server behavior: edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) gates an
     # installed App's Crew API grant: making it, its token exchange and every use of its
@@ -91,18 +190,24 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.acp.kas_engine_subagents.kas_subagents_preview_on
     # mounts the engine's sub-agent tool on a KAS chat's default agent.
     "kas_subagents",
+    # Has server behavior: the base of every native MCP integration. At gateway
+    # start, kiro_crew.channel_host.auto_boot runs an events shim for a Bot whose
+    # harness has no MCP events; the previews FEATURE_PREVIEW_REQUIRES names run
+    # only while it is on.
+    "mcp_events",
     # Has server behavior: kiro_crew.pod_host_sign_in lends a pod's bundled KAS
     # engine this host's Crew sign-in (access tokens only) while it is on.
     "pod_host_sign_in",
     "remote_crew_chat",
     "session_environments",
     "session_harness",
+    # Has server behavior: kiro_crew.channel_host.boot starts the Slack v2 servers
+    # (channel_servers.servers) at gateway start only while it and mcp_events are on.
+    "slack_v2",
     "visual_refresh",
-    "webhooks",
     # Has server behavior: kiro_crew.widgets_preview gates `widgets` on
     # dashboard_save (schema, tool and save route) and the guide agents read.
     "widgets",
-    "worker_grill",
 )
 
 
@@ -335,10 +440,9 @@ class DashboardConfig:
             "Session-less internal calls",
             "What the gateway does with an internal call that names no session and comes "
             "from a process it cannot place outside the agent sandbox. 'log' admits it and "
-            "writes a security log row (one per caller and path every 10 minutes; an "
-            "'unchecked' row means the check was skipped while busy, so that caller is "
-            "not yet shown clear); "
-            "'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of "
+            "writes a security log row (one per caller and path every 10 minutes); "
+            "'enforce' refuses it. A caller whose process cannot be identified at all is "
+            "refused in both. Stays 'log' until the log shows no Kiro Crew tool of "
             "this shape. Takes effect on the next call; no restart.",
             enum=["log", "enforce"],
         ),
@@ -390,18 +494,19 @@ class DashboardConfig:
         ),
     )
     feature_previews: dict = field(
-        default_factory=dict,
+        default_factory=lambda: dict.fromkeys(FEATURE_PREVIEW_DEFAULT_ON, True),
         metadata=_meta(
             "Feature previews",
             "Which unreleased dashboard features are turned on under Settings > "
             "Developer > Feature previews, by name, each true or false. Kept here "
             "so a switch stays as set on every browser, device and dashboard "
-            "address of this gateway. A name that is absent reads as off. Takes "
+            "address of this gateway. A name that is absent reads as off, except "
+            "installed_app_crew_api, which reads as on until it is set false. Takes "
             "effect on the next dashboard read; no restart.",
             properties={
                 name: {
                     "type": "boolean",
-                    "default": False,
+                    "default": name in FEATURE_PREVIEW_DEFAULT_ON,
                     "x-meta": {
                         "label": f"Feature preview: {name}",
                         "help": f"Turn on the '{name}' feature preview.",
@@ -509,9 +614,10 @@ class DashboardConfig:
             "Refresh Auto Titles",
             "Re-examine a session's auto-generated title as the conversation "
             "goes on, on the schedule set by title_refresh_every_turns. Off keeps "
-            "the first auto title: the only refresh left is the one after the "
-            "first turn for a title that began as a bare link, a ticket key or "
-            "the truncated first message. Takes effect on the next turn; no restart.",
+            "the first auto title: the only refresh left is one for a title that "
+            "began as a bare link, a ticket key or the truncated first message. It "
+            "comes after the first turn, or after a later one when the model found "
+            "no topic in the first. Takes effect on the next turn; no restart.",
         ),
     )
     title_refresh_every_turns: int = field(
@@ -620,13 +726,14 @@ class DashboardConfig:
             "Seconds the gateway's event loop may go silent before it dumps all "
             "thread stacks and exits. Leave unset for the automatic default: "
             "25 seconds for desktop/foreground launches and 90 seconds for a "
-            "managed systemd/launchd service. An explicit value overrides both. "
+            "managed systemd/launchd service, a pod, or a gateway whose own "
+            "supervisor sets KIROCREW_SUPERVISED=1. An explicit value overrides the "
+            "automatic choice. "
             "Raise it on a host that does heavy subprocess work (long builds, "
             "test suites, many child reaps), which can wedge the loop briefly "
-            "without being genuinely dead. Clamped to 10s..300s. The desktop app's "
-            "liveness probe kills after about a minute independently, so a value "
-            "above that only takes effect for a headless gateway — the desktop "
-            "probe wins first and the stack dump is lost.",
+            "without being genuinely dead. Clamped to 10s..300s. The desktop app "
+            "waits up to about five minutes before it restarts a silent gateway "
+            "(about one minute on a Windows source install).",
             restart=True,
         ),
     )
@@ -680,17 +787,21 @@ class DashboardConfig:
         ),
     )
     default_approval_mode: str = field(
-        default="normal",
+        default=ALL_CHATS_OFF,
         metadata=_meta(
-            "New chats start on",
-            "Approval mode a plain chat you start from the dashboard opens on: "
-            "'normal' asks before each tool; 'trust_reads' runs read-only tools "
-            "and read-only shell commands without asking; 'trust' runs tools without "
-            "asking and answers block-rule override cards, as picking Trust in the chat "
-            "does. Crewmates, channels, "
-            "schedules and agents keep their own settings, and the approval-modes "
-            "policy can hold a chat on 'normal'.",
-            enum=list(DEFAULT_APPROVAL_MODES),
+            "All chats mode",
+            "The approval mode plain chats you start from the dashboard open on, set in "
+            "Settings > Chat > Sessions > Default Approval Mode; 'off' opens them on "
+            "Normal. Choosing it changes no open chat; 'Apply to open chats' switched on then puts "
+            "every open chat you drive on it, a mode you picked in a chat included. "
+            "'normal' asks "
+            "before each tool; 'trust_reads' runs read-only tools and read-only shell "
+            "commands without asking; 'approve_for_me' lets the engine approve the "
+            "calls it judges safe, where the chat can hold it, and is 'normal' "
+            "elsewhere; 'trust' runs tools without asking, as picking Trust in the "
+            "chat does. Crewmates, channels, schedules and agents keep their own "
+            "settings, and the approval-modes policy can hold a chat on 'normal'.",
+            enum=list(ALL_CHATS_VALUES),
         ),
     )
     new_chat_crew_mode: bool = field(
@@ -964,7 +1075,8 @@ class DashboardConfig:
                         "label": "Default shell",
                         "help": (
                             "Shell the built-in terminal launches — an absolute path or a "
-                            "command on PATH. Empty = the system default ($SHELL)."
+                            "command on PATH. Empty = $SHELL on macOS and Linux, Windows "
+                            "PowerShell on Windows."
                         ),
                     },
                 },
@@ -1002,7 +1114,7 @@ class DashboardConfig:
                         "label": "Default working directory",
                         "help": (
                             "Directory a terminal opens in when the chat passes no project "
-                            "directory of its own. Empty = $HOME."
+                            "directory of its own. Empty = your home folder."
                         ),
                     },
                 },
@@ -1254,6 +1366,16 @@ class DashboardConfig:
             "effect on the next return; no restart.",
         ),
     )
+    smart_notification: bool = field(
+        default=False,
+        metadata=_meta(
+            "Smart notification",
+            "When it is on, notifications that need nothing from you are no longer "
+            "shown, make no sound, banner or push and are not forwarded to a chat app; "
+            "the bell lists what waits on you and you answer it there. They are still stored, so "
+            "turning it off shows them again. Read at each delivery; no restart.",
+        ),
+    )
     show_unread_dot: bool = field(
         default=True,
         metadata=_meta(
@@ -1281,6 +1403,19 @@ class DashboardConfig:
             "knowledge, skills and prompts.",
         ),
     )
+    # Off by default: focus mode starts off on every page load, as it always has.
+    # On, the dashboard opens in focus mode where focus mode is offered (a
+    # desktop-size window that is not a touch screen). Read once per page load.
+    focus_mode_default: bool = field(
+        default=False,
+        metadata=_meta(
+            "Start in focus mode",
+            "Open the dashboard in focus mode, with the top bar and nav rail "
+            "hidden until you move the pointer to the window edge. The shortcut "
+            "and the top bar button still turn it off until the next reload. "
+            "This setting does not apply on a phone or a touch screen.",
+        ),
+    )
     channels_enabled: bool = field(
         default=False,
         metadata=_meta(
@@ -1289,6 +1424,24 @@ class DashboardConfig:
             "room, in the sidebar and in Search Everywhere. Off by default; off only "
             "hides the sidebar row and the search result, so the channels you made "
             "and the Channels page itself are kept.",
+        ),
+    )
+    schedule_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Schedule Enabled",
+            "Show Schedule in the sidebar and in Search Everywhere. Off only hides "
+            "the sidebar row and the search result: scheduled jobs still run and the "
+            "Schedule page still opens from a link.",
+        ),
+    )
+    bots_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Bots Enabled",
+            "Show Bots in the sidebar and in Search Everywhere. Off only hides the "
+            "sidebar row and the search result: your Bots keep working and the Bots "
+            "page still opens from a link.",
         ),
     )
     # Literal enum rather than FOLDER_SORT_MODES: that constant lives in
@@ -1320,9 +1473,11 @@ class DashboardConfig:
             "How the chat sidebar orders sessions: 'date-desc' / 'date-asc' by last "
             "activity, 'created-desc' / 'created-asc' by creation time, 'name-asc' / "
             "'name-desc' by title, 'manual' in the order the user drags them into, "
-            "'active-then-date' with running sessions first and then the rest, each "
+            "'active-then-date' with running sessions first and then the rest, "
+            "'unread-then-date' with unread sessions first and then the rest, each "
             "part by last activity, newest first. A view preference only; pinned "
-            "sessions keep their own order. Stored here (not only in the browser) so "
+            "sessions stay on top and follow the selected sort, keeping their own "
+            "drag order only under 'manual'. Stored here (not only in the browser) so "
             "the choice follows the user across browsers and the desktop app.",
             enum=[
                 "date-desc",
@@ -1333,6 +1488,7 @@ class DashboardConfig:
                 "name-desc",
                 "manual",
                 "active-then-date",
+                "unread-then-date",
             ],
         ),
     )
@@ -1565,7 +1721,8 @@ class DashboardConfig:
         default=0.6,
         metadata=_meta(
             "Tips Recency Decay",
-            "Decay factor for weighted-random selection (0-1). Lower = stronger bias to newer tips.",
+            "Decay factor for weighted-random selection (0-1). Lower = stronger bias to newer tips. "
+            "The rotation (Rotate Tips) does not use it, except to choose among tips a context matched.",
         ),
     )
     tips_model: str = field(
@@ -1581,7 +1738,8 @@ class DashboardConfig:
         default=0.2,
         metadata=_meta(
             "Tips Explore Ratio",
-            "Probability of picking a random catalog tip instead of personalized (0-1). Higher = more general discovery.",
+            "Probability of picking a random catalog tip instead of personalized (0-1). Higher = more general discovery. "
+            "The rotation (Rotate Tips) does not use it; it applies to installs that keep the random pick.",
         ),
     )
     tips_contextual: bool = field(
@@ -1590,6 +1748,25 @@ class DashboardConfig:
             "Contextual Tips",
             "Pick the feature tip from what you just did instead of at random. "
             "Never reads your messages. No effect while tips are off.",
+        ),
+    )
+    tips_generated: bool = field(
+        default=False,
+        metadata=_meta(
+            "Model-written Tips",
+            "Adds tips the model writes from your recent activity. Each batch of new "
+            "tips costs one background model call. No effect while tips are off.",
+        ),
+    )
+    tips_rotation: bool = field(
+        default=True,
+        metadata=_meta(
+            "Rotate Tips",
+            "Show each tip at most twice while another tip is eligible, then move "
+            "to tips you have not seen. One install in five, chosen by a fixed hash "
+            "of its install id, keeps the random pick even with this on, so the "
+            "change can be measured, and so does an install with no install id. "
+            "Off picks tips at random for everyone. No effect while tips are off.",
         ),
     )
     github_hosts: list[str] = field(

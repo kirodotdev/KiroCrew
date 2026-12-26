@@ -225,7 +225,7 @@ TASK_LOCATION: dict[str, str] = {
     "Session folders": "sessions.create-menu.new-folder",
     "Close session": "sessions.row-close",
     "Stop generation": "composer.stop",
-    "Attach file": "composer.attach-files",
+    "Attach file": "composer.add-menu",
     "Session model picker": "chat.model-picker",
     "Context usage": "composer.context-usage",
     "Create Bot": "members.new",

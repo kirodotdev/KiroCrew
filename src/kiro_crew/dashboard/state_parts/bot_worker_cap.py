@@ -96,11 +96,16 @@ def bot_max_workers(member_id: str) -> int:
 
 
 def bot_worker_cap_refusal(
-    state: "DashboardState", member_id: str, cap: int, exclude: str = ""
+    state: "DashboardState",
+    member_id: str,
+    cap: int,
+    exclude: str = "",
 ) -> str | None:
     """Why Bot *member_id* may not open another session under *cap*, or ``None``.
 
     *exclude* is a slot key left out of the count: a fork's own just-minted child.
+    The reason names the owner's ``max_workers`` and asks for as many closes as
+    free one seat.
     """
     from kiro_crew.members import _slot_part, crewmate_worker_member_id
 
@@ -117,11 +122,14 @@ def bot_worker_cap_refusal(
     )
     if held < cap:
         return None
+    # More can be open than the limit (it was lowered while they were open): then
+    # one close frees no seat.
+    closes = held - cap + 1
+    close = "one that has finished" if closes == 1 else f"{closes} sessions that have finished"
     return (
-        f"this Bot already has {held} sessions open and its owner allows {cap} "
-        "at once. A session keeps its seat until it is closed: close one that has "
-        "finished (session_close), then try again. Only the owner can change this "
-        "limit, on the Bot's settings page."
+        f"this Bot already has {held} sessions open and its owner allows {cap} at once. "
+        f"A session keeps its seat until it is closed: close {close} (session_close), "
+        "then try again. Only the owner can change this limit, on the Bot's settings page."
     )
 
 

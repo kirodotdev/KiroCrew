@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import time
 from collections import deque
 from pathlib import Path
@@ -652,7 +653,12 @@ async def _handle_connection(
                 "capabilities": list(REGISTERED_CAPABILITIES),
             },
         )
-        logger.info(
+        # One line per stub, which grows mcp-gatewayd.stdout for as long as the
+        # daemon runs, and the mcp-gateway.connect row below already records the
+        # accept. So it is DEBUG for a stub the daemon named, and stays INFO for
+        # one it could not.
+        logger.log(
+            logging.DEBUG if caller is not None else logging.INFO,
             "registered stub_uuid=%s pool=%s",
             stub_uuid,
             pool_key.human_readable(),
@@ -664,9 +670,12 @@ async def _handle_connection(
         # Warm-pool observation: tally this accepted register so the hottest
         # PoolKeys can be prewarmed on the next startup. In-memory only here —
         # O(1), no IO — so it never slows the handshake; persistence is batched
-        # by the flush sweeper. ``None`` when prewarming is disabled.
+        # by the flush sweeper. ``None`` when prewarming is disabled. A
+        # connection served privately is not tallied: no stub attaches to a
+        # pooled backend warmed for it.
         if hot_keys is not None:
-            hot_keys.record(register)
+            if not exclusive_stub_uuid:
+                hot_keys.record(register)
             # Hit-rate metric: a warm backend already pooled for this key (from a
             # prewarm or a prior chat) is a HIT; otherwise this register will fall
             # through to a lazy spawn below — a MISS. ``get`` is a non-mutating

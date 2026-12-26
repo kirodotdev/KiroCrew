@@ -53,6 +53,7 @@ import asyncio
 import contextlib
 import functools
 import logging
+import os
 import re
 import time
 from pathlib import Path
@@ -108,6 +109,7 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.sel import sel
 from kiro_crew.validation import TEMPLATE_NAME_RE
+from kiro_crew.webhook_connections import TARGET_NEW
 from kiro_crew.webhooks import token_store
 
 logger = logging.getLogger(__name__)
@@ -192,11 +194,13 @@ def _webhook_agent_ids() -> list[tuple[str, str, str]]:
     A pinned token's calls are refused (``409 destination_agent_unavailable``)
     once the agent is gone, so the hook stops working rather than falling back;
     still a holder the guard must count -- a delete that breaks an integration
-    is the same silent breakage one shelf over.
+    is the same silent breakage one shelf over. A connection that opens a new chat
+    names its agent in its target.
     """
     out: list[tuple[str, str, str]] = []
     for entry in token_store().list_entries():
-        agent = entry.get("agent")
+        target = entry.get("target") or {}
+        agent = target.get("id") if target.get("kind") == TARGET_NEW else entry.get("agent")
         if isinstance(agent, str) and agent:
             out.append(
                 (str(entry.get("id", "")), str(entry.get("label") or entry.get("id", "")), agent)
@@ -333,8 +337,11 @@ def _tombstone(spec_path: Path) -> str:
     The one irreversible action on this tab becomes a rename: discovery reads
     only ``.json`` / ``.md`` suffixes, so the tombstone is invisible to every
     roster, and its shape is one the agents-directory janitor already recognises
-    as an aged backup (swept only when ``agent.sweep_agents_backups`` is on). One
-    deep: repeated create/delete cycles leave one recoverable copy, not a pile.
+    as an aged backup (swept only when ``agent.sweep_agents_backups`` is on). The
+    spec's mtime is stamped first, so that backup window counts from the delete,
+    not from the template's last edit; a spec whose stamp is refused (such as another
+    user's file we cannot write) is renamed untouched and keeps its last-edit age. One deep:
+    repeated create/delete cycles leave one recoverable copy, not a pile.
     Order matters: the rename to a fresh name comes first, and the earlier
     tombstones go only once it has succeeded, so a refused rename (a sharing lock
     on Windows) fails the request with both the live file and the previous
@@ -346,7 +353,23 @@ def _tombstone(spec_path: Path) -> str:
     while grave.exists():  # a second delete of the same name within one second
         grave = spec_path.with_name(f"{spec_path.name}.bak.{stamp}.{n}")
         n += 1
+    # A rename keeps the file's mtime and the janitor ages a backup by mtime, so
+    # without this a template last edited weeks ago would be an aged backup the
+    # moment it is deleted. Stamped before the rename, so a stamped grave never
+    # exists with the old age. Not through a link: the stamp would follow it to
+    # another spec, and the janitor never sweeps a link anyway. A refused stamp
+    # does not stop the delete; that grave keeps its last-edit age.
+    refused: OSError | None = None
+    if not spec_path.is_symlink():
+        try:
+            os.utime(spec_path)
+        except OSError as exc:
+            refused = exc
     spec_path.rename(grave)
+    if refused is not None:
+        logger.warning(
+            "recovery copy %r keeps the template's last-edit age: %s", grave.name, refused
+        )
     # Only a grave of THIS file goes: ``<name>.bak.<epoch>`` or its
     # same-second twin. A glob's ``*`` crosses dots, so ``foo.json.bak.*`` would
     # also match a live template someone named ``foo.json.bak.5`` (a legal name,

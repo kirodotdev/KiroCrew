@@ -1145,6 +1145,50 @@ class TestSubagentFailureEvents:
         orch.dashboard_state.broadcast_ws.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_a_finished_calls_result_goes_to_subscribers_at_any_scale(self):
+        """A call's input and result reach subscribers only, and a run count far
+        above the coalescer's threshold sends it at once when its run has no
+        buffered call frame to wait for."""
+        orch, mock_sm = self._setup()
+        on_event = mock_sm.call_args[1]["on_event"]
+        orch.subagent_mgr.running_count = 99
+
+        info = MagicMock()
+        info.id = "agent-result"
+        info.parent_session_key = "dashboard:slot1"
+
+        row = {"tool_call_id": "tc-1", "output": "done", "status": "completed"}
+        await on_event("subagent_tool_result", info, row)
+        orch.dashboard_state.broadcast_ws_subagent_subscribers.assert_called_once()
+        etype, payload = orch.dashboard_state.broadcast_ws_subagent_subscribers.call_args.args
+        assert etype == "subagent_tool_result"
+        assert {k: payload.get(k) for k in row} == row
+        assert payload.get("id") == "agent-result"
+        orch.dashboard_state.broadcast_ws.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_at_scale_a_result_follows_the_batch_update_that_lists_its_row(self):
+        """Above the threshold the call's ``subagent_tool`` frame waits for the tick, and
+        the card drops a result naming no row: the result goes out right after it."""
+        orch, mock_sm = self._setup()
+        on_event = mock_sm.call_args[1]["on_event"]
+        orch.subagent_mgr.running_count = 99
+        sent: list[str] = []
+        ds = orch.dashboard_state
+        ds.broadcast_ws.side_effect = lambda etype, _data: sent.append(etype)
+        ds.broadcast_ws_subagent_subscribers.side_effect = lambda etype, _data: sent.append(etype)
+
+        info = MagicMock()
+        info.id = "agent-result"
+        info.parent_session_key = "dashboard:slot1"
+
+        await on_event("subagent_tool", info, {"tool": "Read", "tool_call_id": "tc-1"})
+        await on_event("subagent_tool_result", info, {"tool_call_id": "tc-1", "status": "ok"})
+        assert sent == []
+        orch._subagent_coalescer().close()
+        assert sent == ["subagent_batch_update", "subagent_tool_result"]
+
+    @pytest.mark.asyncio
     async def test_subagent_event_status(self):
         """Generic subagent status event broadcasts to all."""
         orch, mock_sm = self._setup()

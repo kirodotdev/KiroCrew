@@ -1,6 +1,7 @@
 """``app-sources`` is read-only inside the sandbox; the installer re-opens one checkout.
 
-The checkouts under ``app-sources`` hold the code every installed app runs. The agent file
+The checkouts under ``app-sources`` are what an install or update builds and copies an app
+from, and a self-managed app's ``openCommand`` may start code from one. The agent file
 tools already refuse to write there, so a sandboxed shell must not be able to either. The
 registry installer (git clone, checkout, install script) runs inside the sandbox too, so it
 names the one checkout it writes as a write carve-out and every other checkout stays sealed.

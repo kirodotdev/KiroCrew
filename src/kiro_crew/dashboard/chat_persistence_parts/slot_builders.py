@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable
-from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -20,6 +19,7 @@ if TYPE_CHECKING:
         _DEFER_MEMBER_RESTORE,
         _FLOCK_ACQUIRE_TIMEOUT_S,
         _SKIP_MEMBER_RESTORE,
+        ClearedName,
         ConversationLog,
         DashboardState,
         HistoryLockTimeout,
@@ -41,15 +41,17 @@ if TYPE_CHECKING:
         _recent_session_slot_name,
         _reconcile_mcp_app_claims,
         _restored_agent_name,
+        _restored_rows,
         _seed_session_tree,
         _takeover_ordering,
         _window_tail,
+        _write_guards,
         carry_provenance,
         default_row_cls,
-        durable_row_count,
         effective_session_key,
         first_row_time,
         logger,
+        recent_session_wanted,
         redact_display_content,
         remember_unknown_row_fields,
         session_key_for,
@@ -159,7 +161,7 @@ def _prefetch_rehydrate_inputs(
     ):
         messages = _window_tail.read_window_tail(conv_log, history_key, _WINDOW_ROWS)
     if messages is None:
-        messages = conv_log.read_messages_chained(history_key)
+        messages = _restored_rows.read(conv_log, history_key)
     return (
         meta,
         readable,
@@ -194,8 +196,12 @@ def _apply_restored_open_slot(
     tail: list[dict] | None = None,
     dropped: set[str] | None = None,
     pending_backfills: list[tuple[str, dict]] | None = None,
+    history_key: str | None = None,
 ) -> int:
     """Turn one prefetched open-tab read into a slot; return 1 if it restored.
+
+    *history_key* is the transcript the read came from, when the snapshot recorded
+    one (a Task Runner result tab); otherwise the tab's name leads to it.
 
     *tail* (with *messages* ``None``) builds the tab as a sidebar row whose
     window loads on first read; see :func:`_prefetch_open_slot_inputs`.
@@ -281,7 +287,10 @@ def _apply_restored_open_slot(
         # Synchronous and immediately before the build: no await may separate the
         # two (see _deletion_during_read).
         gone = _deletion_during_read(
-            conv_log, slot_transcript_key(key), meta, messages if tail is None else tail
+            conv_log,
+            history_key or slot_transcript_key(key),
+            meta,
+            messages if tail is None else tail,
         )
         if gone is not None:
             logger.info(
@@ -304,6 +313,7 @@ def _apply_restored_open_slot(
         _prefetched_first_row_at=first_row_at,
         _lazy_tail=tail if messages is None else None,
         pending_backfills=pending_backfills,
+        _history_key=history_key,
     )
     if slot is None and member_identity is _DEFER_MEMBER_RESTORE:
         # A crewmate thread whose binding waits on the Crew config: kept in the
@@ -354,7 +364,7 @@ class _PendingWindow:
         tail = _window_tail.read_window_tail(conv_log, self._history_key, _WINDOW_ROWS)
         if tail is not None:
             return tail, claims
-        return conv_log.read_messages_chained(self._history_key), claims
+        return _restored_rows.read(conv_log, self._history_key), claims
 
     def __call__(
         self,
@@ -387,24 +397,20 @@ def _load_rehydrated_window(
     """
     if isinstance(messages, _window_tail.WindowTail):
         # Read through the page index: the older rows were counted, not loaded.
-        older_cut = messages.total - len(messages.rows)
-        older_durable = messages.older_durable
-        messages = messages.rows
+        slot._disk_older_count = messages.total - len(messages.rows)
+        _restored_rows.set_position_base(slot, messages.older_durable, messages.archived)
+        _restored_rows.note_files(slot, messages.files)
+        messages, older = messages.rows, 0
     else:
         # Only the recent window is loaded into memory; older on-disk lines become
         # the FROZEN PREFIX that saves never rewrite. _disk_older_count must
         # therefore count those older lines so the save model preserves them.
-        older_cut = max(0, len(messages) - _WINDOW_ROWS)
-        # Recomputed from the on-disk rows on every load (never trusted from any
-        # stored value): the durable-only view of the same prefix, which is what
-        # absolute message positions are built over. See ``init_transcript_fields``
-        # in dashboard/state_parts/slot_transcript.py. ``islice``, not
-        # ``messages[:older_cut]`` — this can run on the event loop for a large
-        # transcript, and a slice would copy the whole prefix.
-        older_durable = durable_row_count(islice(messages, older_cut))
-    slot._disk_older_count = older_cut
-    slot._disk_older_durable_count = older_durable
-    for m in messages[-_WINDOW_ROWS:]:
+        # The base absolute message positions are built over is recounted from the
+        # same rows on every load. See ``init_transcript_fields`` in
+        # dashboard/state_parts/slot_transcript.py.
+        older = _restored_rows.window_start(messages, _WINDOW_ROWS)
+        _restored_rows.set_frozen_prefix(slot, messages, older)
+    for m in messages[older:]:
         role = m.get("role", "assistant")
         cls = m.get("cls") or default_row_cls(role)
         content = m.get("content", "")
@@ -484,8 +490,12 @@ def _rehydrate_slot_from_history(
     _prefetched_first_row_at: str | None = None,
     _lazy_tail: list[dict] | None = None,
     pending_backfills: list[tuple[str, dict]] | None = None,
+    _history_key: str | None = None,
 ) -> _ChatSlot | None:
     """Rehydrate a single dashboard slot from persisted history.
+
+    *_history_key* names the transcript when the slot's name does not lead to it
+    (see :func:`_apply_restored_open_slot`).
 
     *_lazy_tail* builds the slot as a sidebar row instead: every metadata field
     is applied as usual, but the transcript window is left to load on the
@@ -522,10 +532,10 @@ def _rehydrate_slot_from_history(
     # a stale raw display-style key (e.g. a cron's caller_session recorded
     # before slot-key normalization) resolve to the same slot the restore
     # paths create — get_or_create_slot() below applies the same fold.
-    slot_name = _normalize_slot_key(slot_name)
+    slot_name = ClearedName(_normalize_slot_key(slot_name))
     if slot_name in state._slots:
         return state._slots[slot_name]
-    history_key = slot_transcript_key(slot_name)
+    history_key = _history_key or slot_transcript_key(slot_name)
     # ``_prefetched_*`` let an async caller hoist the two disk reads (this
     # metadata line and the chained message walk further down) into a worker
     # thread and then run the REST of this function on the event loop — see
@@ -584,6 +594,7 @@ def _rehydrate_slot_from_history(
         model_map=kiro_model_map,
         effort_marker=_prefetched_effort_marker,
         first_row_at=_prefetched_first_row_at,
+        transcript_key=_history_key or "",
     )
     try:
         slot = state.get_or_create_slot(slot_name, **_metadata_codec.slot_args(meta, purpose))
@@ -594,7 +605,9 @@ def _rehydrate_slot_from_history(
         # session file, once per restored slot -- a boot with many open tabs then
         # blocks the event loop long enough to trip the LoopStallWatchdog.
         applied = _metadata_codec.apply(state, slot, meta, purpose)
-        # Use read_messages_chained (not read_messages) so the loaded window walks
+        # The generation of the line read above, before the rows the count is taken from.
+        slot._disk_older_generation = _write_guards.rotation_generation(meta)
+        # A chained read (not read_messages) so the loaded window walks
         # the tab_id ancestry across forks, matching restore_recent_sessions.
         # read_messages alone caps visible history at 200 lines from THIS file and
         # drops the ancestor chain — long-running forked sessions would lose 200+
@@ -606,8 +619,10 @@ def _rehydrate_slot_from_history(
         elif _lazy_tail is not None:
             messages = []
         else:
-            messages = state.conversation_log.read_messages_chained(history_key)
+            messages = _restored_rows.read(state.conversation_log, history_key)
         if applied.minted_tab_id is not None:
+            # The rows were read under no tab id, so the read watched no tab.
+            slot._disk_tab_files.deletes = state.conversation_log.watch_tab(applied.minted_tab_id)
             # Persist the freshly-minted tab_id AFTER the transcript read, never
             # before: on Windows the backfill's os.replace makes a concurrent open()
             # of the same file fail (PermissionError), the on-loop read cannot wait
@@ -1037,15 +1052,8 @@ def _prefetch_recent_session(
         # metadata for exactly this reason ("don't create a phantom slot"); this
         # makes the recent-sessions path agree with it.
         return None, None, None, None, False, None
-    has_folder = bool(meta.get("folder_id"))
-    has_pin = bool(meta.get("pinned"))
-    if folders_only and not has_folder and not has_pin:
+    if not recent_session_wanted(meta, session, folders_only=folders_only, cutoff=cutoff):
         return None, None, None, None, False, None
-    if meta.get("closed"):
-        return None, None, None, None, False, None
-    if not has_folder and not has_pin:
-        if cutoff is not None and session.get("modified", 0) < cutoff:
-            return None, None, None, None, False, None
     _seed_session_tree(meta)
     slot_name = _recent_session_slot_name(key) or ""
     member_identity = _member_restore_identity(slot_name)
@@ -1061,7 +1069,7 @@ def _prefetch_recent_session(
         return meta, None, member_identity, agent, effort_marker, tail
     return (
         meta,
-        conv_log.read_messages_chained(key),
+        _restored_rows.read(conv_log, key),
         member_identity,
         agent,
         effort_marker,
@@ -1142,6 +1150,7 @@ def _apply_recent_session(
     # the rollback below drops only a restricted marker this call added.
     restricted_key = f"dashboard:{slot_name}"
     preexisting_restricted = restricted_key in state._restricted_keys
+    slot_name = ClearedName(slot_name)
     # No channel origin here: the caller skips every non-dashboard key, so a
     # channel-born session never reaches this — ``channel_slot_reconciler`` owns
     # surfacing those.
@@ -1151,7 +1160,9 @@ def _apply_recent_session(
         # first message); every other field comes from the line, through the one
         # field table (``slot_persistence.metadata_codec``).
         applied = _metadata_codec.apply(state, slot, meta, purpose)
+        slot._disk_older_generation = _write_guards.rotation_generation(meta)
         if applied.minted_tab_id is not None:
+            slot._disk_tab_files.deletes = conv_log.watch_tab(applied.minted_tab_id)
             # restore_recent_sessions runs during on_startup (event loop live) — keep
             # the _locked flock/os.close off the loop via the off-loop backfill
             # helper. Dispatched AFTER the transcript read (the caller prefetches
@@ -1179,13 +1190,10 @@ def _apply_recent_session(
             slot._dirty = False
             logger.info("Restored session %s (%s) as a sidebar row", slot_name, slot.title)
             return
-        older_cut = max(0, len(messages) - 500)
-        slot._disk_older_count = older_cut
-        # Durable-only view of the same prefix, recomputed from disk on every load —
-        # see the equivalent line (and the islice rationale) in
-        # _rehydrate_slot_from_history.
-        slot._disk_older_durable_count = durable_row_count(islice(messages, older_cut))
-        for m in messages[-500:]:
+        # See the equivalent line in _load_rehydrated_window.
+        older = _restored_rows.window_start(messages, _WINDOW_ROWS)
+        _restored_rows.set_frozen_prefix(slot, messages, older)
+        for m in messages[older:]:
             role = m.get("role", "assistant")
             cls = m.get("cls") or default_row_cls(role)
             content = m.get("content", "")

@@ -300,13 +300,11 @@ async def test_a_replay_the_ledger_tracks_is_left_for_the_stop_to_revoke(tmp_pat
 @pytest.mark.asyncio
 @pytest.mark.parametrize("past", ["entries", "content", "meta"])
 async def test_past_the_cap_the_hold_ends_and_the_reports_queue_as_before(tmp_path, past):
-    """The live queue's entry count, or the saved queue's byte ceiling over whole held
+    """The live queue's entry count, or the held reports' byte cap over whole held
     entries (``agent.completion_keep_chars`` 0 keeps a whole result; the meta counts)."""
     from kiro_crew.dashboard import stop_report_hold
-    from kiro_crew.dashboard.slot_queue_repository import (
-        MAX_DURABLE_QUEUE_BYTES,
-        MAX_LIVE_QUEUE_ENTRIES,
-    )
+    from kiro_crew.dashboard.slot_queue_repository import MAX_LIVE_QUEUE_ENTRIES
+    from kiro_crew.dashboard.stop_report_hold import HELD_REPORTS_MAX_BYTES
 
     state, slot = _stopped_chat(tmp_path)
     await _press_stop(state, slot.key)
@@ -319,14 +317,32 @@ async def test_past_the_cap_the_hold_ends_and_the_reports_queue_as_before(tmp_pa
     if past == "entries":
         _queue_report(slot)
     elif past == "content":
-        slot.queue_append("x" * MAX_DURABLE_QUEUE_BYTES, kind=SUBAGENT_COMPLETION_KIND)
+        slot.queue_append("x" * HELD_REPORTS_MAX_BYTES, kind=SUBAGENT_COMPLETION_KIND)
     else:
-        big = {"resolvedModel": "m" * MAX_DURABLE_QUEUE_BYTES}
+        big = {"resolvedModel": "m" * HELD_REPORTS_MAX_BYTES}
         slot.queue_append(REPORT, kind=SUBAGENT_COMPLETION_KIND, meta=big)
     stop_report_hold.set_aside(state, slot)
 
     assert slot._reports_held is False
     assert (len(slot._queue), slot._held_reports) == (held + 1, [])
+
+
+@pytest.mark.asyncio
+async def test_a_report_past_the_saved_queue_budget_stays_held(tmp_path):
+    """The hold's byte cap is its own, wider than the saved queue's budget."""
+    from kiro_crew.dashboard import stop_report_hold
+    from kiro_crew.dashboard.slot_queue_repository import MAX_DURABLE_QUEUE_BYTES
+    from kiro_crew.dashboard.stop_report_hold import HELD_REPORTS_MAX_BYTES
+
+    state, slot = _stopped_chat(tmp_path)
+    await _press_stop(state, slot.key)
+    content = "x" * (MAX_DURABLE_QUEUE_BYTES + 10_000)
+    assert len(content) < HELD_REPORTS_MAX_BYTES
+    queue_id = slot.queue_append(content, kind=SUBAGENT_COMPLETION_KIND)
+    stop_report_hold.set_aside(state, slot)
+
+    assert slot._reports_held is True
+    assert ([r["id"] for r in slot._held_reports], slot._queue) == ([queue_id], [])
 
 
 @pytest.mark.asyncio
@@ -680,51 +696,6 @@ async def test_once_the_hold_ends_a_later_report_starts_its_turn_as_before(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_a_clear_turn_is_not_handed_the_held_reports_and_its_clear_drops_them():
-    """kiro-cli runs /clear natively, as a turn: the hold outlives its dispatch, and the
-    clear it confirms drops what was held, so nothing reaches the fresh conversation."""
-    from turn_harness import TurnScript, run_turn
-
-    from kiro_crew.acp.types import (
-        EVENT_CLEAR_STATUS,
-        EVENT_COMPLETE,
-        STOP_REASON_END_TURN,
-        AcpEvent,
-    )
-    from kiro_crew.dashboard import stop_report_hold
-
-    seen: dict[str, Any] = {}
-
-    def _stopped_with_a_held_report(ctx: Any) -> None:
-        stop_report_hold.hold(ctx.state, ctx.slot)
-        _queue_report(ctx.slot)
-        stop_report_hold.set_aside(ctx.state, ctx.slot)
-        # The batch's last report armed its synthesis.
-        ctx.slot._pending_synthesis = True
-        ctx.slot._synthesis_completion_turns = 2
-        seen["slot"] = ctx.slot
-
-    record = await run_turn(
-        TurnScript(
-            message="/clear",
-            setup=_stopped_with_a_held_report,
-            events=[
-                AcpEvent(kind=EVENT_CLEAR_STATUS),
-                AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN),
-            ],
-        ),
-        config={"agent": {"acp_backend": "kiro"}},
-    )
-
-    assert REPORT not in repr([(c.args, c.kwargs) for c in record.successors])
-    # The synthesis they armed goes with them: the fresh conversation must not run it.
-    # The hold stays for the next turn: a child of the cleared conversation may still
-    # report, and must not wake the fresh one.
-    slot = seen["slot"]
-    assert (slot._held_reports, slot._reports_held, slot._pending_synthesis) == ([], True, False)
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("replay, dropped", [(False, True), (True, False)])
 async def test_a_conversation_reset_without_replay_drops_the_held_reports(
     tmp_path, monkeypatch, replay, dropped
@@ -1057,5 +1028,40 @@ async def test_a_rewind_drops_the_held_reports_with_the_queue_it_discards(tmp_pa
     state.sessions.aflush.assert_awaited()
     assert [item["content"] for item in slot._held_reports] == [later]
     assert settled.call_args.args[2] == [REPORT, second]
+    if slot.task:
+        slot.task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_rewind_settles_a_report_still_queued_for_the_timeline_it_cuts(
+    tmp_path, monkeypatch
+):
+    """With no Stop held, a report waits in the queue the rewind discards: its delivery
+    is settled with it, so a restart does not announce the run again."""
+    from aiohttp.test_utils import TestClient, TestServer
+    from chat_test_helpers import _make_app, _make_state
+
+    from kiro_crew.subagent_parts.run_output import SubagentDelivery
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_rewind._run_chat", AsyncMock(return_value=None))
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("src")
+    slot._titled = True
+    slot.append("user", "first question", "msg msg-u", ts="2026-05-21T16:00:00Z")
+    slot.append("assistant", "first answer", "msg msg-a", ts="2026-05-21T16:00:01Z")
+    slot.drain()
+    state.sessions._session_map.get = MagicMock(return_value="")
+    _queue_report(slot)
+    slot.note_pending_subagent_delivery(REPORT, [SubagentDelivery("a1", 1.0, 0.1)])
+
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post(
+            "/api/chat/slots/src/rewind",
+            json={"at_message_index": 0, "content": "edited first question"},
+        )
+        assert resp.status == 200, await resp.text()
+
+    assert slot._queue == []
+    assert slot._subagent_delivery_pending == {}
     if slot.task:
         slot.task.cancel()

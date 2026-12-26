@@ -116,6 +116,16 @@ describe('SecurityPanel — tailnet origin', () => {
     expect(link).toHaveAttribute('href', expect.stringContaining('/issues/1762'))
   })
 
+  it('active: the origin is a tab stop that shows its full text in the tip on focus, with no native title', async () => {
+    await renderTailnet(status())
+
+    const origin = screen.getByText(ORIGIN)
+    expect(origin).toHaveAttribute('title', '')
+    expect(origin).toHaveAttribute('tabindex', '0')
+    fireEvent.focus(origin)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(ORIGIN)
+  })
+
   it('active: Copy writes the origin to the clipboard and Open links to it', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })

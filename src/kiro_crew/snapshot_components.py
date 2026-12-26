@@ -27,6 +27,7 @@ from kiro_crew.memory_stores import (
     is_host_local_store_state,
     named_store_product_file,
 )
+from kiro_crew.skill_usage import SKILL_USAGE_FILENAME
 
 #: The cron store's name inside a bundle or export archive. It is the file's name from
 #: before the store got its own directory, and stays the archive's name so a bundle
@@ -291,7 +292,9 @@ COMPONENTS: dict[str, ComponentSpec] = {
             "config.json, config.local.json, session_map.json, hooks.json, "
             "ui-prefs.json (dashboard browser settings), notification_settings.json "
             "(notification mutes and priorities), mcp.json (servers added on the MCP "
-            "Servers page), project_dir, workspace_dir"
+            "Servers page), project_dir, workspace_dir. session_map.json, project_dir and "
+            "workspace_dir ride in the bundle but a restore never installs them; chat "
+            "transcripts (sessions/) are not a component"
         ),
         files=(
             "config.json",
@@ -312,7 +315,8 @@ COMPONENTS: dict[str, ComponentSpec] = {
     ),
     "skills": ComponentSpec(
         policy=SecretPolicy.UNRESOLVED,
-        help="skills/ directory",
+        help="skills/ directory, skill-usage.json (when each skill was last used)",
+        files=(SKILL_USAGE_FILENAME,),
         trees=("skills",),
     ),
     # The crewmate team list: `crew_teams.TEAMS_DIR_NAME` / `TEAMS_FILE_NAME`, one JSON
@@ -429,6 +433,35 @@ _OPT_IN_COMPONENTS: tuple[str, ...] = (NAMED_WORKSPACES,)
 #: whose name starts with this. No folder the product owns there does, so a bundle's tree of
 #: that shape can never replace one of them (`members/`, `crew-log/`, `apps/`).
 _NAMED_WORKSPACE_PREFIX = "workspace-"
+
+
+#: Names, at any depth under ``workspace/``, that steer an agent session started in that
+#: folder (sessions start in ``workspace/<project>/`` folders): each harness's project
+#: settings, hooks, skills, agents and MCP servers. Derived from the project config the
+#: harness code itself reads or fences, so a harness added there is added here:
+#: ``.claude`` (``acp/claude_settings_sources.py:171``, ``native_allow_stores.py:126``),
+#: ``.mcp.json`` (Claude's project MCP file), ``.kiro`` (``acp/kas_settings_mcp.py:209``,
+#: ``acp/session_mcp.py:1501``, ``acp/kas_skill_scope.py:128``), ``opencode.json``,
+#: ``opencode.jsonc``, ``.opencode`` (``native_allow_stores.py:130-132``), ``.pi``
+#: (``native_allow_stores.py:135``), ``mimocode.json``, ``mimocode.jsonc``, ``.mimocode``
+#: (``native_allow_stores.py:141-143``). ``.codex``, ``.goose`` and ``.goosehints`` are those
+#: tools' own project names, named by the security review; nothing in this tree reads them.
+#: Plain notes are NOT here, see ``_NOTE_NAMES``.
+_AGENT_CONFIG_NAMES = (
+    ".claude",
+    ".mcp.json",
+    ".kiro",
+    ".codex",
+    ".goose",
+    ".goosehints",
+    ".opencode",
+    "opencode.json",
+    "opencode.jsonc",
+    ".pi",
+    ".mimocode",
+    "mimocode.json",
+    "mimocode.jsonc",
+)
 
 
 def is_named_workspace_tree(name: str) -> bool:
@@ -649,6 +682,7 @@ COMPONENT_JSON_OBJECTS: frozenset[str] = frozenset(
         "hooks.json",
         "ui-prefs.json",
         "notification_settings.json",
+        SKILL_USAGE_FILENAME,
     }
 )
 
@@ -706,6 +740,11 @@ _CONFIG_SETTINGS_DOCUMENTS: frozenset[str] = frozenset(
     }
 )
 
+#: The settings documents a running gateway applies within seconds of their installation.
+#: A Replace leaves a live copy of these alone unless the user picks them by name
+#: (``--include-config``, the import dialog's checkbox); a missing live file is still filled.
+SETTINGS_PICK_FILES: tuple[str, ...] = ("config.json", "config.local.json", "hooks.json")
+
 #: Files a MERGE deliberately never installs from the bundle, even when this install has
 #: no copy. Kept beside the component tables so the pre-flight validator and the merge
 #: driver cannot disagree about whether one of these files can reach a live consumer.
@@ -753,6 +792,7 @@ COMPONENT_TREES: dict[str, tuple[str, ...]] = {
 #: `workspace` and carry their own clear-then-refill ordering.
 _CORE_FILE_COMPONENTS: tuple[str, ...] = (
     "memory",
+    "skills",
     "crons",
     "config",
     "notifications",
@@ -764,6 +804,7 @@ _CORE_FILE_COMPONENTS: tuple[str, ...] = (
 #: Components restored as whole trees: replace removes the live tree and writes the
 #: archive's, merge copies in without overwriting. Every member declares trees ONLY -- a
 #: component with a flat file belongs above, where a file is moved aside and replaced.
+#: The one exception is `skills`: its tree is restored here, its `skill-usage.json` above.
 _WHOLE_TREE_COMPONENTS: tuple[str, ...] = (
     "workspace",
     "skills",

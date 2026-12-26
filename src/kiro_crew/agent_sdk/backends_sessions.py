@@ -85,7 +85,7 @@ from kiro_crew.agent_sdk.backends import (
 # handle inside ``keep_record_on_teardown`` whenever the transcript is kept and the
 # runtime ``can_release()``, so the session leaves with ``session/close`` (the verb
 # a shared KAS chat's teardown already sends), and the tombstone pruner deletes the
-# record with the run folder. Measured on the kiro-cli 3.6.2 relay (engine
+# record once no other run folder holds it back. Measured on the kiro-cli 3.6.2 relay (engine
 # ``@kiro/agent`` 0.66.127) by ``test_kas_subagent_sharing_real.py``: sessions on
 # one process each reach their own same-named per-session MCP server; a close stops
 # only the closed session's server; the same process and a restarted one load the
@@ -322,7 +322,7 @@ ACP_BACKENDS_ACP_CLIENT_SPAWNABLE = frozenset(
 # (set_mode, then ``_kiro.dev/session/terminate``, then set_mode -> -32603 Session
 # not found); KAS 0.66.70 ``test/fixtures/acp_frames/kas/session-evict-live.jsonl``
 # (set_mode, then ``_kiro/session/delete`` -> success, then set_mode -> -32000 not
-# found); codex-acp 2.12.1 ``test/fixtures/acp_frames/codex/session-evict-live.jsonl``
+# found); codex-acp 2.15.0 ``test/fixtures/acp_frames/codex/session-evict-live.jsonl``
 # (set_config_option, then ``session/close`` -> {}, then set_config_option -> Session
 # not found). The real-adapter lane's live test is the anti-drift guard; these
 # captures are the replayed record.
@@ -332,9 +332,11 @@ ACP_BACKENDS_SESSION_EVICTION = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS, AC
 # place: ``AcpClient.new_conversation`` opens a new session on the same process and
 # ends the old one with the harness's teardown verb (``session/close`` on claude,
 # ``_kiro.dev/session/terminate`` on kiro), instead of a kill and respawn. Read only
-# by that method, which a reused workflow-pool worker and a consolidation pass reach
-# through ``AcpProvider.new_conversation`` and the knowledge pool's ``AcpWorker`` calls
-# directly; a non-member raises, so every caller takes its kill-and-respawn fallback.
+# by that method, which a reused workflow-pool worker, a consolidation pass and the
+# shared background session reach through ``AcpProvider.new_conversation`` and the
+# knowledge pool's ``AcpWorker`` calls directly. A non-member raises: the background
+# session then keeps its conversation, and every other caller takes its
+# kill-and-respawn fallback.
 # ``ClaudeAcpClient`` runs claude's own session setup and the base client runs the
 # cold start's setup without ``initialize``, so a further member brings its harness's
 # setup steps with its capture. KAS is not a member: it never runs on its own
@@ -343,7 +345,7 @@ ACP_BACKENDS_SESSION_EVICTION = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS, AC
 #
 # Each member is in on a live capture of two ``session/new`` on one process, then
 # "not found" for the ended id while the second still answers: claude-agent-acp
-# 0.113.0 ``test/fixtures/acp_frames/claude/new-conversation-live.jsonl``
+# 0.115.0 ``test/fixtures/acp_frames/claude/new-conversation-live.jsonl``
 # (``session/close`` -> {}, then set_mode -> -32002 Resource not found, and the
 # first session's Claude Code process had exited); kiro-cli 2.36.0
 # ``test/fixtures/acp_frames/kiro/new-conversation-live.jsonl``
@@ -532,6 +534,18 @@ ACP_BACKENDS_CWD_BOUND_SESSIONS = frozenset({ACP_BACKEND_OPENCODE})
 # ``_meta.jetbrains.air.fork.messageId`` (from 0.71.0; see
 # ``CLAUDE_ACP_FORK_POINT_MIN_VERSION``).
 ACP_BACKENDS_FORK_AT_MESSAGE = frozenset({ACP_BACKEND_CLAUDE})
+
+# Harnesses whose sessions Crew names itself: each ``session/new`` carries a name (a
+# fresh conversation included), and ``session/set_title`` renames the running session with
+# its chat. A session Crew restored or forked keeps its title at the start, which may be
+# one the operator gave it in the harness. claude-agent-acp titles an unnamed session from
+# its first prompt with a model request (``generate_session_title``, repeated at every
+# prompt while it yields no title), and it generates nothing over a title it was given.
+# The name is what Crew calls the session (``session_names``), because the harness lists
+# and addresses its sessions by it. A member is sent a name only where its handshake
+# advertises ``sessionCapabilities.title`` (``acp/client_claude_session_name.py``,
+# ``acp/harness/claude.py``).
+ACP_BACKENDS_CREW_NAMES_SESSION = frozenset({ACP_BACKEND_CLAUDE})
 
 # Harnesses that can dispose ONE session's backend inside a process that stays up,
 # after which every ``session/prompt`` on that id answers the same error. The

@@ -1,0 +1,382 @@
+"""A desktop agent request's approval prompt once its run is not running.
+
+An approval request from a desktop session is asked only while the run is running or
+paused for that session's own desktop chat. Once the person pressed Stop, or the run
+ended, or it is another chat's run, the request is declined at once, as a stop declines
+the prompts already pending: before this, a request that reached the runner just after
+the Stop's reject of the pending prompts waited the whole approval window, the agent
+could not answer the cancel, and the stop fell to the hard reset.
+
+The decision is read off :func:`desktop_agent.approval_declined` on a hold built on
+fakes; the turns are real ``_run_chat`` turns on virtual time (``turn_harness``), with
+the desktop chat named the way the gateway names it: the slot's ``desktop_agent``
+origin, read through the dashboard's own lookups.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Iterator
+
+import pytest
+from turn_harness import (
+    APPROVED,
+    SlotSpec,
+    TurnContext,
+    TurnRecord,
+    TurnScript,
+    run_turn,
+)
+
+from kiro_crew.acp.types import (
+    EVENT_COMPLETE,
+    EVENT_PERMISSION_REQUEST,
+    EVENT_TEXT_CHUNK,
+    STOP_REASON_END_TURN,
+    AcpEvent,
+)
+from kiro_crew.computer_use import desktop_agent
+from kiro_crew.computer_use.desktop_agent import hold as hold_mod
+from kiro_crew.computer_use.desktop_agent import identity
+from kiro_crew.computer_use.desktop_agent.hold import REASON_PERSON, Hold
+
+DESKTOP = "dashboard:desk-1"
+OTHER_DESKTOP = "dashboard:desk-2"
+SUB_AGENT = "subagent:abc"
+CHAT = "dashboard:chat-1"
+
+_PROMPT = AcpEvent(
+    kind=EVENT_PERMISSION_REQUEST, request_id="req-1", title="fs_write", tool_kind="edit"
+)
+_AFTER = AcpEvent(kind=EVENT_TEXT_CHUNK, text="after the answer")
+_DONE = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def held(monkeypatch: pytest.MonkeyPatch) -> Iterator[Hold]:
+    """The gateway's hold, on fakes: no input is ever read and no poll thread starts."""
+    fresh = Hold(idle_reader=lambda _type: 3600.0, frontmost=lambda _pid: True, clock=_Clock())
+    monkeypatch.setattr(fresh, "_start_poller_locked", lambda: None)
+    monkeypatch.setattr(hold_mod, "_HOLD", fresh)
+    try:
+        yield fresh
+    finally:
+        fresh.reset()
+        identity.clear_lookups()
+
+
+def _lookups(origins: dict[str, str], parents: dict[str, str] | None = None) -> None:
+    identity.install_lookups(
+        slot_origin=lambda key: origins.get(key, ""),
+        parent_of=lambda key: (parents or {}).get(key, ""),
+    )
+
+
+def _declined(session_key: str) -> bool:
+    # Read off the package at call time, so a tree without it fails here and not at
+    # collection.
+    return desktop_agent.approval_declined(session_key)
+
+
+def _declined_as_ended(session_key: str) -> bool:
+    return desktop_agent.approval_declined_as_ended(session_key)
+
+
+# ── the decision ──
+
+
+def test_a_session_that_is_not_a_desktop_session_is_never_declined(held: Hold) -> None:
+    _lookups({DESKTOP: "desktop_agent"})
+    held.start_run(DESKTOP)
+    held.stop(REASON_PERSON)
+    assert _declined(CHAT) is False
+
+
+def test_the_running_runs_own_desktop_chat_is_asked(held: Hold) -> None:
+    _lookups({DESKTOP: "desktop_agent"})
+    held.start_run(DESKTOP)
+    assert _declined(DESKTOP) is False
+
+
+def test_a_paused_runs_own_desktop_chat_is_still_asked(held: Hold) -> None:
+    # The person can Resume and answer: a pause is theirs to end.
+    _lookups({DESKTOP: "desktop_agent"})
+    held.start_run(DESKTOP)
+    held.pause(REASON_PERSON)
+    assert _declined(DESKTOP) is False
+
+
+def test_a_sub_agent_of_the_running_desktop_chat_is_asked(held: Hold) -> None:
+    _lookups({DESKTOP: "desktop_agent"}, {SUB_AGENT: DESKTOP})
+    held.start_run(DESKTOP)
+    assert _declined(SUB_AGENT) is False
+
+
+def test_a_stopped_run_declines_its_desktop_chat_and_its_sub_agents(held: Hold) -> None:
+    _lookups({DESKTOP: "desktop_agent"}, {SUB_AGENT: DESKTOP})
+    held.start_run(DESKTOP)
+    held.stop(REASON_PERSON)
+    assert _declined(DESKTOP) is True
+    assert _declined(SUB_AGENT) is True
+
+
+def test_a_run_that_ended_declines_its_desktop_chat(held: Hold) -> None:
+    _lookups({DESKTOP: "desktop_agent"})
+    held.start_run(DESKTOP)
+    held.turn_ended(DESKTOP)
+    assert _declined(DESKTOP) is True
+
+
+def test_a_desktop_chat_with_no_run_is_declined(held: Hold) -> None:
+    _lookups({DESKTOP: "desktop_agent"})
+    assert _declined(DESKTOP) is True
+
+
+def test_a_desktop_chat_is_declined_while_another_desktop_chats_run_is_running(
+    held: Hold,
+) -> None:
+    _lookups({DESKTOP: "desktop_agent", OTHER_DESKTOP: "desktop_agent"})
+    held.start_run(OTHER_DESKTOP)
+    assert _declined(DESKTOP) is True
+    assert _declined(OTHER_DESKTOP) is False
+
+
+def test_a_hold_that_cannot_be_read_declines_a_desktop_chat(
+    held: Hold, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lookups({DESKTOP: "desktop_agent"})
+    held.start_run(DESKTOP)
+    calls = {"n": 0}
+    real = held.snapshot
+
+    def snapshot() -> Any:
+        # The identity walk reads the hold first; the decision's own read is the
+        # one that fails.
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise RuntimeError("unreadable")
+        return real()
+
+    monkeypatch.setattr(held, "snapshot", snapshot)
+    assert _declined(DESKTOP) is True
+
+
+# ── why it is declined ──
+
+
+def test_a_request_that_is_asked_is_not_declined_as_ended(held: Hold) -> None:
+    _lookups({DESKTOP: "desktop_agent"})
+    held.start_run(DESKTOP)
+    assert _declined_as_ended(DESKTOP) is False
+    assert _declined_as_ended(CHAT) is False
+
+
+def test_a_stop_for_this_chat_declines_as_that_stop_and_not_as_ended(held: Hold) -> None:
+    _lookups({DESKTOP: "desktop_agent"}, {SUB_AGENT: DESKTOP})
+    held.start_run(DESKTOP)
+    held.stop(REASON_PERSON)
+    assert _declined_as_ended(DESKTOP) is False
+    assert _declined_as_ended(SUB_AGENT) is False
+
+
+def test_computer_use_turned_off_declines_as_that_stop_and_not_as_ended(held: Hold) -> None:
+    _lookups({DESKTOP: "desktop_agent"})
+    held.start_run(DESKTOP)
+    held.computer_use_off()
+    assert _declined_as_ended(DESKTOP) is False
+
+
+def test_a_run_that_ended_declines_its_chat_and_sub_agents_as_ended(held: Hold) -> None:
+    _lookups({DESKTOP: "desktop_agent"}, {SUB_AGENT: DESKTOP})
+    held.start_run(DESKTOP)
+    held.turn_ended(DESKTOP)
+    assert _declined_as_ended(DESKTOP) is True
+    assert _declined_as_ended(SUB_AGENT) is True
+
+
+def test_no_run_or_another_chats_run_declines_as_ended(held: Hold) -> None:
+    _lookups({DESKTOP: "desktop_agent", OTHER_DESKTOP: "desktop_agent"})
+    assert _declined_as_ended(DESKTOP) is True
+    held.start_run(OTHER_DESKTOP)
+    held.stop(REASON_PERSON)
+    # Stopped, but for the other chat: this chat's own request had ended.
+    assert _declined_as_ended(DESKTOP) is True
+
+
+def test_a_hold_that_cannot_be_read_declines_as_ended(
+    held: Hold, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Nobody's refusal can be shown, so the decline is the host's.
+    _lookups({DESKTOP: "desktop_agent"})
+    held.start_run(DESKTOP)
+    held.stop(REASON_PERSON)
+
+    def snapshot() -> Any:
+        raise RuntimeError("unreadable")
+
+    monkeypatch.setattr(held, "snapshot", snapshot)
+    assert _declined_as_ended(DESKTOP) is True
+
+
+# ── through a real turn ──
+
+
+def _desktop_slot(ctx: TurnContext, *, stopped: bool) -> str:
+    """Make *ctx*'s slot the desktop chat, its run started (and stopped)."""
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.handlers.computer_use_desktop_agent import (
+        parent_lookup,
+        slot_origin_lookup,
+    )
+    from kiro_crew.dashboard.state import SlotOrigin
+
+    ctx.slot._origin = SlotOrigin.DESKTOP_AGENT
+    identity.install_lookups(
+        slot_origin=slot_origin_lookup(ctx.state),
+        parent_of=parent_lookup(ctx.state),
+    )
+    key = effective_session_key(ctx.slot)
+    hold = hold_mod.get_hold()
+    hold.start_run(key)
+    if stopped:
+        hold.stop(REASON_PERSON)
+    return key
+
+
+def _rejected_at(record: TurnRecord) -> list[float]:
+    return [call.at for call in record.calls("reject_tool") if call.args == ("req-1",)]
+
+
+@pytest.mark.asyncio
+async def test_a_desktop_request_after_the_stop_is_declined_at_once(held: Hold) -> None:
+    record = await run_turn(
+        TurnScript(
+            events=[_PROMPT, _AFTER, _DONE],
+            setup=lambda ctx: _desktop_slot(ctx, stopped=True),
+        ),
+        slot=SlotSpec(key="desk-1"),
+    )
+    # Declined the moment it arrived, not after the approval window.
+    assert _rejected_at(record) == [0.0]
+    # Born declined, so the card arrives settled and plays no prompt sound.
+    [card] = record.approval_cards
+    assert card["meta"]["resolved"] == "rejected"
+    # The host declined it, as a stop does, with no cause and no timeout card.
+    [decision] = record.approval_decisions
+    assert decision["decision"] == "rejected"
+    assert decision["by"] == "host"
+    assert decision["cause"] == ""
+    assert record.calls("steer") == []
+    assert record.rows("error") == []
+    assert record.stop_reason == STOP_REASON_END_TURN
+
+
+@pytest.mark.asyncio
+async def test_a_desktop_request_after_its_run_ended_is_declined_as_nobodys_refusal(
+    held: Hold,
+) -> None:
+    def setup(ctx: TurnContext) -> None:
+        hold_mod.get_hold().turn_ended(_desktop_slot(ctx, stopped=False))
+
+    record = await run_turn(
+        TurnScript(events=[_PROMPT, _AFTER, _DONE], setup=setup),
+        slot=SlotSpec(key="desk-1"),
+    )
+    assert _rejected_at(record) == [0.0]
+    [decision] = record.approval_decisions
+    assert decision["decision"] == "rejected"
+    assert decision["by"] == "host"
+    # The recorded cause (``deny_notice.DENY_CAUSE_DESKTOP_RUN_ENDED``).
+    assert decision["cause"] == "desktop_run_ended"
+    # The model reads that the request had ended, before the reject that says
+    # "User denied" goes out.
+    [steer] = record.calls("steer")
+    assert "NOT a user action" in steer.args[0]
+    assert "desktop request it belongs to had already ended" in steer.args[0]
+    names = [call.name for call in record.provider_calls]
+    assert names.index("steer") < names.index("reject_tool")
+    [declined] = [row for row in record.window if row.get("role") == "tool"]
+    assert "(declined: the desktop request had already ended)" in declined["content"]
+    assert record.rows("error") == []
+
+
+@pytest.mark.asyncio
+async def test_a_desktop_request_the_stop_overtook_on_its_way_to_the_row_is_declined(
+    held: Hold, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.dashboard import chat_handlers, chat_runner
+
+    turn_state: dict[str, Any] = {}
+
+    async def stop_lands(_turn: Any, slot: Any) -> bool:
+        # The person's Stop, landing on this await: the run stops and the pending
+        # prompts are rejected, before this request has its own.
+        hold_mod.get_hold().stop(REASON_PERSON)
+        chat_handlers._unblock_pending_waits(turn_state["state"], slot)
+        return True
+
+    monkeypatch.setattr(chat_runner, "slack_approval_withheld", stop_lands)
+
+    def setup(ctx: TurnContext) -> None:
+        from unittest.mock import AsyncMock
+
+        turn_state["state"] = ctx.state
+        _desktop_slot(ctx, stopped=False)
+        # A linked thread is what makes the runner await before the row.
+        ctx.state.slack_client = AsyncMock()
+        ctx.slot._slack_linked = True
+        ctx.slot._slack_channel = "C1"
+        ctx.slot._slack_thread_ts = "1700000000.000100"
+
+    record = await run_turn(
+        TurnScript(events=[_PROMPT, _AFTER, _DONE], setup=setup),
+        slot=SlotSpec(key="desk-1"),
+    )
+    assert _rejected_at(record) == [0.0]
+    [decision] = record.approval_decisions
+    assert decision["decision"] == "rejected"
+    assert decision["by"] == "host"
+    assert record.rows("error") == []
+
+
+@pytest.mark.asyncio
+async def test_a_running_desktop_runs_request_is_asked_and_answered(held: Hold) -> None:
+    record = await run_turn(
+        TurnScript(
+            events=[_PROMPT, _AFTER, _DONE],
+            answers={"req-1": APPROVED},
+            setup=lambda ctx: _desktop_slot(ctx, stopped=False),
+        ),
+        slot=SlotSpec(key="desk-1"),
+    )
+    [card] = record.approval_cards
+    assert "resolved" not in card["meta"]
+    [decision] = record.approval_decisions
+    assert decision["decision"] == "approved"
+    assert decision["by"] == ""
+    assert _rejected_at(record) == []
+
+
+@pytest.mark.asyncio
+async def test_another_chats_request_is_asked_while_a_desktop_run_is_stopped(
+    held: Hold,
+) -> None:
+    def setup(_ctx: TurnContext) -> None:
+        _lookups({DESKTOP: "desktop_agent"})
+        held.start_run(DESKTOP)
+        held.stop(REASON_PERSON)
+
+    record = await run_turn(
+        TurnScript(events=[_PROMPT, _AFTER, _DONE], answers={"req-1": APPROVED}, setup=setup),
+        slot=SlotSpec(key="chat-1"),
+    )
+    [decision] = record.approval_decisions
+    assert decision["decision"] == "approved"
+    assert decision["by"] == ""

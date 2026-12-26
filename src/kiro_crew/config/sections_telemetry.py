@@ -5,15 +5,11 @@ An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the fa
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit as _urlsplit
 
 from kiro_crew.config.fields import _meta
-
-logger = logging.getLogger("kiro_crew.config.loader")
-
 
 # Default endpoint for the anonymous usage beacon (see kiro_crew/beacon.py).
 # Lives here with the other config defaults so beacon.py adds no import edge
@@ -37,28 +33,35 @@ class TelemetryConfig:
     telemetry disable``, ``KIROCREW_TELEMETRY=0`` or ``DO_NOT_TRACK=1``. A value
     written in either config file wins over the default, and an install that
     turned the heartbeat off without setting this switch loads as off. When off,
-    metric call sites are cheap no-ops and nothing is written. Remote / OTLP
-    egress is a separate opt-in, and needs recording turned on explicitly (see
-    ``metrics.provider.outbound_consented``).
+    metric call sites are cheap no-ops and no metrics are written or sent. While
+    recording is on, the public build's Kiro telemetry destination
+    (``metrics/kiro_export.py``) exports product usage metrics with no further
+    opt-in; an operator's own OTLP destinations need recording turned on
+    explicitly (see ``metrics.consent_pins.outbound_consented``).
     """
 
     enabled: bool = field(
         default=True,
         metadata=_meta(
             "Enabled",
-            "Main switch for local usage metrics. On by default: a local-first JSONL "
-            "sink under ~/.kiro/crew/metrics records how long things take and how "
-            "often features are used (no prompts, files or credentials), with no "
-            "network egress. Turn it off here, in Settings > Privacy, with kirocrew "
+            "Main switch for usage metrics. On by default: a local-first JSONL "
+            "sink in the data directory (~/.kiro/crew/metrics by default) records "
+            "how long things take and how "
+            "often features are used (no prompts, files or credentials). While it "
+            "is on, the public build also sends product usage metrics to Kiro "
+            "telemetry with a hashed install ID; Settings > Privacy lists where "
+            "metrics go. Your own OTLP collectors need this switch turned on "
+            "explicitly. Turn it off here, in Settings > Privacy, with kirocrew "
             "telemetry disable, KIROCREW_TELEMETRY=0 or DO_NOT_TRACK=1. When off, "
-            "metric call sites are no-ops and nothing is written.",
+            "metric call sites are no-ops and no metrics are written or sent.",
         ),
     )
     local_dir: str = field(
         default="",
         metadata=_meta(
             "Local Metrics Dir",
-            "Directory for local JSONL metric shards. Empty = ~/.kiro/crew/metrics. "
+            "Directory for local JSONL metric shards. Empty = metrics in the data "
+            "directory (~/.kiro/crew/metrics by default). "
             "Supports ~ expansion.",
         ),
     )
@@ -109,8 +112,8 @@ class TelemetryConfig:
         metadata=_meta(
             "OTLP Endpoint",
             "Opt-in OpenTelemetry OTLP/HTTP metrics endpoint (e.g. "
-            "http://localhost:4318/v1/metrics). EMPTY = no network egress "
-            "(default). When set, aggregated metrics are ALSO pushed to this "
+            "http://localhost:4318/v1/metrics). EMPTY = no collector of your "
+            "own (default). When set, aggregated metrics are ALSO pushed to this "
             "collector in addition to the local JSONL sink; requires the "
             "OTLP exporter from the otlp package extra to be installed. Kept "
             "for compatibility: when set it is the first entry of the "
@@ -124,7 +127,7 @@ class TelemetryConfig:
             "OTLP Endpoints",
             "Opt-in list of OpenTelemetry OTLP/HTTP metrics collectors, each its "
             "own destination, sent to IN ADDITION to the local JSONL sink and to "
-            "OTLP Endpoint above. EMPTY = no network egress (default). Each entry "
+            "OTLP Endpoint above. EMPTY = no collector of your own (default). Each entry "
             "is {endpoint, name, enabled, headers_env, temporality, allow, "
             "point_attributes, resource_allow}: endpoint is an http(s) URL; "
             "headers_env maps a header name to an environment variable that holds "
@@ -151,7 +154,7 @@ class TelemetryConfig:
             "Record OpenTelemetry traces of agent turns: one trace per turn, "
             "with the model, credits, tokens where reported, and one span per "
             "tool call. Off by default, and off loads nothing. When on, spans "
-            "go to a local JSONL sink under ~/.kiro/crew/traces, pruned by the "
+            "go to a local JSONL sink under ~/.kiro/crew/traces by default, pruned by the "
             "Retention and Max Total Size settings above, which the traces "
             "directory gets as its own budget; they leave the host only when "
             "Traces OTLP Endpoint below (or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT / "
@@ -249,9 +252,10 @@ class TelemetryConfig:
             "enterprise policy can also pin it off via the "
             "capabilities.telemetry governance scope, which this switch cannot "
             "override. Independent "
-            "of the 'enabled' switch above, which is local-only metrics "
-            "collection and egresses only to a configured export destination "
-            "after recording was turned on explicitly.",
+            "of the 'enabled' switch above, which records local usage metrics "
+            "and, in the public build, also sends product usage metrics to Kiro "
+            "telemetry; a configured export destination of your own gets them "
+            "only after recording was turned on explicitly.",
         ),
     )
     plan_alert_pcts: list[float] = field(
@@ -288,14 +292,22 @@ class TelemetryConfig:
     )
 
     def __post_init__(self) -> None:
+        # Once per disk read of the config files, since ``load()`` builds this on every
+        # call. Imported here, so this owner's module-scope imports stay downward.
+        from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
         if self.export_interval_seconds < 1:
-            logger.warning("export_interval_seconds %d < 1, using 1", self.export_interval_seconds)
+            _warn_agent_field_once(
+                "export_interval_seconds %d < 1, using 1", self.export_interval_seconds
+            )
             object.__setattr__(self, "export_interval_seconds", 1)
         if self.retention_days < 0:
-            logger.warning("retention_days %d < 0, using 0 (no age pruning)", self.retention_days)
+            _warn_agent_field_once(
+                "retention_days %d < 0, using 0 (no age pruning)", self.retention_days
+            )
             object.__setattr__(self, "retention_days", 0)
         if self.max_total_mb < 0:
-            logger.warning("max_total_mb %d < 0, using 0 (no size cap)", self.max_total_mb)
+            _warn_agent_field_once("max_total_mb %d < 0, using 0 (no size cap)", self.max_total_mb)
             object.__setattr__(self, "max_total_mb", 0)
         # Fail CLOSED on an unusable beacon endpoint: clear it rather than send
         # the heartbeat in plaintext or defer a parse failure to the send path.
@@ -316,7 +328,9 @@ class TelemetryConfig:
             except ValueError:
                 usable = False
             if not usable:
-                logger.warning("beacon_endpoint is not a usable https:// URL; beacon disabled")
+                _warn_agent_field_once(
+                    "beacon_endpoint is not a usable https:// URL; beacon disabled"
+                )
                 endpoint = ""
         if endpoint != self.beacon_endpoint:
             object.__setattr__(self, "beacon_endpoint", endpoint)

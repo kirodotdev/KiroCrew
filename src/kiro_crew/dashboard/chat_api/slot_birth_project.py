@@ -94,6 +94,11 @@ async def _resolved_birth_project(
         return "", not_a_directory
     probed = await asyncio.to_thread(probe_project_dir, raw)
     if probed is None or not probed[1]:
+        from kiro_crew.dashboard.chat_folders_paths import wsl_spelling_hint
+
+        hint = wsl_spelling_hint(raw)
+        if hint:
+            return "", (400, {"error": f"Not a directory. {hint}", "code": "not_a_directory"})
         return "", not_a_directory
     project, _is_dir, sensitive = probed
     refusal = "sensitive path" if sensitive else ""

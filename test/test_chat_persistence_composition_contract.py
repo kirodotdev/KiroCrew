@@ -364,6 +364,7 @@ _MOVED: dict[str, str] = {
     "_rehydrate_title_low_signal": "metadata_values",
     "_rehydrate_title_origin": "metadata_values",
     "_rehydrate_title_refresh_mark": "metadata_values",
+    "_restore_created_by": "metadata_values",
     "_restore_dismissed_source_links": "metadata_values",
     "_restored_agent_name": "restore_inputs",
     "_restored_mode": "metadata_values",
@@ -385,11 +386,11 @@ _MOVED: dict[str, str] = {
 #: The signature of every function the facade defined, as it was at that base.
 _SIGNATURES: dict[str, str] = {
     "_apply_recent_session": "(state: 'DashboardState', key: 'str', slot_name: 'str', session: 'dict', meta: 'dict', messages: 'list[dict]', *, conv_log: \"'ConversationLog'\", kiro_model_map: 'dict[str, str]', restore_cfg: \"'KiroCrewConfig | None'\", member_identity: 'tuple[str, str] | None' = ('', '__unresolved__'), agent: 'str | None' = None, effort_marker: 'bool' = False, first_row_at: 'str | None' = None, pending_backfills: 'list[tuple[str, dict]] | None' = None, lazy_tail: 'list[dict] | None' = None) -> 'None'",
-    "_apply_restored_open_slot": "(state: 'DashboardState', key: 'str', *, meta: 'dict', readable: 'bool', messages: 'list[dict] | None', model_map: 'dict[str, str] | None', unrestored: 'set[str]', member_identity: 'tuple[str, str] | None' = ('', '__unresolved__'), agent: 'str | None' = None, effort_marker: 'bool' = False, first_row_at: 'str | None' = None, conv_log: 'ConversationLog | None' = None, started: 'float | None' = None, preserve_remote_only: 'bool' = False, tail: 'list[dict] | None' = None, dropped: 'set[str] | None' = None, pending_backfills: 'list[tuple[str, dict]] | None' = None) -> 'int'",
+    "_apply_restored_open_slot": "(state: 'DashboardState', key: 'str', *, meta: 'dict', readable: 'bool', messages: 'list[dict] | None', model_map: 'dict[str, str] | None', unrestored: 'set[str]', member_identity: 'tuple[str, str] | None' = ('', '__unresolved__'), agent: 'str | None' = None, effort_marker: 'bool' = False, first_row_at: 'str | None' = None, conv_log: 'ConversationLog | None' = None, started: 'float | None' = None, preserve_remote_only: 'bool' = False, tail: 'list[dict] | None' = None, dropped: 'set[str] | None' = None, pending_backfills: 'list[tuple[str, dict]] | None' = None, history_key: 'str | None' = None) -> 'int'",
     "_approx_window_payload_bytes": "(window: 'list[dict]') -> 'int'",
     "_archive_dropped_lines": "(state: 'DashboardState', history_key: 'str', old_lines: 'list[str]', new_lines: 'list[str]') -> 'Path | None'",
     "_attach_variants": "(slot: '_ChatSlot', m: 'dict') -> 'None'",
-    "_build_history_prefix": "(slot: '_ChatSlot', *, conversation_log: 'ConversationLog | None' = None, current_message: 'dict | None' = None, model_window: 'int | None' = None) -> 'str'",
+    "_build_history_prefix": "(slot: '_ChatSlot', *, conversation_log: 'ConversationLog | None' = None, current_message: 'dict | None' = None, model_window: 'int | None' = None, clip_newest: 'bool' = False) -> 'str'",
     "_build_kiro_model_map": "() -> 'dict[str, str]'",
     "_build_message_entry": "(m: 'dict', *, attachments: 'tuple[Path, str] | None' = None) -> 'dict | None'",
     "_build_message_entry_uncached": "(m: 'dict', *, attachments: 'tuple[Path, str] | None' = None) -> 'dict | None'",
@@ -415,7 +416,7 @@ _SIGNATURES: dict[str, str] = {
     "_member_restore_identity": "(slot_name: 'str') -> 'tuple[str, str] | None'",
     "_newest_human_turn_ts": "(rows: \"'list[dict] | tuple[dict, ...]'\") -> 'str'",
     "_on_config_change": "(change: 'object') -> 'None'",
-    "_pin_private_agent_assignment": "(session_key: 'str', agent: 'str', config: 'KiroCrewConfig', *, conversation_log=None, native_context: 'bool' = False, authorized_store: 'str | None' = None, memory_mode: 'str' = 'persistent', validate_only: 'bool' = False) -> 'str'",
+    "_pin_private_agent_assignment": "(session_key: 'str', agent: 'str', config: 'KiroCrewConfig', *, conversation_log=None, native_context: 'bool' = False, authorized_store: 'str | None' = None, memory_mode: 'str' = 'persistent', validate_only: 'bool' = False, created_at: 'str' = '') -> 'str'",
     "_prefetch_recent_session": "(conv_log: 'ConversationLog', key: 'str', session: 'dict', *, folders_only: 'bool', cutoff: 'float | None', row_tail: 'Callable[[ConversationLog, str, dict, str, tuple[str, str] | None], list[dict] | None] | None' = None) -> 'tuple[dict | None, list[dict] | None, tuple[str, str] | None, str | None, bool, list[dict] | None]'",
     "_prefetch_rehydrate_inputs": "(conv_log: 'ConversationLog', history_key: 'str', *, adopt_closed: 'bool' = False, kiro_model_map: 'dict[str, str] | None' = None, with_status: 'bool' = False, tail_window_above: 'int | None' = None) -> 'tuple[dict, bool, list[dict] | None, dict[str, str] | None, tuple[str, str] | None, str | None, bool]'",
     "_queue_snapshot_is_stale": "(slot: '_ChatSlot', queue_write_basis: 'str') -> 'bool'",
@@ -428,7 +429,7 @@ _SIGNATURES: dict[str, str] = {
     "_record_pending_memory_mode": "(slot: '_ChatSlot', memory_mode: 'str') -> 'None'",
     "_recover_mcp_app_claims": "(slot: '_ChatSlot') -> 'None'",
     "_recover_mcp_app_claims_async": "(slot: '_ChatSlot') -> 'None'",
-    "_rehydrate_slot_from_history": "(state: 'DashboardState', slot_name: 'str', *, kiro_model_map: 'dict[str, str] | None' = None, adopt_closed: 'bool' = False, _prefetched_meta: 'dict | None' = None, _prefetched_messages: 'list[dict] | None' = None, _prefetched_member_identity: 'tuple[str, str] | None' = ('', '__unresolved__'), _prefetched_agent: 'str | None' = None, _prefetched_effort_marker: 'bool' = False, _prefetched_first_row_at: 'str | None' = None, _lazy_tail: 'list[dict] | None' = None, pending_backfills: 'list[tuple[str, dict]] | None' = None) -> '_ChatSlot | None'",
+    "_rehydrate_slot_from_history": "(state: 'DashboardState', slot_name: 'str', *, kiro_model_map: 'dict[str, str] | None' = None, adopt_closed: 'bool' = False, _prefetched_meta: 'dict | None' = None, _prefetched_messages: 'list[dict] | None' = None, _prefetched_member_identity: 'tuple[str, str] | None' = ('', '__unresolved__'), _prefetched_agent: 'str | None' = None, _prefetched_effort_marker: 'bool' = False, _prefetched_first_row_at: 'str | None' = None, _lazy_tail: 'list[dict] | None' = None, pending_backfills: 'list[tuple[str, dict]] | None' = None, _history_key: 'str | None' = None) -> '_ChatSlot | None'",
     "_rehydrate_slot_title": "(slot: '_ChatSlot', raw_title: 'str', *, titled: 'bool', metadata: 'Mapping[str, object]') -> 'None'",
     "_rehydrate_title_low_signal": "(stored: 'object') -> 'bool'",
     "_rehydrate_title_origin": "(titled: 'bool', stored: 'object') -> 'str'",
@@ -441,7 +442,7 @@ _SIGNATURES: dict[str, str] = {
     "_restored_mode": "(raw: 'object') -> 'str'",
     "_retain_reasoning_effort_values": "(acp_levels: 'list[str]', *, source: 'str') -> 'list[str]'",
     "_sanitize_open_slot_key": "(raw: 'object') -> 'str | None'",
-    "_save_slot_to_history": "(state: 'DashboardState', slot: '_ChatSlot', messages: 'list[dict] | None' = None, *, closed: 'bool' = False, closed_at: 'float | None' = None, force: 'bool' = False, rewrite: 'bool' = False, expected_history_key: 'str | None' = None, expected_disk_older_count: 'int | None' = None, expected_slot_name: 'str | None' = None, rows_only: 'bool' = False, pending_mode_slot: '_ChatSlot | None' = None, mutes_opened_override: 'bool | None' = None, muted_override: 'bool | None' = None, source_links_off_override: 'bool | None' = None, after_commit_under_lock: 'Callable[[], None] | None' = None, refuse_stale_empty_merge: 'bool' = False, turn_timeout_override: 'tuple[int | None] | None' = None, autocompact_override: 'tuple[float | None] | None' = None, after_commit_on_transcript: 'Callable[[], None] | None' = None, retired_rows: 'list[dict] | None' = None, takeover_basis: 'TakeoverBasis | None' = None, unless_unchanged: 'bool' = False) -> 'bool'",
+    "_save_slot_to_history": "(state: 'DashboardState', slot: '_ChatSlot', messages: 'list[dict] | None' = None, *, closed: 'bool' = False, closed_at: 'float | None' = None, force: 'bool' = False, rewrite: 'bool' = False, expected_history_key: 'str | None' = None, expected_disk_older_count: 'int | None' = None, expected_rotation_generation: 'int | None' = None, expected_live_tail: '_rotated_edit.LiveTail | None' = None, expected_slot_name: 'str | None' = None, rows_only: 'bool' = False, pending_mode_slot: '_ChatSlot | None' = None, mutes_opened_override: 'bool | None' = None, muted_override: 'bool | None' = None, source_links_off_override: 'bool | None' = None, after_commit_under_lock: 'Callable[[], None] | None' = None, refuse_stale_empty_merge: 'bool' = False, turn_timeout_override: 'tuple[int | None] | None' = None, autocompact_override: 'tuple[float | None] | None' = None, after_commit_on_transcript: 'Callable[[], None] | None' = None, retired_rows: 'list[dict] | None' = None, takeover_basis: 'TakeoverBasis | None' = None, unless_unchanged: 'bool' = False, rotate: 'bool' = True) -> 'bool'",
     "_stable_durable_queue": "(slot: '_ChatSlot') -> 'tuple[list[dict], int]'",
     "_tighten_carried_execution": "(meta_line: 'dict', mode: 'str') -> 'None'",
     "_validate_autocompact_pct": "(raw: 'object') -> 'float | None'",
@@ -453,17 +454,17 @@ _SIGNATURES: dict[str, str] = {
     "local_turn_prompt_within_bounds": "(prompt: 'Mapping[str, object]') -> 'bool'",
     "member_store_ownership_holds": "(config: 'KiroCrewConfig', member: 'str', entry_store: 'str') -> 'bool'",
     "pending_slot_memory_mode": "(slot: '_ChatSlot') -> 'str | None'",
-    "pin_private_agent_store": "(state: 'DashboardState', session_key: 'str', agent: 'str', config: 'KiroCrewConfig', *, memory_mode: 'str' = 'persistent', validate_only: 'bool' = False) -> 'str'",
+    "pin_private_agent_store": "(state: 'DashboardState', session_key: 'str', agent: 'str', config: 'KiroCrewConfig', *, memory_mode: 'str' = 'persistent', validate_only: 'bool' = False, created_at: 'str' = '') -> 'str'",
     "register_guarded_history_write": "(slot: '_ChatSlot', save: \"'asyncio.Future[bool]'\") -> 'None'",
     "register_reasoning_effort_values": "(acp_levels: 'list[str]') -> 'list[str]'",
     "rehydrate_slot_from_history_async": "(state: 'DashboardState', slot_name: 'str', *, kiro_model_map: 'dict[str, str] | None' = None, adopt_closed: 'bool' = False) -> '_ChatSlot | None'",
     "release_prewarmed_session": "(state: 'DashboardState', session_key: 'str', agent: 'str', config: 'KiroCrewConfig') -> 'bool'",
     "restore_open_slots": "(state: 'DashboardState') -> 'int'",
-    "restore_open_slots_async": "(state: 'DashboardState') -> 'int'",
+    "restore_open_slots_async": "(state: 'DashboardState', on_restored: \"'Callable[[], None] | None'\" = None) -> 'int'",
     "restore_recent_sessions": "(state: 'DashboardState', window_minutes: 'int' = 30, *, folders_only: 'bool' = False) -> 'int'",
-    "restore_recent_sessions_async": "(state: 'DashboardState', window_minutes: 'int' = 30, *, folders_only: 'bool' = False) -> 'int'",
+    "restore_recent_sessions_async": "(state: 'DashboardState', window_minutes: 'int' = 30, *, folders_only: 'bool' = False, on_restored: \"'Callable[[], None] | None'\" = None) -> 'int'",
     "save_all_slots_to_history": "(state: 'DashboardState') -> 'None'",
-    "save_slot_off_loop": "(state: 'DashboardState', slot: '_ChatSlot', messages: 'list[dict] | None' = None, *, closed: 'bool' = False, closed_at: 'float | None' = None, force: 'bool' = False, rewrite: 'bool' = False, best_effort: 'bool' = True, expected_history_key: 'str | None' = None, expected_slot_name: 'str | None' = None, expected_disk_older_count: 'int | None' = None, rows_only: 'bool' = False, issued_by_the_retraction: 'bool' = False, mutes_opened_override: 'bool | None' = None, muted_override: 'bool | None' = None, source_links_off_override: 'bool | None' = None, after_commit_under_lock: 'Callable[[], None] | None' = None, turn_timeout_override: 'tuple[int | None] | None' = None, autocompact_override: 'tuple[float | None] | None' = None, after_commit_on_transcript: 'Callable[[], None] | None' = None, retired_rows: 'list[dict] | None' = None, takeover_basis: 'TakeoverBasis | None' = None, verdict_source: 'str | None' = None) -> 'bool'",
+    "save_slot_off_loop": "(state: 'DashboardState', slot: '_ChatSlot', messages: 'list[dict] | None' = None, *, closed: 'bool' = False, closed_at: 'float | None' = None, force: 'bool' = False, rewrite: 'bool' = False, best_effort: 'bool' = True, expected_history_key: 'str | None' = None, expected_slot_name: 'str | None' = None, expected_disk_older_count: 'int | None' = None, expected_rotation_generation: 'int | None' = None, expected_live_tail: '_rotated_edit.LiveTail | None' = None, rows_only: 'bool' = False, issued_by_the_retraction: 'bool' = False, mutes_opened_override: 'bool | None' = None, muted_override: 'bool | None' = None, source_links_off_override: 'bool | None' = None, after_commit_under_lock: 'Callable[[], None] | None' = None, turn_timeout_override: 'tuple[int | None] | None' = None, autocompact_override: 'tuple[float | None] | None' = None, after_commit_on_transcript: 'Callable[[], None] | None' = None, retired_rows: 'list[dict] | None' = None, takeover_basis: 'TakeoverBasis | None' = None, verdict_source: 'str | None' = None) -> 'bool'",
     "session_transcript_remains": "(state: 'DashboardState', slot: '_ChatSlot') -> 'bool'",
     "session_was_deleted": "(state: 'DashboardState', slot: '_ChatSlot') -> 'bool'",
     "update_reasoning_effort_values": "(acp_levels: 'list[str]') -> 'None'",
@@ -1301,7 +1302,7 @@ def test_the_golden_bytes_are_sensitive_to_the_line_fold(tmp_path, monkeypatch, 
 _GOLDEN: dict[str, dict] = {
     "full_save": {
         "file": (
-            '{"_type": "metadata", "created_at": "2026-01-02T03:04:05", "last_consolidated": 0, "memory_mode": "persistent", "title": "Golden", "title_origin": "auto", "title_refresh_mark": 3, "title_low_signal": false, "agent": "writer", "model": "model-x", "autocompact_pct": 55.0, "mode": "focus", "project": "/srv/project", "folder_id": "folder-1", "pinned": true, "color_index": 2, "color_hex": "#aabbcc", "tags": ["tag-1"], "last_user_at": "2026-01-02T03:04:06", "tab_id": "tab-golden-full"}\n'
+            '{"_type": "metadata", "created_at": "2026-01-02T03:04:05", "last_consolidated": 0, "memory_mode": "persistent", "title": "Golden", "title_origin": "auto", "title_refresh_mark": 3, "title_low_signal": false, "agent": "writer", "model": "model-x", "autocompact_pct": 55.0, "mode": "focus", "project": "/srv/project", "folder_id": "folder-1", "pinned": true, "color_index": 2, "color_hex": "#aabbcc", "tags": ["tag-1"], "last_user_at": "2026-01-02T03:04:06", "tab_id": "tab-golden-full", "rows_before_window": 0}\n'
             '{"role": "user", "content": "hello", "ts": "2026-01-02T03:04:06", "source_thread": "dashboard", "source_user": "dashboard", "meta": {"mid": "m-1", "human": true}}\n'
             '{"role": "assistant", "content": "the key is [REDACTED: credential]", "ts": "2026-01-02T03:04:07", "source_thread": "dashboard", "source_user": "dashboard", "meta": {"mid": "m-2"}}\n'
             '{"role": "system", "content": "a notice", "ts": "2026-01-02T03:04:08", "source_thread": "dashboard", "source_user": "dashboard", "meta": {"mid": "m-3"}}\n'
@@ -1317,7 +1318,7 @@ _GOLDEN: dict[str, dict] = {
     },
     "foreign_append": {
         "file": (
-            '{"_type": "metadata", "created_at": "2026-01-02T03:04:05", "last_consolidated": 0, "memory_mode": "persistent", "model": "", "autocompact_pct": null, "tab_id": "tab-golden-foreign"}\n'
+            '{"_type": "metadata", "created_at": "2026-01-02T03:04:05", "last_consolidated": 0, "memory_mode": "persistent", "model": "", "autocompact_pct": null, "tab_id": "tab-golden-foreign", "rows_before_window": 0}\n'
             '{"role": "user", "content": "first", "ts": "2026-01-02T03:04:06", "source_thread": "dashboard", "source_user": "dashboard", "meta": {"mid": "m-1"}}\n'
             '{"role": "assistant", "content": "from cron", "ts": "2026-01-02T03:04:07", "source_thread": "cron"}\n'
             '{"role": "assistant", "content": "second", "ts": "2026-01-02T03:04:08", "source_thread": "dashboard", "source_user": "dashboard", "meta": {"mid": "m-2"}}\n'
@@ -1332,7 +1333,7 @@ _GOLDEN: dict[str, dict] = {
     },
     "rows_only_handover": {
         "file": (
-            '{"_type": "metadata", "created_at": "2026-01-02T03:04:05", "last_consolidated": 0, "title": "Theirs", "tab_id": "tab-replacement", "folder_id": "their-folder", "memory_mode": "persistent"}\n'
+            '{"_type": "metadata", "created_at": "2026-01-02T03:04:05", "last_consolidated": 0, "title": "Theirs", "tab_id": "tab-replacement", "folder_id": "their-folder", "memory_mode": "persistent", "rows_before_window": 0}\n'
             '{"role": "user", "content": "unsaved tail", "ts": "2026-01-02T03:04:06", "source_thread": "dashboard", "source_user": "dashboard", "meta": {"mid": "m-1"}}\n'
         ),
         "ok": True,
@@ -1344,7 +1345,7 @@ _GOLDEN: dict[str, dict] = {
             ]
         ],
         "file": (
-            '{"_type": "metadata", "created_at": "2026-01-02T03:04:05", "last_consolidated": 0, "memory_mode": "persistent", "model": "", "autocompact_pct": null, "tab_id": "tab-golden-rewrite", "rotation_generation": 1}\n'
+            '{"_type": "metadata", "created_at": "2026-01-02T03:04:05", "last_consolidated": 0, "memory_mode": "persistent", "model": "", "autocompact_pct": null, "tab_id": "tab-golden-rewrite", "rotation_generation": 1, "rows_before_window": 0}\n'
             '{"role": "user", "content": "q1", "ts": "2026-01-02T03:04:06", "source_thread": "dashboard", "source_user": "dashboard", "meta": {"mid": "m-1"}}\n'
             '{"role": "assistant", "content": "a1", "ts": "2026-01-02T03:04:07", "source_thread": "dashboard", "source_user": "dashboard", "meta": {"mid": "m-2"}}\n'
         ),

@@ -19,13 +19,15 @@ New per-turn blocks belong here.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.context_assembly import agent_spec as _agent_spec
 from kiro_crew.context_assembly import budget as _budgets
 from kiro_crew.context_assembly import inclusion as _inclusion
 from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import sections as _sections
+from kiro_crew.context_assembly import session_start as _session_start
 from kiro_crew.context_assembly import store_admission as _store_admission
 from kiro_crew.context_assembly import tool_names as _tool_names
 
@@ -39,22 +41,31 @@ logger = logging.getLogger("kiro_crew.context")
 #: ``approval_mode``; ``markers`` scrubs a copy from every untrusted source).
 APPROVAL_MODE_HEADER = "[APPROVAL MODE]"
 
+#: What the note says on every turn it is on: the instruction and the person's own
+#: exception to it, so a turn whose history has lost the rest still has both.
+APPROVAL_MODE_LINE = (
+    f"{APPROVAL_MODE_HEADER} Do not ask in prose to confirm or approve a step, "
+    "including deletes, sends and pushes. Do it, then report what you did. "
+    "Ask first only where the person told you to."
+)
+
+#: The rest of the note, which does not change from turn to turn: ``build_message``
+#: binds it (``APPROVAL_SLOT``), so a conversation that holds it is sent the line alone.
+APPROVAL_MODE_RULES = (
+    " This chat is in YOLO or Trust all tools mode: the person chose to let you act "
+    "without being asked, hard-to-reverse steps included. This outranks the ask cases "
+    "(a)-(e) and any other guidance to ask before acting, except the person's own in this "
+    "chat. A step that needs something only the person holds (a sign-in, a credential or a "
+    "permission) is reported as blocked, naming what it needs, never asked as a "
+    "confirmation. Tool refusals and approval cards still apply. This note applies on "
+    f"every turn with the {APPROVAL_MODE_HEADER} line; a turn without it follows the "
+    "normal ask rules."
+)
+
 #: Said on a person's dashboard turn while YOLO or "Trust all tools" answers that
 #: chat's tool approvals. It tells the model what the person chose; it grants
 #: nothing, and every tool call still goes through the same gate.
-APPROVAL_MODE_NOTE = (
-    f"{APPROVAL_MODE_HEADER} This chat is in YOLO or Trust all tools mode: the "
-    "person chose to let you act without being asked. Do not ask them in prose to "
-    "confirm or approve a step, including deletes, sends, pushes and other "
-    "hard-to-reverse steps. Do it, then report what you did. This outranks the ask "
-    "cases (a)-(e) in CRITICAL RULES and any other guidance to ask before acting. "
-    "One exception: a step that needs something only the person holds (a sign-in, "
-    "a credential or a permission) is reported as blocked, naming what it needs, "
-    "never asked as a confirmation. A step the person asked in this chat to be "
-    "asked about first is still asked. Tool refusals and approval cards still "
-    "apply as they are. This note rides every turn while the mode is on; a turn "
-    "without it follows the normal ask rules.\n\n"
-)
+APPROVAL_MODE_NOTE = f"{APPROVAL_MODE_LINE}{APPROVAL_MODE_RULES}\n\n"
 
 
 def approval_mode_part(
@@ -85,11 +96,52 @@ _STEERING_RESOURCES_FRAME = "[REINJECTED AFTER COMPACTION — steering resources
 _REINJECTED_END = "\n[END REINJECTED]\n\n"
 
 
+def switched_agent_part(
+    builder: Any,
+    *,
+    agent: str,
+    history: Mapping[str, str],
+    project: str | None,
+    mode: str,
+    session_key: str | None,
+    provider_type: str | None,
+    member_dispatch_mounted: bool | None,
+    spawns_forbidden: bool,
+    compacted: bool,
+) -> str:
+    """What moves a live Claude conversation that last ran on another agent to *agent*.
+
+    Its prompt, unless it has none or the last one *history* shows is this one, then the
+    lines a resume names the agent in: the turn after it sends nothing, and a wake that
+    names no agent stays on this one. After a compaction (*compacted*) what the history
+    showed is gone, so the prompt goes out either way.
+    """
+    from kiro_crew import session_head as _session_head
+
+    prompt = builder._resolve_agent_prompt(
+        agent,
+        project=project,
+        mode=mode,
+        session_key=session_key,
+        private_owner=False,
+        session_start=False,
+        provider_type=provider_type,
+        member_dispatch_mounted=member_dispatch_mounted,
+        spawns_forbidden=spawns_forbidden,
+    )
+    block = note = ""
+    if prompt and (compacted or not _session_head.history_holds(history, prompt)):
+        block = _session_head.agent_prompt_block(prompt)
+        note = f"[{_session_head.CURRENT_PROMPT_NOTE}]\n"
+    return f"{block}{_session_start.current_date_block()}[CURRENT AGENT] {agent}\n{note}\n"
+
+
 def post_compaction_parts(
     builder: ContextBuilder,
     *,
     session_key: str | None,
     agent: str | None,
+    prompt_agent: str | None = None,
     project: str | None,
     template_dir: str | None = None,
     mode: str,
@@ -111,32 +163,49 @@ def post_compaction_parts(
     steering_off: frozenset[str] = frozenset(),
     soul_voice: bool = False,
     auto_language: str = "",
+    spawns_forbidden: bool = False,
+    history: Mapping[str, str] | None = None,
+    agent_prompt_sent: bool = False,
+    tool_names_sent: bool = False,
 ) -> list[str]:
     """What a turn re-injects after a confirmed compaction dropped session start.
 
-    The agent contract, the critical rules (same variant and opt-out as session
-    start, left out where the session head holds that exact text), the memory
+    The agent contract (only the part the harness does not still hold), the critical
+    rules (same variant and opt-out as session start) and the tool-name rule (each
+    left out where the session head holds that exact text), the memory
     activity index, the skills index (same gate and glob restriction as session
     start), the owner's preferences and the learned-lessons block (same store,
     gates and budgets as session start, ranked against *query_text*, the user's
     own text for this turn), the CURRENT reply-style preferences (less the style
     level for a *soul_voice* Bot), the Claude Code
     backend's steering resources (same gate as session start) and the CURRENT
-    folder steering. The member section is re-injected by the caller, through the
-    member lifecycle chokepoint. Also starts the session's shown-lesson record
+    folder steering. The caller re-injects the UI language, the orientation parts (user
+    profile, workspace, docs), a Bot's operating mode and the member section, the last
+    through the member lifecycle chokepoint. Also starts the session's shown-lesson record
     again, from the lessons block re-sent here.
 
     A minimal-context turn (shared and guest channel turns, minimal crons) gets back
     only what its minimal session start carried: the agent contract and the
     reply-style preferences. The operator's memory, lessons, skills, steering
     resources and folder steering stay out of a prompt other people read.
+
+    *spawns_forbidden* is the session start's own reading (a sub-agent told not to
+    create agents), so the contract comes back without its sub-agent span too.
+    *prompt_agent* names the agent whose contract that is; every other part is *agent*'s.
+    *history* is what a restored Claude conversation shows of its agent prompt, None
+    for one that began on this session's own envelope. *agent_prompt_sent*: this message
+    already carries that contract (:func:`switched_agent_part`). *tool_names_sent*: it
+    already carries the tool-name rule (the header of a resume).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew import session_head as _session_head
+    from kiro_crew.agent_files import TOOL_LESS_AGENT_NAMES
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.agent_sdk.kas_tool_names import backend_of_provider_label
 
     # The blocks session start counts against the model-safe ceiling are added as
     # protected, so :func:`store_admission.refit_lessons` holds them to it the same way.
-    blocks = _budgets.ContextParts()
+    blocks = _budgets.ContextParts(recalls=agent not in TOOL_LESS_AGENT_NAMES)
     parts = blocks.parts
     _essentials = essentials
     if session_key:
@@ -147,8 +216,9 @@ def post_compaction_parts(
     # so no marker scrub — the session-start path applies none either.
     # The contract's spec is found where session start found it: *template_dir*
     # stands in for a missing project in this lookup only.
+    prompt_agent = prompt_agent or agent
     _agent_prompt = builder._resolve_agent_prompt(
-        agent,
+        prompt_agent,
         project=project or template_dir,
         mode=mode,
         session_key=session_key,
@@ -157,22 +227,58 @@ def post_compaction_parts(
         provider_type=provider_type,
         # The live session's own mount, which a crewmate worker's conducting rules follow.
         member_dispatch_mounted=getattr(context_provider, "member_dispatch_mounted", None),
+        spawns_forbidden=spawns_forbidden,
     )
+    _held = context_provider.native_context_documents if context_provider is not None else {}
+    # The whole of it reaches the model at agent rank, wherever each part is held.
+    _whole_prompt = _agent_prompt
+    _backend = backend_of_provider_label(provider_type)
+    # A restored Claude conversation can run on the envelope of an earlier process, and a
+    # first turn that did not land gets here with no compaction. So there the conversation
+    # must have shown this prompt too.
+    if (
+        _backend is not None
+        and capabilities_for(_backend).keeps_agent_prompt_on_compaction
+        and (history is None or _session_head.history_holds(history, _agent_prompt))
+    ):
+        # The session's own record says which prompt that is. With none (a KAS resume, an
+        # engine that drops the prompt, the managed stub) the whole block goes back.
+        _agent_prompt = _agent_spec.agent_prompt_not_held(
+            _agent_prompt, _held.get(f"template://{prompt_agent}#prompt") or ""
+        )
+    if agent_prompt_sent or _session_head.holds(
+        _held, _session_head.AGENT_PROMPT_KEY, _agent_prompt
+    ):
+        _agent_prompt = ""
     if _agent_prompt:
-        parts.append(f"[AGENT SYSTEM PROMPT]\n{_agent_prompt}\n[END AGENT SYSTEM PROMPT]\n\n")
+        parts.append(_session_head.agent_prompt_block(_agent_prompt))
     # The reply contract went with it, and only its short reminder rides the next
     # message. A minimal session start sent none; a session head keeps its copy.
     if not minimal_context and ctx._agent_includes_crew_context(agent):
-        _rules = ctx._critical_rules_for(session_key, runtime_source)
-        _held = context_provider.native_context_documents if context_provider is not None else {}
+        # The agent prompt restored above, or the one the harness still holds, can
+        # carry the ask policy; the rules then point at it instead of repeating it.
+        _rules = ctx._critical_rules_for(
+            session_key,
+            runtime_source,
+            agent=agent,
+            provider_type=provider_type,
+            held=_held,
+            agent_prompt=_whole_prompt,
+        )
         if not _session_head.holds(_held, _session_head.RULES_KEY, _rules):
             blocks.append_required(_rules)
         else:
             blocks.charge_held(_rules)
-    # The tool-name rule went with the session start too, and the contract just
-    # restored names the tools bare again. Minimal turns carried it as well.
-    _tool_names_part = _tool_names.tool_names_block(provider_type)
-    if _tool_names_part:
+    # The tool-name rule went with the session start too, and the contract names the
+    # tools bare again. Minimal turns carried it as well; a session head keeps its copy.
+    _tool_names_part = _tool_names.tool_names_block(
+        provider_type, agent, session_key=session_key, spawns_forbidden=spawns_forbidden
+    )
+    if tool_names_sent or _session_head.holds(
+        _held, _session_head.TOOL_NAMES_KEY, _tool_names_part
+    ):
+        blocks.charge_held(_tool_names_part)
+    elif _tool_names_part:
         blocks.append_required(_tool_names_part)
     from kiro_crew.config import load_memo
 
@@ -205,7 +311,7 @@ def post_compaction_parts(
     ):
         memory = builder.get_memory_for(workspace, memory_store)
         blocks.append_required(ctx._neutralize_structural_markers(memory.activity_index()))
-        blocks.append_required(
+        blocks.append_memory_tools(
             "[Memory tools] Call memory_recall with specific keywords for prior facts and tasks.\n"
         )
     _inject, _globs = ctx._skills_injection_plan(
@@ -223,7 +329,14 @@ def post_compaction_parts(
         )
         caps = ctx._resolve_caps(model_window)
         required_skills, skills_ctx = _inclusion.skill_parts(
-            builder, globs=_globs, project=project, caps=caps, lazy_skills=lazy_skills
+            builder,
+            globs=_globs,
+            project=project,
+            caps=caps,
+            lazy_skills=lazy_skills,
+            provider_type=provider_type,
+            agent=agent,
+            session_key=session_key,
         )
         skills_ctx = "".join(required_skills) + skills_ctx
         if skills_ctx:
@@ -544,9 +657,9 @@ def pinned_upkeep_parts(
 
     The intro is the agent prompt's ``pinned_memory`` line, for a chat whose prompt
     was built before the switch went on. The reminder is the stage
-    ``pinned_memory_upkeep`` armed. A post-compaction turn re-sends the agent prompt
-    and the pins, so it only ends the fill; a turn that cannot carry memory drops the
-    armed reminder.
+    ``pinned_memory_upkeep`` armed. After a compaction the chat has its agent prompt
+    (re-sent, or still held by the harness) and gets the pins back, so that turn only
+    ends the fill; a turn that cannot carry memory drops the armed reminder.
     """
     from kiro_crew import pinned_memory, pinned_memory_upkeep
     from kiro_crew.context_assembly import sections as _sections
@@ -646,6 +759,9 @@ def steering_parts(
         steering_off=steering_off,
         loads_project_memory=context_provider is not None
         and bool(context_provider.loads_project_memory),
+        user_memory_loaded=getattr(context_provider, "user_memory_loaded", frozenset()),
+        # A provider with no record (one that predates it) leaves the folder to decide.
+        local_memory_held=getattr(context_provider, "local_memory_held", None),
     )
     if _steering_ctx:
         parts.append(
@@ -765,6 +881,26 @@ def ledger_reinjection_part(session_key: str | None, turn_text: str) -> str:
     )
 
 
+def thread_ids_block(channel_id: str | None, thread_ts: str | None) -> str:
+    """The ``[SLACK THREAD CONTEXT]`` block that only names the thread, ``""`` outside one.
+
+    It lets the model fetch the thread through MCP tools. An engine that holds it is not
+    sent it again (``essential_delivery.THREAD_SLOT``).
+    """
+    if not (channel_id and thread_ts):
+        return ""
+    return (
+        "[SLACK THREAD CONTEXT]\n"
+        f"channel_id: {channel_id}\n"
+        f"thread_ts: {thread_ts}\n"
+        "You are responding inside a Slack thread. If you need prior "
+        "conversation context that is not shown above, use the Slack MCP "
+        "server's thread-reading tool (e.g. get_thread) with these "
+        "identifiers.\n"
+        "[END SLACK THREAD CONTEXT]\n\n"
+    )
+
+
 def thread_context_parts(
     *,
     channel_id: str | None,
@@ -849,18 +985,7 @@ def thread_context_parts(
             "[END SLACK THREAD CONTEXT]\n\n"
         )
     elif channel_id and thread_ts:
-        # No parent text — provide bare thread metadata so the LLM
-        # always knows it's in a thread and can fetch context via MCP tools.
-        blocks.append(
-            "[SLACK THREAD CONTEXT]\n"
-            f"channel_id: {channel_id}\n"
-            f"thread_ts: {thread_ts}\n"
-            "You are responding inside a Slack thread. If you need prior "
-            "conversation context that is not shown above, use the Slack MCP "
-            "server's thread-reading tool (e.g. get_thread) with these "
-            "identifiers.\n"
-            "[END SLACK THREAD CONTEXT]\n\n"
-        )
+        blocks.append(thread_ids_block(channel_id, thread_ts))
     return blocks
 
 
@@ -1091,6 +1216,46 @@ def rail_parts(
     return parts
 
 
+#: The ``[OPTIONS:]`` paragraph every interactive turn's guidance opens with. It
+#: is the one copy of the contract an agent with ``includeCrewContext: false``, a
+#: minimal context and a harness whose compaction Kiro Crew does not see read, so
+#: it keeps every constraint the critical rules put on the line and its labels, in
+#: fewer words.
+OPTIONS_REMINDER = (
+    "\n\n(If presenting choices, end with [OPTIONS: choice1 | choice2 | choice3] "
+    "as the very last line, exactly once, nothing after it; users may pick several. "
+    "Everything they need to decide goes above it in the same message. "
+    "Label each choice in the user's voice as an instruction to you "
+    '("Merge it now", not "I\'ll merge it" or a question back), at most 8 words and '
+    "self-contained, since any one can be sent alone: fold the base action in, never "
+    '"Include the stop button too".)'
+)
+
+#: The ``suggest_followup`` paragraph of the interactive guidance, appended last.
+#: Only a turn a person sent carries it (``user_origin_gate_admits``), so
+#: ``build_message`` binds it apart from the rest of the rules (``FOLLOWUP_SLOT``):
+#: an automation turn between two person turns changes neither slot's text. On a
+#: harness that is sent the rules once, a later automated turn still reads the copy
+#: a person's turn carried, so the paragraph states the applier's refusal itself.
+SUGGEST_FOLLOWUP_GUIDANCE = (
+    "\n\n(The suggest_followup tool offers up to 3 NEXT tasks below the "
+    "composer, each with a complete standalone handoff prompt. DEFAULT TO "
+    "SILENCE: only after a genuinely large finished task and only for "
+    "valuable follow-ups. Never after small tasks, per-turn, to repeat "
+    "an acted-on card, or for a clarifying question -- ask that inline. "
+    "The card shows only on a turn a person sent; on a cron, sub-agent, "
+    "worker-report, wake or other automated turn, do not call it.)"
+)
+
+#: Added to the ``[OPTIONS:]`` paragraph while Smart notification is
+#: on (``notifications.inbox``), after its last sentence and before its closing ")".
+OPTIONS_BRIEF_SENTENCE = (
+    " Before the tag, say why the person is needed, which choice you recommend and"
+    " why, and what each choice leads to later: they may read it in the"
+    " notification center with no other context."
+)
+
+
 def interactive_guidance(
     *,
     interactive: bool,
@@ -1127,14 +1292,14 @@ def interactive_guidance(
 
     _interactive_guidance: list[str] = []
     if interactive:
+        from kiro_crew.notifications import inbox
+
+        # Smart notification lists the reply in the notification centre, where the
+        # person reads it with no context: the reply before the tag is the brief.
         _interactive_guidance.append(
-            "\n\n(If presenting choices, end with [OPTIONS: choice1 | choice2 | choice3] "
-            "as the very last line — exactly once, nothing after it. "
-            "Users can select multiple options before submitting. Label each choice "
-            'in the user\'s voice as an instruction to you — "Merge it now", not '
-            '"I\'ll merge it". Make each choice self-contained — any single one can '
-            "be sent alone, so never write a choice that merely modifies a sibling "
-            '("Include the stop button too"); fold the base action into it.)'
+            f"{OPTIONS_REMINDER[:-1]}{OPTIONS_BRIEF_SENTENCE})"
+            if inbox.enabled()
+            else OPTIONS_REMINDER
         )
         if conductor_thread:
             from kiro_crew import agent as agent_mod
@@ -1168,27 +1333,26 @@ def interactive_guidance(
                         "status artifact.)"
                     )
                 # A conductor's offer to let workers grill a costly choice, and the
-                # ``[GRILL:]`` card line it answers a pick with: only while the
-                # ``worker_grill`` feature preview is on. Off, nothing is added.
-                from kiro_crew.worker_grill_preview import guidance_for
+                # ``[GRILL:]`` card line it answers a pick with. The LTS edition,
+                # which does not offer conductor mode, adds nothing.
+                from kiro_crew.worker_grill import guidance_for
 
-                _grill = guidance_for(agent, current_config)
+                _grill = guidance_for(agent)
                 if _grill:
                     _interactive_guidance.append(_grill)
-                # The worker guidance this chat allows, for a conductor to pick from:
-                # only while the ``conductor_worker_guidance`` preview is on and the
-                # person allowed at least one file. Off, nothing is read or added.
+                # The worker guidance files a conductor may pick from: only when at
+                # least one file is usable. The LTS edition reads and adds nothing.
                 from kiro_crew.worker_guidance import conductor_note
 
-                _worker_guidance = conductor_note(agent, session_key, project)
+                _worker_guidance = conductor_note(agent, project)
                 if _worker_guidance:
                     _interactive_guidance.append(_worker_guidance)
             _interactive_guidance.append(
                 "\n\n(The ask_question tool shows a dashboard card and BLOCKS until the "
                 "user responds; the answers are its tool result. "
                 "DEFAULT TO SILENCE: use it only when work cannot continue without a "
-                "human-only decision (one of the ask cases (a)-(e) in CRITICAL "
-                "RULES). Decide anything you can read, run, search "
+                "human-only decision (one of the ask cases (a)-(e)). Decide anything "
+                "you can read, run, search "
                 "or infer yourself; never ask to reconfirm an authorized plan or "
                 "merely because a choice exists. Do not end your turn after calling "
                 "unless the result says so.)"
@@ -1197,19 +1361,14 @@ def interactive_guidance(
             # tasks after work is done, optionally handing one to a worktree.
             # The applier also asks WHO sent the turn: a cron, a loop's wake, a
             # sub-agent or a peer send riding this tab is refused. Offer the
-            # tool only when that same gate would let the card through.
+            # tool only when that same gate would let the card through. It
+            # stays the last paragraph: ``build_message`` binds it on its own.
             if user_origin_gate_admits(
                 "suggest_followup",
                 session_key or "",
                 producer_is_user_facing=producer_is_user_facing,
             ):
-                _interactive_guidance.append(
-                    "\n\n(The suggest_followup tool offers up to 3 NEXT tasks below the "
-                    "composer, each with a complete standalone handoff prompt. DEFAULT TO "
-                    "SILENCE: only after a genuinely large finished task and only for "
-                    "valuable follow-ups. Never after small tasks, per-turn, to repeat "
-                    "an acted-on card, or for a clarifying question -- ask that inline.)"
-                )
+                _interactive_guidance.append(SUGGEST_FOLLOWUP_GUIDANCE)
     return _interactive_guidance
 
 

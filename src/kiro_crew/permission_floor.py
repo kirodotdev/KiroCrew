@@ -37,7 +37,7 @@ from typing import Any
 
 from kiro_crew import hooks as hooks_mod
 from kiro_crew import sel as sel_mod
-from kiro_crew.config import KiroCrewConfig
+from kiro_crew.config import KiroCrewConfig, load_memo
 from kiro_crew.hooks import hook_gate_kwargs
 
 logger = logging.getLogger(__name__)
@@ -117,9 +117,10 @@ def refusal_for(
     approval passes any.
     """
     try:
-        manager = hooks_mod.HookManager(
-            hooks_mod.hooks_config_from_config_dict(KiroCrewConfig.load().hooks)
-        )
+        # Every permission request asks, so the config is not rebuilt for it while its
+        # files are unchanged. Read-only: the object is shared across calls.
+        cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
+        manager = hooks_mod.HookManager(hooks_mod.hooks_config_from_config_dict(cfg.hooks))
         counting = hooks_mod.uncounted_gate() if security_only else contextlib.nullcontext()
         with counting:
             decision = manager.on_tool_call(
@@ -140,8 +141,12 @@ def refusal_for(
     return decision.reason or "Blocked by security policy"
 
 
-def audit_refusal(event: Any, reason: str, *, request_id: str | int = "") -> None:
+def audit_refusal(
+    event: Any, reason: str, *, request_id: str | int = "", session_key: str = ""
+) -> None:
     """Record the refusal where operators read tool decisions. Best-effort.
+
+    It names the calling session, so ``debug_refusals`` lists it there.
 
     A path the gate could not verify in time (``security.paths.UnverifiablePathRefusal``)
     also records which resolver branch refused (``resolver_branch``) and the prefix the
@@ -157,7 +162,7 @@ def audit_refusal(event: Any, reason: str, *, request_id: str | int = "") -> Non
             metadata["resolver_branch"] = _redacted_label(resolver_branch)
             metadata["stalled_prefix"] = _redacted_label(getattr(reason, "stalled_prefix", ""))
         sel_mod.sel().log_tool_invocation(
-            session_key="",
+            session_key=session_key,
             source="transport_floor",
             tool_name=_redacted_label(getattr(event, "title", "")),
             tool_kind=_redacted_label(getattr(event, "tool_kind", "")),

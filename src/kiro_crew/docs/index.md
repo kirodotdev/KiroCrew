@@ -2,7 +2,7 @@
 
 Kiro Crew is a personal, autonomous AI agent that runs locally on your own
 machine. It drives a Kiro agent engine over the Agent Client Protocol (by
-default KAS, kiro-cli's v3 engine, reached through kiro-cli) and reaches tools
+default KAS, Kiro Crew's own pinned `@kiro/agent` engine) and reaches tools
 over the Model Context Protocol (MCP). Everything below is the reference for the features you
 can reach from the dashboard, the CLI, or a connected messaging channel.
 
@@ -20,9 +20,11 @@ Then start the gateway and open the dashboard:
 kirocrew gateway     # → http://localhost:5476
 ```
 
-`kiro-cli` must be installed, on your `PATH`, and logged in, unless you run
-Kiro Crew's own engine bundle (`kirocrew kas install`, see `agent.kas_bundle` in
-[Configuration](configuration.md#agent)). See
+No `kiro-cli` is needed: the gateway downloads Kiro Crew's own pinned engine when it
+starts (`kirocrew kas install` does it by hand), and you sign in on the
+dashboard's **Kiro account** page or with `kirocrew kas login`, or use a Kiro
+API key (see
+[ACP Backend](configuration.md#acp-backend)). See
 [Getting Started](getting-started.md) for the source install, the pip channel
 index, first-time setup, and connecting messaging channels. Already using
 kiro-cli? [Coming from kiro-cli](coming-from-kiro-cli.md) explains what carries
@@ -40,7 +42,7 @@ around it.
 | [Dynamic Sub-Agent Sizing](dynamic-subagent-sizing.md) | A free-memory floor, priced by a learned per-agent cost, bounds concurrent sub-agents under a fixed count ceiling |
 | [Memory](memory-and-learning.md) | Persistent preferences, project context, and learned corrections across sessions, plus per-session persistent / incognito / temporary memory modes |
 | [Task Runner](task-runner.md) | Autonomous multi-step execution from spec files: hand it a task, walk away |
-| [Apps](apps.md) | Four apps ship in the package: enable one from the App Store and it can bring its own pages, agents, skills, and MCP tools |
+| [Apps](apps.md) | Two apps ship in the package: enable one from the App Store and it can bring its own pages, agents, skills, and MCP tools |
 | [Connections](connections.md) | MCP servers and OAuth'd services on one page: the curated provider catalogue, adding your own stdio or remote server, what a health badge means, and why a tool's name may differ |
 | [Dashboard](dashboard.md) | React web UI with multi-session chat, memory management, and live system metrics |
 | [Agent Questions](agent-questions.md) | Let an agent pause mid-turn and ask you a clickable multiple-choice question |
@@ -56,9 +58,10 @@ around it.
 | [Session Ledger](session-ledger.md) | A durable per-session record of goal, phase, and next step that survives context compaction |
 | [Session Control](session-control.md) | Let one chat session open, fork, seed, watch, broadcast to, stop, retry, continue, switch models on, reload, rename, retitle, color, leave a note in, close, list and revive another one — every `kirocrew-dashboard` MCP tool, plus the sidebar folders, tags, board columns and pins that keep them findable |
 | [Work Ledger](work-ledger.md) | Split a goal across one session per item: a conductor dispatches workers, reads their status as data, and settles every completion claim against an acceptance condition |
+| [Conductor Rules & Worker Guidance](conductor-rules-and-worker-guidance.md) | A `conductor.md` the conductor reads, and named `workers/` files it can hand a worker, from your data folder and the workspace |
 | [Browser Control](browser-control.md) | Drive a real web page from the dashboard's Browser panel: navigate, snapshot, click, type, screenshot |
 | [Computer Use](computer-use.md) | Read and drive native desktop applications through the accessibility layer; opt-in and off by default |
-| [Jev Decisions](decisions.md) | Let a small fast model choose the automatic skill, the model for a chat turn, whether a message sent mid-turn steers or queues, which recalled memories reach the prompt and whether a watching loop wakes its session; flag a risky tool call on its own card without changing any permission; fall back to what shipped whenever it cannot, and keep a basic log of the calls |
+| [Jev Decisions](decisions.md) | Let a small fast model choose the automatic skill, the model for a chat turn, whether a message sent mid-turn steers or queues, which recalled memories reach the prompt and whether a watching loop wakes its session; fall back to what shipped whenever it cannot, and keep a basic log of the calls |
 
 ## Additional Features
 
@@ -67,14 +70,14 @@ around it.
 | [Backup & Restore](snapshot-and-restore.md) | Portable snapshot and restore of Kiro Crew state, for upgrades and machine migration |
 | [Knowledge Library](knowledge-library-how-it-works.md) | Semantic search over your own documents, folders, and generated artifacts |
 | [Web Deploy](deploy-web.md) | Publish artifacts to a public HTTPS URL on your own AWS (private S3 + CloudFront + OAC) |
-| [Inbound Webhooks](inbound-webhooks.md) | Let an external system trigger an agent turn over HTTP — named tokens, HMAC request signing, a reversible off switch, ephemeral sessions, `register_hook` resume context |
+| [Inbound Webhooks](inbound-webhooks.md) | Let a script, a job, a userscript or an app on this computer send a message to a chat or a Bot: recipes, error codes, limits, token rotation, and the older one-off runs |
 | [Feature Tips](feature-tips.md) | Occasional personalized tips above the composer pointing at features you have not used yet |
 | [Feature Videos](feature-videos.md) | Short recorded intro clips for features this install has not used yet, picked by a deterministic rule set |
 | [Follow-up Suggestions](followup-suggestions.md) | Agent-proposed next steps above the composer: start in a new chat (in a new git worktree when the project is a git repository), add to this session, or skip |
 | [Queued-Message Editing](dashboard.md) | Edit, reorder, or cancel a chat message waiting in the queue before it runs |
 | [Cooperative Stop](dashboard.md) | Stop sends a cancel first and only hard-kills after a budget, so session state survives |
 | [Streaming Speech-to-Text](configuration.md) | Live transcription partials in the dashboard input, with local Whisper, the macOS on-device recognizer, or optional AWS Transcribe |
-| [Warm Pool](configuration.md) | Keep kiro-cli processes pre-spawned so a new session starts instantly |
+| [Warm Pool](configuration.md) | Keep agent processes pre-spawned so a new session starts instantly |
 | [Secrets Vault](secrets-vault.md) | Credentials encrypted on disk and refused to the agent, with a `secret://` reference left in `.env` |
 | [Scripted Test Model](scripted-test-model.md) | Test agent specs, hooks, cron scripts and apps against a stand-in model whose replies come from a file: no tokens, the same result every run |
 
@@ -98,7 +101,7 @@ documented by their own in-panel help.
 | Messaging Channels | Per-channel setup and access control | [Channel capabilities](channel-capabilities.md) |
 | Browser | Which browser Kiro drives, how it connects, and the live view in chat | [Browser control](browser-control.md) |
 | Computer Use | Driving native desktop apps; off by default | [Computer use](computer-use.md) |
-| Webhooks | Inbound tokens and request signing — hidden unless you enable it under Feature Previews | [Inbound webhooks](inbound-webhooks.md) |
+| Webhooks | Connections: let a program on this computer send messages to a chat or a Bot | [Inbound webhooks](inbound-webhooks.md) |
 | Remote Crew | Additional gateways this dashboard can reach, and phone access | [Remote crew](remote-crew.md) |
 | Privacy | What leaves the host | [Snapshot and restore](snapshot-and-restore.md) |
 | Security | The sandbox, denied commands, and the audit log | [Blocked commands](blocked-commands.md) |
@@ -158,7 +161,7 @@ gracefully rather than failing the turn.
 
 ## Security
 
-- OS-level sandbox for the agent process, layered on top of kiro-cli's own
+- OS-level sandbox for the agent process ([Security Model](security-model.md))
 - Credential redaction on every LLM output path, one owner toggle in Settings →
   Security → Redaction (off unless you turn it on or an administrator's policy
   keeps it on); the request-blocking credential checks run either way

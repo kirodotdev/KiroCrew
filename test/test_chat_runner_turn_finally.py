@@ -97,6 +97,7 @@ class _Teardown:
         slot._wait_state = {"seeded": True}
         slot._end_wait_request = {"seeded": True}
         slot._wait_contested = True
+        slot._wait_queue_seen = frozenset({"seeded"})
         slot._steer_audience_fences["seeded-fence"] = {}
         slot._steer_audience_fence_holders["seeded-fence"] = 1
         slot._prestream_exhausted_cycles = 1
@@ -316,11 +317,16 @@ class TestEveryExitPerformsItsDuties:
         assert slot._steer_audience_fences == {}
         assert slot._steer_audience_fence_holders == {}
         # Only a turn that reached its try can have run a wait.
-        wait_state = (slot._wait_state, slot._end_wait_request, slot._wait_contested)
+        wait_state = (
+            slot._wait_state,
+            slot._end_wait_request,
+            slot._wait_contested,
+            slot._wait_queue_seen,
+        )
         if exit_.reached_try:
-            assert wait_state == (None, None, False)
+            assert wait_state == (None, None, False, frozenset())
         else:
-            assert wait_state == ({"seeded": True}, {"seeded": True}, True)
+            assert wait_state == ({"seeded": True}, {"seeded": True}, True, frozenset({"seeded"}))
         # Model output breaks the pre-stream exhaustion streak.
         assert slot._prestream_exhausted_cycles == (0 if exit_.streamed else 1)
 

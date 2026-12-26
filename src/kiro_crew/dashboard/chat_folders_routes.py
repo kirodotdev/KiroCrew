@@ -43,12 +43,12 @@ from kiro_crew.dashboard.chat_folders_records import (
     FolderOwnershipError,
     _audit_origin,
     _caller_reaches_a_channel,
-    _folder_history_counts,
     _folders_with_history_counts,
     _refuse_unattributable_caller,
     _slot_home_folder_id,
     _validate_folder_tags,
     agent_creator_key,
+    archived_folder_counts,
     caller_home_slot,
     clean_folder_chat_expiry_hours,
     clean_folder_default_prompt,
@@ -1322,6 +1322,13 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     if (refusal := _refuse_unattributable_caller(state, request)) is not None:
         return refusal
+    # A dashboard session that is not the owner's (a channel allowlist link)
+    # carries the same empty app claim as the person, so no check below stops
+    # it. The folders are the owner's: it deletes none, in a Bot's home or out
+    # of it, and it is answered before the lookup says whether the id exists.
+    denied = await require_owner_for_dashboard_caller(request, "chat.folder_delete")
+    if denied is not None:
+        return denied
     fid = request.match_info["id"]
     target = next((f for f in state._folders if f["id"] == fid), None)
     if target is None:
@@ -1400,7 +1407,8 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
     # (both refuse a folder that is absent from the live list). Archived
     # sessions are counted first, off the loop, because that is a disk scan; a
     # session that is filed AND closed inside that one scan is the residue, and
-    # its transcript keeps a folder id that every reader renders as unfiled.
+    # its transcript keeps a folder id that every reader renders as unfiled. A
+    # scan that could not list the whole store deletes nothing.
     if_empty = (request.query.get("if_empty") or "").strip().lower() in ("1", "true", "yes")
     if if_empty:
         # Only a folder the CALLER's own session created, and the person has not
@@ -1412,10 +1420,10 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
         caller_key = agent_creator_key(state, request)
         not_yours = not caller_key or str(target.get(CREATED_BY_SESSION) or "") != caller_key
         loop = asyncio.get_running_loop()
-        archived = (
-            {}
+        archived, listed = (
+            ({}, True)
             if not_yours
-            else await loop.run_in_executor(discovery_executor(), _folder_history_counts, state)
+            else await loop.run_in_executor(discovery_executor(), archived_folder_counts, state)
         )
         if archived.get(fid, 0):
             return web.json_response(
@@ -1424,6 +1432,15 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
                     "code": "folder_not_empty",
                 },
                 status=409,
+            )
+        if not listed:
+            logger.warning("if_empty folder delete: session store not listed in full")
+            return web.json_response(
+                {
+                    "error": "archived sessions could not be read, so the folder was not deleted",
+                    "code": "history_unreadable",
+                },
+                status=503,
             )
 
         def _remove_if_empty(folders: list[dict[str, Any]]) -> tuple[bool, str]:

@@ -352,17 +352,33 @@ def parse_channel_info(channel_id: str, raw: Any) -> ChannelInfo:
     )
 
 
-#: ``conversations.info`` flags that put a channel in front of people outside
-#: this workspace: Slack Connect (``is_ext_shared``), an invitation to it not yet
-#: accepted (``is_pending_ext_shared``), and a share across an Enterprise org's
-#: workspaces (``is_org_shared``); ``is_shared`` is the umbrella flag.
-_SHARE_FLAGS = ("is_ext_shared", "is_pending_ext_shared", "is_org_shared", "is_shared")
+#: ``conversations.info`` flags that put a channel in front of another
+#: organisation: Slack Connect (``is_ext_shared``), an invitation to it not yet
+#: accepted (``is_pending_ext_shared``), and a share on an external workspace
+#: (``is_ext_ws_shared``).
+_OUTSIDE_FLAGS = ("is_ext_shared", "is_pending_ext_shared", "is_ext_ws_shared")
 
 
 def _shared(channel: dict[str, Any]) -> bool | None:
-    """Any share flag set -> True; the two primary flags present and unset -> False."""
-    if any(channel.get(flag) is True for flag in _SHARE_FLAGS):
+    """Whether the channel is shared with another organisation.
+
+    ``True``: any of :data:`_OUTSIDE_FLAGS` is set. ``False``: not shared at all
+    (``is_ext_shared`` and ``is_shared`` unset), or shared only between workspaces
+    of this Enterprise org (``is_org_shared`` set, ``is_ext_shared`` and
+    ``is_pending_ext_shared`` both unset, ``is_ext_ws_shared`` unset or absent).
+    ``None`` otherwise: ``is_shared`` alone, a flag missing or a flag that is not
+    a boolean does not say which kind of share it is.
+    """
+    if any(channel.get(flag) is True for flag in _OUTSIDE_FLAGS):
         return True
-    if channel.get("is_ext_shared") is False and channel.get("is_shared") is False:
+    if channel.get("is_ext_shared") is not False:
+        return None
+    if channel.get("is_org_shared") is True:
+        inside = (
+            channel.get("is_pending_ext_shared") is False
+            and channel.get("is_ext_ws_shared", False) is False
+        )
+        return False if inside else None
+    if channel.get("is_shared") is False:
         return False
     return None

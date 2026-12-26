@@ -41,6 +41,7 @@ from kiro_crew.slack.interactions_context import (
     _start_interaction_turn,
     register_view_handler,
 )
+from kiro_crew.slack.message_gate import turn_admitted
 from kiro_crew.slack.shared_access import SHARED_OWNER_ONLY_TEXT, shared_command_refused
 from kiro_crew.start_priority import StartPriority
 
@@ -688,6 +689,11 @@ async def _handle_review_revise_submit(payload: dict) -> None:
             )
         except Exception:
             logger.debug("review revise: refusal notice failed", exc_info=True)
+        return
+    # Before the pop, so a refused revision keeps the draft.
+    if not turn_admitted(
+        _orch, channel=channel, sender_id=caller, thread_ts=thread_ts, entry="review_revise"
+    ):
         return
 
     draft, _requester = _review_drafts_pop(draft_key)

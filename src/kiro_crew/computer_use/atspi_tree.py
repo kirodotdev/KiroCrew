@@ -518,6 +518,7 @@ class WalkRefs:
     refs: tuple[Ref, ...]
     roles: tuple[int, ...]
     names: tuple[str, ...]
+    surfaces: tuple[str, ...]
     toolkit: tuple[str, str]
     captured_at: float
 

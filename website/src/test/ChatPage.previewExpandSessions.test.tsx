@@ -16,7 +16,7 @@ import { createTestStore } from './helpers'
 import type { ChatSlot } from '../types'
 import { ThemeProvider } from '../hooks/useTheme'
 import { __resetPanelTabs } from '../hooks/usePanelTabs'
-import { sseSlots, fetchSlots } from '../store/dashboardSlice'
+import { sseConnected, sseSlots, sseSlotsPartial, fetchSlots } from '../store/dashboardSlice'
 import { toggleActivity } from '../store/chatSlice'
 
 vi.mock('react-virtuoso', () => ({ Virtuoso: () => null }))
@@ -86,6 +86,8 @@ const setExpanded = (expanded: boolean) => act(() => {
 
 function renderChat({ slots = 1, strict = false, loaded = true }: { slots?: number; strict?: boolean; loaded?: boolean } = {}) {
   const store = createTestStore()
+  store.dispatch(sseConnected())
+  store.dispatch(sseSlotsPartial(false))
   // The sessions toggle only renders when there is a session to show.
   // An empty push frame before the first list is ignored as "not loaded yet",
   // so an empty list lands the way a cold boot's REST snapshot does.

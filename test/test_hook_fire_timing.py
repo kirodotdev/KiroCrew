@@ -505,3 +505,36 @@ async def test_a_script_hook_prepare_runs_on_its_own_pool_in_the_callers_scope(m
     assert unscoped_thread == scoped_thread
     assert scope is not None and scoped_seen is scope
     assert unscoped_seen is None
+
+
+@pytest.mark.asyncio
+async def test_a_stuck_status_write_leaves_the_hook_hop_pool_free(store, monkeypatch):
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+
+    # A hop pool of one worker, so a status write on it would hold the whole pool.
+    # Not raising keeps a tree without the save's own pool reaching the assertion.
+    monkeypatch.setattr(hook_fire_timing, "_MAX_HOOK_HOP_WORKERS", 1)
+    monkeypatch.setattr(hook_fire_timing, "_pool", None)
+    monkeypatch.setattr(hook_fire_timing, "_persist_pool", None, raising=False)
+    started = threading.Event()
+    release = threading.Event()
+
+    def stuck() -> None:
+        started.set()
+        release.wait(2 * FALLBACK_TIMEOUT_SECS)
+
+    monkeypatch.setattr(store, "_persist_current", stuck)
+    fire = asyncio.ensure_future(store.fire(HOOK_EVENT_PRE_TOOL_USE, "tool context"))
+    try:
+        await async_wait_until(started.is_set, timeout=FALLBACK_TIMEOUT_SECS)
+        timing = hook_fire_timing.HookFireTiming("other", HOOK_EVENT_PRE_TOOL_USE)
+        probe = asyncio.ensure_future(timing.hop("gov_hook", lambda: "ran"))
+        done, _ = await asyncio.wait({probe}, timeout=FALLBACK_TIMEOUT_SECS)
+    finally:
+        release.set()
+        await asyncio.wait_for(fire, FALLBACK_TIMEOUT_SECS)
+        for name in ("_pool", "_persist_pool"):
+            pool = getattr(hook_fire_timing, name, None)
+            if pool is not None:
+                pool.shutdown(wait=True)
+    assert probe in done and probe.result() == "ran"

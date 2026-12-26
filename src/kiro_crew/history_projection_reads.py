@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, AbstractSet
 
+from kiro_crew.context_assembly.replay import is_steered_wake
 from kiro_crew.history_cache import (
     _TRANSCRIPT_CACHE_IDLE_TTL,
     FileStamp,
@@ -81,7 +82,12 @@ class TranscriptReadProjection:
         *,
         exclude_last_n: int = 0,
     ) -> list[dict]:
-        """Return the newest messages projected to role and content."""
+        """Return the newest messages projected to role and content.
+
+        A *roles* filter also leaves out a sub-agent report or wake steered into a
+        running turn (``is_steered_wake``): it opened no turn, and the projection
+        drops the ``meta`` that marks it.
+        """
         if exclude_last_n == 0 and self._log._tail_reads:
             tail = self._log._recent_via_tail(key, max_messages, roles)
             if tail is not None:
@@ -91,7 +97,11 @@ class TranscriptReadProjection:
             messages = messages[:-exclude_last_n]
         messages = [message for message in messages if not is_warm_task_brief_message(message)]
         if roles:
-            messages = [message for message in messages if message.get("role") in roles]
+            messages = [
+                message
+                for message in messages
+                if message.get("role") in roles and not is_steered_wake(message)
+            ]
         return [
             {"role": message.get("role"), "content": message.get("content", "")}
             for message in messages[-max_messages:]
@@ -111,7 +121,11 @@ class TranscriptReadProjection:
             messages = messages[:-exclude_last_n]
         messages = [message for message in messages if not is_warm_task_brief_message(message)]
         if roles:
-            messages = [message for message in messages if message.get("role") in roles]
+            messages = [
+                message
+                for message in messages
+                if message.get("role") in roles and not is_steered_wake(message)
+            ]
         return [
             {"role": message.get("role"), "content": message.get("content", "")}
             for message in messages[-max_messages:]
@@ -130,19 +144,17 @@ class TranscriptReadProjection:
         channel turn also records its tool steps with the turn's provenance, and
         a step's title in one of these few slots would push the question it
         answered out of the next session's context.
+
+        Read newest first and only until *max_messages* are found, on into the rows
+        size rotation archived: every turn's context build calls this, and a long
+        transcript is not parsed whole.
         """
-        messages = self._log._read_messages(key)
-        if exclude_last_n > 0:
-            messages = messages[:-exclude_last_n]
+        from kiro_crew import history_archive_tail
+
         result: list[dict] = []
-        cited = [
-            item
-            for item in messages
-            if item.get("source_thread")
-            and item.get("role") in ("user", "assistant")
-            and not is_warm_task_brief_message(item)
-        ]
-        for message in cited[-max_messages:]:
+        for message in history_archive_tail.recent_cited(
+            self._log, key, max_messages, exclude_last_n
+        ):
             content = message.get("content") or ""
             snippet = content[:150] + "…" if len(content) > 150 else content
             result.append(
@@ -180,8 +192,12 @@ class TranscriptReadProjection:
                 break
             is_restricted = False
             try:
-                with open(path, encoding="utf-8") as handle:
+                with open(path, encoding="utf-8", errors="surrogateescape") as handle:
                     for _, line in zip(range(5), handle):
+                        # Strict for the lines read here, unlike the readers: a
+                        # replaced byte in ``memory_mode`` would read a private
+                        # chat as an open one, so such a line leaves the chat out.
+                        line.encode("utf-8")
                         try:
                             data = json.loads(line.strip())
                         except ValueError:
@@ -195,6 +211,8 @@ class TranscriptReadProjection:
                         ):
                             is_restricted = True
                             break
+            except UnicodeEncodeError:
+                continue
             except OSError:
                 continue
             if is_restricted:
@@ -255,48 +273,8 @@ class TranscriptReadProjection:
         messages: list[dict] = []
         with open(path, "rb") as handle:
             for raw in bounded_raw_records(handle, path, label="history_projection"):
-                if b'"file_changes"' not in raw:
-                    continue
-                try:
-                    data = json.loads(raw)
-                except ValueError:
-                    continue
-                if not isinstance(data, dict) or data.get("_type") == "metadata":
-                    continue
-                meta = data.get("meta")
-                if not isinstance(meta, dict):
-                    continue
-                file_changes = meta.get("file_changes")
-                if not isinstance(file_changes, list):
-                    continue
-                # Keep only the string ``path`` of each change: the one reader
-                # (the Artifacts session-docs scan) uses nothing else, and the
-                # ``before``/``after`` bodies made the cache ~112 MB on a real
-                # store. Entries without a string path were skipped by that
-                # reader anyway, so dropping them here changes no output.
-                # ``omitted_reason`` is kept too, a short marker: the Files tab
-                # skips a write whose outcome was never proven.
-                paths = [
-                    {"path": fc["path"]}
-                    | (
-                        {"omitted_reason": fc["omitted_reason"]}
-                        if isinstance(fc.get("omitted_reason"), str)
-                        else {}
-                    )
-                    for fc in file_changes
-                    if isinstance(fc, dict) and isinstance(fc.get("path"), str)
-                ]
-                # How many changed files the turn's budget left out of
-                # ``file_changes``: a reader listing them must know the row is short.
-                omitted = meta.get("file_changes_omitted_files")
-                if not (isinstance(omitted, int) and not isinstance(omitted, bool) and omitted > 0):
-                    omitted = 0
-                if not paths and not omitted:
-                    continue
-                kept_meta: dict = {"file_changes": paths}
-                if omitted:
-                    kept_meta["file_changes_omitted_files"] = omitted
-                messages.append({"ts": data.get("ts"), "role": data.get("role"), "meta": kept_meta})
+                if (row := _file_change_row(raw)) is not None:
+                    messages.append(row)
 
         try:
             after = path.stat()
@@ -312,6 +290,17 @@ class TranscriptReadProjection:
                 gen=generation,
             )
         return messages
+
+    def archived_file_change_reader(self) -> Callable[[str], list[dict]]:
+        """A reader of a key's :meth:`read_file_change_messages` rows in its ``rotate`` segments.
+
+        A document whose only file-change row size rotation moved to the archive
+        is still the chat's (the Artifacts scan). For one scan of many chats: the
+        archive is listed once, on the first call, and grouped by transcript, so the
+        scan makes that call after its last live read (a rotation between the two
+        would hide the rows it moved). An unreadable listing or segment reads as no rows.
+        """
+        return _ArchivedFileChangeScan(self._log._dir)
 
     def _chain_keys(self, key: str) -> list[str]:
         """Return the established chronological tab chain for *key* (never empty)."""
@@ -423,7 +412,7 @@ class TranscriptReadProjection:
     def _stream_file_rows(self, key: str) -> Iterator[dict]:
         """``_read_messages_locked``'s rows for one file, yielded as they are read."""
         try:
-            handle = open(self._log._path(key), encoding="utf-8")
+            handle = open(self._log._path(key), encoding="utf-8", errors="replace")
         except FileNotFoundError:
             return
         with handle:
@@ -466,8 +455,7 @@ class TranscriptReadProjection:
         Reads only the end of the chain's newest file, growing back as far as
         *limit* rows need, and skips the lines the full read skips, so the cost
         follows *limit* and not the transcript's size. Bytes that are not UTF-8
-        are replaced where the full read would raise, which suits a display
-        tail; anything that needs the rows themselves reads them in full. When
+        are replaced, as the full read replaces them. When
         that file alone cannot fill *limit* and the chain holds other files, the
         exact chained page read answers instead.
         """
@@ -493,7 +481,11 @@ class TranscriptReadProjection:
         the corpus once per page and archives change only on a rotation, so the
         multi-MB parse must not repeat per scroll step.
         """
-        from kiro_crew.history_archive_text import page_row_count, rotated_segment_paths
+        from kiro_crew.history_archive_text import (
+            rotated_segment_paths,
+            segment_counts,
+        )
+        from kiro_crew.history_files import damaged_segment_header
 
         # Raises when the archive DIRECTORY cannot be listed: `return []` there is
         # indistinguishable from "this session never rotated", and an unreadable
@@ -513,7 +505,9 @@ class TranscriptReadProjection:
                 raise OSError(f"rotated segment {p.name} could not be stat'd") from exc
             sig.append((p.name, st.st_size, st.st_mtime_ns))
         cache: (
-            _LRUCache[tuple[list[tuple[str, int, int]], list[dict], list[tuple[Path, int]] | None]]
+            _LRUCache[
+                tuple[list[tuple[str, int, int]], list[dict], list[tuple[Path, int, int]] | None]
+            ]
             | None
         ) = getattr(self, "_rotated_cache", None)
         if cache is None:
@@ -526,9 +520,9 @@ class TranscriptReadProjection:
             return hit[1]
         rows: list[dict] = []
         prev_seg_rows: list[dict] = []
-        # Each ``rotate`` segment's row count, for ``record_full_read``; ``None``
+        # Each ``rotate`` segment's row and transient-row counts, for ``record_full_read``; ``None``
         # once a segment repeats rows of another, when no per-segment count adds up.
-        seg_counts: list[tuple[Path, int]] | None = []
+        seg_counts: list[tuple[Path, int, int]] | None = []
         # A transient segment read failure is neither cached nor served. A
         # finished rotation's stat signature never changes, so a cached empty
         # entry would hide the transcript's head until restart. Serving it
@@ -551,7 +545,7 @@ class TranscriptReadProjection:
                 continue
             try:
                 header = json.loads(lines[0])
-            except ValueError:
+            except (ValueError, RecursionError):
                 # A damaged header on a segment whose rows may be perfectly intact.
                 # Unlike the classification skip below, a healthy read WOULD have
                 # contributed those rows, so dropping them shortens the corpus and
@@ -561,12 +555,12 @@ class TranscriptReadProjection:
                 _HISTORY_LOGGER.warning("rotated segment header unparseable: %s", p.name)
                 complete = False
                 continue
-            if not isinstance(header, dict):
+            if damaged_segment_header(header):
                 # DAMAGE, not classification. A header that parses as valid JSON
-                # but is not an object (`[]`, a bare string) is not "some other
-                # archive reason" -- no writer produces that shape, so the segment
-                # is corrupt and its rows are unaccounted for.
-                _HISTORY_LOGGER.warning("rotated segment header is not an object: %s", p.name)
+                # but is not an object (`[]`, a bare string), or is a message, is
+                # not "some other archive reason" -- no writer produces that shape,
+                # so the segment is corrupt and its rows are unaccounted for.
+                _HISTORY_LOGGER.warning("rotated segment header is damaged: %s", p.name)
                 complete = False
                 continue
             if header.get("reason") != "rotate":
@@ -581,7 +575,7 @@ class TranscriptReadProjection:
                     continue
                 try:
                     row = json.loads(ln)
-                except ValueError:
+                except (ValueError, RecursionError):
                     # Same reasoning as the header: a healthy read yields this row,
                     # so silently dropping it moves every index above it.
                     _HISTORY_LOGGER.warning("rotated segment row unparseable in %s", p.name)
@@ -623,11 +617,11 @@ class TranscriptReadProjection:
                     p.name,
                     dropped,
                 )
-            seg_count = page_row_count(seg_rows)
-            if dropped or seg_count is None:
+            counted = segment_counts(seg_rows)
+            if dropped or counted is None:
                 seg_counts = None
             elif seg_counts is not None:
-                seg_counts.append((p, seg_count))
+                seg_counts.append((p, *counted))
             rows.extend(merged)
             prev_seg_rows = seg_rows
         if complete:
@@ -670,32 +664,37 @@ class TranscriptReadProjection:
             keys = [key]
         messages: list[dict] = []
         for chained_key in keys:
-            # LIVE FIRST, then the archive. These are two separate snapshots, so a
-            # rotation can land between them, and the ORDER decides which way that
-            # race fails. Archive-then-live loses rows: the archive snapshot
-            # predates the rotation so it lacks the newly-archived rows, the live
-            # snapshot postdates the head rewrite that removed them, and those rows
-            # appear in NEITHER — silently absent, with every index above them
-            # shifted. Live-then-archive can only ever DUPLICATE them, which is the
-            # exact condition `drop_persisted_tail_prefix` below already removes.
-            live = self._log._read_messages(chained_key)
-            rotated = self.read_rotated_messages(chained_key)
-            # Rotation archives first and rewrites the live head second, so it
-            # never loses the only copy; a crash in between leaves rows in both
-            # files. A duplicate would shift every cursor and fork index above it.
-            deduped = drop_persisted_tail_prefix(rotated, live)
-            # No row in two files: the segments' row counts add up to `rotated`
-            # and all of it comes before the live file's first row, which is what
-            # a page read from the live file alone needs (`rotated_row_count`).
-            # Only the counts of the list this read checked are recorded.
-            hit = getattr(self, "_rotated_cache", {}).get(chained_key)
-            if deduped is live and live and hit and hit[1] is rotated and hit[2]:
-                from kiro_crew.history_archive_text import record_full_read
-
-                record_full_read(self._log._dir, self._log._path(chained_key).stem, hit[2], live[0])
+            _live, rotated, deduped = self.live_and_rotated(chained_key)
             messages.extend(rotated)
             messages.extend(deduped)
         return messages
+
+    def live_and_rotated(self, key: str) -> tuple[list[dict], list[dict], list[dict]]:
+        """*key*'s live rows, its archived rows, and the live rows no archive holds."""
+        # LIVE FIRST, then the archive. These are two separate snapshots, so a
+        # rotation can land between them, and the ORDER decides which way that
+        # race fails. Archive-then-live loses rows: the archive snapshot
+        # predates the rotation so it lacks the newly-archived rows, the live
+        # snapshot postdates the head rewrite that removed them, and those rows
+        # appear in NEITHER — silently absent, with every index above them
+        # shifted. Live-then-archive can only ever DUPLICATE them, which is the
+        # exact condition `drop_persisted_tail_prefix` below already removes.
+        live = self._log._read_messages(key)
+        rotated = self.read_rotated_messages(key)
+        # Rotation archives first and rewrites the live head second, so it
+        # never loses the only copy; a crash in between leaves rows in both
+        # files. A duplicate would shift every cursor and fork index above it.
+        deduped = drop_persisted_tail_prefix(rotated, live)
+        # No row in two files: the segments' row counts add up to `rotated`
+        # and all of it comes before the live file's first row, which is what
+        # a page read from the live file alone needs (`rotated_row_count`).
+        # Only the counts of the list this read checked are recorded.
+        hit = getattr(self, "_rotated_cache", {}).get(key)
+        if deduped is live and live and hit and hit[1] is rotated and hit[2]:
+            from kiro_crew.history_archive_text import record_full_read
+
+            record_full_read(self._log._dir, self._log._path(key).stem, hit[2], live[0])
+        return live, rotated, deduped
 
     def read_rotated_messages_chained(self, key: str) -> list[dict]:
         """All rotate-archived rows across *key*'s tab chain, chain order."""
@@ -762,18 +761,18 @@ class TranscriptReadProjection:
         """Decode one record using the full-reader's skip semantics.
 
         Malformed JSON is skipped exactly as the full reader skips it. Bytes that
-        are not valid UTF-8 are NOT skipped: the full reader's strict text-mode
-        read fails closed on them, and a skipped row here would undercount
-        ``total`` and shift every cursor above it. The strict ``decode`` below raises
-        ``UnicodeDecodeError`` before any JSON parsing. Decoding explicitly, rather than
-        letting ``json.loads(bytes)`` sniff a BOM or accept ``surrogatepass``
-        escapes, keeps this reader's notion of a valid row identical to the strict
-        text-mode full reader's. A record the full reader's ``splitlines()``
+        are not valid UTF-8 are replaced with U+FFFD, as the full reader's
+        text-mode read replaces them, so a row counts here exactly when it counts
+        there and no cursor above it shifts. A multi-byte sequence never holds
+        ``0x0A``, so replacing per record gives the text a whole-file replace gives.
+        Decoding explicitly, rather than letting ``json.loads(bytes)`` sniff a BOM
+        or accept ``surrogatepass`` escapes, keeps this reader's notion of a valid
+        row identical to the text-mode full reader's. A record the full reader's ``splitlines()``
         would break into several fragments is refused outright
         (:class:`SplitlinesBoundaryRecord`): the caller hands the read to that
         reader instead of building an index that disagrees with it.
         """
-        text = raw.decode("utf-8")
+        text = raw.decode("utf-8", errors="replace")
         raise_if_splitlines_boundary(text)
         # Match the full reader exactly: ``str.strip`` (Unicode whitespace) like
         # its per-line strip, and skip only ``json.JSONDecodeError``. Any other
@@ -1198,9 +1197,10 @@ class TranscriptReadProjection:
                 tab_id = cached[1]
             else:
                 generation = self._log._tab_id_generation
-                self._log._meta_cache.pop(key, None)
                 try:
-                    metadata, readable = self._log._read_metadata_status(key)
+                    # By stem, the spelling the listing caches under, so the listing
+                    # and this index share one read of the line.
+                    metadata, readable = self._log._read_metadata_status(path.stem)
                 except Exception:
                     # A read that raises skips the key, as one reporting unreadable does below.
                     continue
@@ -1369,7 +1369,10 @@ class TranscriptReadProjection:
                 if cached and cached[0] == identity and cached[1] == self._log._cache_gen(key):
                     return cached[2]
                 messages: list[dict] = []
-                with open(path, encoding="utf-8") as handle:
+                # Replaced, not strict: a byte that is not UTF-8 costs only its
+                # row (U+FFFD inside a string, or a skipped malformed row), and
+                # the tail read, the count and the page index decode it the same.
+                with open(path, encoding="utf-8", errors="replace") as handle:
                     for line in _iter_splitlines(handle):
                         data = message_row(line)
                         if data is not None:
@@ -1423,14 +1426,16 @@ class TranscriptReadProjection:
         if recent is not None and recent[0] == identity and recent[1] == self._log._cache_gen(key):
             return [dict(message) for message in recent[2]]
         # Brief rows are dropped before the window is cut, as on the full-read
-        # path, so each one in the tail asks the reader for one more row.
+        # path, so a tail short of rows after them asks the reader for at least
+        # twice as many: a tail read that reaches the whole file repeats only a
+        # few times however many brief rows the transcript holds.
         wanted = max_messages
         while True:
             tail = self._log._read_tail_messages(path, wanted, roles)
             kept = [message for message in tail if not is_warm_task_brief_message(message)]
             if len(kept) >= max_messages or len(tail) < wanted:
                 break
-            wanted += max_messages - len(kept)
+            wanted = max(wanted + max_messages - len(kept), wanted * 2)
         formatted = [
             {"role": message.get("role"), "content": message.get("content", "")}
             for message in kept[-max_messages:]
@@ -1471,9 +1476,15 @@ class TranscriptReadProjection:
             self._log._TAIL_MIN_BYTES,
             max_messages * self._log._TAIL_AVG_MSG_BYTES * 2,
         )
+        # The last read takes the whole file when it is within the rotation
+        # budget: a window cut short there would answer fewer rows than the
+        # file holds when a role filter skips a long run of tool rows. A file
+        # past the budget (one row rotation cannot split) keeps the bounded read.
+        whole_last = size <= _history_facade()._SESSION_MAX_BYTES
         messages: list[dict] = []
-        for _ in range(self._log._TAIL_MAX_GROWTHS):
-            covered = size <= window
+        for growth in range(self._log._TAIL_MAX_GROWTHS):
+            last = growth == self._log._TAIL_MAX_GROWTHS - 1
+            covered = size <= window or (last and whole_last)
             try:
                 with open(path, "rb") as handle:
                     if not covered:
@@ -1495,7 +1506,7 @@ class TranscriptReadProjection:
                     continue
                 if data.get("_type") == "metadata":
                     continue
-                if roles and data.get("role") not in roles:
+                if roles and (data.get("role") not in roles or is_steered_wake(data)):
                     continue
                 messages.append(data)
             if covered or len(messages) >= max_messages:
@@ -1533,6 +1544,7 @@ class TranscriptReadProjection:
         returns the newest row's timestamp, as :meth:`last_row_ts` would.
         """
         from kiro_crew.dashboard.system_notices import is_speech_row
+        from kiro_crew.history_archive_tail import has_archive, lost_archive
 
         with self._log._locked(key):
             tail = self._log._read_tail_messages(self._log._path(key), self._SPEECH_TS_WINDOW, None)
@@ -1542,8 +1554,12 @@ class TranscriptReadProjection:
             ):
                 timestamp = row.get("ts")
                 return timestamp if isinstance(timestamp, str) and timestamp else None
-        if len(tail) >= self._SPEECH_TS_WINDOW:
-            # The window may have cut off the newest speech: fail closed (stale).
+        if tail and (
+            len(tail) >= self._SPEECH_TS_WINDOW
+            or has_archive(self._log, key)
+            or lost_archive(self._log, key)
+        ):
+            # The window or a rotation may have cut off the newest speech: fail closed (stale).
             timestamp = tail[-1].get("ts")
             return timestamp if isinstance(timestamp, str) and timestamp else None
         return None
@@ -1616,6 +1632,7 @@ class TranscriptReadProjection:
         from kiro_crew.dashboard.host_sandbox_refusal import is_refusal_row
         from kiro_crew.dashboard.state import is_stop_event_row
         from kiro_crew.dashboard.system_notices import is_restart_notice, is_speech_row
+        from kiro_crew.history_archive_tail import has_archive
         from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 
         path = self._log._path(key)
@@ -1718,8 +1735,10 @@ class TranscriptReadProjection:
                     continue
                 return preview, newest_epoch or _row_epoch(data), bool(newest_is_stop), True
             if size <= window:
-                # The window held the whole file: nothing previewable exists.
-                return "", newest_epoch, bool(newest_is_stop), True
+                # The window held the whole file: nothing previewable exists, unless
+                # a rotation archived it.
+                whole = not has_archive(self._log, key)
+                return "", newest_epoch, bool(newest_is_stop), whole
         # Both windows spent, older rows unread: "" is not an answer.
         return "", newest_epoch, bool(newest_is_stop), False
 
@@ -1802,16 +1821,17 @@ class TranscriptReadProjection:
                 # damaged line no retry will ever read, not a read in flight.
                 with open(path, "rb") as handle:
                     raw_first = handle.readline()
-            except OSError:
+            except OSError as exc:
                 if attempt + 1 < attempts:
                     self._log._pause_for_transient_retry()
                     continue
+                # Neither the key nor the traceback, whose text holds the file's name: a
+                # request can ask for any name before it is judged (`chat_names.usable`).
                 _HISTORY_LOGGER.warning(
-                    "history: could not read metadata for %s after %d attempts; "
+                    "history: could not read metadata after %d attempts (%s); "
                     "reporting no metadata",
-                    key,
                     attempts,
-                    exc_info=True,
+                    exc.strerror or type(exc).__name__,
                 )
                 return {}, METADATA_LINE_TRANSIENT
             # Damaged bytes are reported CORRUPT, never TRANSIENT: reporting them
@@ -1842,3 +1862,139 @@ class TranscriptReadProjection:
         messages = self._log._read_messages(key)
         split = max(0, len(messages) - keep_recent * 2)
         return messages[:split], messages[split:]
+
+
+def _file_change_row(raw: bytes) -> dict | None:
+    """One transcript line's lightweight file-change row, or None (``read_file_change_messages``)."""
+    if b'"file_changes"' not in raw:
+        return None
+    try:
+        # Replaced, as the full read decodes the row: a bad byte in its text
+        # must not hide the row's file changes.
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("_type") == "metadata":
+        return None
+    meta = data.get("meta")
+    if not isinstance(meta, dict):
+        return None
+    file_changes = meta.get("file_changes")
+    if not isinstance(file_changes, list):
+        return None
+    # Keep only the string ``path`` of each change: the one reader
+    # (the Artifacts session-docs scan) uses nothing else, and the
+    # ``before``/``after`` bodies made the cache ~112 MB on a real
+    # store. Entries without a string path were skipped by that
+    # reader anyway, so dropping them here changes no output.
+    # ``omitted_reason`` is kept too, a short marker: the Files tab
+    # skips a write whose outcome was never proven.
+    paths = [
+        {"path": fc["path"]}
+        | (
+            {"omitted_reason": fc["omitted_reason"]}
+            if isinstance(fc.get("omitted_reason"), str)
+            else {}
+        )
+        for fc in file_changes
+        if isinstance(fc, dict) and isinstance(fc.get("path"), str)
+    ]
+    # How many changed files the turn's budget left out of
+    # ``file_changes``: a reader listing them must know the row is short.
+    omitted = meta.get("file_changes_omitted_files")
+    if not (isinstance(omitted, int) and not isinstance(omitted, bool) and omitted > 0):
+        omitted = 0
+    if not paths and not omitted:
+        return None
+    kept_meta: dict = {"file_changes": paths}
+    if omitted:
+        kept_meta["file_changes_omitted_files"] = omitted
+    return {"ts": data.get("ts"), "role": data.get("role"), "meta": kept_meta}
+
+
+#: ``path -> ((size, mtime_ns), rows)`` for archive segments: a segment is never
+#: rewritten, so its file-change rows are read once per process. Bounded by the
+#: allocated size of every object an entry keeps (a shared key string counts each time).
+_SEGMENT_FILE_CHANGES_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _retained_bytes(value: object) -> int:
+    """The allocated size of *value* and of every object inside its dicts, lists and tuples."""
+    import sys
+
+    total = 0
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        total += sys.getsizeof(item)
+        if isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return total
+
+
+_segment_file_changes: _LRUCache[tuple[tuple[int, int], list[dict]]] = _LRUCache(
+    maxsize=0,
+    max_weight=_SEGMENT_FILE_CHANGES_MAX_BYTES,
+    weigh=_retained_bytes,
+)
+
+
+class _ArchivedFileChangeScan:
+    """:meth:`TranscriptReadProjection.archived_file_change_reader`'s reader, one per scan."""
+
+    def __init__(self, base_dir: Path) -> None:
+        self._base_dir = base_dir
+        self._segments: dict[str, list[Path]] | None = None
+
+    def __call__(self, key: str) -> list[dict]:
+        import os
+
+        from kiro_crew import history as facade
+        from kiro_crew.history_archive_text import segments_by_owner
+
+        if self._segments is None:
+            try:
+                self._segments = segments_by_owner(self._base_dir)
+            except OSError:
+                self._segments = {}
+        # No ``_path``: its ``exists`` would stat a transcript the indexed
+        # listing vouches for; the segment lookup takes the key itself.
+        return _archived_file_change_rows(
+            self._segments.get(os.path.normcase(facade._safe_key(key)), [])
+        )
+
+
+def _archived_file_change_rows(segments: list[Path]) -> list[dict]:
+    """File-change rows of the ``rotate`` archive *segments*, in their order.
+
+    An unreadable segment is skipped: the live rows still list.
+    """
+    from kiro_crew.history_files import is_rotate_header
+
+    rows: list[dict] = []
+    for segment in segments:
+        try:
+            st = segment.stat()
+            stamp = (st.st_size, st.st_mtime_ns)
+            cached = _segment_file_changes.get(str(segment))
+            if cached is None or cached[0] != stamp:
+                found: list[dict] = []
+                with open(segment, "rb") as handle:
+                    header = handle.readline(4096)
+                    try:
+                        rotated = is_rotate_header(json.loads(header))
+                    except (ValueError, RecursionError):
+                        rotated = False
+                    if rotated:
+                        for raw in bounded_raw_records(handle, segment, label="history_projection"):
+                            if (row := _file_change_row(raw)) is not None:
+                                found.append(row)
+                cached = (stamp, found)
+                _segment_file_changes[str(segment)] = cached
+        except OSError:
+            continue
+        rows.extend(cached[1])
+    return rows

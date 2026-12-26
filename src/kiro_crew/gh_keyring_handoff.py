@@ -170,7 +170,7 @@ def _keyring_token(host: str, environ: Mapping[str, str]) -> str:
                     )
                 except dbus_client.DBusError:
                     pass
-        except (dbus_client.DBusError, ValueError, TypeError, IndexError):
+        except (dbus_client.DBusError, ValueError, TypeError, IndexError, KeyError):
             # No values in the log: a reply can carry what the keyring holds.
             logger.debug("the gh keyring token could not be read; the child signs in without it")
         finally:

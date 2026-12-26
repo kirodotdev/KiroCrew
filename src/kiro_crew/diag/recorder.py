@@ -95,6 +95,11 @@ BACKOFF_SAMPLE_SECS = 60.0
 #: below the gateway's existing 5 s watchdog heartbeat in cost.
 HEARTBEAT_SECS = 0.25
 
+#: Longest :meth:`Recorder.stop_before_exec` waits for the closing ``gateway_stop``
+#: row: one small append and the GIL probe's join, itself bounded to 1 s. The
+#: skill-usage ledger's flush on the same pre-exec seam has the same 2 s.
+STOP_BEFORE_EXEC_SECS = 2.0
+
 #: Output cap for one :meth:`Recorder.query` answer, per spec. Cut on a row
 #: boundary with a cursor, never mid-row: half a JSON object is not a smaller
 #: answer, it is an unparseable one.
@@ -280,6 +285,9 @@ def _read_loadavg(procfs: Path) -> dict[str, Any]:
     return {"load1": None, "load5": None, "load15": None}
 
 
+_KB_PER_MB = 1024.0
+
+
 def _read_meminfo(procfs: Path) -> dict[str, Any]:
     """Available memory and swap use in MB, from ``meminfo``'s kB values.
 
@@ -304,7 +312,7 @@ def _read_meminfo(procfs: Path) -> dict[str, Any]:
         if not fields:
             continue
         try:
-            values[key] = float(fields[0]) / 1024.0  # kB -> MB
+            values[key] = float(fields[0]) / _KB_PER_MB
         except ValueError:
             continue
     swap_total = values.get("SwapTotal")
@@ -516,6 +524,8 @@ class Recorder:
 
         self._tasks: list[asyncio.Task[Any]] = []
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._started = False  # set as _activate ends; the gateway_start row is written next
+        self._finish: asyncio.Task[None] | None = None  # the off-loop finish stop() made
 
     # -- paths -------------------------------------------------------------
 
@@ -649,25 +659,30 @@ class Recorder:
             self.retain_days,
             self._file_for(self._clock()).name,
         )
+        self._started = True
 
     def stop(self) -> "asyncio.Task[None] | None":
         """Stop recording and the probe (idempotent).
 
         Returns the task carrying the off-loop finish when a running loop made one,
-        and ``None`` when the finish already ran inline. A caller that cannot await
-        may ignore it; one that can should, so the closing event is written before
-        the loop goes away.
+        to this call and every repeat until that task is done, and ``None`` otherwise.
+        A caller that cannot await may ignore it; one that can should, so the closing
+        event is written before the loop goes away, and shields it when the caller
+        can be cancelled, so that the next caller still finds the finish to wait on.
         """
         if not self._running:
-            return None
+            return self._finish if self._finish and not self._finish.done() else None
         self._running = False
         for task in self._tasks:
             task.cancel()
         self._tasks = []
+        # A stop before _activate finished (directory setup, or it raised) has no row to close.
+        closing, self._started = self._started, False
         target = self._loop
         if target is not None and target.is_running():
-            cleanup = target.create_task(asyncio.to_thread(self._finish_stop))
+            cleanup = target.create_task(asyncio.to_thread(self._finish_stop, closing))
             cleanup.add_done_callback(self._task_finished)
+            self._finish = cleanup
             # Handed back, not awaited here: this method stays callable from
             # ordinary code, while a shutdown hook that CAN await gets something
             # to wait on. Without that wait the loop closes while the thread is
@@ -675,11 +690,33 @@ class Recorder:
             # down cleanly, is the row that never lands. Awaiting a thread from
             # the hook yields rather than blocking, so the loop is not held.
             return cleanup
-        self._finish_stop()
+        self._finish_stop(closing)
         return None
 
-    def _finish_stop(self) -> None:
-        self.emit_event(EVENT_GATEWAY_STOP, {"pid": os.getpid()})
+    async def stop_before_exec(self) -> None:
+        """:meth:`stop`, awaited for at most :data:`STOP_BEFORE_EXEC_SECS`.
+
+        Registered with :mod:`kiro_crew.pre_exec_stops`: an in-place restart's exec
+        skips the cleanup hook that awaits :meth:`stop`, and the exit after a graceful
+        shutdown that ran out of time skips it or cancels it mid-wait. After that hook's
+        stop, :meth:`stop` hands this one the same finish while it is pending, so the
+        closing row is waited on here and written once. A finish still running at the
+        bound is left to its shielded thread.
+        """
+        pending = self.stop()
+        if pending is None:
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(pending), timeout=STOP_BEFORE_EXEC_SECS)
+        except asyncio.TimeoutError:
+            logger.warning(
+                "diag recorder: closing row not written in %.0fs; not waiting for it",
+                STOP_BEFORE_EXEC_SECS,
+            )
+
+    def _finish_stop(self, closing: bool) -> None:
+        if closing:
+            self.emit_event(EVENT_GATEWAY_STOP, {"pid": os.getpid()})
         try:
             from kiro_crew.diag import threads as diag_threads
 
@@ -1006,13 +1043,19 @@ class Recorder:
 
         The cap is read from whatever the boot wiring registered as the
         ``gateway`` source, so this module needs no controller import. Only a
-        decrease is an event: a cap climbing back is the system working.
+        decrease is an event: a cap climbing back is the system working. A row
+        that says adaptation is off carries the person's own ``max_subagents``:
+        it is no event, but it is the baseline the first enabled row is
+        measured from.
         """
         gateway = row.get("gateway")
         if not isinstance(gateway, dict):
             return
         cap = gateway.get("adaptive_cap")
         if not isinstance(cap, int):
+            return
+        if gateway.get("adaptive_enabled") is False:
+            self._prev_adaptive_cap = cap
             return
         if self._prev_adaptive_cap is not None and cap < self._prev_adaptive_cap:
             self.emit_event(

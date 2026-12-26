@@ -948,11 +948,14 @@ _ITEMS_SQL = (
 )
 
 
-def live_copies(store: Any, job_id: str) -> int:
-    """How many of *job_id*'s copies are in *store* now as the job wrote them.
+def live_copies(store: Any, job_id: str, *, as_written: bool = True) -> int:
+    """How many of *job_id*'s copies are in *store* now, by default as the job wrote them.
 
     A copy an undo forgot, one deleted since, and one edited since are not
-    counted: the same check an undo makes before it forgets a copy.
+    counted: the same check an undo makes before it forgets a copy. With
+    ``as_written=False`` a copy edited since counts too, known by the job its
+    provenance names (:func:`_copied_by`): an undo keeps it (``kept``). A row
+    written at the same key after the copy was deleted is the receiver's own.
     """
     from kiro_crew import memory_edit as edit
 
@@ -968,8 +971,26 @@ def live_copies(store: Any, job_id: str) -> int:
             1
             for row in rows
             if (row["kind"], row["id"]) in wrote
-            and _unchanged(store, row, wrote[(row["kind"], row["id"])])
+            and (
+                (not as_written and _copied_by(row, job_id))
+                or _unchanged(store, row, wrote[(row["kind"], row["id"])])
+            )
         )
+
+
+def _copied_by(row: Any, job_id: str) -> bool:
+    """Whether *row*'s provenance names copy job *job_id*, edited since or not.
+
+    The crew lineage keeps a copy's provenance on its row (``derived_from``): an
+    edit or a restore leaves it, and a fact written again at a deleted key no
+    longer names this job. Off that lineage the row carries none, so only a copy
+    as the job wrote it is known there.
+    """
+    try:
+        origin = json.loads(row["derived_from"] or "null")
+    except (TypeError, ValueError):
+        return False
+    return isinstance(origin, dict) and origin.get("copy_job") == job_id
 
 
 # ── Undo ──────────────────────────────────────────────────────────────────────

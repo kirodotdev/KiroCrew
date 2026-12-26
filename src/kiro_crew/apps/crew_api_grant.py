@@ -16,7 +16,8 @@ The hooks here are called by the App lifecycle, never by a request:
 * :func:`after_uninstall` from the uninstall.
 
 All of it sits behind the ``installed_app_crew_api`` feature preview
-(:data:`PREVIEW_NAME`, off by default). While it is off nothing is made, resumed or
+(:data:`PREVIEW_NAME`, on by default; the owner can turn it off). While it is off
+nothing is made, resumed or
 widened: :func:`after_enable` does nothing, a pause or a
 revoke still happens, the token exchange reads no body and answers the App Kit token
 as it did before this preview existed, and
@@ -25,7 +26,8 @@ App Kit paths do not read the preview.
 
 Each failure is logged by type and swallowed: the App's own lifecycle goes on, and the
 grant fails closed (no grant gives no token; an App that is off is refused by
-``LocalAuthorization.verify`` whatever this wrote).
+``LocalAuthorization.verify`` whatever this wrote). One is not: an enable whose grant
+record cannot be locked fails (:func:`after_enable`).
 """
 
 from __future__ import annotations
@@ -39,14 +41,15 @@ import threading
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import AsyncExitStack, contextmanager
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 logger = logging.getLogger(__name__)
 
 #: The scopes an installed App's grant may hold: those a local grant may hold
 #: (``local_authorization.SCOPES``) whose routes serve an app credential today and that
-#: need no entitlement. ``bots:wake`` is left out because its own route does not serve
-#: an app credential yet, and the chat list scope because it reaches the owner's own
+#: need no entitlement. ``bots:wake`` is left out because its route wakes no Bot for an
+#: installed App's grant (an App wakes its Bots with the App SDK), and the chat list
+#: scope because it reaches the owner's own
 #: chats, which the install does not show. Kept here, with no import of the grant
 #: record, so parsing a manifest stays light. The last ones are the
 #: :data:`INSTALLED_ONLY_SCOPES`.
@@ -59,11 +62,49 @@ INSTALLED_SCOPES: Final[tuple[str, ...]] = (
     "artifacts:read",
     "artifacts:write",
     "github:run",
+    "bots:create",
 )
 #: The scopes only an installed App's grant may hold, each with the entitlement the
 #: grant holds exactly while it holds the scope (the Crew API RFC, "Installed Apps").
-#: Local authorization never offers either, so no other grant can be given one.
-INSTALLED_ONLY_SCOPES: Final[Mapping[str, str]] = MappingProxyType({"github:run": "github.run"})
+#: Local authorization never offers any of them, so no other grant can be given one.
+#: ``bots:create`` makes a Bot from one of the App's own agents, which only an installed
+#: App has (``crew_api_bot_create``).
+INSTALLED_ONLY_SCOPES: Final[Mapping[str, str]] = MappingProxyType(
+    {"github:run": "github.run", "bots:create": "bots.create"}
+)
+#: The entitlement of unattended turns (the Crew API RFC, "Installed Apps", 10.3 item
+#: 2). Only an installed App's grant holds it, while the owner approved at least one
+#: tool for it; local authorization never offers it.
+UNATTENDED_ENTITLEMENT: Final = "turns.unattended"
+#: A ``permissions.crewApi`` entry that names one tool a turn of the App's grant runs
+#: without asking: this prefix, then the tool exactly as the existing App Kit allowlist
+#: spells it (``agent_turn_limits.parse_allowlist``): a built-in under Crew's name
+#: (``fs_read``, one of :data:`UNATTENDED_BUILTINS`) or one MCP tool (``@server/tool``).
+#: A whole server, a wildcard or a spelling the allowlist would rewrite declares nothing.
+UNATTENDED_ENTRY_PREFIX: Final = UNATTENDED_ENTITLEMENT + ":"
+#: The most tools one App may declare for unattended turns: the allowlist's own bound.
+MAX_UNATTENDED_TOOLS: Final = 64
+#: The built-ins an App may list, each one the owner can be told about in plain words
+#: (the trust prompt's ``website/src/components/appstore/crewApiScopes.tsx`` and the CLI
+#: summary's ``apps/permissions.py`` say what each does). Any other built-in name
+#: declares nothing: another spelling of one of these (``run_command`` is the shell,
+#: ``execute_pwsh`` is what every shell call also answers to) would grant it under a
+#: name the owner does not read as that tool.
+UNATTENDED_BUILTINS: Final = frozenset(
+    {
+        "fs_read",
+        "fs_write",
+        "execute_bash",
+        "grep",
+        "glob",
+        "web_fetch",
+        "web_search",
+        "use_aws",
+        "code",
+        "use_subagent",
+        "knowledge",
+    }
+)
 
 #: The manifest key, ``permissions.crewApi``, and the grant family it is staged under.
 GRANT_FAMILY: Final = "crewApi"
@@ -75,12 +116,52 @@ _LIFECYCLE_CALLER: Final = "app_lifecycle"
 
 
 def declared_scopes(value: Any) -> list[str]:
-    """The scopes an installed App's grant may hold in a raw ``permissions.crewApi``
-    value, each once, in a fixed order. Anything but a list declares nothing, and a scope
-    an installed App's grant may not hold is dropped, so a malformed value grants less."""
+    """The entries an installed App's grant may hold in a raw ``permissions.crewApi``
+    value, each once: the scopes in a fixed order, then the unattended tool entries
+    (:func:`unattended_entries`) in the manifest's order. Anything but a list declares
+    nothing, and an entry an installed App's grant may not hold is dropped, so a
+    malformed value grants less."""
     if not isinstance(value, list):
         return []
-    return installed_scopes(value)
+    return installed_scopes(value) + unattended_entries(value)
+
+
+def _unattended_tool(entry: object) -> str:
+    """The tool an unattended entry names, or ``""`` when *entry* is not one.
+
+    Exact: the tool must already be the allowlist's own spelling of one built-in or one
+    MCP tool, so the approved entry is the string matched at use."""
+    if not isinstance(entry, str) or not entry.startswith(UNATTENDED_ENTRY_PREFIX):
+        return ""
+    tool = entry[len(UNATTENDED_ENTRY_PREFIX) :]
+    # Deferred: parsing a manifest stays light.
+    from kiro_crew.apps.agent_turn_limits import parse_allowlist  # noqa: PLC0415
+
+    try:
+        parsed = parse_allowlist([tool])
+    except ValueError:
+        return ""
+    # ``@server`` alone is the whole server, which no owner sees tool by tool.
+    if parsed != (tool,) or (tool.startswith("@") and "/" not in tool):
+        return ""
+    if not tool.startswith("@") and tool not in UNATTENDED_BUILTINS:
+        return ""
+    return tool
+
+
+def unattended_entries(declared: Iterable[Any]) -> list[str]:
+    """The unattended tool entries in *declared*, each once, in order, at most
+    :data:`MAX_UNATTENDED_TOOLS`."""
+    out: list[str] = []
+    for entry in declared:
+        if _unattended_tool(entry) and entry not in out:
+            out.append(entry)
+    return out[:MAX_UNATTENDED_TOOLS]
+
+
+def unattended_tools(entries: Iterable[Any]) -> tuple[str, ...]:
+    """The tools the unattended entries among *entries* name, in order."""
+    return tuple(_unattended_tool(e) for e in unattended_entries(entries))
 
 
 def installed_scopes(declared: Iterable[Any]) -> list[str]:
@@ -230,31 +311,86 @@ def ticked_bot_names(name: str, now_is: Mapping[str, str | None]) -> list[str]:
     return [by_id[slug] for slug in app_granted_bots(name) if slug in by_id]
 
 
-def after_enable(name: str) -> None:
+def own_bot_names(name: str, config: Any, now_is: Mapping[str, str | None]) -> list[str]:
+    """The Bots App *name* made (``ctx.members`` or ``POST /v1/crew/bots``), in roster order.
+
+    A Bot is the App's own while its roster record names the App as its ``source``, the
+    value only the host writes (``app_members_sdk``), and it still holds the member id
+    *now_is* (``local_authorization.bot_identities`` of *config*) reads for its name.
+    None while the App may not use ``ctx.members`` (``app_members_sdk.grant_refusal``):
+    the owner took back the grant, turned the App off, or the App is named like a source
+    core writes on a person's Bot."""
+    from kiro_crew.apps.app_members_sdk import grant_refusal  # noqa: PLC0415
+
+    if not name or grant_refusal(name):
+        return []
+    return [
+        bot
+        for bot, agent in config.agents.items()
+        if getattr(agent, "source", "") == name
+        and isinstance(now_is.get(bot), str)
+        and now_is.get(bot)
+        and getattr(agent, "member_id", "") == now_is.get(bot)
+    ]
+
+
+def bots_it_made(name: str) -> list[str]:
+    """The Bots App *name*'s grant reaches now because the App made them, ticked or
+    not: what the App's page names beside the ticks. None while the grant does not work
+    or holds no Bot scope, or when it cannot be read."""
+    from kiro_crew.dashboard import local_authorization_installed as installed  # noqa: PLC0415
+
+    try:
+        return installed.made_bots_of(_store(), name)
+    except Exception:  # noqa: BLE001 - an unreadable record shows no Bot
+        return []
+
+
+class GrantUnwritten(NamedTuple):
+    """Why an enable could not write its App's grant, and when trying again can work, both
+    as words of the owner's error."""
+
+    why: str
+    when: str
+
+
+def after_enable(name: str) -> GrantUnwritten | None:
     """The owner turned *name* on: make, resume or update its grant to what is approved.
 
-    Nothing while the preview is off."""
+    An answer means the grant record could not be locked, so the enable must not report
+    success. Nothing while the preview is off."""
     from kiro_crew import edition_locks
+    from kiro_crew.dashboard import local_authorization as la
     from kiro_crew.dashboard import local_authorization_installed as installed
 
     if not edition_locks.preview_on(PREVIEW_NAME):
-        return
+        return None
     try:
         found = _approved_now(name)
         if found is None:
-            return
+            return None
         scopes, display = found
         install = install_of(name)
         if install is None:
-            return
+            return None
+        store = _store()
+        if not installed_scopes(scopes) and installed.grant_id_of(store, name) is None:
+            return None  # nothing to give or to end, so nothing to wait for
         installed.turn_on(
-            _store(),
+            store,
             name,
             installed.InstalledTerms(display, scopes, install),
             caller=_ENABLE_CALLER,
         )
+    except la.RecordNotLocked as exc:
+        logger.warning("could not give %s its Crew API grant (%s)", name, type(exc).__name__)
+        _audit_failed("enable", name, exc)
+        if isinstance(exc, la.RecordBusy):
+            return GrantUnwritten("in time", "in a moment")
+        return GrantUnwritten(f"because {exc}", "once that is fixed")
     except Exception as exc:  # noqa: BLE001 - the enable stands; no grant gives no token
         logger.warning("could not give %s its Crew API grant (%s)", name, type(exc).__name__)
+    return None
 
 
 #: Apps whose record is being rewritten by a change that can still roll back.
@@ -309,10 +445,59 @@ def settled_scopes(name: str) -> list[str] | None:
     return found[0]
 
 
+#: Per App, how many times its record was written or removed in this process. Read in
+#: memory by the last check of an unattended call (``crew_api_unattended``): a write
+#: between that call's last read and its approval may have turned the App off or taken
+#: a tool back, so the approval is withdrawn.
+_RECORD_WRITES: dict[str, int] = {}
+
+
+def record_writes(name: str) -> int:
+    """How many times *name*'s record was written or removed in this process. No file."""
+    return _RECORD_WRITES.get(name, 0)
+
+
+#: Per App, how many writers hold its record lock now, in this process. A writer
+#: between its lock and its last write (a disable has removed the App's execution
+#: grant but not yet written its record) is in flight: an unattended call's last check
+#: withdraws while any is.
+_RECORD_WRITERS: dict[str, int] = {}
+
+
+def record_writer_began(name: str) -> None:
+    """A writer took *name*'s record lock (``manager_records.hold_app_record_lock``)."""
+    note_record_write(name)
+    with _HELD_LOCK:
+        _RECORD_WRITERS[name] = _RECORD_WRITERS.get(name, 0) + 1
+
+
+def record_writer_ended(name: str) -> None:
+    """The writer that took *name*'s record lock let it go."""
+    with _HELD_LOCK:
+        left = _RECORD_WRITERS.get(name, 0) - 1
+        if left > 0:
+            _RECORD_WRITERS[name] = left
+        else:
+            _RECORD_WRITERS.pop(name, None)
+
+
+def record_writer_active(name: str) -> bool:
+    """Whether a writer holds *name*'s record lock now, in this process. No file."""
+    return _RECORD_WRITERS.get(name, 0) > 0
+
+
+def note_record_write(name: str) -> None:
+    """Count one write of *name*'s record: taken by a writer's record lock, and again
+    once the write is done (:func:`after_record_write`, :func:`after_uninstall`)."""
+    with _HELD_LOCK:
+        _RECORD_WRITES[name] = _RECORD_WRITES.get(name, 0) + 1
+
+
 def after_record_write(name: str, enabled: bool) -> None:
     """*name*'s record was written: pause its grant when it is off, else only narrow it."""
     from kiro_crew.dashboard import local_authorization_installed as installed
 
+    note_record_write(name)
     with _HELD_LOCK:
         if name in _HELD:
             return
@@ -336,6 +521,30 @@ def after_record_write(name: str, enabled: bool) -> None:
             installed.narrow(store, name, found[0], caller=_LIFECYCLE_CALLER)
     except Exception as exc:  # noqa: BLE001 - verify refuses an App that is off anyway
         logger.warning("could not update %s's Crew API grant (%s)", name, type(exc).__name__)
+        _audit_failed("narrow" if enabled else "pause", name, exc)
+
+
+def _audit_failed(verb: str, name: str, exc: Exception) -> None:
+    """The audit row of a change of *name*'s grant that failed. It names what is wrong with
+    a lock file that cannot be used. Never raises."""
+    from kiro_crew.dashboard import local_authorization as la
+    from kiro_crew.sel import sel
+
+    grant_id = installed_grant_id(name) or "unknown"
+    broken = isinstance(exc, la.RecordNotLocked) and not isinstance(exc, la.RecordBusy)
+    cause = exc.__cause__ if broken else exc
+    try:
+        sel().log_api_access(
+            caller=_ENABLE_CALLER if verb == "enable" else _LIFECYCLE_CALLER,
+            operation=f"local_auth.installed.{verb}",
+            outcome="failed",
+            source="local-authorization",
+            resources=f"grant={grant_id} app={name}",
+            error=type(cause).__name__,
+            critical=True,
+        )
+    except Exception:  # noqa: BLE001 - the audit row must never change the outcome
+        logger.warning("no audit row for the failed %s of %s's grant", verb, name)
 
 
 def after_uninstall(name: str) -> None:
@@ -346,26 +555,22 @@ def after_uninstall(name: str) -> None:
     uninstall removed is read on every request; the App's next install gets a new grant
     (``turn_on`` never keeps an earlier install's); and the next gateway start revokes it
     (:func:`reconcile_at_start`)."""
+    note_record_write(name)
+    _end_grant(name)
+
+
+def _end_grant(name: str, *, other_than: str | None = None) -> bool:
+    """Revoke *name*'s grant, unless it is of the install *other_than*. ``False`` when that
+    failed, which is audited."""
     from kiro_crew.dashboard import local_authorization_installed as installed
-    from kiro_crew.sel import sel
 
     try:
-        installed.remove(_store(), name, caller=_LIFECYCLE_CALLER)
-    except Exception as exc:  # noqa: BLE001 - the uninstall goes on; see above
-        grant_id = installed_grant_id(name) or "unknown"
+        installed.remove(_store(), name, caller=_LIFECYCLE_CALLER, install=other_than)
+    except Exception as exc:  # noqa: BLE001 - the caller goes on; see after_uninstall
         logger.warning("could not revoke %s's Crew API grant (%s)", name, type(exc).__name__)
-        try:
-            sel().log_api_access(
-                caller=_LIFECYCLE_CALLER,
-                operation="local_auth.installed.revoke",
-                outcome="failed",
-                source="local-authorization",
-                resources=f"grant={grant_id} app={name}",
-                error=type(exc).__name__,
-                critical=True,
-            )
-        except Exception:  # noqa: BLE001 - the audit row must never change the outcome
-            logger.warning("no audit row for the failed revoke of %s's grant", name)
+        _audit_failed("revoke", name, exc)
+        return False
+    return True
 
 
 async def reconcile_after_listen() -> None:
@@ -383,34 +588,53 @@ async def reconcile_after_listen() -> None:
         async with AsyncExitStack() as held:
             for name in sorted({str(app.get("name", "")) for app in apps} - {""}):
                 await held.enter_async_context(app_lifecycle_lock(name))
-            await asyncio.to_thread(reconcile_at_start, apps)
+            await asyncio.to_thread(reconcile_at_start)
     except Exception as exc:  # noqa: BLE001 - verify refuses an App with no enable marker
         logger.warning("could not reconcile installed Crew API grants (%s)", type(exc).__name__)
 
 
-def reconcile_at_start(apps: list[dict[str, Any]]) -> None:
+def reconcile_at_start() -> None:
     """At gateway start: revoke the installed grants whose App is gone or was
-    reinstalled, and pause those whose App is off. Never makes or resumes a grant, so it runs
-    whatever the preview says. *apps* is ``list_apps()``. Blocking."""
-    from kiro_crew.apps.host_exec_grants import host_exec_granted
+    reinstalled, pause those whose App is off, and narrow the others to what is approved:
+    what an uninstall, a disable or an update could not write. Never makes or resumes a
+    grant, so it runs whatever the preview says. Blocking."""
+    from kiro_crew.apps.manager import app_record_lock  # noqa: PLC0415
     from kiro_crew.dashboard import local_authorization_installed as installed
 
     try:
-        installs = {}
-        for app in apps:
-            name = str(app.get("name", ""))
-            try:
-                install = install_of(name) if name else None
-            except Exception:  # noqa: BLE001 - an unreadable record is not an install
-                install = None
-            if install is not None:
-                installs[name] = install
-        enabled = [name for name in installs if host_exec_granted(name)]
-        installed.reconcile(
-            _store(), installs, enabled, caller=_LIFECYCLE_CALLER, still_there=_tree_may_exist
-        )
+        names = installed.apps_with_grant(_store())
     except Exception as exc:  # noqa: BLE001 - verify refuses an App with no enable marker
         logger.warning("could not reconcile installed Crew API grants (%s)", type(exc).__name__)
+        return
+    # Each on its own, so one that fails stops no other. The App's record lock, taken
+    # before the grant record's as an enable does, covers both what is read of the App
+    # and the write: a change another process makes in between would be undone. It is not
+    # waited for: its holder is changing the App now, and until a later start the checks of
+    # each request refuse an App that is gone or off and bound the others by the approval.
+    for name in names:
+        try:
+            with app_record_lock(name, timeout=0):
+                _reconcile_app(name)
+        except Exception as exc:  # noqa: BLE001 - see above
+            logger.warning("left %s's Crew API grant as it is (%s)", name, type(exc).__name__)
+
+
+def _reconcile_app(name: str) -> None:
+    """:func:`reconcile_at_start` for *name*, whose record lock the caller holds."""
+    from kiro_crew.apps.host_exec_grants import host_exec_granted
+    from kiro_crew.apps.manager import _read_installed  # noqa: PLC0415
+
+    if not _may_be_installed(name):
+        _end_grant(name)
+        return
+    install = install_of(name)
+    if install is None or _read_installed(name) is None:
+        return  # still on disk but not readable: the grant is there when it reads again
+    if not _end_grant(name, other_than=install):
+        return
+    enabled = host_exec_granted(name)
+    if not enabled or settled_scopes(name) is not None:
+        after_record_write(name, enabled)
 
 
 def _tree_may_exist(name: str) -> bool:
@@ -429,6 +653,22 @@ def _tree_may_exist(name: str) -> bool:
     return True
 
 
+def _may_be_installed(name: str) -> bool:
+    """:func:`_tree_may_exist`, but ``False`` for a folder that holds only the ``data/`` an
+    uninstall kept. A folder that cannot be listed is ``True``. So is one with an update's
+    marker: a killed update leaves the marker and no lock, and what it moved aside can
+    still be put back."""
+    from kiro_crew.apps.manager import _update_in_progress, app_dir  # noqa: PLC0415
+
+    if not _tree_may_exist(name):
+        return False
+    try:
+        left = {entry.name for entry in app_dir(name).iterdir()}
+    except OSError:
+        return True
+    return left != {"data"} or _update_in_progress(name)
+
+
 def installed_grant_id(name: str) -> str | None:
     """The id of *name*'s live grant, or ``None`` (also when the record cannot be read)."""
     from kiro_crew.dashboard import local_authorization_installed as installed
@@ -443,8 +683,14 @@ __all__ = [
     "GRANT_FAMILY",
     "INSTALLED_ONLY_SCOPES",
     "INSTALLED_SCOPES",
+    "MAX_UNATTENDED_TOOLS",
     "PREVIEW_NAME",
+    "UNATTENDED_BUILTINS",
+    "UNATTENDED_ENTITLEMENT",
+    "UNATTENDED_ENTRY_PREFIX",
     "after_enable",
+    "own_bot_names",
+    "bots_it_made",
     "after_record_write",
     "after_uninstall",
     "crew_api_grant_entries",
@@ -458,6 +704,13 @@ __all__ = [
     "same_install_digest",
     "installed_scopes",
     "reconcile_at_start",
+    "note_record_write",
+    "record_writer_active",
+    "record_writer_began",
+    "record_writer_ended",
+    "record_writes",
     "settled_scopes",
     "ticked_bot_names",
+    "unattended_entries",
+    "unattended_tools",
 ]

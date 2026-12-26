@@ -141,6 +141,33 @@ def test_scripted_tool_calls_stream_before_the_reply(tmp_path, monkeypatch):
     )
 
 
+def test_a_scripted_tool_can_name_itself_return_output_and_ask_first(tmp_path, monkeypatch):
+    plan = {"items": [{"Json": {"description": "", "tasks": [{"id": "1", "completed": True}]}}]}
+    tools = [
+        {"title": "Plan", "name": "todo_list", "output": plan},
+        {"title": "Deploy", "kind": "execute", "ask": True},
+    ]
+    _script(tmp_path, monkeypatch, {"replies": [{"text": "done", "tools": tools}]})
+    asked: list[str] = []
+    monkeypatch.setattr(fake, "_permission_status", lambda sid: asked.append(sid) or "failed")
+    msgs = _turn(monkeypatch, "go")
+    [request] = [m for m in msgs if m.get("method") == "session/request_permission"]
+    updates = [m["params"]["update"] for m in msgs if m.get("method") == "session/update"]
+    plan_call, plan_done, deploy_call, deploy_done = updates[:4]
+    assert plan_call["_meta"] == {"kiro": {"toolName": "todo_list"}}
+    assert plan_done["rawOutput"] == plan
+    assert "_meta" not in deploy_call and "rawOutput" not in deploy_done
+    assert request["params"]["toolCall"]["toolCallId"] == deploy_call["toolCallId"]
+    assert (asked, deploy_done["status"]) == (["s1"], "failed")
+
+
+def test_scripted_tool_fields_of_the_wrong_type_are_dropped_with_a_warning(tmp_path, capsys):
+    raw = {"title": "x", "name": 3, "output": [1], "ask": "yes"}
+    tool = scripted_replies._parse_tool(raw, "replies[0].tools[0]", warnings := [])
+    assert tool is not None and (tool.name, tool.output, tool.ask) == ("", None, False)
+    assert len(warnings) == 3
+
+
 @pytest.mark.parametrize("stop", ["max_tokens", "refusal"])
 def test_a_scripted_stop_reason_ends_the_turn(tmp_path, monkeypatch, stop):
     _script(tmp_path, monkeypatch, {"replies": [{"text": "cut", "stop": stop}]})
@@ -151,6 +178,33 @@ def test_a_scripted_error_fails_the_turn_with_its_message(tmp_path, monkeypatch)
     _script(tmp_path, monkeypatch, {"replies": [{"error": "model unavailable"}]})
     (msg,) = _turn(monkeypatch, "x")
     assert msg["error"] == {"code": fake.ERROR_CODE, "message": "model unavailable"}
+
+
+def test_a_scripted_error_object_is_sent_whole(tmp_path, monkeypatch):
+    error = {"code": -32000, "message": "limit reached", "data": {"errorType": "X"}}
+    _script(tmp_path, monkeypatch, {"replies": [{"error": error}]})
+    (msg,) = _turn(monkeypatch, "x")
+    assert msg["error"] == error
+
+
+def test_a_scripted_error_object_without_a_code_takes_the_default(tmp_path, monkeypatch):
+    _script(tmp_path, monkeypatch, {"replies": [{"error": {"message": "m"}}]})
+    (msg,) = _turn(monkeypatch, "x")
+    assert msg["error"] == {"code": fake.ERROR_CODE, "message": "m"}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"code": 1},
+        {"message": "m", "code": True},
+        {"message": "m", "data": []},
+        {"message": "m", "x": 1},
+    ],
+)
+def test_a_malformed_error_object_is_dropped(tmp_path, monkeypatch, error):
+    _script(tmp_path, monkeypatch, {"replies": [{"error": error}]})
+    assert _texts(_turn(monkeypatch, "hello")) == [fake.REPLY_TEXT]
 
 
 def test_a_naming_prompt_never_uses_up_a_scripted_turn(tmp_path, monkeypatch):
@@ -266,7 +320,8 @@ def test_entries_that_break_a_rule_are_dropped_and_the_rest_kept(tmp_path, monke
     assert script is not None
     assert script.warnings == [
         "replies.json replies[0]: dropped, an entry must be an object",
-        "replies.json replies[1]: dropped, 'error' must be a string and stand alone",
+        "replies.json replies[1]: dropped, 'error' must be a string or an error object "
+        "and stand alone",
         "replies.json replies[2]: dropped, 'when' must be a non-empty string",
         "replies.json replies[3]: dropped, 'text' must be a string",
         "replies.json replies[4]: ignored unknown key 'colour'",

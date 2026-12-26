@@ -1,4 +1,6 @@
+import { onTestFinished, vi } from 'vitest'
 import { ApiError, friendlyErrText, toApiError, isTerminalApprovalRefusal } from '../api/apiError'
+import { claimOutageBanner, getTransportOutage, isOutageMessage, noteTransportResponse } from '../api/transportHealth'
 
 /** A minimal Response stand-in: only what toApiError reads. */
 const res = (status: number, body: string, headers: Record<string, string> = {}): Response =>
@@ -27,6 +29,40 @@ describe('toApiError', () => {
     expect(e.body).toBe(body)
   })
 
+  it('a read the relay refused carries the waiting sentence the outage recorded', async () => {
+    const sentAt = 1_800_000_000_000
+    vi.setSystemTime(sentAt)
+    onTestFinished(() => vi.useRealTimers())
+    onTestFinished(claimOutageBanner())
+    const body = '{"reason":"rate_limited","message":"Too many requests. Slow down."}'
+    const read = new Response(body, { status: 429 })
+    await noteTransportResponse('/api/chat/folders', read, sentAt)
+    const readError = await toApiError(read)
+    expect(readError.message).toBe(`${friendlyErrText(429, body)} Waiting for your Crew to answer.`)
+    expect(isOutageMessage(getTransportOutage(), readError.message)).toBe(true)
+    expect(readError.status).toBe(429)
+    expect(readError.body).toBe(body)
+  })
+
+  it.each([
+    ['sent with a raw fetch, never seen by the transport', null],
+    ['noted by the transport as a write to the gateway', '/api/deploy/deploy'],
+    ['noted by the transport as a write to an app', '/apps/notes/api/save'],
+    ['noted by the transport as a write to a peer', '/api/instances/peer/proxy/api/save'],
+  ])('a write the relay refused %s keeps the plain relay sentence', async (_how, url) => {
+    const sentAt = 1_800_000_000_000
+    vi.setSystemTime(sentAt)
+    onTestFinished(() => vi.useRealTimers())
+    onTestFinished(claimOutageBanner())
+    const body = '{"reason":"rate_limited","message":"Too many requests. Slow down."}'
+    await noteTransportResponse('/api/chat/folders', new Response(body, { status: 429 }), sentAt)
+    const write = new Response(body, { status: 429 })
+    if (url) await noteTransportResponse(url, write, sentAt, undefined, false)
+    const error = await toApiError(write)
+    expect(error.message).toBe(friendlyErrText(429, body))
+    expect(isOutageMessage(getTransportOutage(), error.message)).toBe(false)
+  })
+
   it('falls back to HTTP <status> on an empty body, as the bare Errors did', async () => {
     const e = await toApiError(res(500, ''))
     expect(e.message).toBe('HTTP 500')
@@ -46,8 +82,23 @@ describe('toApiError', () => {
     expect(e.body).toBe(page)
   })
 
-  it.each([500, 504])('keeps HTTP <status> for an HTML %i page', async (status) => {
-    expect((await toApiError(res(status, '<!DOCTYPE html><html><body>oops</body></html>'))).message).toBe(`HTTP ${status}`)
+  it('keeps HTTP <status> for an HTML 500 page', async () => {
+    expect((await toApiError(res(500, '<!DOCTYPE html><html><body>oops</body></html>'))).message).toBe('HTTP 500')
+  })
+
+  it.each([
+    [524, 'Local target unix:/workspace/run/tunnel-sidecar-7777.sock did not respond within 50s.'],
+    [504, '<!DOCTYPE html><html><body>Gateway Timeout</body></html>'],
+    [504, ''],
+  ])('says a proxy\'s %i timeout took too long, keeping its own text on the body', async (status, body) => {
+    // The proxy's text names its upstream socket, not the failure.
+    const e = await toApiError(res(status, body))
+    expect(e.message).toBe(`The gateway took too long to answer (HTTP ${status})`)
+    expect(e.body).toBe(body)
+  })
+
+  it('keeps the gateway\'s own message on a 504 JSON body', async () => {
+    expect((await toApiError(res(504, '{"error":"upstream model timed out"}'))).message).toBe('upstream model timed out')
   })
 
   it('flags an auth-expiry refusal so callers can drop futile retries', async () => {

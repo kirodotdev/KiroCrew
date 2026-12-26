@@ -171,24 +171,48 @@ class Pins:
         return replace(self, pins=(*self.pins, pin))
 
 
+def effective_mode(config) -> str:
+    """``memory.pinned_memory`` of a loaded *config*, as the runtime applies it.
+
+    The one place that decides the mode: the runtime (:func:`configured_mode`), the
+    Settings GET, the change cards, the All Settings body, ``diagnose_settings`` and
+    ``kirocrew config get`` all read it here, so none of them shows on while the
+    runtime is off.
+
+    A half-read config reads as ``off``: one whose ``config.json`` or
+    ``config.local.json`` could not be read as one JSON object (unreadable, not
+    UTF-8, invalid JSON or not an object; ``_base_unreadable`` /
+    ``_overlay_unreadable``), or whose ``memory`` section this read discarded and
+    rebuilt from defaults (``_read_degraded_sections``, e.g. an overlay
+    ``"memory": null``). In both the loader filled field defaults over a file that
+    may hold a stored ``off``. Any other config gives its stored value, or the
+    field default (``enforce``) when the key is unset.
+    """
+    from kiro_crew.config.memory_sections import pinned_memory_mode_from
+
+    if config._base_unreadable or config._overlay_unreadable:
+        return MODE_OFF
+    # Per read, not ``degraded_sections``: that one keeps a whole-config marker for
+    # the process, which would hold a repaired config off until a restart.
+    if "memory" in (config._read_degraded_sections or ()):
+        return MODE_OFF
+    return pinned_memory_mode_from(getattr(config.memory, "pinned_memory", None))
+
+
 def configured_mode() -> str:
-    """``memory.pinned_memory`` from the live config; the default when unreadable.
+    """:func:`effective_mode` of the live config; ``off`` when it cannot be read.
 
     Every follow-up turn asks, so the value comes from ``config.load_memo`` while the
-    config files are unchanged.
+    config files are unchanged. A read that raises reads as ``off``, as a half-read
+    config does.
     """
     try:
         from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
-        from kiro_crew.config.memory_sections import pinned_memory_mode_from
 
-        return load_memo.memoized(
-            "pinned_memory.mode",
-            KiroCrewConfig.load,
-            lambda config: pinned_memory_mode_from(getattr(config.memory, "pinned_memory", None)),
-        )
+        return load_memo.memoized("pinned_memory.mode", KiroCrewConfig.load, effective_mode)
     except Exception:
-        logger.debug("Could not read memory.pinned_memory; using the default", exc_info=True)
+        logger.debug("Could not read memory.pinned_memory; treating it as off", exc_info=True)
         return MODE_OFF
 
 
@@ -637,6 +661,9 @@ class _Settled:
     entries: list[tuple[Pin, Record]] = field(default_factory=list)
     #: The pins too many to fit the block, in pin order: named to the agent only.
     left_out: list[tuple[Pin, Record]] = field(default_factory=list)
+    #: By each read pin's ref, the ref of the pin its rule is kept under after this send:
+    #: its own, the lesson it moved to, or the pin already holding its replacement.
+    kept_under: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)
 
 
 def _with_said(pin: Pin, reason: str, on: bool) -> Pin:
@@ -666,6 +693,7 @@ def _settle(pins: Pins, vectors: Any, *, now: float, kinds: frozenset[str]) -> _
                 out.said.append((SAID_EXPIRED, kept))
             out.after = out.after.with_pin(kept)
             out.entries.append((kept, record))
+            out.kept_under[pin.ref] = kept.ref
             continue
         live = (
             _live_successor(vectors, record.successor, pin.id)
@@ -687,7 +715,10 @@ def _settle(pins: Pins, vectors: Any, *, now: float, kinds: frozenset[str]) -> _
             out.after = out.after.with_pin(moved)
             out.said.append((SAID_REPLACED, moved))
             out.entries.append((moved, successor))
+            out.kept_under[pin.ref] = moved.ref
             continue
+        if live is not None:
+            out.kept_under[pin.ref] = ("directive", live[0])
         if live is not None and pin.by:
             # The lesson that replaced it is pinned already: that pin takes the mark.
             handed[("directive", live[0])] = pin.by
@@ -750,6 +781,21 @@ def measure(pins: Pins, vectors: Any) -> tuple[int, list[Pin]]:
     settled = _settle(pins, vectors, now=time.time(), kinds=frozenset(KINDS))
     chars = sum(len(r.text) for _, r in (*settled.entries, *settled.left_out))
     return chars, [pin for pin, _ in settled.left_out if not pin.by]
+
+
+def preview(pins: Pins, vectors: Any) -> tuple[int, dict[tuple[str, str], Record]]:
+    """The next send of *pins*, read as the send does (:func:`_settle`), for the list.
+
+    Answers the characters the block takes, as :func:`measure` counts them, and, by each
+    stored pin's ref, the record its rule is sent as: its own, or a replaced lesson's
+    live successor, whether the send moves the pin there or the chat already pins it.
+    A pin the size guard leaves out keeps its record. A pin whose rule the send drops
+    has none, nor does one it keeps unsent (a replacement it could not give a life id).
+    """
+    settled = _settle(pins, vectors, now=time.time(), kinds=frozenset(KINDS))
+    sent = {pin.ref: record for pin, record in (*settled.entries, *settled.left_out)}
+    chars = sum(len(r.text) for _, r in (*settled.entries, *settled.left_out))
+    return chars, {ref: sent[under] for ref, under in settled.kept_under.items() if under in sent}
 
 
 def _live_successor(vectors: Any, key: str, start: str) -> tuple[str, Record] | None:

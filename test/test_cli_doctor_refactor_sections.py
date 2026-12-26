@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from default_data_home_helpers import default_data_home  # noqa: F401
 
 from kiro_crew import cli_doctor, platform_compat
 
@@ -399,11 +400,44 @@ def test_the_no_backend_posture_rows(monkeypatch, capsys, key, permitted_by, dec
     value = getattr(sb, permitted_by) if permitted_by else ""
     monkeypatch.setattr(sb, "unsandboxed_exec_permitted_by", lambda: value)
     monkeypatch.setattr(cli_doctor, "unsandboxed_exec_declared", lambda: declared)
+    monkeypatch.setattr(sb, "_config_not_read", lambda: "")
     issues: list[str] = []
 
     cli_doctor._doctor_sandbox_backend(issues)
 
     _check(f"posture:{key}", capsys.readouterr().out)
+    assert issues == []
+
+
+@pytest.mark.parametrize(
+    ("state", "platform_allows", "says"),
+    [
+        ("CONFIG_MISSING", True, "There is no ~/.kiro/crew/config.json"),
+        ("CONFIG_UNREADABLE", True, "could not read ~/.kiro/crew/config.json"),
+        ("CONFIG_UNREADABLE", False, "could not read ~/.kiro/crew/config.json"),
+        ("CONFIG_MISSING", False, "no opt-in is declared"),
+    ],
+)
+@pytest.mark.usefixtures("default_data_home")
+def test_a_refusal_with_no_config_read_names_the_file(
+    monkeypatch, capsys, state, platform_allows, says
+) -> None:
+    """A missing or unreadable config.json is named, as the spawn refusal does."""
+    _backend(monkeypatch, kind="permanent", remedy="none", platform="win32")
+    sb = cli_doctor.sandbox
+    monkeypatch.setattr(sb, "unsandboxed_exec_permitted_by", lambda: "")
+    monkeypatch.setattr(cli_doctor, "unsandboxed_exec_declared", lambda: False)
+    monkeypatch.setattr(sb, "_config_not_read", lambda: getattr(sb, state))
+    monkeypatch.setattr(sb, "_platform_allows_unsandboxed", lambda: platform_allows)
+    issues: list[str] = []
+
+    cli_doctor._doctor_sandbox_backend(issues)
+
+    out = " ".join(capsys.readouterr().out.split())
+    assert "REFUSED on this host" in out
+    assert says in out
+    if says != "no opt-in is declared":
+        assert "no opt-in is declared" not in out
     assert issues == []
 
 

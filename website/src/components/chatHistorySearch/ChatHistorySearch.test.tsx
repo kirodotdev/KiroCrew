@@ -620,6 +620,21 @@ describe('ChatHistorySearch', () => {
     expect(mocks.chatHistoryAround.mock.calls[0][4]).toBe('m-40')
   })
 
+  it.each(['Enter', 'click'])('keeps the previous query’s hit closed on %s after replacing the input', async action => {
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+    const [oldHit] = await screen.findAllByRole('option')
+    mocks.chatHistorySearch.mockResolvedValue({ ...HITS, hits: [] })
+
+    fireEvent.change(input, { target: { value: 'different' } })
+    if (action === 'Enter') fireEvent.keyDown(input, { key: 'Enter' })
+    else fireEvent.click(oldHit)
+
+    expect(screen.queryByTestId('chat-history-preview')).not.toBeInTheDocument()
+    expect(await screen.findByText('No messages match')).toBeVisible()
+    expect(mocks.chatHistoryAround).not.toHaveBeenCalled()
+  })
+
   it('does not open a hit on the Enter that commits an IME composition', async () => {
     const { input } = open()
     fireEvent.change(input, { target: { value: 'plum' } })

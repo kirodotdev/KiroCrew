@@ -22,6 +22,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew import chat_names
 from kiro_crew import members as members_mod
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import _neutralize_structural_markers
@@ -32,16 +33,20 @@ from kiro_crew.dashboard.chat_handlers import _retract_failed_newborn, write_sse
 from kiro_crew.dashboard.chat_regenerate import PERSON_REQUEST_META_KEY
 from kiro_crew.dashboard.chat_runner import TURN_FAILED_META, _run_chat
 from kiro_crew.dashboard.chat_utils import (
+    CARRIED_USER_SEGMENT_META_KEY,
     TEXT_INJECTED_META_KEY,
     TRANSIENT_RETRY_KIND,
     _sync_dashboard_slots,
 )
+from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
+from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
 from kiro_crew.dashboard.kiro_readiness import (
     KAS_TURN_REFUSED_CODE,
     reject_if_kiro_unverified,
     rerun_signs_in_via_kiro_cli,
     turn_gate_target,
 )
+from kiro_crew.dashboard.outside_text import sender_is_outside
 from kiro_crew.dashboard.relay_archive import (
     CRON_RUN_READ_ONLY_CODE,
     CRON_RUN_READ_ONLY_ERROR,
@@ -64,7 +69,12 @@ from kiro_crew.dashboard.slot_ownership import (
 )
 from kiro_crew.dashboard.state import DashboardState, _normalize_slot_key, load_window_off_loop
 from kiro_crew.dashboard.turn_dispatch import chat_turn_timeout_secs
-from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt
+from kiro_crew.prompt_segments import (
+    SOURCE_INJECTED,
+    SOURCE_USER,
+    SegmentedPrompt,
+    sole_user_segment,
+)
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.tracing import inbound as trace_inbound
@@ -75,7 +85,7 @@ logger = logging.getLogger(__name__)
 _OPENAI_OBJECT_CHAT = "chat.completion"
 _OPENAI_OBJECT_CHUNK = "chat.completion.chunk"
 _MAX_MESSAGES = 200
-_MAX_PROMPT_BYTES = 100 * 1024  # 100 KiB
+_MAX_PROMPT_BYTES = 100 * 1024
 _REDACT_MARGIN = 256  # hold back chars >= max redactable pattern length
 _UNSUPPORTED_ROLES = frozenset(("tool", "function"))
 
@@ -88,7 +98,10 @@ def _make_id() -> str:
 # Scrubbed from CALLER content only, and deliberately NOT added to
 # ``context._STRUCTURAL_MARKER_RES``: ``ContextBuilder.build_message`` neutralizes
 # the whole turn with that global set, so a global entry would strip the fences
-# added below and collapse the separation it is meant to create.
+# added below and collapse the separation it is meant to create. Matched on the raw
+# text, then on the markers module's normalized view, which folds the characters
+# ``build_message`` later turns into hyphens, so a look-alike cannot become a
+# genuine fence there.
 #
 # A match starts only at the first dash of a run (``(?<!-)``). Any match that
 # starts inside a run is the tail of the one that starts at the run's first
@@ -114,6 +127,9 @@ def _scrub_caller_fences(text: str) -> str:
     """Remove this module's own framing fences and role labels from caller content."""
     for pattern in _CALLER_FENCE_RES:
         text = pattern.sub(_FENCE_NEUTRALIZED, text)
+    for pattern in _CALLER_FENCE_RES:
+        spans = _marker_spans(text, (pattern,), drop_controls=True)
+        text = _apply_marker_spans(text, spans, _FENCE_NEUTRALIZED)
     spans = _marker_spans(text, _CALLER_ROLE_LABEL_RES, drop_controls=True)
     return _apply_marker_spans(text, spans, _FENCE_NEUTRALIZED)
 
@@ -194,6 +210,28 @@ def _redact(text: str) -> str:
     text, _ = redact_exfiltration_urls(text)
     text, _ = redact_credentials(text)
     return text
+
+
+def _app_unscoped() -> web.Response:
+    return web.json_response(
+        {"error": {"message": "app cannot reach unscoped slots", "type": "forbidden"}}, status=403
+    )
+
+
+def _name_refused(app: str) -> web.Response:
+    """The answer for a name that holds a credential and is no open chat of the caller's."""
+    refusal = chat_names.refuse("openai_compat.chat", app, openai=True)
+    return _app_unscoped() if app else refusal
+
+
+def _still_loading_response() -> web.Response:
+    """The dashboard's own caller named a tab the startup restore has yet to bring."""
+    error = {
+        "message": "Session is still loading",
+        "type": "invalid_request_error",
+        "code": "session_loading",
+    }
+    return web.json_response({"error": error, "code": "session_loading"}, status=409)
 
 
 def _foreign_slot_response() -> web.Response:
@@ -387,7 +425,20 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             {"error": {"message": "no user message found", "type": "invalid_request_error"}},
             status=400,
         )
-    if len(prompt.encode("utf-8")) > _MAX_PROMPT_BYTES:
+    encoded = _utf8_or_none(prompt)
+    if encoded is None:
+        return web.json_response(
+            {
+                "error": {
+                    "message": "prompt must be valid Unicode text",
+                    "type": "invalid_request_error",
+                    "code": "content_not_encodable",
+                },
+                "code": "content_not_encodable",
+            },
+            status=400,
+        )
+    if len(encoded) > _MAX_PROMPT_BYTES:
         return web.json_response(
             {"error": {"message": "prompt too large", "type": "invalid_request_error"}},
             status=413,
@@ -406,6 +457,16 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
     sandboxed = await _sandboxed.is_sandboxed_internal_caller(request)
     if sandboxed and await _sandboxed.chat_send_refusal(request) is not None:
         return _session_required_response()
+    if slot_id:
+        app = request.get("app", "")
+        try:
+            slot_id = await chat_names.usable(state, slot_id, app, own=True)
+        except chat_names.StillLoading:
+            return _still_loading_response()
+        if not slot_id:
+            return _name_refused(app)
+    # What such an agent sends is no more the owner's crew's than the turn it runs in.
+    outside = sandboxed and sender_is_outside(state, await _sandboxed.attested_session(request))
     normalized_slot_id = _normalize_slot_key(slot_id) if slot_id else ""
     if request.get("app", "") and normalized_slot_id.casefold().startswith(
         members_mod.DM_SLOT_KEY_PREFIX
@@ -500,18 +561,10 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         if not request.get("app", "") and await state.session_still_loading(
             _normalize_slot_key(slot_id)
         ):
-            return web.json_response(
-                {
-                    "error": {
-                        "message": "Session is still loading",
-                        "type": "invalid_request_error",
-                        "code": "session_loading",
-                    },
-                    "code": "session_loading",
-                },
-                status=409,
-            )
+            return _still_loading_response()
         freshly_created = _normalize_slot_key(slot_id) not in state._slots
+        if freshly_created and slot_id.reuse_only:  # its chat closed meanwhile
+            return _name_refused(request.get("app", ""))
         try:
             slot = state.get_or_create_slot(slot_id)
         except ValueError as exc:
@@ -636,22 +689,21 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                 resources="ephemeral",
                 error="app cannot create ephemeral unscoped slots",
             )
-            return web.json_response(
-                {"error": {"message": "app cannot reach unscoped slots", "type": "forbidden"}},
-                status=403,
-            )
-        slot_name = f"oai-{completion_id}"
+            return _app_unscoped()
+        slot_name = chat_names.ClearedName(f"oai-{completion_id}")
         freshly_created = True
         slot = state.get_or_create_slot(slot_name)
         # One request's slot, popped when it returns: nobody views its card.
         slot._dashboard_card_exempt = True
 
     # App-Kit ownership enforcement — mirror chat_handlers.api_chat
-    # Non-app callers (dashboard, CLI) have no app identity and legitimately
-    # skip this check — they access all slots, same as /api/chat. This is
-    # safe because mixed_internal_paths already gates access via X-Internal-Secret.
+    # Non-app callers (dashboard, CLI) have no app identity and skip this check,
+    # as on /api/chat. mixed_internal_paths admits an X-Internal-Secret caller and
+    # a dashboard session alike; the per-slot checkpoint decides the session
+    # first (slot_ownership.PERSON_CHECKPOINT_ROUTES): only the owner or an
+    # admitted teammate reaches this handler.
     # Note: app_middleware only runs for app-scoped paths; for mixed_internal_paths
-    # callers (dashboard, CLI, curl), request["app"] is unset — treat as non-app.
+    # callers (dashboard, CLI, curl), request["app"] is "" or unset — treat as non-app.
     request_app = request.get("app", "") or ""
     is_dashboard_caller = request_app == ""
     if not is_dashboard_caller:
@@ -666,10 +718,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             )
             if slot_id and freshly_created:
                 state._slots.pop(slot.key, None)
-            return web.json_response(
-                {"error": {"message": "app cannot reach unscoped slots", "type": "forbidden"}},
-                status=403,
-            )
+            return _app_unscoped()
         if request_app != slot._app:
             sel().log_api_access(
                 caller=request_app,
@@ -846,11 +895,15 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
     # A row that holds the request's history is marked, so a regenerate of its
     # answer sends that text as context, not as the person's own words. When a
     # person sent the request, that regenerate keeps the authority over session
-    # directives its first run has; a sandboxed agent's request never had it.
+    # directives its first run has; a sandboxed agent's request never had it. The
+    # row keeps the request's last user message too, which that regenerate reads
+    # for skills, as the first run does.
     persons_request = is_dashboard_caller and not sandboxed
     row_meta: dict[str, bool | str] | None = None
     if isinstance(prompt, SegmentedPrompt):
         row_meta = {TEXT_INJECTED_META_KEY: True}
+        if (last_user := sole_user_segment(prompt)) is not None:
+            row_meta[CARRIED_USER_SEGMENT_META_KEY] = last_user
         if persons_request:
             row_meta[PERSON_REQUEST_META_KEY] = True
     if sandboxed:
@@ -891,6 +944,12 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                     slot,
                     prompt,
                     _directive_user_origin=is_dashboard_caller and not sandboxed,
+                    # The owner's own request, never a teammate's or a bare secret's: the
+                    # chat's Trust or YOLO answers no other person's turn.
+                    _directive_owner_origin=(
+                        persons_request and is_host_owner_dashboard_request(request)
+                    ),
+                    _outside_text=outside,
                     # The prompt is the flattened conversation, not one typed
                     # message: it never starts a KAS MCP sign-in.
                     _message_is_typed=False,

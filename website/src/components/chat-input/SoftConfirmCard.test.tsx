@@ -15,7 +15,6 @@ vi.mock('../../api/client', () => ({ api: { setSoftConfirmRow: vi.fn(), addSoftC
 
 import { api } from '../../api/client'
 import { SoftConfirmActions, SoftConfirmWarning, SOFT_CONFIRM_SETTINGS_URL } from './SoftConfirmCard'
-import { ApprovalActions } from './ApprovalActions'
 
 const setRow = api.setSoftConfirmRow as unknown as ReturnType<typeof vi.fn>
 const addAllow = api.addSoftConfirmAllow as unknown as ReturnType<typeof vi.fn>
@@ -163,31 +162,5 @@ describe('SoftConfirmWarning', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(/cannot be undone/)
     expect(screen.getByTestId('soft-confirm-why')).toHaveTextContent('Deletes the bucket.')
     expect(screen.getByRole('link')).toHaveAttribute('href', SOFT_CONFIRM_SETTINGS_URL)
-  })
-})
-
-describe('ApprovalActions on a soft-confirm card', () => {
-  const base = {
-    approvalId: 'r1', approvalMid: 'm1', approvalSubmitting: false, approvalDenyFamily: '',
-    approvalTrustGrantable: false, approvalTrustCommandGrantable: false, approvalTrustAllGrantable: false,
-    approvalIsReadOnly: false, approvalAlwaysAllowRef: '', approvalAlwaysAllowRefusal: '',
-    approvalFullCommand: 'aws s3 rb s3://b', approvalBaseCommand: 'aws', approvalIsShell: true,
-    approvalTrustBaseGrantable: false, approvalTakesReason: false, handleApprovalAction: vi.fn(),
-    approvalActionsRef: { current: null }, approvalBrowserTrustClass: undefined,
-    approvalSoftConfirm: 'aws-s3-rm-rb', approvalSoftConfirmAlways: true, showApprovalError: vi.fn(),
-  }
-  type Approval = Parameters<typeof ApprovalActions>[0]['approval']
-
-  it('draws the soft-confirm buttons', () => {
-    cleanup()
-    renderWithProviders(<ApprovalActions approval={{ ...base, approvalDenyRule: '' } as unknown as Approval} slotId="s" />)
-    expect(screen.getByTestId('soft-confirm-always')).toBeInTheDocument()
-  })
-
-  it('keeps a deny-rule override card on its own actions', () => {
-    cleanup()
-    renderWithProviders(<ApprovalActions approval={{ ...base, approvalDenyRule: 'aws-destructive-s3-rb' } as unknown as Approval} slotId="s" />)
-    expect(screen.queryByTestId('soft-confirm-always')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('soft-confirm-allow-once')).not.toBeInTheDocument()
   })
 })

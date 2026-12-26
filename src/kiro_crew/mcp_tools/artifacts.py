@@ -284,9 +284,11 @@ def artifact_get(name: str, args: dict[str, Any]) -> str:
     if d.get("error"):
         return f"Error: {d['error']}"
 
-    content = d.get("content") or ""
-    content, _ = redact_exfiltration_urls(content)
+    sent = d.get("content") or ""
+    content, _ = redact_exfiltration_urls(sent)
     content, _ = redact_credentials(content)
+    # The route says when it masked the stored text; the pass above can mask more.
+    masked = bool(d.get("content_redacted")) or content != sent
     meta_lines = [
         f"slug: {d.get('slug', '?')}",
         f"name: {d.get('name', '?')}",
@@ -308,8 +310,30 @@ def artifact_get(name: str, args: dict[str, Any]) -> str:
     if kind == "widget":
         tail = "\n\n" + mcp_core._artifact_reemit_hint(d.get("slug", "?"), d.get("name", ""), kind)
     else:
-        tail = "\n\n" + mcp_core._artifact_ref_link(d.get("slug", "?"), d.get("name", ""))
+        # The reference link sits in the metadata, never after the content: a
+        # markdown link right below a markdown document reads as its last line,
+        # so an agent that edits and saves the copy writes the link into the
+        # artifact, one more line on every edit. The end marker closes the
+        # content so its last line is unambiguous.
+        meta_lines.append(
+            f"link: {mcp_core._artifact_ref_link(d.get('slug', '?'), d.get('name', ''))}"
+        )
+        tail = "\n" + _CONTENT_END
+    if masked:
+        meta_lines.append(_CONTENT_MASKED)
     return _fit_reply(meta_lines, content, tail)
+
+
+_CONTENT_END = "--- end content ---"
+
+#: Metadata line for a read that hid part of the stored text. ``artifact_update``
+#: stores the content it is sent, so saving this copy would overwrite the hidden values.
+_CONTENT_MASKED = (
+    "content: masked. This read hid part of the stored content behind a [REDACTED: ...] "
+    "placeholder (for example, a credential on its own or inside a link). Do not send this "
+    "copy to artifact_update: it would save placeholders over the hidden values. Tell the "
+    "user this artifact cannot be edited safely through this copy."
+)
 
 
 def _fit_reply(meta_lines: list[str], content: str, tail: str) -> str:
@@ -318,7 +342,7 @@ def _fit_reply(meta_lines: list[str], content: str, tail: str) -> str:
     A reply that fits is returned whole. Past the cut, only the head of the
     content is kept and a ``content:`` line in the metadata says so, because
     ``sanitize_response`` would keep only the head anyway and drop the closing
-    hint or link with it, and a Bot that saved that copy back with
+    hint or end marker with it, and a Bot that saved that copy back with
     ``artifact_update`` would lose the artifact's tail.
     """
     sep = "\n\n--- content ---\n"

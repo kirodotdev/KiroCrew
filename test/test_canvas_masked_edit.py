@@ -24,6 +24,7 @@ from redaction_structured_cases import github_classic
 from kiro_crew.artifact_store.model import ArtifactValidationError
 from kiro_crew.dashboard.artifact_masked_merge import MaskedMergeError
 from kiro_crew.dashboard.artifact_masked_merge import restore_masked_values as _restore
+from kiro_crew.dashboard.handlers import artifacts as art_handlers
 from kiro_crew.dashboard.handlers.artifacts import api_artifact_detail, api_artifact_update
 from kiro_crew.dashboard.handlers.artifacts_parts import route_plumbing
 from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import _redact_text
@@ -38,12 +39,14 @@ def _request(*, app: str = "", **kwargs):
 
 @pytest.fixture(autouse=True)
 def _owner_admitted(_floor_monkeypatch):
-    """The owner gate is not under test here: admit the call, so only the ``app`` claim differs."""
+    """Both owner gates are not under test: admit the call, so only the ``app`` claim differs."""
 
     async def admit(_request, _operation):
         return None
 
     _floor_monkeypatch.setattr(route_plumbing, "require_owner_dashboard_request", admit)
+    # Several artifact owners bind the read gate, so it is patched through the facade.
+    _floor_monkeypatch.setattr(art_handlers, "require_owner_for_dashboard_caller", admit)
 
 
 def restore_masked_values(stored: str, incoming: str) -> str:

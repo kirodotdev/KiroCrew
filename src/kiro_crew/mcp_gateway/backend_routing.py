@@ -103,7 +103,13 @@ def _write_metric_line(record: dict[str, Any]) -> None:
         return
     try:
         line = json.dumps(record, separators=(",", ":"))
-        with open(_METRICS_PATH, "a", encoding="utf-8") as fh:
+        # Windows: append-only access, so concurrent requests keep every line.
+        from kiro_crew.owner_only_files import open_append_only
+
+        metrics = open_append_only(_METRICS_PATH, "a", encoding="utf-8")
+        if metrics is None:
+            metrics = open(_METRICS_PATH, "a", encoding="utf-8")
+        with metrics as fh:
             fh.write(line + "\n")
     except OSError:
         # Disk full, permission denied, rotation race — drop silently.
@@ -793,8 +799,9 @@ async def _route_backend_message(
                 await self._deliver_to_stub(*listen_frame)
                 return
             targets = self._resource_update_targets(msg)
+            fanned = _routed_update(msg, self.supports_caller_identity, len(targets))
             for target_uuid in targets:
-                await self._deliver_to_stub(target_uuid, msg)
+                await self._deliver_to_stub(target_uuid, fanned)
             if not targets:
                 _params = msg.get("params")
                 _uri = _params.get("uri") if isinstance(_params, dict) else None
@@ -829,8 +836,9 @@ async def _route_backend_message(
         # Attribute request-scoped notifications (progress, or a log tied
         # to an in-flight call) to their owning stub so they are not leaked
         # to co-pooled tenants sharing this backend.
-        owner = self._notification_owner(msg)
-        if owner is not None:
+        if (progress_frame := _progress_frame(self._pending_requests, msg)) is not None:
+            await self._deliver_to_stub(*progress_frame)
+        elif (owner := self._notification_owner(msg)) is not None:
             await self._deliver_to_stub(owner, msg)
         elif (listen_frame := _listen_stream_frame(self._pending_requests, msg)) is not None:
             await self._deliver_to_stub(*listen_frame)
@@ -1000,8 +1008,9 @@ def _notification_owner(self: Backend, msg: dict[str, Any]) -> Optional[str]:
     genuinely global notifications, which the caller broadcasts.
 
     progressToken collisions across tenants are possible (clients pick
-    their own), so only a UNIQUELY-owned token routes; an ambiguous token
-    falls through to broadcast (no worse than the pre-scoping behaviour)."""
+    their own), so only a UNIQUELY-owned token routes; the caller drops a
+    frame with no owner. A request forwarded under a token of its own is
+    routed by :func:`_progress_frame` instead."""
     params = msg.get("params")
     if not isinstance(params, dict):
         return None
@@ -1011,7 +1020,11 @@ def _notification_owner(self: Backend, msg: dict[str, Any]) -> Optional[str]:
         owners = {
             p.stub_uuid
             for p in self._pending_requests.values()
-            if p.progress_token == token and p.stub_uuid != "__init__"
+            # A request that went upstream under a token of its own
+            # (``upstream_progress_token``) is matched by that token only.
+            if p.upstream_progress_token is None
+            and p.progress_token == token
+            and p.stub_uuid != "__init__"
         }
         if len(owners) == 1:
             return next(iter(owners))
@@ -1023,6 +1036,25 @@ def _notification_owner(self: Backend, msg: dict[str, Any]) -> Optional[str]:
             pending = self._pending_requests.get(str(related_id))
             if pending is not None and pending.stub_uuid != "__init__":
                 return pending.stub_uuid
+    return None
+
+
+def _progress_frame(
+    pending_requests: dict[str, _PendingRequest], msg: dict[str, Any]
+) -> Optional[tuple[str, dict[str, Any]]]:
+    """The stub a progress notification belongs to by the token its request went
+    upstream with, and the frame carrying that stub's own token again. None when
+    no pending request went upstream with that token."""
+    params = msg.get("params")
+    if not isinstance(params, dict):
+        return None
+    token = params.get("progressToken")
+    if not isinstance(token, str):
+        return None
+    for pending in pending_requests.values():
+        if pending.upstream_progress_token == token and pending.stub_uuid != "__init__":
+            restored = {**params, "progressToken": pending.progress_token}
+            return pending.stub_uuid, {**msg, "params": restored}
     return None
 
 
@@ -1105,3 +1137,34 @@ async def _fail_oversize_request(self: Backend, head: bytes, tail: bytes = b"") 
     )
     self._dead_reason = self._dead_reason or reason
     await self._broadcast_backend_gone(reason)
+
+
+def _without_update_text(msg: dict[str, Any]) -> dict[str, Any]:
+    """*msg* without the ``kirocrew/text`` and ``kirofiles/delta`` keys of its ``_meta``."""
+    params = msg.get("params")
+    if not isinstance(params, dict):
+        return msg
+    meta = params.get("_meta")
+    if not isinstance(meta, dict) or not ({"kirocrew/text", "kirofiles/delta"} & meta.keys()):
+        return msg
+    kept = {k: v for k, v in meta.items() if k not in ("kirocrew/text", "kirofiles/delta")}
+    return {**msg, "params": {**params, "_meta": kept}}
+
+
+def _routed_update(msg: dict[str, Any], caller_identity: bool, targets: int) -> dict[str, Any]:
+    """The update each of *targets* stubs routed by URI receives.
+
+    A server's update text may be for one caller only (a reconnect replay). Routed
+    by URI it is attributable only on a server without caller identity, where every
+    subscriber is the one principal, only to a single stub, and only when no listen
+    tag names some other recipient (a frame for a listen that is gone falls back to
+    URI routing); otherwise the text is stripped and each target gets the URI-only
+    notification.
+    """
+    params = msg.get("params")
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    # A listen tag that matched no live listen names another recipient.
+    tagged = isinstance(meta, dict) and meta.get(_SUBSCRIPTION_ID_META_KEY) is not None
+    if caller_identity or targets > 1 or tagged:
+        return _without_update_text(msg)
+    return msg

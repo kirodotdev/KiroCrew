@@ -16,6 +16,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { createConnectedTestStore, createTestStore } from './helpers'
 import { sseDisconnected } from '../store/dashboardSlice'
+import en from '../i18n/locales/en.manual.json'
 
 // happy-dom cannot drive real Radix menus — swap in the repo's stateful mock.
 vi.mock('@radix-ui/react-dropdown-menu', async () => await import('./__mocks__/@radix-ui/react-dropdown-menu'))
@@ -25,6 +26,7 @@ const enableApp = vi.fn()
 const disableApp = vi.fn()
 const uninstallApp = vi.fn()
 const uninstallPreview = vi.fn()
+const updateApp = vi.fn()
 
 vi.mock('../api/client', () => ({
   api: {
@@ -33,7 +35,7 @@ vi.mock('../api/client', () => ({
     listRegistries: vi.fn().mockResolvedValue({ registries: [] }),
     enableApp: (...a: unknown[]) => enableApp(...a),
     disableApp: (...a: unknown[]) => disableApp(...a),
-    updateApp: vi.fn(),
+    updateApp: (...a: unknown[]) => updateApp(...a),
     uninstallApp: (...a: unknown[]) => uninstallApp(...a),
     uninstallPreview: (...a: unknown[]) => uninstallPreview(...a),
     openApp: vi.fn(),
@@ -56,6 +58,13 @@ function installedApp(name: string, displayName: string, enabled: boolean) {
 }
 
 const OFFLINE_TITLE = 'Gateway offline — reconnect to manage apps'
+
+/** A socket that opened and dropped: the outage wording, not the first-socket "Connecting" one (#53269). */
+function droppedStore() {
+  const s = createTestStore()
+  s.dispatch(sseDisconnected())
+  return s
+}
 
 function renderLibrary(store: ReturnType<typeof createTestStore>) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
@@ -81,7 +90,7 @@ beforeEach(() => {
 
 describe('LibraryPage offline', () => {
   it("a disabled app's Enable button is inert, says why, and enables nothing", async () => {
-    renderLibrary(createTestStore())
+    renderLibrary(droppedStore())
     const enable = within(await screen.findByTestId('launchpad-tile-weather'))
       .getByRole('button', { name: 'Enable disabled — gateway offline' })
     expect(enable).toHaveAttribute('aria-disabled', 'true')
@@ -91,7 +100,7 @@ describe('LibraryPage offline', () => {
   })
 
   it('the tile menu dims its management verbs, names why, and fires none of them', async () => {
-    renderLibrary(createTestStore())
+    renderLibrary(droppedStore())
     const scope = within(await screen.findByTestId('launchpad-tile-secretary'))
     fireEvent.click(scope.getByRole('button', { name: 'More actions for Secretary' }))
     const disable = scope.getByRole('menuitem', { name: 'Disable disabled — gateway offline' })
@@ -106,6 +115,28 @@ describe('LibraryPage offline', () => {
     expect(disableApp).not.toHaveBeenCalled()
     expect(uninstallPreview).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog', { name: 'Confirm uninstall' })).toBeNull()
+  })
+
+  it("while the first socket opens, Enable, the tile menu's rows and its reason row say what the top bar says (#53269)", async () => {
+    renderLibrary(createTestStore())
+    const enable = within(await screen.findByTestId('launchpad-tile-weather')).getByRole('button', { name: 'Enable' })
+    expect(enable).toHaveAttribute('aria-disabled', 'true')
+    expect(enable).toHaveAttribute('title', en.app.gateway_connecting)
+    fireEvent.click(enable)
+
+    const scope = within(screen.getByTestId('launchpad-tile-secretary'))
+    fireEvent.click(scope.getByRole('button', { name: 'More actions for Secretary' }))
+    const rows = ['Sync', 'Disable', 'Uninstall'].map(name => scope.getByRole('menuitem', { name }))
+    expect(rows.map(r => r.getAttribute('aria-disabled'))).toEqual(['true', 'true', 'true'])
+    expect(new Set([...rows.map(r => r.getAttribute('title')), scope.getByTestId('app-tile-offline-reason').textContent]))
+      .toEqual(new Set([en.app.gateway_connecting]))
+    for (const r of rows) fireEvent.click(r)
+    // A refused row keeps the menu open; an accepted one would close it.
+    expect(rows[2]).toBeInTheDocument()
+    expect(enableApp).not.toHaveBeenCalled()
+    expect(updateApp).not.toHaveBeenCalled()
+    expect(disableApp).not.toHaveBeenCalled()
+    expect(uninstallPreview).not.toHaveBeenCalled()
   })
 
   it('an uninstall confirm left open across a disconnect refuses to remove the app', async () => {

@@ -53,7 +53,8 @@ EXTRACTION_INSTRUCTIONS_MAX_CHARS = 2000
 #: Any other stored value, ``shadow`` included, reads as the default (``lesson_origin_gate_mode_from``).
 LESSON_ORIGIN_GATE_MODES = ("off", "enforce")
 #: ``memory.fact_origin_gate`` values; :mod:`kiro_crew.memory_fact_origin_gate` says what each does.
-FACT_ORIGIN_GATE_MODES = ("off", "shadow", "enforce")
+#: Any other stored value, ``shadow`` included, reads as the default (``fact_origin_gate_mode_from``).
+FACT_ORIGIN_GATE_MODES = ("off", "enforce")
 
 #: ``memory.lesson_tier_policy`` values; :mod:`kiro_crew.memory_tier_policy` says what each does.
 LESSON_TIER_POLICY_MODES = ("off", "shadow", "enforce")
@@ -78,10 +79,13 @@ SHADOW_RETIRED_STAGES = (
     "rule_authority_order",
     "relevance_rule",
     "lesson_origin_gate",
+    "fact_origin_gate",
+    "member_lesson_dedup",
 )
 
 #: ``memory.member_lesson_dedup`` values; :mod:`kiro_crew.memory_lesson_dedup` says what each does.
-MEMBER_LESSON_DEDUP_MODES = ("off", "shadow", "enforce")
+#: Any other stored value, ``shadow`` included, reads as the default (``member_lesson_dedup_mode_from``).
+MEMBER_LESSON_DEDUP_MODES = ("off", "enforce")
 
 #: ``memory.lesson_topic_index`` values; :mod:`kiro_crew.memory_lesson_topic_index`
 #: says what each does.
@@ -95,11 +99,19 @@ LESSON_TRIGGERS_MODES = ("off", "shadow", "enforce")
 #: ``memory.dream`` values; :mod:`kiro_crew.memory_dream` says what each does.
 DREAM_MODES = ("off", "propose")
 
+#: ``memory.consolidation_selection`` values; :mod:`kiro_crew.history_consolidation_selection`
+#: says what each does.
+CONSOLIDATION_SELECTION_MODES = ("newest", "relevance")
+
 #: ``memory.embedding_provider`` values. ``ollama_http`` selects the Ollama server
 #: backend in :mod:`kiro_crew.embeddings_ollama`.
 OLLAMA_HTTP_PROVIDER = "ollama_http"
 EMBEDDING_PROVIDERS = ("llama_cpp", OLLAMA_HTTP_PROVIDER)
 OLLAMA_DEFAULT_URL = "http://127.0.0.1:11434"
+#: ``memory.ollama_auth`` values. Any other value stops the backend rather than
+#: reading as ``"none"``, so a misspelt scheme never sends unsigned requests.
+OLLAMA_AUTH_SCHEMES = ("none", "aws_sigv4")
+OLLAMA_DEFAULT_AWS_SERVICE = "execute-api"
 
 
 #: ``memory.provider.mode`` values; :mod:`kiro_crew.memory_provider.resolver` says what each does.
@@ -292,6 +304,47 @@ class MemoryConfig:
             restart=True,
         ),
     )
+    ollama_auth: str = field(
+        default="none",
+        metadata=_meta(
+            "Ollama Request Signing",
+            "How requests to memory.ollama_url are authenticated. 'none' sends them "
+            "as they are. 'aws_sigv4' signs every request with AWS Signature Version 4, "
+            "for a server behind an IAM-authorized endpoint such as API Gateway; "
+            "credentials come from the AWS default chain or memory.ollama_aws_profile "
+            "and need the botocore package. A request that cannot be signed is not sent.",
+            enum=list(OLLAMA_AUTH_SCHEMES),
+            restart=True,
+        ),
+    )
+    ollama_aws_region: str = field(
+        default="",
+        metadata=_meta(
+            "Ollama AWS Region",
+            "Region the 'aws_sigv4' signature is scoped to (for example 'us-west-2'). "
+            "Empty uses AWS_REGION, then AWS_DEFAULT_REGION; with none of them set the "
+            "backend sends nothing.",
+            restart=True,
+        ),
+    )
+    ollama_aws_service: str = field(
+        default=OLLAMA_DEFAULT_AWS_SERVICE,
+        metadata=_meta(
+            "Ollama AWS Service",
+            "Service name the 'aws_sigv4' signature is scoped to. 'execute-api' is "
+            "API Gateway; 'lambda' is a Lambda function URL.",
+            restart=True,
+        ),
+    )
+    ollama_aws_profile: str = field(
+        default="",
+        metadata=_meta(
+            "Ollama AWS Profile",
+            "Named AWS profile whose credentials sign 'aws_sigv4' requests. Empty uses "
+            "the default credential chain. Only the name is stored, never a secret.",
+            restart=True,
+        ),
+    )
     embedding_threads: int = field(
         default=4,
         metadata=_meta(
@@ -304,9 +357,9 @@ class MemoryConfig:
             "so 4 cannot be pinned where the process may use 4 or fewer, or 12 or "
             "more CPUs (there a 4 runs 6; set 3 or 5 to stay low). Any other "
             "setting is honoured up to that count, which a CPU-set restriction "
-            "(--cpuset-cpus, taskset) narrows; a CFS quota (--cpus, cpu.max) sets "
-            "no mask and is not seen, while a limit a scheduler turns into an "
-            "exclusive cpuset is. All memory stores share one "
+            "(--cpuset-cpus, taskset) narrows; a CFS quota (--cpus, cpu.max) "
+            "lowers the default the same way but not a value you set. "
+            "All memory stores share one "
             "model and inference worker. "
             "V2 message context does not run an embedding search; V1 retains "
             "its session-start retrieval.",
@@ -358,9 +411,11 @@ class MemoryConfig:
         metadata=_meta(
             "Repack Embedding Model Weights",
             "Keep a CPU-optimised second copy of the embedding model's weights, which "
-            "makes background embedding faster. Turning it off saves about 450 MB while "
-            "the model is loaded; background embedding gets slower, and new vectors differ "
-            "very slightly from ones already stored. Applies the next time the model loads.",
+            "makes background embedding faster. Where that copy is made, as on Apple "
+            "Silicon Macs, turning it off saves about 450 MB while the model is loaded; "
+            "background embedding gets slower, and new vectors differ very slightly from "
+            "ones already stored. On x86_64 Linux the shipped model gets no second copy, "
+            "so this changes nothing there. Applies the next time the model loads.",
         ),
     )
     embedding_child_process: bool = field(
@@ -609,6 +664,15 @@ class MemoryConfig:
             "written to memory either way.",
         ),
     )
+    show_lesson_sweep_notice: bool = field(
+        default=False,
+        metadata=_meta(
+            "Show Removed-Lesson Notice in Chat",
+            "On: when a new lesson makes the agent remove an older one that contradicts "
+            "it, the chat that saved the new lesson shows a line naming both. Off by "
+            "default; the agent is still told either way.",
+        ),
+    )
     kind_routing: str = field(
         default="enforce",
         metadata=_meta(
@@ -671,16 +735,15 @@ class MemoryConfig:
         ),
     )
     fact_origin_gate: str = field(
-        default="off",
+        default="enforce",
         metadata=_meta(
             "Fact Origin Gate",
             "Whether facts about you (pref.* and user.* keys, and the preferences "
             "file) may be learned from turns no person sent (another session's "
-            "message, an auto-nudge, a cron or heartbeat run). 'off' (default) keeps "
-            "today's prompt and writes. 'shadow' writes every fact as before and only "
-            "counts, within fixed size caps, what the gate would hold back. 'enforce' "
+            "message, an auto-nudge, a cron or heartbeat run). 'enforce' (default) "
             "does not write or delete those facts, or change the preferences file, "
-            "from such turns. Project facts, episodes and stored facts are never "
+            "from such turns. 'off' writes them as before. A stored 'shadow' reads "
+            "as 'enforce'. Project facts, episodes and stored facts are never "
             "changed.",
             enum=list(FACT_ORIGIN_GATE_MODES),
         ),
@@ -696,7 +759,7 @@ class MemoryConfig:
             "(default) consolidates as before. A manual consolidate and "
             "messaging-channel sessions are never deferred. Nothing waits while "
             "memory.fact_origin_gate or memory.lesson_origin_gate is enforce "
-            "(memory.lesson_origin_gate's default, so set it to off to use this).",
+            "(the default of both, so set both to off to use this).",
         ),
     )
     lesson_tier_policy: str = field(
@@ -732,13 +795,13 @@ class MemoryConfig:
         ),
     )
     pinned_memory: str = field(
-        default="off",
+        default="enforce",
         metadata=_meta(
             "Pinned Memory",
             "Keeps the memories pinned to a chat in front of its agent for the "
-            "whole chat; ask the agent in a chat to pin one. 'off' (default) "
-            "sends and changes none; the pins already kept in each chat stay. "
-            "'enforce' keeps and sends them.",
+            "whole chat; ask the agent in a chat to pin one. 'enforce' (default) "
+            "keeps and sends them. 'off' sends and changes none; the pins "
+            "already kept in each chat stay.",
             enum=list(PINNED_MEMORY_MODES),
         ),
     )
@@ -771,17 +834,18 @@ class MemoryConfig:
         ),
     )
     member_lesson_dedup: str = field(
-        default="off",
+        default="enforce",
         metadata=_meta(
             "Private Lesson Dedup",
             "Whether a private memory store folds a consolidation lesson into a "
             "stored copy of the same rule (same scope and tier, the same text, or "
-            "stored vectors at cosine 0.95 or more). 'off' (default) keeps today's "
-            "writes. 'shadow' writes every lesson as before and only counts, within "
-            "fixed size caps, what the fold would do. 'enforce' skips a textual copy "
-            "and retires a new near-copy with a saved revision before a dashboard "
-            "turn has been given it; turning the flag off restores those rows. "
-            "Lessons you taught are never folded.",
+            "stored vectors at cosine 0.95 or more). 'enforce' (default) skips a "
+            "textual copy and retires a new near-copy with a saved revision before a "
+            "dashboard turn has been given it, when the stored rule it copies is "
+            "yours or newer; a near-copy of an older inferred rule is kept. 'off' "
+            "writes every lesson as before, and turning the flag off restores the "
+            "rows it retired. A stored 'shadow' reads as 'enforce'. Lessons you "
+            "taught are never folded.",
             enum=list(MEMBER_LESSON_DEDUP_MODES),
         ),
     )
@@ -813,6 +877,18 @@ class MemoryConfig:
             enum=list(DREAM_MODES),
         ),
     )
+    consolidation_selection: str = field(
+        default="newest",
+        metadata=_meta(
+            "Consolidation Row Selection",
+            "Which stored facts consolidation shows the model when they are too many "
+            "for its table. 'newest' (default) shows the most recently updated ones, as "
+            "before. 'relevance' shows the facts that match the conversation, the "
+            "newest, recent lessons and a slice that rotates through the rest, so old "
+            "facts can be updated or retired too.",
+            enum=list(CONSOLIDATION_SELECTION_MODES),
+        ),
+    )
     inject_memory: bool = field(
         default=True,
         metadata=_meta(
@@ -833,8 +909,8 @@ class MemoryConfig:
         default="off",
         metadata=_meta(
             "Lessons Per Message",
-            "On each follow-up message, add up to three stored lessons that match it "
-            "and have not been shown in the session yet. The session-start block "
+            "On each message, a new session's first included, add up to three stored lessons "
+            "that match it and have not been shown in the session yet. The session-start block "
             "holds only what fits its budget; this adds the rest as the topic "
             "reaches them. 'off' (default) adds nothing. 'shadow' adds nothing "
             "either and records, in the local injection receipts, which lessons "
@@ -987,7 +1063,10 @@ def lesson_origin_gate_mode_from(raw: object) -> str:
 
 
 def fact_origin_gate_mode_from(raw: object) -> str:
-    """A stored ``memory.fact_origin_gate``, or the field default for anything unknown."""
+    """A stored ``memory.fact_origin_gate``, or the field default for anything unknown.
+
+    ``shadow`` is not one of its modes, so a stored one reads as the default.
+    """
     if isinstance(raw, str) and raw in FACT_ORIGIN_GATE_MODES:
         return raw
     return str(field_default(MemoryConfig, "fact_origin_gate"))
@@ -1035,7 +1114,10 @@ def rule_authority_order_mode_from(raw: object) -> str:
 
 
 def member_lesson_dedup_mode_from(raw: object) -> str:
-    """A stored ``memory.member_lesson_dedup``, or the field default for anything unknown."""
+    """A stored ``memory.member_lesson_dedup``, or the field default for anything unknown.
+
+    ``shadow`` is not one of its modes, so a stored one reads as the default.
+    """
     if isinstance(raw, str) and raw in MEMBER_LESSON_DEDUP_MODES:
         return raw
     return str(field_default(MemoryConfig, "member_lesson_dedup"))
@@ -1078,6 +1160,13 @@ def dream_mode_from(raw: object) -> str:
     if isinstance(raw, str) and raw in DREAM_MODES:
         return raw
     return str(field_default(MemoryConfig, "dream"))
+
+
+def consolidation_selection_mode_from(raw: object) -> str:
+    """A stored ``memory.consolidation_selection``, or the field default for anything unknown."""
+    if isinstance(raw, str) and raw in CONSOLIDATION_SELECTION_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "consolidation_selection"))
 
 
 def lesson_extraction_enabled(memory: object) -> bool:
@@ -1182,12 +1271,14 @@ class KnowledgeConfig:
         metadata=_meta(
             "Auto-Add Documents",
             "Let the agent add documents it comes across during normal work to the "
-            "Knowledge Library, so they become searchable later. The agent reads the "
+            "Global library, so every chat can search them later. The agent reads the "
             "document with its own tools, under your approval, and hands over the "
             "text -- Kiro Crew fetches nothing itself, so the doc-ingest host "
             "allowlist below does not apply. Added documents appear in a single "
             "aggregate 'Auto-added' source you can remove in one click. Off by "
-            "default: the Library should only hold what you asked it to hold. "
+            "default: the Global library should only hold what you asked it to hold. "
+            "This does not cover a bot's own library, which other bots' searches leave "
+            "out: a bot can add documents there even when this is off. "
             "Renamed from auto_ingest_doc_links, which is still accepted.",
         ),
     )
@@ -1488,6 +1579,8 @@ class SkillsConfig:
             "near-duplicate skills. Used as the lexical fallback when the dedupe "
             "judge is unavailable, and as a safety net after the judge returns a "
             "NEW verdict.",
+            min=0.0,
+            max=1.0,
         ),
     )
     # ── Staged approval + lifecycle (v2) ──
@@ -1561,7 +1654,7 @@ class SkillsConfig:
             "Extra Skill Paths",
             "Additional directories to scan for skills. Supports ~ expansion. "
             "Skills from extra_paths are read-only (trigger matching + loading). "
-            "Local ~/.kiro/crew/skills/ takes precedence for duplicate names. "
+            "Local skills (~/.kiro/crew/skills/ by default) take precedence on a duplicate name. "
             "A skill folder linked into the skills directory from an outside "
             "location is not followed through the link; to load it, add the "
             "target's parent directory here. Otherwise it is skipped and a "

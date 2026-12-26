@@ -405,19 +405,18 @@ def changed_paths(base_sha: str) -> set[str] | None:
     if _SHA.fullmatch(base_sha) is None:
         return None
     # `-z` prints each name verbatim: line output C-quotes a name holding a quote,
-    # a backslash, a control character or a non-ASCII byte.
+    # a backslash, a control character or a non-ASCII byte. Bytes, decoded below:
+    # text mode turns a CR inside a name into a newline.
     done = subprocess.run(
         _git_names().git_argv("diff", "--name-only", "-z", "--no-renames", base_sha, "HEAD"),
         capture_output=True,
-        text=True,
-        encoding="utf-8",
         timeout=60,
         check=False,
         env=_git_names().git_env(),
     )
     if done.returncode != 0:
         return None
-    return {name for name in done.stdout.split("\0") if name}
+    return {name for name in done.stdout.decode("utf-8").split("\0") if name}
 
 
 def _append(path: str | None, text: str) -> None:

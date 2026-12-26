@@ -706,6 +706,23 @@ def read_registered_webhooks() -> Optional[int]:
     return count
 
 
+def _whole_config(probe: str) -> Any:
+    """The loaded config, or ``None`` when a config file could not be read whole.
+
+    The loader does not raise on an unreadable base or overlay file: it keeps going
+    with defaults for what it could not read. A reading taken from that config
+    describes the defaults, not this install, so the probe records a *probe* failure
+    and the caller publishes nothing for the cycle.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = KiroCrewConfig.load()
+    if cfg._base_unreadable or cfg._overlay_unreadable:
+        _note_probe_failure(probe)
+        return None
+    return cfg
+
+
 def read_members() -> Optional[int]:
     """Count of crewmates the person created on this install (the Crewmates page).
 
@@ -734,12 +751,10 @@ def read_members() -> Optional[int]:
     degraded, so it arrives identical to an install with no crews and reads 0 --
     the same limit :func:`read_mcp_server_classes` documents for its roster.
     """
-    from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.members import count_person_created_crewmates
 
-    cfg = KiroCrewConfig.load()
-    if cfg._base_unreadable or cfg._overlay_unreadable:
-        _note_probe_failure(PROBE_MEMBERS)
+    cfg = _whole_config(PROBE_MEMBERS)
+    if cfg is None:
         return None
     return count_person_created_crewmates(cfg)
 
@@ -795,10 +810,14 @@ def read_config_toggles() -> Optional[dict[str, int]]:
     a renamed config field must read as a missing series, never as a switch
     someone turned off. ``test_every_declared_toggle_resolves_against_a_real_config``
     is what keeps that from being a silent hole.
-    """
-    from kiro_crew.config.loader import KiroCrewConfig
 
-    cfg = KiroCrewConfig.load()
+    Returns ``None`` and records a ``config_toggles`` probe failure when a config
+    file could not be read whole: the loader then answers with defaults, and a
+    default is not what this install chose.
+    """
+    cfg = _whole_config(PROBE_CONFIG_TOGGLES)
+    if cfg is None:
+        return None
     out: dict[str, int] = {}
     for key, section_name, field_name in CONFIG_TOGGLES:
         section = getattr(cfg, section_name, None)
@@ -823,9 +842,11 @@ def read_voice_providers() -> Optional[dict[str, str]]:
     included. Labels come from ``metrics.voice.provider_label``: a built-in as
     itself, an edition-registered provider as ``registered``, anything else
     ``other``. Config is read once for both.
+
+    Returns ``None`` and records a ``voice_provider`` probe failure when a config
+    file could not be read whole, as :func:`read_config_toggles` does.
     """
     from kiro_crew.config.loader import (
-        KiroCrewConfig,
         config_local_path,
         config_path,
         read_merged_config_files,
@@ -833,7 +854,9 @@ def read_voice_providers() -> Optional[dict[str, str]]:
     from kiro_crew.metrics.voice import KIND_STT, KIND_TTS, provider_label
     from kiro_crew.voice_reply import resolve_configured_provider
 
-    cfg = KiroCrewConfig.load()
+    cfg = _whole_config(PROBE_VOICE_PROVIDER)
+    if cfg is None:
+        return None
     raw = getattr(cfg, "raw", None)
     section = raw.get("voice_reply") if isinstance(raw, dict) else None
     if not isinstance(section, dict):

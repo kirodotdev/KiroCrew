@@ -11,6 +11,8 @@ path, links and loops and odd spellings included, show a link still goes through
 from __future__ import annotations
 
 import os
+import types
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -30,6 +32,22 @@ def _one_by_one(paths: list[str]) -> list[str | None]:
         except (OSError, ValueError):
             out.append(None)
     return out
+
+
+def _give_child_its_own_os(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    lstat: Callable[..., os.stat_result] = os.lstat,
+    realpath: Callable[..., str] = os.path.realpath,
+) -> None:
+    """``_child_realpath`` reads *lstat* and *realpath* through an ``os`` of its own.
+
+    The real module is left as it is, so a spy sees only the walk under test: the
+    standard library's ``realpath`` and ``_one_by_one`` keep the real functions.
+    """
+    path = types.SimpleNamespace(**{**vars(os.path), "realpath": realpath})
+    own = types.SimpleNamespace(**{**vars(os), "lstat": lstat, "path": path})
+    monkeypatch.setattr(_child_realpath, "os", own)
 
 
 def _linked_tree(root: Path) -> Path:
@@ -105,10 +123,33 @@ def test_each_folder_is_read_once_per_batch(monkeypatch, tmp_path):
         seen.append(os.fspath(path))
         return real_lstat(path, *args, **kwargs)
 
-    monkeypatch.setattr(_child_realpath.os, "lstat", counting)
+    _give_child_its_own_os(monkeypatch, lstat=counting)
     assert realpaths_sharing_folders(paths) == paths
     assert len(seen) == len(set(seen))
     assert set(paths) <= set(seen) and str(home / "a") in seen
+
+
+@posix_only
+def test_nothing_below_a_missing_folder_is_read(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    paths = [str(home / ".config" / name / "credentials") for name in ("gcloud", "gh", "op")]
+    paths.append(str(home / ".config"))
+    seen: list[str] = []
+    real_lstat = os.lstat
+
+    def counting(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        seen.append(os.fspath(path))
+        return real_lstat(path, *args, **kwargs)
+
+    def unused(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError(f"{path} was handed to os.path.realpath")
+
+    expected = _one_by_one(paths)
+    _give_child_its_own_os(monkeypatch, lstat=counting, realpath=unused)
+    assert realpaths_sharing_folders(paths) == expected
+    assert seen.count(str(home / ".config")) == 1
+    assert not [p for p in seen if p.startswith(str(home / ".config") + os.sep)]
 
 
 @requires_symlinks
@@ -122,7 +163,7 @@ def test_a_link_is_resolved_by_the_standard_library(monkeypatch, tmp_path):
         asked.append(os.fspath(path))
         return real_realpath(path, *args, **kwargs)
 
-    monkeypatch.setattr(_child_realpath.os.path, "realpath", recording)
+    _give_child_its_own_os(monkeypatch, realpath=recording)
     plain = str(home / ".config" / "gcloud")
     assert realpaths_sharing_folders([plain]) == [plain]
     assert asked == []

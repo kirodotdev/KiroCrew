@@ -26,7 +26,9 @@ deny-audit boundary and every barrier and auth layer inside it. On the entry por
   gateway serves by host name is reachable;
 * refuses every Owner route with 403: an approval or a grant is answered on the
   machine;
-* requires ``Authorization: Bearer``: no cookie is read as a credential.
+* requires ``Authorization: Bearer``: no cookie is read as a credential. The one
+  exception is ``POST /v1/crew/token``, where an app trades an entry grant's secret for
+  its first token.
 
 A request that passes goes on to token auth, which verifies the bearer exactly as on
 the main port. Arriving on the entry port grants nothing.
@@ -46,7 +48,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.dashboard.crew_api_auth import bearer_credential
+from kiro_crew.dashboard.crew_api_auth import SECRET_EXCHANGE_ROUTES, bearer_credential
 from kiro_crew.dashboard.crew_api_errors import (
     contract_error,
     is_crew_api_path,
@@ -433,6 +435,9 @@ async def entry_gate_middleware(request: web.Request, handler: _Handler) -> web.
         return await _refuse(
             request, 403, "owner_only", "Owner routes are answered on the Crew's own computer."
         )
-    if bearer_credential(request) is None:
+    # The token exchange is the one route here that takes no bearer: its caller holds
+    # an entry grant's secret, not a token yet (crew_api_entry_grants).
+    takes_no_bearer = (request.method, request.path) in SECRET_EXCHANGE_ROUTES
+    if bearer_credential(request) is None and not takes_no_bearer:
         return await _refuse(request, 401, "invalid_token", "Token required.")
     return await handler(request)

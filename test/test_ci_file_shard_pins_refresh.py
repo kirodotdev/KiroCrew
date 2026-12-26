@@ -43,7 +43,16 @@ class FakeApi:
         self.calls: list[str] = []
 
     def add_run(
-        self, run_id, seconds, *, platform="linux", repo=REPO, attempt=1, fleet=True, full=True
+        self,
+        run_id,
+        seconds,
+        *,
+        platform="linux",
+        repo=REPO,
+        attempt=1,
+        fleet=True,
+        full=True,
+        shards=8,
     ):
         self.runs.append(
             {"id": run_id, "run_attempt": attempt, "head_repository": {"full_name": repo}}
@@ -55,13 +64,13 @@ class FakeApi:
             {
                 "labels": [label if fleet else "ubuntu-latest"],
                 "steps": [
-                    {"name": f"{full_suite_step}{shard}/8)", "conclusion": prewarm},
-                    {"name": f"{run_step}{shard}/8)", "conclusion": "success"},
+                    {"name": f"{full_suite_step}{shard}/{shards})", "conclusion": prewarm},
+                    {"name": f"{run_step}{shard}/{shards})", "conclusion": "success"},
                 ],
             }
-            for shard in range(1, 9)
+            for shard in range(1, shards + 1)
         ]
-        # A shard job of the other platform is not one of this platform's eight.
+        # A shard job of the other platform is not one of this platform's shards.
         (other,) = set(refresh.STEPS) - {platform}
         jobs.append(
             {
@@ -74,7 +83,7 @@ class FakeApi:
             {"jobs": jobs}
         ).encode()
         artifacts = []
-        for shard in range(1, 9):
+        for shard in range(1, shards + 1):
             artifacts.append(
                 {
                     "name": f"{platform}-pytest-progress-{shard}",
@@ -82,7 +91,7 @@ class FakeApi:
                     "expired": False,
                 }
             )
-            # Shard 1 carries every file's records; a run's seconds are summed over all eight.
+            # Shard 1 carries every file's records; a run's seconds are summed over all shards.
             records = [
                 {"event": "phase_end", "module": name, "phase": "call", "elapsed": value}
                 for name, value in seconds.items()
@@ -101,12 +110,12 @@ class FakeApi:
         return self.responses[path]
 
 
-def _checkout(tmp_path: Path, owners: dict[str, int]) -> tuple[Path, Path]:
+def _checkout(tmp_path: Path, owners: dict[str, int], shards: int = 8) -> tuple[Path, Path]:
     for name in FILES:
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text("def test_ok(): pass\n", encoding="utf-8")
     pins = tmp_path / "pins.txt"
-    pins.write_text("\n".join(pin_lines(owners, 1, 8)) + "\n", encoding="utf-8")
+    pins.write_text("\n".join(pin_lines(owners, 1, shards)) + "\n", encoding="utf-8")
     (tmp_path / "weights.txt").write_text("1.000 test/test_f00.py\n", encoding="utf-8")
     return tmp_path, pins
 
@@ -201,8 +210,49 @@ def test_a_quiet_week_leaves_the_pin_file_alone(tmp_path, monkeypatch):
     assert status == 0
     assert (pins.read_bytes(), (root / "weights.txt").read_bytes()) == before
     assert "| **Median** | **1.000** | **1.000** |" in report
-    assert "within the bar (1.10): no refresh" in report
+    assert "within the bar (1.04): no refresh" in report
     assert "coverage core: C tracer" in report
+
+
+def test_a_drift_the_old_bar_of_1_10_let_stand_is_refreshed(tmp_path):
+    # Eight files per shard, and the eight heavier ones all on shard 1: the heaviest
+    # shard carries 86.4 s against a mean of 80.8, 1.069, as run 49237465009's
+    # 1.078 did. A plan puts one heavier file on each shard and evens them exactly.
+    root, pins = _checkout(tmp_path, {name: i % 8 + 1 for i, name in enumerate(FILES)})
+    api = FakeApi()
+    seconds = {name: 10.8 if i % 8 == 0 else 10.0 for i, name in enumerate(FILES)}
+    for run_id in range(800, 780, -1):
+        api.add_run(run_id, seconds)
+
+    status, report = _refresh(api, root, pins)
+
+    assert status == 0
+    assert "| **Median** | **1.069** | **1.000** |" in report
+    assert "over the bar (1.04)" in report and "rewritten, 64 files pinned" in report
+    owners = read_pins(pins, 8)
+    assert sorted(owners[name] for name in FILES[::8]) == list(range(1, 9))
+
+
+def test_each_platform_runs_the_shard_count_its_pin_file_names(tmp_path):
+    # Linux moves to nine shards while Windows stays at eight. 63 equal files even
+    # out on nine shards, seven on each.
+    files = FILES[:63]
+    root, pins = _checkout(tmp_path, dict.fromkeys(files, 1), shards=9)
+    api = FakeApi()
+    # A run from before the move ran eight shards; it does not measure a nine-shard plan.
+    api.add_run(900, dict.fromkeys(files, 10.0))
+    for run_id in range(800, 780, -1):
+        api.add_run(run_id, dict.fromkeys(files, 10.0), shards=9)
+
+    status, report = _refresh(api, root, pins)
+
+    assert status == 0 and "900" not in report
+    assert "over the mean of the 9." in report
+    assert "| **Median** | **9.000** | **1.000** |" in report
+    owners = read_pins(pins, 9)
+    assert sorted(list(owners.values()).count(shard) for shard in range(1, 10)) == [7] * 9
+    downloads = [path for path in api.calls if path.endswith("/zip")]
+    assert len(downloads) == 20 * 9
 
 
 def test_new_pins_that_miss_the_bar_are_not_written(tmp_path):
@@ -242,7 +292,7 @@ def test_the_steps_the_selection_reads_are_the_ones_ci_runs(platform, job_id):
     """The full-suite test is a step name in ci.yml; a rename there must fail here."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     job = workflow["jobs"][job_id]
-    assert job["env"]["SHARD_COUNT"] == refresh.SHARDS
+    assert job["env"]["SHARD_COUNT"] == refresh.pinned_shards(DEFAULT_OUT[platform])
     run_step, full_suite_step = refresh.STEPS[platform]
     steps = {step.get("name", ""): step for step in job["steps"]}
     prewarm = [step for name, step in steps.items() if name.startswith(full_suite_step)]

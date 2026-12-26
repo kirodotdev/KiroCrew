@@ -151,4 +151,8 @@ describe('deliveryFor', () => {
     expect(deliveryFor(gated)).toBe('after-answer')
     expect(deliveryFor({ key: 'q', running: true, needs_input: true })).toBe('after-answer')
   })
+  it('steers a running turn whose last reply offered options', () => {
+    // An options line parks no turn, so the send joins the running one.
+    expect(deliveryFor({ key: 'o', running: true, has_options: true })).toBe('steer')
+  })
 })

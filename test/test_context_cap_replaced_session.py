@@ -87,7 +87,19 @@ class _Sessions:
     def mapped_sid(self, key: str) -> str:
         return self.sid
 
+    def resumable_sid(self, key: str) -> str | None:
+        return self.sid or None
+
+    def conversation_provider(self, key: str) -> str:
+        return "kas"
+
     def first_turn_history_owed_pending(self, key: str) -> bool:
+        return False
+
+    def rotation_replay_owed(self, key: str) -> int:
+        return 0
+
+    def restoring_start_in_flight(self, key: str) -> bool:
         return False
 
     def consume_replay_suppression(self, key: str) -> bool:

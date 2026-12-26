@@ -120,7 +120,7 @@ outstanding still returns immediately.
 | `member/rules` | `{text}` | `handlers.members.api_member_rules_put` after the rules file is written |
 | `member/reset` | `{reset_at}` — ISO-8601, the server's clear time; the chat pane folds every row written before it | `handlers.members.api_member_fresh_start`, on a `cleared` outcome only; a queued clear appends nothing |
 | `member/message` | `{ts, preview?}` — `preview` only for a SPEECH row (`user` / `assistant` with visible text); a machinery row (tool call, auto-nudge turn, envelope, say-nothing reply) carries `ts` alone, so the roster's `last_message` keeps the last thing said while `last_active_ts` still bumps. The payload is built by `eventlog_hooks.member_message_payload`, whose preview is `preview_text.speech_preview` (strip markdown → redact → cap at 120 with `…`) — the same function the cold roster read uses through `last_speech_info`, so the fold and the read agree byte for byte | `DashboardState._record_member_row`, wired as `Slot._on_row`, for every LIVE appended row on a member DM slot except a boot's row about the thread's Trust (`system_notices.is_restart_notice`), which nobody wrote and so moves no recency; the cold floor (`last_speech_info`'s tail walk) and the history list's preview walk (`last_message_info`) skip the same row, for recency, preview and the stop chip alike |
-| `activity/record` | the participation record, including `ts` and `via` | `members.record_activity` (replaces the former `activity.jsonl`): `via="chat"` from the chat runner when a session opens on the member, `via="select_crew"` from `mcp_core` on a crew bind, `via="auto-improvement"` from the auto-improvement crew runner when it opens a crew session, `via="spawn"` from the sub-agent run turn when a `spawn_run(crew=...)` run's session opens; a respawn of the run adds none, and a continuation records nothing |
+| `activity/record` | the participation record, including `ts` and `via` | `members.record_activity` (replaces the former `activity.jsonl`): `via="chat"` from the chat runner when a session opens on the member, `via="select_crew"` from `mcp_core` on a crew bind, `via="auto-improvement"` from the Auto-Improvement app's crew runner when it opens a crew session, `via="spawn"` from the sub-agent run turn when a `spawn_run(crew=...)` run's session opens; a respawn of the run adds none, and a continuation records nothing |
 | `slot/opened` · `slot/closed` | `{slot_key}` · `{slot_key, reason}` | the `slots` broadcast, diffing member-driven slots against the previous set |
 | `patrol/started` · `patrol/stopped` | `{slot_key}` · `{slot_key, reason}` | the auto-nudge state callback in `slack.gateway` |
 
@@ -534,9 +534,10 @@ after `ensure`, after two appends or after a read. An append the store REFUSES a
 claiming the lease (an entry over the size ceiling, a payload that cannot be
 serialized) leaves by the exception with no reload, so it releases the handle's lease
 itself before re-raising; a test asserts no lease is held after either refusal. An
-append whose write fails (`IndeterminateAppend`, an `OSError`) still keeps the lease
-until this process's next append or reload: the file may hold bytes no entry claims,
-and whether another process should be let in then is not settled. Retrying is safe because the
+append whose write fails (`IndeterminateAppend`, an `OSError`) releases it the same
+way. The file may then hold bytes no entry claims, and that is safe to hand on: every
+append scans the tail under the log's lock and truncates a torn one, and this
+process's own retry first undoes its leftover bytes. Retrying is safe because the
 store refuses before it writes, so no attempt can double-write, and exhausting the
 budget re-raises so the callers' reporting still runs.
 

@@ -549,12 +549,35 @@ class StoreGraph:
         )
         if forced:
             self._forced_at = clock
-        if forced or stamp != self._stamp or self._revisions_moved():
-            self._reconcile(tier, now)
-            self._stamp = stamp
-        elif self._weights_key != self._weight_key(tier, now):
-            self._refresh_weights(tier, now)
+        # SQLite's own check of the layout file reads every page: once per file,
+        # again on a forced reconcile and on a SQLite error, never in a request.
+        if self._rebuild_damaged(again=forced):
+            return self._unbuilt_status()
+        try:
+            if forced or stamp != self._stamp or self._revisions_moved():
+                self._reconcile(tier, now)
+                self._stamp = stamp
+            elif self._weights_key != self._weight_key(tier, now):
+                self._refresh_weights(tier, now)
+        except sqlite3.DatabaseError:
+            # A SQLite error, the layout file's or the store's: only a damaged layout is rebuilt.
+            if not self._rebuild_damaged(again=not forced):
+                raise
+            return self._unbuilt_status()
         return STATUS_READY
+
+    def _rebuild_damaged(self, again: bool) -> bool:
+        """:meth:`LayoutSidecar.find_damage`; a damaged file is logged by store
+        (never path) and its build started."""
+        if not self.sidecar.find_damage(again):
+            return False
+        logger.warning(
+            "memory graph layout of store %s is damaged; rebuilding it from the store", self.name
+        )
+        with self._lock:
+            if self._build is None and not self._retry_wait():
+                self._start_build()
+        return True
 
     def due_to_ask(self) -> bool:
         """Whether :meth:`start_if_due` would look at this store at all: not yet
@@ -734,12 +757,16 @@ class StoreGraph:
         _close_pipe(build.proc)
         # Only exit 0 on this gateway's own process handle is adopted: a watcher
         # that sees the gateway gone exits OWNER_GONE_EXIT, so a half-written file
-        # is never served.
-        if rc == 0 and build.out.exists():
+        # is never served. Nor is a file whose meta this process cannot read: the
+        # child imports the package from disk, so one started after an update that
+        # changed LAYOUT_VERSION writes a version this gateway reads as stale.
+        # Adopted, it would replace a file that serves, and every read would start
+        # another build.
+        built_file = LayoutSidecar(build.out) if rc == 0 and build.out.exists() else None
+        built = built_file.meta() if built_file is not None else None
+        if built_file is not None and built is not None:
             # The child files its own time in the built file's meta
             # (kiro_crew.memory_graph_build_child).
-            built_file = LayoutSidecar(build.out)
-            built = built_file.meta() or {}
             timed = gl.BUILD_SECONDS in built
             # The built file's size, read before the reconcile writes to it.
             size = build.out.stat().st_size if timed else 0
@@ -785,7 +812,14 @@ class StoreGraph:
             self._stamp = stamp
         else:
             self._build = None
-            logger.warning("memory graph build for store %s exited %s", self.name, rc)
+            if built_file is None:
+                logger.warning("memory graph build for store %s exited %s", self.name, rc)
+            else:
+                logger.warning(
+                    "memory graph build for store %s wrote a layout this process cannot read; "
+                    "if kirocrew was updated since the gateway started, restart it",
+                    self.name,
+                )
             self._failed_at = time.monotonic()
             _remove_output(build.out)
         return True

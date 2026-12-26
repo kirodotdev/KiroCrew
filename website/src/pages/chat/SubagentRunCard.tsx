@@ -152,7 +152,8 @@ function slotSubagents(s: RootState, slot: string): Record<string, SubagentActiv
 
 /** Terminal statuses, tallied across the launch's own ids only. */
 function tally(agents: (SubagentActivity | undefined)[]) {
-  let running = 0, awaiting = 0, done = 0, failed = 0, stopped = 0, unknown = 0, neverStarted = 0, neverStartedPressure = 0
+  let running = 0, awaiting = 0, done = 0, failed = 0, stopped = 0, unknown = 0
+  let neverStarted = 0, neverStartedPressure = 0, neverStartedLaneShare = 0
   for (const a of agents) {
     if (!a) { unknown++; continue }
     if (isSpawnApprovalRetired(a)) { unknown++; continue }
@@ -174,11 +175,12 @@ function tally(agents: (SubagentActivity | undefined)[]) {
       const kind = neverStartedKind(a.error)
       if (kind) neverStarted++
       if (kind === 'memory_pressure') neverStartedPressure++
+      if (kind === 'lane_share') neverStartedLaneShare++
     }
     else if (a.status === 'stopped') stopped++
     else unknown++
   }
-  return { running, awaiting, done, failed, stopped, unknown, neverStarted, neverStartedPressure }
+  return { running, awaiting, done, failed, stopped, unknown, neverStarted, neverStartedPressure, neverStartedLaneShare }
 }
 
 const SubagentRunCard = memo(function SubagentRunCard({
@@ -288,13 +290,16 @@ const SubagentRunCard = memo(function SubagentRunCard({
   // or not the rest of its wave ran: a mixed wave's header still says
   // "finished", and without this the one member that never started would read
   // as success. Each note names the reason those members actually ended with:
-  // the macOS pressure hold, or the low-memory wait running past its bound. It
-  // renders through the shared error surface, as a sibling AFTER the card's
-  // button, never inside it.
-  const neverStartedLowMemory = counts.neverStarted - counts.neverStartedPressure
+  // the macOS pressure hold, the per-lane memory share, or the low-memory wait
+  // running past its bound. It renders through the shared error surface, as a
+  // sibling AFTER the card's button, never inside it.
+  const neverStartedLowMemory = counts.neverStarted - counts.neverStartedPressure - counts.neverStartedLaneShare
   const neverStartedNotes = [
     counts.neverStartedPressure > 0
       ? i18nT('pages.chat.subagentRunCard.never_started_memory_pressure', { count: counts.neverStartedPressure })
+      : null,
+    counts.neverStartedLaneShare > 0
+      ? i18nT('pages.chat.subagentRunCard.never_started_lane_share', { count: counts.neverStartedLaneShare })
       : null,
     neverStartedLowMemory > 0
       ? i18nT('pages.chat.subagentRunCard.never_started_low_memory', { count: neverStartedLowMemory })

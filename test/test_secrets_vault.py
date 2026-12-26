@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import os
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
 from kiro_crew.secrets.vault import SecretValue, SecretVault
+from kiro_crew.testing import wait
 
 
 @pytest.fixture
@@ -205,6 +210,80 @@ def test_restrict_to_owner_called_on_read(tmp_path, monkeypatch):
     vault._get_or_create_key()
     assert len(calls) == 1
     assert ".vault_key" in calls[0]
+
+
+# ── Key birth: only a whole 32-byte key is ever used ──
+
+
+@pytest.mark.parametrize("size", [0, 16])
+def test_a_short_key_beside_a_store_is_refused(tmp_path, size):
+    """A key file that is not 32 bytes next to secrets.enc fails every reader."""
+    vault = SecretVault(tmp_path)
+    vault.set_sync("A", "x")
+    vault._key_path.write_bytes(b"k" * size)
+    for read in (
+        lambda: vault.derive_subkey("cron-grant-pin"),
+        lambda: vault.get("A"),
+        lambda: vault.set_sync("B", "y"),
+    ):
+        with pytest.raises(ValueError, match="wrong length"):
+            read()
+    assert vault._key_path.stat().st_size == size
+
+
+def test_a_short_key_with_no_store_is_replaced(tmp_path):
+    """With no store nothing was encrypted under an empty key, so first use replaces it."""
+    vault = SecretVault(tmp_path)
+    (tmp_path / ".vault").mkdir()
+    vault._key_path.write_bytes(b"")
+    subkey = vault.derive_subkey("cron-grant-pin")
+    key = vault._key_path.read_bytes()
+    assert len(key) == 32
+    assert subkey == hmac.new(key, b"cron-grant-pin", hashlib.sha256).digest()
+
+
+def test_a_first_use_racing_another_reads_the_finished_key(tmp_path, monkeypatch):
+    """A caller that meets the key file created but not yet written gets the written key."""
+    import kiro_crew.secrets.vault as vault_mod
+
+    real_restrict, real_lock = vault_mod.restrict_to_owner, vault_mod.file_lock
+    first = threading.current_thread()
+    progressed = threading.Event()
+    results: list = []
+    created: list = []
+
+    def race() -> None:
+        try:
+            results.append(SecretVault(tmp_path).derive_subkey("p"))
+        except Exception as exc:  # the assertion below reports it
+            results.append(exc)
+        finally:
+            progressed.set()
+
+    racer = threading.Thread(target=race)
+
+    def restrict(path):
+        # The first caller's only call is the one between creating the file and writing the key.
+        if threading.current_thread() is first and racer.ident is None:
+            created.append(os.stat(path).st_ino)
+            racer.start()
+            progressed.wait(timeout=wait.default_timeout())
+        real_restrict(path)
+
+    @contextmanager
+    def lock(fd, **kwargs):
+        if threading.current_thread() is racer:
+            progressed.set()
+        with real_lock(fd, **kwargs):
+            yield
+
+    monkeypatch.setattr(vault_mod, "restrict_to_owner", restrict)
+    monkeypatch.setattr(vault_mod, "file_lock", lock)
+    subkey = SecretVault(tmp_path).derive_subkey("p")
+    racer.join(timeout=wait.default_timeout())
+    assert not racer.is_alive()
+    assert results == [subkey]
+    assert (tmp_path / ".vault" / ".vault_key").stat().st_ino == created[0]  # never replaced
 
 
 # ── Agent isolation: the .vault keystone leaf denies same-UID reads ──

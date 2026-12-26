@@ -116,6 +116,17 @@ def _take_reconnect(self: KasWorkflowRouter, slot_key: str, token: str) -> bool:
     return True
 
 
+def spend_reconnect(self: KasWorkflowRouter, slot_key: str, message: str) -> None:
+    """Spend the token of *slot_key*'s reconnect *message*, reattaching nothing.
+
+    For a reconnect message whose turn runs while ``agent.kas_workflows`` is off:
+    the routes refuse a reconnect then, so the message only uses up its token.
+    """
+    token = self.reconnect_token(message)
+    if token is not None:
+        self._take_reconnect(slot_key, token)
+
+
 async def _reask_plans(
     self: KasWorkflowRouter, runtime: Any, workflow_id: str, sessions: list[str], cwd: str
 ) -> bool:
@@ -188,6 +199,19 @@ def slots_driven_by(self: KasWorkflowRouter, runtime: Any) -> frozenset[str]:
         if chat is not None:
             slots.add(chat)
     return frozenset(slots)
+
+
+def drives_a_run_under(self: KasWorkflowRouter, runtime: Any, session_id: str) -> bool:
+    """Whether *runtime* drives a run, finished or not, whose parent session is *session_id*.
+
+    That process then holds the turn Kiro Agent starts on *session_id* at the
+    run's end, even on a first claim of the session: the dashboard's launch
+    route starts a run on a chat's session without claiming it.
+    """
+    return any(
+        ref() is runtime and self.mirror.parent_of(wid) == session_id
+        for wid, ref in self._run_runtime.items()
+    )
 
 
 def due_reconnects(self: KasWorkflowRouter, only: Collection[str] | None = None) -> list[str]:

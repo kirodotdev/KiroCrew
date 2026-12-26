@@ -85,6 +85,11 @@ class TestDefaults:
         assert BrowserConfig.from_raw({"report_changes": True}).report_changes is True
         assert BrowserConfig.from_raw({"report_changes": "yes please"}).report_changes is False
 
+    def test_the_task_judge_is_off_by_default_and_reads_as_a_flag(self):
+        assert KiroCrewConfig().browser.task_judge is False
+        assert BrowserConfig.from_raw({"task_judge": True}).task_judge is True
+        assert BrowserConfig.from_raw({"task_judge": "yes please"}).task_judge is False
+
     def test_chats_share_the_browser_unless_isolation_is_per_session(self, caplog):
         caplog.set_level(logging.WARNING, logger="kiro_crew.config.loader")
         assert KiroCrewConfig().browser.isolation == "shared"
@@ -219,12 +224,14 @@ class TestRoundTrip:
             "choice": "kiro_chromium",
             "isolation": "shared",
             "report_changes": False,
+            "task_judge": False,
             "local_network_access": True,
             "live": {"enabled": True, "quality": "medium", "max_fps": 30, "mask_passwords": True},
             # Unset: ``None`` and ``[]`` both mean "follow the edition's default".
             "credentials": {"enabled": None, "domains": []},
             "recording": {"enabled": True, "max_session_mb": 200, "max_total_mb": 1024},
             "run": {"max_ops": 0, "max_repeats": 0, "max_minutes": 0},
+            "windows": {"max_open": 4, "idle_minutes": 15},
         }
 
     def test_the_retired_first_run_flag_is_dropped_on_save(self, cfg_home):
@@ -265,6 +272,9 @@ class TestLocalOrigins:
             "app.lvh.me:3000",
             "kubernetes.docker.internal:6443",
             "devbox:8080",
+            "10.0.0.1:80",
+            "172.31.255.254:8443",
+            "192.168.0.1:443",
         ):
             assert re.fullmatch(pattern, ok), ok
             assert coerce_browser_local_origins([ok]) == [ok]
@@ -279,6 +289,13 @@ class TestLocalOrigins:
             "0.0.0.0:80",
             "LOCALHOST:1",
             "myapp.test:0",
+            "10.0.0.1",
+            "010.0.0.1:80",
+            "10.0.0.256:80",
+            "169.254.169.254:80",
+            "100.64.0.1:80",
+            "172.32.0.1:80",
+            "8.8.8.8:80",
         ):
             assert not re.fullmatch(pattern, bad), bad
             if bad == bad.lower():  # the coercer folds case; the PATCH refuses it

@@ -380,10 +380,22 @@ def admission_refusal(
 def is_owner(peer: DirectPeer, owner: SelfNode) -> bool:
     """Whether the daemon named this machine's own Tailscale user: id and login both match."""
     return bool(
+        not peer.tagged and peer.user_id == owner.user_id and is_owner_login(peer.login, owner)
+    )
+
+
+def is_owner_login(login: str, owner: SelfNode) -> bool:
+    """Whether *login* is this machine's own Tailscale user, for a peer the daemon named by login only.
+
+    A forwarded ``tailscale serve`` peer carries no stable user id, so only the
+    login is compared. The owner must be known (it has a user id) and an ACL-tagged
+    node, which every tagged device shares one login for, is never the owner.
+    """
+    return bool(
         owner.user_id
-        and not peer.tagged
-        and peer.user_id == owner.user_id
-        and peer.login.lower() == owner.login.lower()
+        and login
+        and login != TAGGED_DEVICES_LOGIN
+        and login.lower() == owner.login.lower()
     )
 
 

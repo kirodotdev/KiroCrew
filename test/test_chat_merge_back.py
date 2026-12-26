@@ -98,6 +98,30 @@ class TestPlanMerge:
 
         assert [r["content"] for r in plan.rows] == ["new"]
 
+    def test_the_summary_reads_the_forks_reports_and_wakes_as_automation(self):
+        """In order, beside the messages; a report the parent had when it was copied is
+        not brought back, and the covered fingerprint still reads only the messages."""
+        report = _row("subagent", "[Subagent completion event] w2: the other fix passes", "s2")
+        app = _row("inject", "Mail: 2 new", "i")
+        app["meta"]["injectKind"] = "mcp_app"
+        parent = [_row("user", "p1", "a"), _row("assistant", "p2", "b")]
+        parent.append(_row("subagent", "[Subagent completion event] w1 finished", "s1"))
+        new = [_row("user", "try the other fix", "x"), _row("assistant", "started w2", "y")]
+        new += [report, _row("assistant", "w2 says it passes", "z"), app]
+        fork = [*parent, *new, _row("assistant", "two new mails", "w")]
+
+        plan, _ = chat_merge_back._fit_draft_prefix(plan_merge(fork, parent, []))
+        prompt = chat_merge_back._summary_prompt(plan)
+
+        assert (plan.messages, plan.through) == (4, "w")
+        messages = [r for r in fork[3:] if r["role"] in ("user", "assistant")]
+        assert covered_digest(plan.rows) == covered_digest(messages)
+        branch = prompt.split(chat_merge_back._FORK_HEADING, 1)[1]
+        order = ["started w2", report["content"], "w2 says it passes", "[system] Mail: 2 new"]
+        assert [branch.index(text) for text in order] == sorted(branch.index(t) for t in order)
+        assert branch.count("[automation, not the user]") == 2
+        assert "w1 finished" not in prompt
+
     def test_a_second_merge_starts_after_the_first_cards_through(self):
         fork = [_row("user", "p1", "a"), _row("user", "q1", "x"), _row("assistant", "r1", "y")]
         fork += [_row("user", "q2", "w")]

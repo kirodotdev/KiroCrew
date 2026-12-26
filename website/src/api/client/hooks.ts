@@ -17,6 +17,22 @@ export type WebhookFreshness = 'fresh' | 'stale' | 'expired'
 export type WebhookOutcome =
   | 'completed' | 'degraded' | 'timeout' | 'error' | 'rejected_capacity' | 'unauthorized'
   | 'disabled'
+  /** A message to a connection's chat or Bot: taken, or refused with the reason in `detail`. */
+  | 'delivered' | 'undelivered'
+
+/** The one place a connection's messages go: `chat` (id = slot key), `bot` (id = slug)
+ *  or `new`, a new chat for each message (id = agent name, '' for the default agent). */
+export type WebhookTargetKind = 'chat' | 'bot' | 'new'
+
+export interface WebhookTarget {
+  kind: WebhookTargetKind
+  id: string
+  /** The chat's title now, or the name at creation when the chat is not loaded; a Bot's
+   *  config name. */
+  label: string
+  /** A Bot only: the name people see. From the list, not from a create or rotate answer. */
+  display_name?: string
+}
 
 export interface WebhookTokenEntry {
   id: string
@@ -39,6 +55,19 @@ export interface WebhookTokenEntry {
   agent: string
   /** Per-source admission switch; absent historical rows normalize to true. */
   enabled: boolean
+  /** Set on a connection (Settings > Webhooks); null on a token that starts isolated
+   *  runs through `/api/hooks/agent`. Absent from an older gateway, like the rest below. */
+  target?: WebhookTarget | null
+  /** What the agent is asked to do with each message; '' for none. */
+  instruction?: string
+  /** '' when the owner made it, `app:<name>` for an app, else the session key of the
+   *  agent that did. */
+  created_by?: string
+  /** Epoch seconds; null when it has no end date. */
+  expires_at?: number | null
+  rotated_at?: number | null
+  /** Until when the token a rotation replaced still works; null when it does not. */
+  previous_until?: number | null
 }
 
 export interface WebhookContextEntry {
@@ -49,6 +78,9 @@ export interface WebhookContextEntry {
   freshness: WebhookFreshness
   context_summary: string
   context_chars: number
+  /** The memory store the hook runs on; absent from an older gateway, empty
+   *  when the row has no execution record. */
+  store_id?: string
 }
 
 export interface WebhookRunRecord {
@@ -75,6 +107,8 @@ export interface WebhooksView {
   /** True when at least one token exists (stored or legacy). */
   has_tokens: boolean
   url: string
+  /** Where a connection's messages are sent (`POST /api/hooks/send`). */
+  send_url?: string
   slots: { in_use: number; max: number }
   limits: {
     session_key_prefix: string
@@ -100,6 +134,8 @@ export interface WebhookTokenCreated {
   /** The HMAC signing secret — also returned exactly once. Absent when the
    *  token was minted bearer-only (`require_signature: false`). */
   signing_secret?: string
+  /** Where to send messages, for a connection's token. */
+  url?: string
   entry: WebhookTokenEntry
 }
 
@@ -133,9 +169,21 @@ export function createHooksEndpoints({ post, put, del, j, jfetch: fetch }: Clien
         require_signature: requireSignature,
         agent,
       }).then(j),
+    /** A connection: one token bound to one chat, Bot or new chat per message. */
+    createWebhookConnection: (body: {
+      label: string
+      target: { kind: WebhookTargetKind; id: string }
+      instruction?: string
+      require_signature?: boolean
+    }) => post('/api/webhooks/tokens', body).then(j) as Promise<WebhookTokenCreated>,
+    /** A new secret for the same token; the old one works for `overlapSeconds` more. */
+    rotateWebhookToken: (id: string, overlapSeconds: number) =>
+      post('/api/webhooks/tokens/' + encodeURIComponent(id) + '/rotate', {
+        overlap_seconds: overlapSeconds,
+      }).then(j) as Promise<WebhookTokenCreated>,
     updateWebhookToken: (
       id: string,
-      patch: { agent?: string; enabled?: boolean; label?: string },
+      patch: { agent?: string; enabled?: boolean; label?: string; instruction?: string },
     ) => fetch('/api/webhooks/tokens/' + encodeURIComponent(id), {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },

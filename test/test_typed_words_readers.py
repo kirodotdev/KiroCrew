@@ -95,9 +95,11 @@ READERS: dict[str, Reader] = {
         "approval rejection is gated",
     ),
     "src/kiro_crew/dashboard/chat_regenerate.py::api_chat_slot_regenerate": Reader(
-        {"_message_is_typed": 1},
-        0,
-        "passes False: a regenerate re-sends a stored row and hands nothing over",
+        {"_carried_user_segment": 1, "_message_is_typed": 1},
+        1,
+        "passes False: a regenerate re-sends a stored row and hands nothing over; it "
+        "also carries an API request's last user message from that row, only for a "
+        "row marked injected",
     ),
     "src/kiro_crew/dashboard/chat_runner.py::_run_chat": Reader(
         {
@@ -205,13 +207,19 @@ READERS: dict[str, Reader] = {
     "src/kiro_crew/dashboard/chat_turn/turn_failures.py::_on_auth_required": Reader(
         {"_message_is_typed": 2}, 0, _PUT_BACK
     ),
+    "src/kiro_crew/dashboard/chat_turn/turn_settle.py::_refusal_echo_texts": Reader(
+        {"user_typed_message": 2},
+        0,
+        "compares the person's message with the final reply only to skip an echo in "
+        "a shadow log; it grants nothing",
+    ),
     "src/kiro_crew/dashboard/chat_turn/turn_locals.py::_ChatTurn.__init__": Reader(
         {"_carried_user_segment": 1, "_message_is_typed": 1},
         0,
         f"{_PUT_BACK}; it also {_CARRIES_THE_SEGMENT}",
     ),
     "src/kiro_crew/dashboard/chat_turn/turn_ledgers.py::_user_segment_to_carry": Reader(
-        {"SOURCE_USER": 1, "_carried_user_segment": 2},
+        {"_carried_user_segment": 2},
         0,
         "takes the one user segment of an API request's message, or the one its retry "
         "carried in, for the retry's queue entry; it " + _CARRIES_THE_SEGMENT,
@@ -225,6 +233,21 @@ READERS: dict[str, Reader] = {
         {"_message_is_typed": 1},
         0,
         "passes False: the prompt is composed, not typed",
+    ),
+    "src/kiro_crew/dashboard/crew_api_responses.py::_start_nudge": Reader(
+        {"_message_is_typed": 1},
+        0,
+        "passes False: the retry prompt is composed, not typed",
+    ),
+    "src/kiro_crew/dashboard/crew_api_schedule_runs.py::_turn": Reader(
+        {"_message_is_typed": 1},
+        0,
+        "passes False: the schedule's message is the gateway's, not typed",
+    ),
+    "src/kiro_crew/dashboard/crew_api_bot_wake.py::_run_turn": Reader(
+        {"_message_is_typed": 1},
+        0,
+        "passes False: the gateway writes the wake text",
     ),
     "src/kiro_crew/dashboard/openai_compat.py::api_completions": Reader(
         {"_message_is_typed": 1},
@@ -250,6 +273,13 @@ READERS: dict[str, Reader] = {
         0,
         "writes the typed span's segment; `_segment_user_span` replaces every segment "
         "of a turn marked injected",
+    ),
+    "src/kiro_crew/prompt_segments.py::sole_user_segment": Reader(
+        {"SOURCE_USER": 1},
+        0,
+        "takes an API request's last user message from its flattened prompt, which the "
+        "route's row, a retry and a Resume carry for `_turn_dispatch_prep`; it grants "
+        "nothing",
     ),
     "src/kiro_crew/prompt_segments.py::segments_of": Reader(
         {"SOURCE_USER": 1},

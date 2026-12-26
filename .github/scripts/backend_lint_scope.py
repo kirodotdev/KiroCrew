@@ -27,10 +27,9 @@ The diff is the merge commit's change against its first parent: ``git diff
 --no-renames --name-only HEAD^1 HEAD``. The job's depth-2 checkout always holds both
 commits, so no fetch is needed. ``HEAD^1`` is the base branch commit the merge ref was
 computed on, which its own push run linted; so when this diff touches nothing the
-lint reads, the merge's lint verdict is that commit's. ``changes`` diffs from the
-event's ``base.sha`` instead, which can be older than ``HEAD^1``; this list is then
-the narrower one, and a base-branch commit that landed in between is not this pull
-request's to lint again.
+lint reads, the merge's lint verdict is that commit's. The path filter in ``changes``
+diffs from the same commit. The event's ``base.sha`` can be older than ``HEAD^1``, and
+a base-branch commit that landed in between is not this pull request's to lint again.
 
 Usage: ``backend_lint_scope.py``, with ``EVENT_NAME`` and ``FULL_RUN`` in the
 environment. It appends ``lint=true`` or ``lint=false`` to ``$GITHUB_OUTPUT`` and
@@ -90,19 +89,38 @@ GIT_OUTPUT_CONFIG = (
     "diff.renameLimit=1000",
     "diff.suppressBlankEmpty=false",
     "i18n.logOutputEncoding=UTF-8",
+    "log.follow=false",
     "log.showSignature=false",
     "status.renames=true",
     "status.renameLimit=1000",
 )
 _PINNED = tuple(part for setting in GIT_OUTPUT_CONFIG for part in ("-c", setting))
+#: Variables that point git at another repository, index or object store, as a hook
+#: or launcher exports them for its own checkout; git here reads the one it runs in.
+_RELOCATION_VARS = frozenset(
+    {
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_NAMESPACE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_WORK_TREE",
+    }
+)
 
 
 def changed_paths(cwd: str | None = None, env: Mapping[str, str] | None = None) -> list[str] | None:
     """What the merge commit at HEAD changes against its first parent, or None.
 
-    Git runs in *cwd* with *env* (the process's own when None).
+    Git runs in *cwd* with *env* (the process's own when None), less any variable
+    that relocates the repository or traces into the stdout read.
     """
-    child_env = dict(env) if env is not None else None
+    child_env = {
+        k: v
+        for k, v in (os.environ if env is None else env).items()
+        if k not in _RELOCATION_VARS and not k.startswith("GIT_TRACE")
+    }
     try:
         for parent in ("HEAD^1", "HEAD^2"):
             known = subprocess.run(
@@ -120,20 +138,20 @@ def changed_paths(cwd: str | None = None, env: Mapping[str, str] | None = None) 
                 )
                 return None
         # `-z` prints each name verbatim: line output C-quotes a name holding a quote,
-        # a backslash, a control character or a non-ASCII byte.
+        # a backslash, a control character or a non-ASCII byte. Bytes, decoded here:
+        # text mode turns a CR inside a name into a newline.
         out = subprocess.run(
             ["git", *_PINNED, "diff", "--no-ext-diff", "--no-textconv", "--no-renames"]
-            + ["--name-only", "-z", "HEAD^1", "HEAD"],
+            + ["--ignore-submodules=none", "--name-only", "-z", "HEAD^1", "HEAD"],
             capture_output=True,
-            text=True,
-            encoding="utf-8",
             timeout=60,
             check=True,
             cwd=cwd,
             env=child_env,
-        ).stdout
+        ).stdout.decode("utf-8")
     except subprocess.CalledProcessError as exc:
-        print(f"git diff failed: {(exc.stderr or '').strip()}", file=sys.stderr)
+        reason = (exc.stderr or b"").decode("utf-8", "replace").strip()
+        print(f"git diff failed: {reason}", file=sys.stderr)
         return None
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"git could not be run: {exc}", file=sys.stderr)

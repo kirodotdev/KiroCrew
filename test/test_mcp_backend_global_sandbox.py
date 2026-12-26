@@ -574,11 +574,15 @@ class _Spawned(Exception):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("sandboxed", [True, False])
-async def test_a_sandboxed_backend_does_not_inherit_the_gateways_channel_credentials(
-    monkeypatch, tmp_path, sandboxed
+@pytest.mark.parametrize(("sandboxed", "managed"), [(True, False), (False, False), (False, True)])
+async def test_a_third_party_backend_does_not_inherit_the_gateways_channel_credentials(
+    monkeypatch, tmp_path, sandboxed, managed
 ):
-    """The agent's own spawn drops these keys; a shared backend in its sandbox does too."""
+    """The agent's own spawn drops these keys; a shared third-party backend does too.
+
+    Wrapped or not: Windows never wraps, and its backend must not keep them
+    either. Only the first-party managed servers keep the daemon's env.
+    """
     from kiro_crew.mcp_gateway import backend as backend_mod
     from kiro_crew.mcp_gateway.pool import PoolKey
 
@@ -614,12 +618,62 @@ async def test_a_sandboxed_backend_does_not_inherit_the_gateways_channel_credent
 
     with pytest.raises(_Spawned):
         await backend_mod.spawn_backend(
-            key, "cmd", [], env, str(tmp_path), declared_env_keys=("TELEGRAM_BOT_TOKEN",)
+            key,
+            "cmd",
+            [],
+            env,
+            str(tmp_path),
+            declared_env_keys=("TELEGRAM_BOT_TOKEN",),
+            managed_control_plane=managed,
         )
 
     # The inherited value is dropped; one the server declared itself is kept.
-    assert ("SLACK_BOT_TOKEN" in seen) is not sandboxed
+    assert ("SLACK_BOT_TOKEN" in seen) is managed
     assert seen["TELEGRAM_BOT_TOKEN"] == "tg-daemon"
+
+
+@pytest.mark.asyncio
+async def test_a_windows_backend_does_not_inherit_the_gateways_channel_credentials(
+    monkeypatch, tmp_path
+):
+    """Windows has no wrap, so the real ``_sandboxed_backend_argv`` says unsandboxed."""
+    from kiro_crew import platform_compat
+    from kiro_crew.mcp_gateway import backend as backend_mod
+    from kiro_crew.mcp_gateway.pool import PoolKey
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    seen: dict = {}
+
+    async def _spawn(argv, *, env, sandboxed, **_k):
+        seen.update(env)
+        seen["<sandboxed>"] = sandboxed
+        raise _Spawned()
+
+    monkeypatch.setattr(backend_mod, "_spawn_backend_process", _spawn)
+    monkeypatch.setattr(backend_mod, "_METRICS_PATH", None)
+    env = {
+        "SLACK_BOT_TOKEN": "xoxb-daemon",
+        "TELEGRAM_BOT_TOKEN": "tg-daemon",
+        "KIROCREW_POLICY_HEADERS": "Authorization: Bearer daemon",
+        "KIROCREW_CONNECTIONS_GITHUB_CLIENT_SECRET": "gh-daemon",
+        "PATH": os.environ.get("PATH", ""),
+    }
+    key = PoolKey(
+        server_name="srv",
+        command_args_hash="cah",
+        effective_env_hash="eeh",
+        work_dir=str(tmp_path),
+        binary_version="1.0",
+        os_uid=1000,
+    )
+
+    with pytest.raises(_Spawned):
+        await backend_mod.spawn_backend(key, "some-mcp", [], env, str(tmp_path))
+
+    assert seen["<sandboxed>"] is False
+    leaked = sorted(k for k in env if k != "PATH" and k in seen)
+    assert leaked == []
+    assert seen["PATH"] == env["PATH"]
 
 
 def test_a_differently_cased_declared_key_does_not_keep_the_inherited_token():

@@ -81,6 +81,20 @@ if TYPE_CHECKING:
     )
 
 
+def _yolo_for(turn: Any, session_key: str) -> bool:
+    """A live YOLO for this turn: the gateway's, or its channel's own (``/yolo on``
+    there while YOLO is per chat), read per request so a lapse stops it mid-turn."""
+    from kiro_crew.dashboard import chat_yolo
+
+    if is_yolo_mode():
+        return True
+    try:
+        sessions = turn.sessions
+    except (AttributeError, UnboundLocalError):
+        return False
+    return chat_yolo.slack_channel_live(sessions, session_key)
+
+
 def _batch_refusal_outcome(client, request_id):
     """``(outcome, metadata)`` for a Slack SEL row when ``approve_tool`` answered
     ``False``: the batch write guard's own labels when it refused this request
@@ -199,33 +213,51 @@ async def _answer_permission_request(
     _agent = turn._agent
     answer = turn.answer
     task = turn.task
+    from kiro_crew.agent_sdk.background_tasks import provider_wake_request
+
+    if getattr(turn, "_wake", False) is True or provider_wake_request(
+        client, event.request_id, session_key
+    ):
+        # A turn a background job's end started: no message opened it, so nobody it
+        # answers to can approve. Every ask is refused (``slack.wake_turns``), also
+        # each one a typed prompt reads because its drain took that turn over; the
+        # prompt's own asks run the ladder below.
+        from kiro_crew.slack import wake_turns
+
+        return await wake_turns.deny_unopened_approval(turn, client, event)
     from kiro_crew import mate_held_rules, person_ask
 
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``),
-    # or a call only a person may approve (``person_ask``): no rung
-    # below approves a call it covers on its own; it reaches the prompt.
-    _held = list(
-        await asyncio.to_thread(
-            mate_held_rules.held_for, event, session_key=session_key, agent=_agent or ""
-        )
-    ) + await person_ask.held_phrases(event, soft_confirm=not is_yolo_mode())
+    # or a call no rule may approve (``person_ask``): only YOLO answers the first, and a
+    # mode the AWS and plan ones (``held_past_trust``); else it reaches the prompt.
+    _limits = await asyncio.to_thread(
+        mate_held_rules.held_for, event, session_key=session_key, agent=_agent or ""
+    )
+    if _yolo_for(turn, session_key):
+        _limits = mate_held_rules.past_yolo(_limits)
+    _held = list(_limits) + await person_ask.held_phrases(
+        event, soft_confirm=not _yolo_for(turn, session_key)
+    )
     # The security gate's verdict first, then the agent spec's own PreToolUse hooks
     # where Crew runs them (``channel_spec_hooks``): a refusal from either outranks
     # every approval below, the gate's own auto-approve included.
     tool_result = None
     if context_builder:
+        from kiro_crew.hooks import approver_present
         from kiro_crew.wrapper_chain import effective_agent
 
-        tool_result = await run_in_tool_gate_pool(
-            context_builder.hooks.on_tool_call,
-            event.title,
-            on_queue_timeout=hook_gate_busy,
-            session_key=session_key,
-            agent=_agent or "",
-            # The agent that serves the thread, so a bound grant's launch is checked.
-            served_agent=effective_agent(client),
-            **hook_gate_kwargs(event),
-        )
+        # Every request here can reach the Slack approval prompt below.
+        with approver_present():
+            tool_result = await run_in_tool_gate_pool(
+                context_builder.hooks.on_tool_call,
+                event.title,
+                on_queue_timeout=hook_gate_busy,
+                session_key=session_key,
+                agent=_agent or "",
+                # The agent that serves the thread, so a bound grant's launch is checked.
+                served_agent=effective_agent(client),
+                **hook_gate_kwargs(event),
+            )
     _deny_reason: str | None = None
     _deny_error = "hook_deny"
     _deny_meta: dict[str, str] | None = None
@@ -352,7 +384,19 @@ async def _answer_permission_request(
         )
         return False
 
-    if approval_mode == APPROVAL_AUTO and not _held:
+    # What a mode leaves to a person here, as on the transport path (``person_holds``).
+    from kiro_crew.messaging.person_holds import left_to_person
+
+    _yolo_now = _yolo_for(turn, session_key)
+    _trust_held = left_to_person(
+        _held,
+        owners_mode=bool(_held)
+        and not is_shared_listed(turn.user_id)
+        and (_yolo_now or is_session_trusted(session_key)),
+    )
+    if approval_mode == APPROVAL_AUTO and not _trust_held:
+        # The dispatcher folds a live YOLO into ``auto``, so ask which one answers.
+        person_ask.answered_by_mode(event, "yolo" if _yolo_now else "trust")
         approval_sent = await client.approve_tool(event.request_id)
         if approval_sent is False:
             _outcome, _meta = _batch_refusal_outcome(client, event.request_id)
@@ -382,7 +426,6 @@ async def _answer_permission_request(
     # Session Trust is the owner's grant: a shared user's turn still asks, unless
     # that sender holds a grant of their own on this session and the call is the
     # turn's own, not a helper agent's.
-    _yolo_now = is_yolo_mode()
     if is_shared_listed(turn.user_id):
         from kiro_crew.slack import thread_trust
 
@@ -391,7 +434,8 @@ async def _answer_permission_request(
         ) and thread_trust.sender_trusted(turn.sessions, session_key, turn.user_id, event)
     else:
         _session_trusted = is_session_trusted(session_key)
-    if not _held and (_yolo_now or _session_trusted):
+    if not _trust_held and (_yolo_now or _session_trusted):
+        person_ask.answered_by_mode(event, "yolo" if _yolo_now else "trust")
         approval_sent = await client.approve_tool(event.request_id)
         if approval_sent is False:
             _outcome, _meta = _batch_refusal_outcome(client, event.request_id)
@@ -422,6 +466,8 @@ async def _answer_permission_request(
         )
         return False
 
+    # Read before the approval starts, so nothing between it and the post can raise.
+    _notice = await person_ask.soft_card_line(_held, event)
     logger.info("Permission request: tool=%s req_id=%s", event.title, event.request_id)
     task.await_approval()
     # The stream-prep Slack calls below run BEFORE _request_approval
@@ -444,6 +490,7 @@ async def _answer_permission_request(
         session_key,
         is_dm=channel.startswith("D"),
         requester=turn.user_id,
+        notice=_notice,
     )
     task.resume()
     sel().log_tool_invocation(
@@ -574,13 +621,14 @@ async def _request_approval(
     session_key: str = "",
     is_dm: bool = True,
     requester: str = "",
+    notice: str = "",
 ) -> str:
     """Post approval buttons, wait for click, return 'approved' or 'rejected'.
 
     *requester* is the Slack user whose turn asked, the one person besides the owner
-    whose click may answer the prompt.
+    whose click may answer the prompt. *notice* is the card's high-risk line.
     """
-    blocks = _build_approval_blocks(event, is_dm=is_dm)
+    blocks = _build_approval_blocks(event, is_dm=is_dm, notice=notice)
     # If posting the approval prompt fails, the ACP permission request would
     # otherwise be left unanswered — the subprocess blocks forever and every
     # later turn wedges behind it. Reject the tool before re-raising so the
@@ -885,8 +933,9 @@ async def handle_interaction(
                     if not pending.future.done():
                         pending.future.set_result(_OUTCOME_REJECTED)
                     return _ACTION_REJECT
-                elif not trust_permitted():
-                    # A ``permission_mode`` deny of ``trust``: approve this one tool.
+                elif not trust_permitted() or getattr(pending, "one_time", False):
+                    # A ``permission_mode`` deny of ``trust``, or a start held for a
+                    # backend guard: approve this one call only.
                     action_id = _ACTION_APPROVE
                 elif is_shared_listed(user_id):
                     # A shared user's press covers their own turns in this thread,

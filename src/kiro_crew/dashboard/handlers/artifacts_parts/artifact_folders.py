@@ -438,7 +438,7 @@ async def _withdraw_subtree_publications(folder_id: str, fstore: Any) -> tuple[s
     )
     for slug, born in generations.items():
         try:
-            art = await _run_off_loop(lambda s=slug: store.get(s))
+            art = await _run_off_loop(lambda s=slug: store.get_meta(s))
         except ArtifactError:  # pragma: no cover -- listed, then vanished
             continue
         if art.created_at != born:
@@ -764,7 +764,7 @@ async def api_artifact_set_folder(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug, "folder_id": folder_id},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_set_pinned(request: web.Request) -> web.Response:
@@ -834,4 +834,4 @@ async def api_artifact_set_pinned(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug, "pinned": pinned},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))

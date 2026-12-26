@@ -14,10 +14,10 @@ superseded-by: []
 
 # RFC: A chat suggests a set of its memories to another bot
 
-- Status: in-progress. Nothing of it is on main.
+- Status: in-progress. It is on main:
   [#47132](https://github.com/kirodotdev/KiroCrew/pull/47132) builds it, on the
   memory copy job that [#45914](https://github.com/kirodotdev/KiroCrew/pull/45914)
-  merged into main.
+  merged into main (`src/kiro_crew/change_card_memory_send.py`).
 - Code read at `b61551512e`, the head of #47132. Where this document and the code
   differ, the code wins.
 

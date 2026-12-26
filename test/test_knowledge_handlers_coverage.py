@@ -121,6 +121,48 @@ class TestGetItem:
         assert data["relations"][0]["source_name"] == "Alice"
         assert data["relations"][0]["target_name"] == "Bravo"
         assert data["source_locations"][0]["section_title"] == "Intro"
+        assert data["source_locations"][0]["source_name"] == "src"
+        # Not a folder source: no per-file label to add.
+        assert "file_path" not in data["source_locations"][0]
+
+    @pytest.mark.asyncio
+    async def test_folder_location_names_its_file(self, store):
+        sid = store.add_source("kb-docs", "local_folder", "/workspace/kb-docs")
+        item_id = store.add_item("Walrus", "body", "note", source_id=sid)
+        store.add_source_location(item_id, sid, chunk_range="1-1")
+        store.db.execute(
+            "INSERT INTO folder_file_state (source_id, file_path, last_seen, status, item_ids) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (sid, "/workspace/kb-docs/walrus.pdf", "2026-01-01", "done", json.dumps([item_id])),
+        )
+        store.db.commit()
+
+        async with _client(_make_app(store)) as client:
+            data = await (await client.get(f"/api/knowledge/items/{item_id}")).json()
+
+        loc = data["source_locations"][0]
+        assert loc["file_path"] == "/workspace/kb-docs/walrus.pdf"
+        assert loc["source_name"] == "kb-docs"
+        assert loc["chunk_range"] == "1-1"
+
+    @pytest.mark.asyncio
+    async def test_artifact_location_names_its_artifact_not_a_path(self, store):
+        sid = store.add_source("Artifacts", "artifact", "artifact://")
+        item_id = store.add_item("Forecast", "body", "note", source_id=sid)
+        store.add_source_location(item_id, sid)
+        store.db.execute(
+            "INSERT INTO artifact_item_state (source_id, slug, name, item_ids, updated_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (sid, "q1-q2-forecast", "Q1/Q2 forecast", json.dumps([item_id]), "2026-01-01"),
+        )
+        store.db.commit()
+
+        async with _client(_make_app(store)) as client:
+            data = await (await client.get(f"/api/knowledge/items/{item_id}")).json()
+
+        loc = data["source_locations"][0]
+        assert loc["artifact_name"] == "Q1/Q2 forecast"
+        assert "file_path" not in loc
 
     @pytest.mark.asyncio
     async def test_dangling_relation_falls_back_to_ids(self, store):
@@ -350,6 +392,23 @@ class TestGetEntityItems:
         async with _client(_make_app(store)) as client:
             data = await (await client.get("/api/knowledge/entities/by-name/Alice/items")).json()
         assert [i["title"] for i in data] == ["Roadmap"]
+
+    @pytest.mark.asyncio
+    async def test_names_each_items_file_so_the_graph_lists_documents_by_it(self, store):
+        folder = store.add_source("docs", "local_folder", "/x/docs")
+        filed = store.add_item("Intro", "Alice wrote this", "doc", source_id=folder)
+        store.db.execute(
+            "INSERT INTO folder_file_state (source_id, file_path, item_ids, last_seen) VALUES (?, ?, ?, 'now')",
+            (folder, "/x/docs/intro.md", json.dumps([filed])),
+        )
+        store.db.commit()
+        store.add_item("Pasted", "Alice again", "note")
+        async with _client(_make_app(store)) as client:
+            data = await (await client.get("/api/knowledge/entities/by-name/Alice/items")).json()
+        assert {i["title"]: i.get("_file_path") for i in data} == {
+            "Intro": "/x/docs/intro.md",
+            "Pasted": None,
+        }
 
     @pytest.mark.asyncio
     async def test_double_quote_in_name_is_escaped_not_a_syntax_error(self, store):

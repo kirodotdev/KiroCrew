@@ -196,3 +196,14 @@ def test_a_failed_read_is_an_error_not_an_empty_history(home, capsys, monkeypatc
     assert out == ""
     assert "Error: cron run history could not be read: " in err
     assert "Input/output error" in err
+
+
+def test_status_held_keeps_the_runs_that_wait_for_the_usage_limit(home, capsys):
+    _seed(
+        _run("job1", "r-held", 1_000.0, status="held", error="usage limit"),
+        _run("job1", "r-bad", 2_000.0, status="failure", error="boom"),
+    )
+
+    _history("job1", "--status", "held", "--json")
+
+    assert [r["run_id"] for r in json.loads(capsys.readouterr().out)["runs"]] == ["r-held"]

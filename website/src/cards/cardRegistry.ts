@@ -12,6 +12,7 @@ import { i18nT } from '../i18n/t'
 import { fmtNumber } from '../i18n/format'
 import type { Card, CardChange, CardKind } from '../api/cards'
 import { GOAL_HEARTBEAT_FIELD, GoalHeartbeatOption, HOOK_SCOPE_OFFER_FIELD, HookRiskNote, HookScopeOptions, MCP_SHARE_OFFER_FIELD, McpServerOptions, NoBody, OneCrewmateBody, ScheduleBody, type KindBodyProps } from './kindBodies'
+import { ConnectionConnectBody } from './ConnectionAppSetup'
 import { ImportFilesBody } from './ImportFilesBody'
 import { MEMORY_ROW_FIELD, MemoryChangesBody, memoryCounts, memorySendCount } from './MemoryChangesBody'
 import { cardTimezone, fmtOneShot, isOneShot } from './oneShot'
@@ -171,7 +172,7 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
   },
   'connection.connect': {
     icon: Link2, label: () => i18nT('components.changeCards.kind_connection_connect'),
-    primary: () => i18nT('components.changeCards.primary_connection_connect'), Body: NoBody,
+    primary: () => i18nT('components.changeCards.primary_connection_connect'), Body: ConnectionConnectBody,
   },
   'secret.save': {
     icon: KeyRound, label: () => i18nT('components.changeCards.kind_secret_save'),

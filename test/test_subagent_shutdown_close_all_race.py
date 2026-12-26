@@ -8,8 +8,9 @@ or by refusing an in-flight start (``SessionClosingError``). Under a dashboard t
 left for the next start; an outcome the run reached itself, a user stop and a tab-less
 parent keep their tombstone and report.
 
-The in-app restart (``_restart_gateway``) runs ``close_all`` with no ``cancel_all``, so
-``final_drain_started`` marks the shutdown; the same endings, and the synthesized
+The in-app restart (``_restart_gateway``) runs ``close_all`` before its ``cancel_all``, so
+``final_drain_started`` marks the shutdown while ``close_all`` ends a run (here
+``close_all`` alone, the step that ends it); the same endings, and the synthesized
 ``error: cancel unacked`` stop, are left too. An update pause (``final_drain_started``
 False) and a run a reap is already ending keep their tombstone and report.
 
@@ -61,8 +62,9 @@ _CANCEL_UNACKED = "error: cancel unacked"
 _FAILED_STOP = "refusal"
 
 #: How the session manager closes while the run is in flight: the gateway shutdown's
-#: gather of ``cancel_all`` and ``close_all``, the in-app restart's ``close_all`` with no
-#: ``cancel_all``, or an update pause, which closes it with no final drain and resumes.
+#: gather of ``cancel_all`` and ``close_all``, the in-app restart's ``close_all`` (its
+#: ``cancel_all`` comes after it), or an update pause, which closes it with no final drain
+#: and resumes.
 _GATEWAY_SHUTDOWN = "gateway-shutdown"
 _IN_APP_RESTART = "in-app-restart"
 _UPDATE_PAUSE = "update-pause"
@@ -316,7 +318,7 @@ async def _shut_down(
             # _stop_services_and_sessions: cancel_all() and close_all() in one gather.
             steps = [mgr.cancel_all(), fleet.smap.close_all()]
         elif closing == _IN_APP_RESTART:
-            # _restart_gateway: close_all() and no cancel_all() before the exec.
+            # _restart_gateway: close_all(), which ends the run before its cancel_all().
             steps = [fleet.smap.close_all()]
         else:
             # An update apply: the manager closes to new turns, and resumes after.
@@ -399,7 +401,7 @@ async def test_a_run_whose_session_start_the_closing_manager_refuses_is_left_for
 async def test_a_run_the_in_app_restart_ends_is_left_for_the_next_start(
     drain_answer, victim_starting, ended_by
 ):
-    # _restart_gateway runs close_all() and never cancel_all(): the manager is not
+    # _restart_gateway runs close_all() before cancel_all(): the manager is not yet
     # shutting down, and the session manager's final drain is what says the run's
     # tab dies with this process.
     victim, on_done, _fleet, observed = await _shut_down(
@@ -489,8 +491,9 @@ async def test_a_run_a_reap_is_ending_keeps_its_tombstone_and_report_when_close_
 ):
     # A reap already ending the run owns the ending, so the run is reported now; if the
     # reap's kill fails, it re-writes a tombstone the run has. The in-app restart cancels
-    # no reap, so close_all can end the run first; the gateway shutdown's cancel_all can
-    # cancel the run's task before that reap has marked it reaped.
+    # no reap before its close_all, so close_all can end the run first; the gateway
+    # shutdown's cancel_all can cancel the run's task before that reap has marked it
+    # reaped.
     victim, on_done, _fleet, observed = await _shut_down(
         drain_answer=_CANCEL_ACKED,
         follow_up_on=None,

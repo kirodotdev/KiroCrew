@@ -257,7 +257,7 @@ async def on_interaction(self: DiscordDispatcher, itx: "DiscordInteraction") -> 
             itx.guild_id and thread_id not in self._allowed_threads
         ):
             logger.info(
-                "discord interaction dropped: authorization withdrawn during the " "acknowledgement"
+                "discord interaction dropped: authorization withdrawn during the acknowledgement"
             )
             return
 
@@ -361,7 +361,7 @@ async def on_interaction(self: DiscordDispatcher, itx: "DiscordInteraction") -> 
         # out.
         if not await channel_outbound_permitted("discord"):
             logger.info(
-                "discord approval confirmation withheld: denied by channels " "governance policy"
+                "discord approval confirmation withheld: denied by channels governance policy"
             )
             return
         if not self._authorized(itx.user_id) or (

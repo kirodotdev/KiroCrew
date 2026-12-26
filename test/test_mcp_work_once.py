@@ -75,6 +75,7 @@ def test_the_wire_names_are_the_gateways():
         replay.OUTCOME_UNKNOWN_CODE,
         replay.REPLY_TOO_LARGE_CODE,
     }
+    assert mcp_work_once._ROUTE_RAISED == replay._FIRST_ATTEMPT_FAILED["error"]
 
 
 def test_a_whole_tool_call_stays_well_inside_the_harness_timeout():

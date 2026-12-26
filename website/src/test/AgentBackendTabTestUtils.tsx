@@ -61,6 +61,7 @@ export function probeRow(
     install_command: string
     install_instructions: string
     found_version: string
+    present_components: string[]
     restart_required: boolean
     auth: { sign_in_remedy: string; signs_in_separately: boolean }
     capabilities: {

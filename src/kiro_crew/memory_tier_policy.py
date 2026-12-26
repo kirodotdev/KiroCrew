@@ -116,7 +116,8 @@ QUOTE_UNMEASURED: Final = "unmeasured"
 QUOTE_UNSTATED: Final = "unstated"
 
 #: A quote needs at least this many significant tokens (the shared relevance
-#: tokenizer: Latin or digit words of 3+ characters, CJK character pairs).
+#: tokenizer: Latin or digit words of 3+ characters, two-syllable Hangul words,
+#: CJK character pairs).
 MIN_QUOTE_TOKENS: Final = 3
 #: A ``learn_add`` this close to a would-be demoted lesson is a re-teach.
 RETEACH_COSINE: Final = 0.85
@@ -146,8 +147,8 @@ IDS_PER_DAY: Final = 150
 #: Bump when the policy or the quote check changes, so the log can tell ids
 #: taken under the old rules from the new ones. 2: shadow measures quotes with
 #: the quote call, and a quote must back its rule. 3: a quote's words that hold a
-#: combining mark count.
-RULES_VERSION: Final = 3
+#: combining mark count. 4: a quote's two-syllable Hangul words count.
+RULES_VERSION: Final = 4
 
 _META_PREFIX: Final = "memory_tier_log:"
 COUNTS_PREFIX: Final = _META_PREFIX + "counts:"

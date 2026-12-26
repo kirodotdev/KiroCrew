@@ -70,7 +70,8 @@ _POLICY_REFUSALS = frozenset(
     }
 )
 _STORE_REFUSALS = frozenset({"refused_task_store"})
-_CAPACITY_OUTCOMES = frozenset({"deferred_low_memory"})
+#: ``deferred_lane_share`` is the per-lane share's hold: it takes no reading.
+_CAPACITY_OUTCOMES = frozenset({"deferred_low_memory", "deferred_lane_share"})
 _DIAGNOSTICS = frozenset({"memory_check_unavailable", "auto_approved_spawn"})
 
 #: Every wait label a queued spawn can carry, and which of them are deferrals.
@@ -166,10 +167,12 @@ _REFUSAL_TEXTS = frozenset(
         # The pressure hold's terminal: ended, never started, past its bound. The
         # caller was already told the start was queued (test below).
         "<MEMORY_PRESSURE_NEVER_STARTED>",
-        # The floor's terminal for a wait with no durable row, past
-        # ``agent.subagent_queue_max_wait_secs``: also the end of a wait the
-        # caller was told was queued (test_subagent_queue_max_wait.py).
-        "<QUEUED_WAIT_EXPIRED_TEXT>",
+        # The terminal for a wait with no durable row, past
+        # ``agent.subagent_queue_max_wait_secs``: ``QUEUED_WAIT_EXPIRED_TEXT``, or
+        # ``LANE_SHARE_NEVER_STARTED`` when the per-lane share held it
+        # (``queued_wait_expired_text``). Also the end of a wait the caller was
+        # told was queued (test_subagent_queue_max_wait.py).
+        "<expired>",
     }
 )
 _CAPACITY_WORDS = ("GB", "memory available", "low memory", "posture", "concurrency", "capacity")

@@ -11,6 +11,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
+    from kiro_crew.agent_sdk.capabilities import SubagentRun
     from kiro_crew.session import LLMProvider
     from kiro_crew.session_capabilities import LoadedCapabilities
 
@@ -98,6 +99,10 @@ class _Session:
     # False for a sub-agent cold-started with ``include_memory=false``. Carried by
     # ``allocation_identity`` so its successor keeps the harness's memory out too.
     include_memory: bool = True
+    # The kind of sub-agent run whose cold start this was (``subagent_run``), or "".
+    # Only the compaction restart, which goes on with the same run, reads it back:
+    # ``allocation_identity`` leaves it out, because a person may use the successor.
+    subagent_run: SubagentRun = ""
     # The profile ``aws.project_profiles`` set on this session's process at its
     # cold start; ``None`` when the binding set none (no map, an unbound
     # directory, a caller that chose its own profile, a pooled process). A
@@ -204,6 +209,12 @@ class _Session:
     # instead and never reaches this; keeping them separate leaves the replay
     # lease's SID-preservation role (``close_all``) untouched.
     first_turn_history_owed: bool = False
+    # Set by a successful rotation on its successor to the context window its
+    # projection read. The first cold-start replay reads it without clearing;
+    # ``consume_first_turn_history_owed`` clears it when history lands or a reset
+    # drops it. It lives on the session so a context-cap trim or teardown drops
+    # the replay debt with the record.
+    rotation_replay_window: int = 0
     # Set of msg_ts values cancelled (message deleted while processing)
     cancelled: set[str] = field(default_factory=set)
     # Set after context compaction drops the session-start skill index.
@@ -218,6 +229,11 @@ class _Session:
     # session's first turn so a turn after a compaction can send it again
     # without running the hooks a second time.
     agent_spawn_context: tuple[str, ...] = ()
+    # Set when that first turn sent no prompt (a fresh session's first claim by a
+    # workflow's observe turn), or when a retry's rewind dropped a prompt that sent
+    # it: the session's next prompt sends the kept output, and the mark stays
+    # until the provider keeps a prompt that sent it.
+    agent_spawn_context_owed: bool = False
     # Set when this session's cold start consumed a replay suppression, so it
     # started with NO conversation. Cleared by the compaction coordinator once
     # the first confirmed reading is recorded below. Lives on the session so it
@@ -241,6 +257,7 @@ class _Session:
         self.provider = provider
         self.loaded_capabilities = None
         self.provider_switch_replay = False
+        self.rotation_replay_window = 0
         # The replacement is a fresh native session, so an armed RESUMED would make
         # its first turn skip history it needs. FRESH or nothing armed carries over.
         if self.first_turn is FirstTurnState.RESUMED:
@@ -252,6 +269,7 @@ class _Session:
         self.compaction_mark_taken = False
         # The fresh provider's first turn runs the agentSpawn hooks again.
         self.agent_spawn_context = ()
+        self.agent_spawn_context_owed = False
         # A recycled provider replays history on its first turn, so its first
         # reading is not a floor; the measurement belongs to the old provider.
         self.floor_pending = False

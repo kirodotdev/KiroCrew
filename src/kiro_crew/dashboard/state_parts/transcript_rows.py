@@ -236,7 +236,9 @@ def chat_message_note(slot_key: str, msg: dict, *, workspace: str | None = None)
     # it further without re-checking that meta is still absent.
     direct_meta = msg.get("meta")
     if direct_meta and isinstance(direct_meta, dict):
-        payload["meta"] = {**(payload.get("meta") or {}), **direct_meta}
+        from kiro_crew.dashboard.crew_tool_data import without_tool_data
+
+        payload["meta"] = {**(payload.get("meta") or {}), **without_tool_data(direct_meta)}
     # The blocked-link records of the text this frame sends, under the same
     # allowed-host scope as _prepare_messages, so the live frame and the history
     # agree on which links render as a Blocked link card. A value the row's meta
@@ -337,6 +339,10 @@ _TURN_INJECT_KINDS: frozenset[str] = frozenset(
         "automation_notice",
         "workflow",
         "heartbeat",
+        "subagent_health",
+        "terminal_run",
+        "approval_answered",
+        "webhook",
     }
 )
 
@@ -520,6 +526,39 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     # the assistant branch above honors -- the turn ended in it and nothing
     # newer proves completion -- so it decides the same way.
     return saw_trailing_error
+
+
+def holds_conversation(messages: list[dict], *, older_rows: bool) -> bool:
+    """True when *messages*, a slot's window, hold a real turn to continue FROM.
+
+    The conversation's floor qualifies: a user or assistant row with content
+    (a system notice such as a compaction notice is scaffolding), or a heartbeat
+    prompt's ``inject`` row, which delivered to an unused chat is the only
+    request there. Rows are walked with the same skip rules as
+    ``is_turn_interrupted``, so the two cannot disagree about what the floor is.
+
+    With *older_rows* (rows older than the window are on disk), a ``tool`` row
+    qualifies too: a long turn pushes its own opener and reply out of the window
+    and leaves its tool rows here. An error row or notices alone are no turn of
+    their own and never qualify.
+    """
+    saw_tool = False
+    for m in messages:
+        role = m.get("role")
+        meta = m.get("meta")
+        if is_system_notice(role, meta):
+            continue
+        if role in ("user", "assistant") and m.get("content"):
+            return True
+        if (
+            role == "inject"
+            and m.get("content")
+            and isinstance(meta, dict)
+            and meta.get("injectKind") == "heartbeat"
+        ):
+            return True
+        saw_tool = saw_tool or role == "tool"
+    return older_rows and saw_tool
 
 
 #: How long an interrupted turn stays on offer to the bulk Resume: a week, the

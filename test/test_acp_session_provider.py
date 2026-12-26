@@ -1222,12 +1222,10 @@ class TestAcpSessionProviderRuntimeDeadTranslation:
         from kiro_crew.acp.client import AcpAuthRequired
         from kiro_crew.agent_sdk import host_auth
 
-        own = kas_route.KasRoute(bundle=True, reason=kas_route.REASON_NO_KIRO_CLI)
-        monkeypatch.setattr(
-            kas_route,
-            "_LAST_SPAWN_ROUTE",
-            kas_route.KasRoute(bundle=False, reason=kas_route.REASON_KIRO_CLI_LAUNCHER),
-        )
+        # Every route is Crew's own engine; this runtime's was started on a stored
+        # sign-in a KIRO_API_KEY waits behind, the later spawn's was not.
+        own = kas_route.KasRoute(key_waits=True)
+        monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", kas_route.OWN_ENGINE)
         handle = _make_handle()
         handle.approve_tool = AsyncMock(side_effect=AcpRuntimeDead("dead"))
         runtime = _make_runtime(acp_backend="kas")
@@ -1237,6 +1235,7 @@ class TestAcpSessionProviderRuntimeDeadTranslation:
         with pytest.raises(AcpAuthRequired) as caught:
             await provider.approve_tool("req-1")
         assert str(caught.value) == host_auth.signed_out_message("kas", route=own)
+        assert str(caught.value) != host_auth.signed_out_message("kas", route=kas_route.OWN_ENGINE)
         assert "kiro-cli login" not in str(caught.value)
 
 

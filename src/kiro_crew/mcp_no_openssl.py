@@ -25,8 +25,16 @@ The one governed case it is skipped in is ``KIROCREW_POLICY_CACHE_ONLY``: that
 server adopts its gateway's policy cache and never fetches
 (``platform.policy_distribution_source.cache_only``). When in doubt, it loads.
 
-``mcp-core`` is not in the set and keeps OpenSSL: its embedder can be a remote
-provider and it downloads model assets over https. ``hashlib.pbkdf2_hmac`` and
+**``mcp-core`` only where its embedder is local** (:data:`LOCAL_EMBEDDER_SERVERS`).
+Its tools reach the gateway over loopback like the others. The one https peer it
+can have of its own is an Ollama server: :func:`ollama_selected` keeps OpenSSL
+whenever ``memory.embedding_provider`` is ``ollama_http`` in ``config.json`` or
+``config.local.json``, or either file cannot be read. The gateway downloads the
+bundled model; core keeps OpenSSL anyway while that file is missing
+(:func:`model_missing`), so a fresh install or a cleared models folder keeps the
+old start. That setting needs a restart; a core that started before it was
+set refuses an https Ollama URL with an error that says to restart
+(``kiro_crew.embeddings_ollama``), and sends nothing. ``hashlib.pbkdf2_hmac`` and
 ``hashlib.scrypt`` exist only with OpenSSL; none of these servers calls them
 (the engine sign-in that does runs in the gateway).
 
@@ -35,7 +43,7 @@ shortcut: a server in the set that grows an https call fails it with
 take that server out of :data:`SERVERS` then. A policy file created while such a
 server runs is read by its next start. ``test_mcp_no_openssl`` holds both.
 
-Standard library only (``os``, ``sys``, ``importlib.util``, and ``kiro_crew.edition``):
+Standard library only (``os``, ``sys``, ``json``, ``importlib.util``, and ``kiro_crew.edition``):
 it runs from the package's ``__init__``, before ``asyncio``.
 """
 
@@ -44,6 +52,8 @@ import sys
 
 #: The commands that start without OpenSSL.
 SERVERS = frozenset(("mcp-cron", "mcp-dashboard", "mcp-guide", "mcp-mate", "mcp-panel", "mcp-work"))
+#: The commands that start without OpenSSL only while no Ollama embedder is configured.
+LOCAL_EMBEDDER_SERVERS = frozenset(("mcp-core",))
 #: The modules that load OpenSSL. ``None`` in ``sys.modules`` makes their import raise
 #: ``ImportError``, which is how the standard library meets a build without them.
 BLOCKED = ("ssl", "_ssl", "_hashlib")
@@ -59,6 +69,10 @@ POLICY_LEAF = "security_policy.json"
 DEFAULT_HOME = (".kiro", "crew")
 PLUGIN_GROUP = "kirocrew.plugins"
 TRUTHY = frozenset({"1", "true", "yes", "on"})
+CONFIG_LEAVES = ("config.json", "config.local.json")
+OLLAMA_HTTP_PROVIDER = "ollama_http"
+MODEL_LEAF = ("models", "qwen3-embedding-0.6b.gguf")
+MODEL_MIN_BYTES = 1_000_000
 
 
 def _companion_installed():
@@ -98,6 +112,15 @@ def _companion_installed():
     return False
 
 
+def _homes():
+    """The default data home and, when set, ``KIROCREW_HOME`` (raw, as config.paths reads it)."""
+    homes = [os.path.join(os.path.expanduser("~"), *DEFAULT_HOME)]
+    override = os.environ.get("KIROCREW_HOME", "")
+    if override:
+        homes.append(os.path.expanduser(override))
+    return homes
+
+
 def policy_signal():
     """Could this process have a security policy to fetch? Yes on any sign of one."""
     if any(os.environ.get(name, "").strip() for name in POLICY_ENVS):
@@ -106,29 +129,64 @@ def policy_signal():
 
     if edition.is_lts():
         return True
-    homes = [os.path.join(os.path.expanduser("~"), *DEFAULT_HOME)]
-    override = os.environ.get("KIROCREW_HOME", "")  # raw, as config.paths reads it
-    if override:
-        homes.append(os.path.expanduser(override))
-    if any(os.path.lexists(os.path.join(home, POLICY_LEAF)) for home in homes):
+    if any(os.path.lexists(os.path.join(home, POLICY_LEAF)) for home in _homes()):
         return True
     return _companion_installed()
 
 
+def ollama_selected():
+    """Does a config file in either home select the Ollama embedder? Yes when one cannot be read.
+
+    Each file is read on its own, so a value either one sets counts, whichever wins
+    the merge. A missing file, or one that is not a JSON object, selects nothing (the
+    loader ignores it too).
+    """
+    import json  # every server loads it to speak JSON-RPC
+
+    for home in _homes():
+        for leaf in CONFIG_LEAVES:
+            try:
+                with open(os.path.join(home, leaf), encoding="utf-8-sig") as f:
+                    document = json.load(f)
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError, RecursionError):
+                return True  # unreadable: in doubt
+            memory = document.get("memory") if isinstance(document, dict) else None
+            if (
+                isinstance(memory, dict)
+                and memory.get("embedding_provider") == OLLAMA_HTTP_PROVIDER
+            ):
+                return True
+    return False
+
+
+def model_missing():
+    """Is the bundled embedding model absent from the data home (or a truncated file)?"""
+    home = _homes()[-1]  # the override when set, as config.paths resolves the home
+    try:
+        return os.path.getsize(os.path.join(home, *MODEL_LEAF)) <= MODEL_MIN_BYTES
+    except OSError:
+        return True
+
+
 def keep_openssl_out(argv=None):
     """Mark :data:`BLOCKED` absent when *argv* (default ``sys.argv``) starts a server in
-    :data:`SERVERS` that has no policy to fetch; change nothing otherwise, or for a
-    module already imported.
+    :data:`SERVERS` that has no policy to fetch, or one in :data:`LOCAL_EMBEDDER_SERVERS`
+    that also has no Ollama embedder; change nothing otherwise, or for a module
+    already imported.
 
     The server command is the only argument: ``kirocrew mcp-work`` and
     ``python -m kiro_crew mcp-work`` (whose ``argv[0]`` is ``-m`` while the package
     imports) alike.
     """
     argv = sys.argv if argv is None else argv
-    if len(argv) != 2 or argv[1] not in SERVERS:
+    if len(argv) != 2 or argv[1] not in SERVERS | LOCAL_EMBEDDER_SERVERS:
         return False
     cache_only = os.environ.get(CACHE_ONLY_ENV, "").strip().lower() in TRUTHY
     if not cache_only and policy_signal():
+        return False
+    if argv[1] in LOCAL_EMBEDDER_SERVERS and (ollama_selected() or model_missing()):
         return False
     import importlib.util  # its imports (threading, functools) load with asyncio anyway
 

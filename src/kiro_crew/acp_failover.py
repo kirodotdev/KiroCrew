@@ -105,7 +105,9 @@ class AcpFailoverConfig:
                 )
             triggers = tuple(t for t in FAILOVER_TRIGGERS if t in wanted)
 
-        return cls(enabled=enabled, chain=chain, triggers=triggers)
+        # "kiro" and "kas" name one backend: the first of them holds its position.
+        canonical = tuple(dict.fromkeys(canonical_chain_name(name) for name in chain))
+        return cls(enabled=enabled, chain=canonical, triggers=triggers)
 
 
 def failover_policy(raw: object) -> AcpFailoverConfig:
@@ -119,6 +121,20 @@ def failover_policy(raw: object) -> AcpFailoverConfig:
     except ValueError as exc:
         logger.warning("agent.acp_failover ignored: %s", exc)
         return AcpFailoverConfig.disabled()
+
+
+#: The removed Kiro CLI harness's stored name, and the backend it runs on.
+_REMOVED_KIRO_NAME = "kiro"
+_KAS_NAME = "kas"
+
+
+def canonical_chain_name(name: str) -> str:
+    """*name* in chain spelling, with the removed Kiro CLI harness read as KAS.
+
+    A stored or requested ``"kiro"`` runs on KAS, so a chain that names it holds
+    KAS's position, and a lookup for a run that asked for ``"kiro"`` finds it.
+    """
+    return _KAS_NAME if name == _REMOVED_KIRO_NAME else name
 
 
 def next_failover_backend(
@@ -138,6 +154,7 @@ def next_failover_backend(
     if verdict not in triggers or verdict not in FAILOVER_TRIGGERS:
         return None
     names = list(chain)
+    current = canonical_chain_name(current)
     if current not in names:
         return None
     idx = names.index(current) + 1

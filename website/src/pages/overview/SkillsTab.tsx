@@ -5,6 +5,7 @@ import { Download, Loader2, RefreshCw, Sparkles } from 'lucide-react'
 import { api, ApiError, type SkillScriptValidation } from '../../api/client'
 import ProjectSkillsPlatformHint from '../../components/ProjectSkillsPlatformHint'
 import ProjectSkillsTrustList from '../../components/ProjectSkillsTrustList'
+import UninstalledBuiltinSkillsList from '../../components/UninstalledBuiltinSkillsList'
 import AskAgentButton from '../../components/AskAgentButton'
 import { Badge, Card, Btn, Checkbox, SearchInput, EmptyState } from '../../components/ui'
 import InfoTip from '../../components/InfoTip'
@@ -82,7 +83,8 @@ function skillUsage(s: Skill): { id: string; text: string; title: string } | nul
 const canEditSkill = (s: Skill) => s.source === 'kirocrew' && s.owned !== false
 
 /** The skill-detail query's value: SKILL.md text and its sha256, the edit base. */
-type SkillDetail = { content: string; hash: string }
+/** `eol` is the file's line ending on disk; `content` arrives newline-folded. */
+type SkillDetail = { content: string; hash: string; eol?: 'crlf' | 'lf' }
 
 /** Short, human label for a skill's provenance — drives the source badge. */
 function sourceLabel(source: Skill['source']): string | null {
@@ -165,7 +167,7 @@ export default function SkillsTab() {
   // Edit and conflict recovery fetch the current text and hash on demand.
   // The directory browser fetches its own copy for display.
   const fetchSkillDetail = (key: string): Promise<SkillDetail> =>
-    api.skill(key).then(d => ({ content: d.content || '', hash: d.hash }))
+    api.skill(key).then(d => ({ content: d.content || '', hash: d.hash, eol: d.eol }))
   // The live selection, for beginEdit's await: a row clicked while the read
   // runs must not open an editor on the skill the user just left.
   const selectedKeyRef = useRef(selectedKey)
@@ -272,7 +274,7 @@ export default function SkillsTab() {
     setEditReadError('')
     setDiskConflict(null)
     setEditBase(detail.hash)
-    setFormData(seedEdit(parseSkillContent(detail.content, key)))
+    setFormData(seedEdit(parseSkillContent(detail.content, key, detail.eol)))
     setDetailEditing(true)
   }
 
@@ -285,7 +287,7 @@ export default function SkillsTab() {
     setDiskConflict(null)
     setEditBase(current.hash)
     if (discard) {
-      setFormData(seedEdit(parseSkillContent(current.content, key)))
+      setFormData(seedEdit(parseSkillContent(current.content, key, current.eol)))
       // Remount the form: its raw/structured mode is initialized from the
       // data it mounts with, so a raw-mode editor would otherwise keep
       // showing an empty raw textarea over the reseeded structured fields.
@@ -352,12 +354,16 @@ export default function SkillsTab() {
           name: target ? displayName(target) : key,
           error: code === 'readonly_skill_prefix'
             ? i18nT('pages.overview.skillsTab.readonly_skill_error')
-            : err.message,
+            : code === 'skill_uninstall_not_recorded'
+              ? i18nT('pages.overview.skillsTab.uninstall_not_recorded_error')
+              : err.message,
         }),
       })
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['skills'] })
+      // A deleted built-in now has a restore row; show it without a reload.
+      queryClient.invalidateQueries({ queryKey: ['skills-uninstalled'] })
     },
   })
 
@@ -579,6 +585,9 @@ export default function SkillsTab() {
         />
       </ErrorBoundary>
     )}
+    {/* No hand-off while an edit is latched: the chat navigation unmounts this
+      * tab and the latched formData is the only copy of the draft. */}
+    <UninstalledBuiltinSkillsList askAgent={!detailEditing} />
     {/* Create Skill Modal */}
     {/* The gate reads the SANITIZED name and category, not the raw ones and not
         the combined path: a segment that sanitizes to nothing (typically one

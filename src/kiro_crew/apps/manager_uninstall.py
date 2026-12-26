@@ -325,6 +325,10 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
             raise OSError(f"could not revoke the host-exec grant for {name!r}")
         # And its worker auto-approve grants, so none outlives the app.
         revoke_worker_auto_approve(name)
+        # And what the gateway's audit route kept for it (limiter, retry ids).
+        from kiro_crew.apps.sel_routes import forget_app  # noqa: PLC0415
+
+        forget_app(name)
     except Exception as exc:  # noqa: BLE001 - refuse rather than half-uninstall
         logger.warning("trust-grant cleanup on uninstall of %r failed", name, exc_info=True)
         # The app stays installed: put back the approvals a removal took.
@@ -680,6 +684,16 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
     from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
 
     crew_api_grant.after_uninstall(name)
+    work_folders_left: list[str] = []
+    still_granted: str | None = None
+    if not keep_data:
+        # The work folder its conversations worked in is kept, never deleted, and it
+        # stops being granted, so a later App under this name works in none of its files.
+        from kiro_crew.dashboard.crew_api_conversations import (  # noqa: PLC0415
+            leave_work_folders,
+        )
+
+        work_folders_left, still_granted = leave_work_folders(name)
 
     # Committed: only now does the owner's disable go, so the app was never seen
     # enabled while its tree was on disk. A failure leaves it for a later app
@@ -712,6 +726,15 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         app_slack_posts.forget_app(name)
     except (OSError, ValueError):
         logger.warning("could not clear an uninstalled app's Slack post records", exc_info=True)
+    # Its webhook connections go too, so no program keeps a way into what is left of it.
+    # A store that cannot be read admits no webhook at all.
+    from kiro_crew.apps import webhook_connections_sdk
+    from kiro_crew.webhooks import WebhookError
+
+    try:
+        webhook_connections_sdk.forget_app(name)
+    except (OSError, WebhookError):
+        logger.warning("could not remove an uninstalled app's webhook connections", exc_info=True)
     # The Bots the owner ticked go only once the uninstall committed, so a failed one
     # keeps them. A record left by a failure here grants nothing to a later install:
     # it names this install's ``installedAt`` (``bot_grant_store.read_granted_bots``).
@@ -809,7 +832,26 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
     request_hiding_refresh()
     if counted is not None:
         _count_uninstall(counted, keep_data=keep_data)
-    return AppResult(ok=True, name=name, message=f"uninstalled {name}{residual}")
+    left_by_hand: list[str] = []
+    if work_folders_left:
+        left_by_hand.append(
+            f"{name!r}'s Crew API conversations worked in "
+            f"{', '.join(work_folders_left)}. Kiro Crew kept these folders: look at what "
+            "they hold now."
+        )
+    if still_granted:
+        left_by_hand.append(
+            f"Its grant could not be withdrawn: delete {still_granted} before "
+            "installing an app under this name."
+        )
+    if left_by_hand:
+        residual += " WARNING: " + " ".join(left_by_hand)
+    return AppResult(
+        ok=True,
+        name=name,
+        message=f"uninstalled {name}{residual}",
+        warnings=tuple(left_by_hand),
+    )
 
 
 def _uninstall_labels(name: str) -> tuple[str, str] | None:
@@ -844,7 +886,7 @@ def _count_uninstall(labels: tuple[str, str], *, keep_data: bool) -> None:
         logger.debug("uninstall count failed for %s", labels[0], exc_info=True)
 
 
-def trust_grant_removal_blocked(name: str) -> str | None:
+def trust_grant_removal_blocked(name: str, *, refuse_held_overlay: bool = True) -> str | None:
     """Return why *name*'s execution grant could not be dropped, or ``None``.
 
     A read-only PRECONDITION. Both uninstall entry points run destructive,
@@ -855,6 +897,11 @@ def trust_grant_removal_blocked(name: str) -> str | None:
     strands a half-removed app and re-runs ``onUninstall`` on every retry. Callers
     therefore ask this FIRST and abort while it is still free to abort — the same
     reason the cron cleanup is ordered ahead of the script.
+
+    A ``config.local.json`` that Windows still refuses to read after the
+    sharing-window retry gets a retry reason, because the loader skips a held
+    overlay only until the hold ends. *refuse_held_overlay* ``False`` reads it as
+    granting nothing instead, for :func:`_drop_trust_grant`.
     """
     # An overlay-owned grant cannot be dropped by writing config.json: the loader
     # deep-merges config.local.json OVER it and save() strips overlay-owned values
@@ -867,10 +914,25 @@ def trust_grant_removal_blocked(name: str) -> str | None:
     #
     # Both files are read as the load reads them, with no is_file() check first: a
     # deleted file whose endorsed copy is still in force is that copy, and only
-    # FileNotFoundError (neither exists) means absent.
+    # FileNotFoundError (neither exists) means absent. Function-local, so the
+    # apps.manager facade serves no new name.
+    from kiro_crew.atomic_write import retry_read_sharing_window
+
     local = config_local_path()
     try:
-        raw_local = json.loads(read_endorsed_config_text(local))
+        raw_local = json.loads(
+            retry_read_sharing_window(lambda: read_endorsed_config_text(local), local)
+        )
+    except PermissionError as exc:
+        if refuse_held_overlay and platform_compat.IS_WINDOWS:
+            # Another program holding the file open looks the same as a permission
+            # that denies reading, and the loader skips the overlay only until a hold
+            # ends, so "no overlay grant" here could leave this app's grant behind.
+            return (
+                f"{local} could not be read (another program may be holding it open, or "
+                f"its permissions deny reading); try again: {exc}"
+            )
+        raw_local = {}  # POSIX, or past the precondition: the loader ignores it, as below
     except (OSError, UnicodeError, json.JSONDecodeError):
         raw_local = {}  # absent or unreadable: the loader ignores it, so do we
     agent_local = raw_local.get("agent") if isinstance(raw_local, dict) else None
@@ -930,7 +992,10 @@ def _drop_trust_grant(name: str) -> None:
     endpoints do: ``KiroCrewConfig.load()`` degrades a corrupt file to defaults, so
     a blind load/save would erase everything else the file holds.
     """
-    blocked = trust_grant_removal_blocked(name)
+    # Past the precondition, which already refused a held overlay: dropping the base
+    # grant stays the safe step, and refusing here would leave it armed after the
+    # delete or in a rollback.
+    blocked = trust_grant_removal_blocked(name, refuse_held_overlay=False)
     if blocked:
         raise RuntimeError(blocked)
 

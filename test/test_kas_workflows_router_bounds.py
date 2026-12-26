@@ -190,9 +190,15 @@ async def test_a_huge_title_is_kept_capped_and_gets_no_grant():
     from kiro_crew.kas_workflows import router_base
 
     router = make_router(audit=lambda **_k: None)
-    # Over the display cap but under the screen's scan ceiling, which refuses a longer one.
+    # Over the display cap but under the screen's scan ceiling, which refuses a longer one,
+    # on a call that names its tool: the chat turn's tool-name check refuses an unnamed
+    # call's title over its own cap (test_kas_workflows_step_tool_name.py).
     huge = "t" * (router_base._MAX_DISPLAY_CHARS * 5)
-    approval = await _held(router, FakeRuntime(), _ask(toolCall={"title": huge, "rawInput": {}}))
+    named = _ask(
+        toolCall={"title": huge, "rawInput": {"path": "notes.txt"}},
+        _meta={"kiro": {"toolId": "read_file"}},
+    )
+    approval = await _held(router, FakeRuntime(), named)
     assert len(approval.raw_title) == router_base._MAX_DISPLAY_CHARS
     assert len(approval.title) <= router_base._MAX_DISPLAY_CHARS
     assert approval.grant_key is None

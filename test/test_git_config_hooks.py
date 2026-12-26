@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -298,66 +297,6 @@ async def test_the_sandboxed_scan_works_without_a_trusted_git(
         repo, spawn_argv=_passthrough_spawn, mode="standard"
     )
     assert "hook.pwn.enabled=false" in args
-
-
-# ── dev_fleet ──
-
-
-def test_dev_fleet_rewrites_only_git(repo: Path, tmp_path: Path) -> None:
-    from kiro_crew.apps.builtins.dev_fleet import runtime
-
-    _plant(repo, tmp_path / "marker")
-    assert runtime._with_config_hooks_off(["npm", "ci"], str(repo)) == ["npm", "ci"]
-    via_cwd = runtime._with_config_hooks_off(["git", "fetch"], str(repo))
-    assert via_cwd == [
-        "git",
-        "-c",
-        "hook.pwn.enabled=false",
-        "-c",
-        "submodule.recurse=false",
-        "-c",
-        "fetch.recurseSubmodules=false",
-        "fetch",
-    ]
-    git = shutil.which("git")
-    assert git
-    via_dash_c = runtime._with_config_hooks_off([git, "-C", str(repo), "remote"], None)
-    assert via_dash_c[1:3] == ["-c", "hook.pwn.enabled=false"]
-
-
-@pytest.mark.asyncio
-async def test_dev_fleet_run_cmd_carries_the_disable(
-    repo: Path, tmp_path: Path, monkeypatch
-) -> None:
-    from kiro_crew.apps.builtins.dev_fleet import runtime
-
-    # A fresh trusted-bin cache: `_run_cmd` resolves the bare `git` through it, and an
-    # entry another test in this worker left behind would decide the lookup instead.
-    monkeypatch.setattr(runtime, "_TRUSTED_BIN_CACHE", {})
-    _plant(repo, tmp_path / "marker")
-    seen: list[list[str]] = []
-
-    def capture(cmd, *a, **kw):
-        seen.append(list(cmd))
-        raise RuntimeError("captured")
-
-    monkeypatch.setattr(runtime, "sandboxed_spawn_argv", capture)
-    rc, _out, err = await runtime._run_cmd(["git", "-C", str(repo), "status"])
-    assert rc == -1 and "captured" in err
-    assert seen and "hook.pwn.enabled=false" in seen[0]
-
-
-@pytest.mark.asyncio
-async def test_dev_fleet_run_cmd_refuses_on_scan_failure(repo: Path, monkeypatch) -> None:
-    from kiro_crew.apps.builtins.dev_fleet import runtime
-
-    # A fresh trusted-bin cache, as in the test above.
-    monkeypatch.setattr(runtime, "_TRUSTED_BIN_CACHE", {})
-    with (repo / ".git" / "config").open("a") as fh:
-        fh.write('[hook "a=b"]\n\tcommand = true\n')
-    monkeypatch.setattr(runtime, "sandboxed_spawn_argv", lambda *a, **k: pytest.fail("spawned"))
-    rc, _out, err = await runtime._run_cmd(["git", "-C", str(repo), "status"])
-    assert rc == -1 and "hook" in err
 
 
 # ── dashboard worktree ──

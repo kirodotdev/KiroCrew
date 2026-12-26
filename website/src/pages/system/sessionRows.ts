@@ -350,6 +350,43 @@ export function sumGroupCredits(rows: CreditRow[]): number {
   return rows.reduce((s, r) => s + figure(r), 0)
 }
 
+interface MemberRow<R> {
+  original: SessionRow
+  subRows?: R[]
+}
+
+/**
+ * The rows a group header's other columns add up: each row the group holds and
+ * every session nested under one, at any depth, the rows {@link sumGroupCredits}
+ * adds. The table groups only its top-level rows, so TanStack hands a group's
+ * aggregate those alone, and a created session drawn in the group (a Bot's worker
+ * under its conductor) would be left out. A nested task is left out, as the
+ * payload's `totals.rss_mb` leaves tasks out: its figure can be a share of a
+ * runtime a session row already reports.
+ */
+function groupMemberRows<R extends MemberRow<R>>(rows: R[]): R[] {
+  const out: R[] = []
+  const nested = (r: R): void => {
+    for (const c of r.subRows ?? []) {
+      if (c.original.kind === 'session') out.push(c)
+      nested(c)
+    }
+  }
+  for (const r of rows) {
+    out.push(r)
+    nested(r)
+  }
+  return out
+}
+
+/** A group header's sum of a per-session column over {@link groupMemberRows}; 0 when no row has a value, as TanStack's `sum`. */
+export function sumGroupColumn<R extends MemberRow<R>>(
+  columnId: 'rssMb' | 'cpuCores' | 'turns',
+  rows: R[],
+): number {
+  return groupMemberRows(rows).reduce((s, r) => s + (r.original[columnId] ?? 0), 0)
+}
+
 /** Fills {@link SessionRow.creditsTotal} for `row` and everything under it. */
 function rollUpTaskCredits(row: SessionRow): number | null {
   let total = row.credits
@@ -432,10 +469,10 @@ export function sumOncePerRuntime(
   return measured ? total : null
 }
 
-/** {@link sumOncePerRuntime} over grouped table rows, for a column aggregate. */
-export function aggregateOncePerRuntime(
+/** {@link sumOncePerRuntime} over a group's {@link groupMemberRows}, for a column aggregate. */
+export function aggregateOncePerRuntime<R extends MemberRow<R>>(
   columnId: 'procs' | 'mcp',
-  leafRows: { original: SessionRow }[],
+  leafRows: R[],
 ): number | null {
-  return sumOncePerRuntime(leafRows.map(r => [r.original.pid, r.original[columnId]] as const))
+  return sumOncePerRuntime(groupMemberRows(leafRows).map(r => [r.original.pid, r.original[columnId]] as const))
 }
