@@ -140,11 +140,15 @@ test("windowsListenPids rejects netstat errors and timeouts", async () => {
   );
 });
 
+function codeUnits(text) {
+  return text.split("").map((unit) => unit.charCodeAt(0)).join(" ") + "\r\n";
+}
+
 test("windowsProcessCommand prefers PowerShell command-line output", async () => {
   const calls = [];
   const execFileFn = (command, args, options, callback) => {
     calls.push({ command, args, options });
-    callback(null, '"C:\\Program Files\\KiroCrew\\kirocrew.exe" gateway\r\n');
+    callback(null, codeUnits('"C:\\Program Files\\KiroCrew\\kirocrew.exe" gateway'));
   };
   const command = await windowsProcessCommand(4242, {
     execFileFn,
@@ -157,20 +161,45 @@ test("windowsProcessCommand prefers PowerShell command-line output", async () =>
   assert.match(calls[0].args.at(-1), /ExecutablePath/);
 });
 
-test("windowsProcessCommand asks PowerShell for UTF-8 output without a BOM", async () => {
+test("windowsProcessCommand reads a non-ASCII path from UTF-16 code units", async () => {
+  const path = '"C:\\Users\\José\\AppData\\Local\\Programs\\KiroCrew\\kirocrew.exe" gateway \u{1F600}';
+  const execFileFn = (_command, _args, _options, callback) => callback(null, codeUnits(path));
+  assert.strictEqual(await windowsProcessCommand(4242, { execFileFn, tools: TEST_TOOLS }), path);
+});
+
+test("windowsProcessCommand's script omits Console and UTF8Encoding", async () => {
   const calls = [];
-  const execFileFn = (command, args, options, callback) => {
-    calls.push({ command, args });
-    callback(null, '"C:\\Users\\José\\AppData\\Local\\Programs\\KiroCrew\\kirocrew.exe" gateway\r\n');
+  const execFileFn = (command, args, _options, callback) => {
+    calls.push({ args });
+    callback(null, codeUnits("x"));
   };
-  const command = await windowsProcessCommand(4242, { execFileFn, tools: TEST_TOOLS });
-  const script = calls[0].args.at(-1);
-  assert.match(
-    script,
-    /^\[Console\]::OutputEncoding = \[System\.Text\.UTF8Encoding\]::new\(\$false\); /,
-    "the encoding is set before anything is written",
+  await windowsProcessCommand(4242, { execFileFn, tools: TEST_TOOLS });
+  assert.doesNotMatch(calls[0].args.at(-1), /\[Console\]|UTF8Encoding/);
+});
+
+test("windowsProcessCommand falls back to WMIC when PowerShell prints text", async () => {
+  const calls = [];
+  const execFileFn = (command, _args, _options, callback) => {
+    calls.push(command);
+    if (command === TEST_TOOLS.powershell) {
+      callback(null, "Cannot invoke method. Method invocation is supported only on core types.\r\n");
+      return;
+    }
+    callback(null, "ExecutablePath=C:\\k.exe\r\nCommandLine=k gateway\r\n");
+  };
+  assert.strictEqual(
+    await windowsProcessCommand(4242, { execFileFn, tools: TEST_TOOLS }),
+    '"C:\\k.exe" k gateway'
   );
-  assert.strictEqual(command, '"C:\\Users\\José\\AppData\\Local\\Programs\\KiroCrew\\kirocrew.exe" gateway');
+  assert.deepStrictEqual(calls, [TEST_TOOLS.powershell, TEST_TOOLS.wmic]);
+});
+
+test("a lone surrogate code unit reads as the replacement character", async () => {
+  const execFileFn = (_command, _args, _options, callback) => callback(null, "107 55357 107\r\n");
+  assert.strictEqual(
+    await windowsProcessCommand(4242, { execFileFn, tools: TEST_TOOLS }),
+    "k\uFFFDk"
+  );
 });
 
 test("windowsProcessCommand's PowerShell script runs no cmdlet", async () => {
@@ -179,18 +208,17 @@ test("windowsProcessCommand's PowerShell script runs no cmdlet", async () => {
   const calls = [];
   const execFileFn = (command, args, options, callback) => {
     calls.push({ args });
-    callback(null, '"C:\\Program Files\\KiroCrew\\kirocrew.exe" gateway\r\n');
+    callback(null, codeUnits('"C:\\Program Files\\KiroCrew\\kirocrew.exe" gateway'));
   };
   await windowsProcessCommand(4242, { execFileFn, tools: TEST_TOOLS });
   // The whole script is pinned: PowerShell names are case-insensitive and
   // have aliases, so no pattern can prove a cmdlet is absent.
   assert.strictEqual(
     calls[0].args.at(-1),
-    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
-      + "foreach ($p in ([wmisearcher]'SELECT ExecutablePath, CommandLine FROM Win32_Process "
+    "foreach ($p in ([wmisearcher]'SELECT ExecutablePath, CommandLine FROM Win32_Process "
       + "WHERE ProcessId = 4242').Get()) { "
       + "if ($p.ExecutablePath) { "
-      + "[Console]::Out.Write(('\"' + $p.ExecutablePath + '\" ' + $p.CommandLine).Trim()) } }"
+      + "[int[]][char[]](('\"' + $p.ExecutablePath + '\" ' + $p.CommandLine).Trim()) -join ' ' } }"
   );
 });
 

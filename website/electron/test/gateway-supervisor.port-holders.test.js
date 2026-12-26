@@ -26,6 +26,10 @@ const {
 const PROD_VERSION = "0.7.0";
 const NIGHTLY_VERSION = "0.7.0-nightly.20260919";
 
+function codeUnits(text) {
+  return text.split("").map((unit) => unit.charCodeAt(0)).join(" ") + "\r\n";
+}
+
 function windowsOwnerExecFile(state) {
   return (file, args, options, callback) => {
     const tool = String(file).toLowerCase();
@@ -40,7 +44,11 @@ function windowsOwnerExecFile(state) {
         : "", "");
       return;
     }
-    if (tool.includes("powershell") || tool.includes("wmic")) {
+    if (tool.includes("powershell")) {
+      callback(null, codeUnits(state.command ?? OWN_GATEWAY_COMMAND), "");
+      return;
+    }
+    if (tool.includes("wmic")) {
       callback(null, state.command ?? OWN_GATEWAY_COMMAND, "");
       return;
     }
