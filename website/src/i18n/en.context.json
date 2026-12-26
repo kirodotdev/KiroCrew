@@ -184,6 +184,7 @@
     "components.changeCards.memory_new": "Small label before a memory's replacement text on a bot's memory cleanup card row that edits it; means 'the text it will have after Apply'.",
     "components.changeCards.memory_now": "Small label before a memory's current text on a bot's memory cleanup card row that edits it; means 'the text as it is today'.",
     "components.changeCards.reason_why": "Label of the row on an MCP server change card that shows why the agent asks for the change; a noun heading meaning 'reason', not a question.",
+    "components.changeCards.risk_code_exec_on": "Warning on a card that asks to attach a machine. {{machine}} is that machine's user@host, where the app's pod will run, not the computer the reader is using.",
     "components.chatHistorySearch.counts_error": "Short note in a chat's history search panel when the per-tab match counts could not be read; the results list itself still works.",
     "components.chatHistorySearch.role_agent": "Speaker name on a search result in a session chat's history search window, for a message the agent wrote. A bot's own chat shows the bot's name instead.",
     "components.chatHistorySearch.role_you": "Speaker name on a search result in a chat's history search window, for a message the person using the app wrote. Second person, like 'You'.",

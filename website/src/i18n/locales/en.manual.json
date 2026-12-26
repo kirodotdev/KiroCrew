@@ -4427,6 +4427,7 @@
       "result_undone": "Restored: {{title}}",
       "retry": "Try again",
       "risk_code_exec": "This runs third-party code on this machine.",
+      "risk_code_exec_on": "This runs third-party code on {{machine}}.",
       "risk_widen": "This lets bots do more without asking you.",
       "risk_widen_import": "This bot will use {{servers}} without asking you.",
       "risk_widen_ack": "I understand this widens permissions",

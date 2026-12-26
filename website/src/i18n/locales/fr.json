@@ -7909,6 +7909,7 @@
       "result_undone": "Restauré : {{title}}",
       "retry": "Réessayer",
       "risk_code_exec": "Ceci exécute du code tiers sur cette machine.",
+      "risk_code_exec_on": "Ceci exécute du code tiers sur {{machine}}.",
       "risk_widen": "Ceci permet aux Bots de faire plus sans te demander.",
       "risk_widen_import": "Ce Bot utilisera {{servers}} sans te demander.",
       "risk_widen_ack": "Je comprends que cela élargit les autorisations",

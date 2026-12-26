@@ -7770,6 +7770,7 @@
       "result_undone": "Wiederhergestellt: {{title}}",
       "retry": "Erneut versuchen",
       "risk_code_exec": "Damit läuft Code von Drittanbietern auf diesem Rechner.",
+      "risk_code_exec_on": "Damit läuft Code von Drittanbietern auf {{machine}}.",
       "risk_widen": "Damit dürfen Bots mehr tun, ohne dich zu fragen.",
       "risk_widen_import": "Dieser Bot nutzt {{servers}}, ohne dich zu fragen.",
       "risk_widen_ack": "Mir ist klar, dass das Berechtigungen erweitert",

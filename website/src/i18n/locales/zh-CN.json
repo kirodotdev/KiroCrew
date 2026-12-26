@@ -7631,6 +7631,7 @@
       "result_undone": "已恢复：{{title}}",
       "retry": "重试",
       "risk_code_exec": "这会在本机运行第三方代码。",
+      "risk_code_exec_on": "这会在 {{machine}} 上运行第三方代码。",
       "risk_widen": "这会让 Bot 不经询问就能做更多事。",
       "risk_widen_import": "这个 Bot 会不经询问就使用 {{servers}}。",
       "risk_widen_ack": "我了解这会放宽权限",

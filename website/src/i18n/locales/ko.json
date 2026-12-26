@@ -7631,6 +7631,7 @@
       "result_undone": "복원됨: {{title}}",
       "retry": "다시 시도",
       "risk_code_exec": "이 컴퓨터에서 서드파티 코드를 실행합니다.",
+      "risk_code_exec_on": "{{machine}}에서 서드파티 코드를 실행합니다.",
       "risk_widen": "Bot이 묻지 않고 할 수 있는 일이 늘어납니다.",
       "risk_widen_import": "이 Bot은 묻지 않고 {{servers}}을(를) 사용합니다.",
       "risk_widen_ack": "권한이 넓어진다는 것을 이해했습니다",

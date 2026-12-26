@@ -7909,6 +7909,7 @@
       "result_undone": "Ripristinato: {{title}}",
       "retry": "Riprova",
       "risk_code_exec": "Questo esegue codice di terze parti su questa macchina.",
+      "risk_code_exec_on": "Questo esegue codice di terze parti su {{machine}}.",
       "risk_widen": "Questo permette ai Bot di fare di più senza chiederti.",
       "risk_widen_import": "Questo Bot userà {{servers}} senza chiederti.",
       "risk_widen_ack": "Ho capito che questo amplia i permessi",

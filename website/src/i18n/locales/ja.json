@@ -7631,6 +7631,7 @@
       "result_undone": "元に戻しました：{{title}}",
       "retry": "再試行",
       "risk_code_exec": "このマシンでサードパーティのコードを実行します。",
+      "risk_code_exec_on": "{{machine}} でサードパーティのコードを実行します。",
       "risk_widen": "Bot が確認なしでできることが増えます。",
       "risk_widen_import": "この Bot は確認なしで {{servers}} を使います。",
       "risk_widen_ack": "権限が広がることを理解しました",
