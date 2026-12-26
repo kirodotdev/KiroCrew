@@ -18,7 +18,8 @@ The input the key sits in decides how the value is read:
   ``*``), separator ``=`` or ``:``; ``KEY=value`` glued after a blank, ``;``, ``&``,
   ``|``, ``(``, ``,``, a quote, ``[`` or ``{``, or after ``:`` (a log line's
   ``LEVEL:logger:`` lead), an unquoted value only, which also ends at a ``:`` (after
-  PowerShell's ``$env:`` drive a quoted one too, read as after ``export``);
+  PowerShell's ``$env:`` drive a quoted one too, read as after ``export``, also with up
+  to :data:`LEAD_MAX` blanks on either side of the ``=``);
   ``KEY = value`` after a blank on a longer line; or, for a gate that reads a fixed
   shape (``aws_secret_40``, ``b64_run``), ``KEY: value`` or ``KEY=value`` anywhere on a
   line (a table cell ``| *SecretAccessKey:* ...``, a URL query, an HTML element's text
@@ -249,11 +250,11 @@ class _Reader:
             raise _More
         return ""
 
-    def blanks(self, j: int, at_least: int = 0) -> int | None:
+    def blanks(self, j: int, at_least: int = 0, limit: int = MAX_BLANKS) -> int | None:
         k = j
         while self.at(k) in _BLANKS and self.at(k) != "":
             k += 1
-            if k - j > MAX_BLANKS:
+            if k - j > limit:
                 return None
         return k if k - j >= at_least else None
 
@@ -1048,25 +1049,32 @@ def _one_scoped_variable(rd: _Reader, vs: int, closer: str) -> bool:
     return _closes(rd, e, closer)
 
 
-def _quoted_on_the_env_drive(rd: _Reader, ks: int, ke: int) -> bool:
+def _on_the_env_drive(text: str, ks: int) -> bool:
+    """Whether the ``:`` before the key at *ks* ends PowerShell's ``$env`` drive
+    (``$Env``, ``$ENV``)."""
+    return ks >= 5 and ascii_lower(text[ks - 5 : ks - 1]) == "$env"
+
+
+def _quoted_on_the_env_drive(rd: _Reader, ks: int, vs: int) -> bool:
     """Whether the ``:`` before a key ends PowerShell's ``$env`` drive (``$Env``, ``$ENV``)
-    and the value after its ``=`` opens with ``'``, ``"`` or ``\\"`` (``$env:API_KEY='...'``),
-    to be read as after ``export``; not when the drive's string closes right after the ``=``
-    or the value's opening quote (``"$env:PASSWORD=" + pw``, ``"$env:API_KEY='" + key``), nor
-    for a double-quoted whole scoped variable such as ``"$env:OTHER"``, which is not read."""
+    and the value at *vs*, after the ``=``, opens with ``'``, ``"`` or ``\\"``
+    (``$env:API_KEY='...'``), to be read as after ``export``; not when the drive's string
+    closes where the value opens or right after its opening quote (``"$env:PASSWORD=" + pw``,
+    ``"$env:API_KEY='" + key``), nor for a double-quoted whole scoped variable such as
+    ``"$env:OTHER"``, which is not read."""
     ds = ks - 5
-    if ds < 0 or ascii_lower(rd.text[ds : ks - 1]) != "$env":
+    if not _on_the_env_drive(rd.text, ks):
         return False
-    after = rd.at(ke + 1)
-    if after == "\\" and rd.at(ke + 2) == '"':
+    after = rd.at(vs)
+    if after == "\\" and rd.at(vs + 1) == '"':
         opener = '\\"'
     elif after in ("'", '"'):
         opener = after
     else:
         return False
-    if opener != "'" and _one_scoped_variable(rd, ke + 1 + len(opener), opener):
+    if opener != "'" and _one_scoped_variable(rd, vs + len(opener), opener):
         return False
-    ends = (ke, ke + len(opener))
+    ends = (vs - 1, vs - 1 + len(opener))
     return not ds or not any(_closes_its_string(rd.text, ds, e, rd.text[ds - 1]) for e in ends)
 
 
@@ -1160,7 +1168,7 @@ def _read_input(
         and not (
             prev == ":"
             and (rd.at(ke + 1) in _AFTER_COLON_UNREAD or _ends_a_group_opener(text, ks))
-            and not _quoted_on_the_env_drive(rd, ks, ke)
+            and not _quoted_on_the_env_drive(rd, ks, ke + 1)
         )
         and not _closes_its_string(text, ks, ke, prev)
     ):
@@ -1170,6 +1178,14 @@ def _read_input(
             return found
         # No value glued to the ``=``: the later readers (``KEY = value``, a fixed-shape
         # ``KEY=`` mid-line) still get their turn.
+    # ``$env:KEY = '...'``: blanks on either side of the drive's ``=``, each side read on its
+    # own, and the quoted value then read as its glued twin (``$env:KEY='...'``) is. The drive
+    # is checked first, so another ``:``-led key reads no blank (``ERROR:db:password = ...``).
+    if prev == ":" and _on_the_env_drive(text, ks):
+        j = rd.blanks(ke, limit=LEAD_MAX)
+        k = rd.blanks(j + 1, limit=LEAD_MAX) if j is not None and rd.at(j) == "=" else None
+        if k is not None and k > ke + 1 and _quoted_on_the_env_drive(rd, ks, k):
+            return _value_after_sep(rd, k, gate, key, _AFTER_COLON)
     # ``aws configure set <key> <value>``: the CLI's own way to write a key.
     if prev in _BLANKS and prev and text[max(0, ks - 64) : ks].rstrip().endswith("configure set"):
         j = rd.blanks(ke, at_least=1)
