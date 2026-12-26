@@ -691,6 +691,19 @@ async def api_portability_import(request: web.Request) -> web.Response:
             error=str(e),
         )
         return web.json_response({"ok": False, "code": code, "error": str(e)}, status=409)
+    except pinned_fs.PinnedPathRefusal as e:
+        # A file in the data home could not be replaced safely; the sentence says which one and
+        # what to do, as `kirocrew restore` prints it.
+        logger.warning("Import refused: %s", e)
+        _sel().log_api_access(
+            caller=caller,
+            operation="portability.import",
+            outcome="denied",
+            error=str(e),
+        )
+        return web.json_response(
+            {"ok": False, "code": "import_path_refused", "error": str(e)}, status=409
+        )
     except Exception as e:
         logger.exception("Import failed")
         _sel().log_api_access(

@@ -222,8 +222,23 @@ nobody approved. So an endorsed copy that cannot be read is made readable where 
 judged and changed through one open handle on Linux. Anything else there refuses the restore, and so
 does a folder, a pipe, a link that leads to one, or a link to a file that is not there at `config.json`.
 `test_no_restore_leaves_a_name_empty` and `test_no_other_write_leaves_a_name_empty` watch every rename,
-unlink and link. A snapshot restore and a **Replace** import are not such writes: they move the old file
-to their own backup folder before they install the new one.
+unlink and link. A snapshot restore and a **Replace** import do not go through `endorsing`, and keep the
+same rule for `config.json` and `config.local.json` (`settings_swap.py`): under the config lock they stage
+the new file, copy the old one to their own backup folder (on Windows with its access list and read-only mark), sync both
+folders, then rename the new one over it. A failed restore renames the old one back over it and keeps what
+it replaces as `<name>.replaced` in the backup folder, because that can hold a save made since. A file that
+only fills a free name never replaces one that appears meanwhile. A save that waited for the lock looks
+again at which file a symlinked `config.json` leads to (`_locked_target`), since a restore puts a file in
+the place of the link. An old file that other accounts may use, or that cannot be copied (unreadable, two names, a full disk), gets a second
+name in the backup folder instead, so nobody's access to it changes. A shared one is never copied. On macOS the backup folder's own access list is
+cleared before a copy, which would take grants from it. One that can have
+neither is kept, and the restore is refused and says
+to move it away (`import_path_refused` in the dashboard). A file that another program writes while the old
+one is copied is kept, and the restore is refused; one that ignores the config lock and writes after that
+check, before the rename, is overwritten, as in every save. A process
+killed at any step leaves the old file or the new one, whole
+(`test_snapshot_replace_config_never_absent.py`). The one exception is a Windows junction or folder link at
+the name: it leads to a folder, so no settings were read through it, and it is moved aside first.
 
 The history folder must be this account's own (`_own_folder`): a real folder, no link or junction, and
 on POSIX with this account as its owner; its mode then goes back to 0700. Windows gives no owner id to
@@ -6342,6 +6357,13 @@ add; readers of copies (the pod seed and export bundles) and `agent._load_json` 
 `user_json.strip_utf8_bom` directly. Writers emit plain UTF-8, so a locked write
 removes the mark. `test/test_config_json_bom.py` walks the source by AST and
 allows a direct read of the live files only inside `read_config_text`.
+
+A file nested too deep to parse raises `json.JSONDecodeError` in `read_config_text` and
+`read_endorsed_config_text`, not the `RecursionError` of `json.loads`. So every reader gives it the
+answer it has for a half-written file (`test/test_config_too_deep_readers.py` compares the two for each),
+and a new reader needs nothing of its own. `any_depth=True` returns the text all the same. It is for a
+caller that catches `RecursionError` where it parses (the load, the agent spec builder, the governance
+scan) or that hands the text to the owner to repair (`kirocrew config edit`); the same test names them all.
 
 A file that is not UTF-8 raises `resolution.ConfigNotUtf8Error` there, a
 `UnicodeDecodeError` whose text is the path, the line and column of the first byte
