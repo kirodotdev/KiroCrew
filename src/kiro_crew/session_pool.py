@@ -39,6 +39,21 @@ ProviderFactory = Callable[..., LLMProvider]
 KillProvider = Callable[[LLMProvider], None]
 
 
+async def discard_taken(owner: Any, taken: list[Any], context: str) -> None:
+    """Discard every provider in *taken*; on an interruption, hard-kill the rest.
+
+    They have left the queue, so no later health sweep, drain or shutdown would
+    find them.
+    """
+    for index, provider in enumerate(taken):
+        try:
+            await owner._discard_pool_provider(provider, context)
+        except BaseException:
+            for remaining in taken[index + 1 :]:
+                owner._dispatch_hard_kill(remaining)
+            raise
+
+
 def pool_kiro_agent(cfg: Any) -> str:
     """The kiro agent the warm pool prewarms and claims for, as a session names it.
 
@@ -633,10 +648,14 @@ class WarmSessionPool:
             pid,
         )
         try:
-            await asyncio.get_running_loop().run_in_executor(
-                self._deps.get_subprocess_executor(),
-                self._deps.get_sync_kill_provider(),
-                provider,
+            # Shielded: a cancel that lands while the kill waits for a free worker
+            # still propagates, but the queued kill stays queued and runs.
+            await asyncio.shield(
+                asyncio.get_running_loop().run_in_executor(
+                    self._deps.get_subprocess_executor(),
+                    self._deps.get_sync_kill_provider(),
+                    provider,
+                )
             )
         except Exception:
             # Batch callers must continue to later providers even if one
@@ -922,8 +941,7 @@ class WarmSessionPool:
             try:
                 for entry in healthy:
                     self._warm_pool.put_nowait(entry)
-                for provider in to_shutdown:
-                    await self._owner._discard_pool_provider(provider, "Pool health discard")
+                await discard_taken(self._owner, to_shutdown, "Pool health discard")
             finally:
                 self._pool_sweep_pids.clear()
 
@@ -985,7 +1003,7 @@ class WarmSessionPool:
                     keep.append((provider, spawn_time))
             for entry in keep:
                 self._warm_pool.put_nowait(entry)
-            for provider in drop:
+            for index, provider in enumerate(drop):
                 try:
                     await provider.shutdown()
                 except Exception:
@@ -994,6 +1012,12 @@ class WarmSessionPool:
                         exc_info=True,
                     )
                     complete = False
+                except BaseException:
+                    # This provider and the rest have left the queue: no later drain or
+                    # shutdown would find them.
+                    for abandoned in drop[index:]:
+                        self._owner._dispatch_hard_kill(abandoned)
+                    raise
         if drop:
             self._deps.logger.info(
                 "Discarded %d pooled provider(s) started under the previous account",
