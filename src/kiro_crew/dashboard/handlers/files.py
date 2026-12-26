@@ -247,6 +247,7 @@ from kiro_crew.dashboard.file_api.pinned_io import (  # noqa: F401
     _batch_stall_path,
     _CheckedFile,
     _classify_request_paths,
+    _extended_length_path,
     _file_write_blocking,
     _holds_text,
     _is_live_memory_store_file,
