@@ -11,9 +11,16 @@ import pytest
 from kiro_crew.artifact_store import dashboard_package as pkg
 from kiro_crew.artifact_store.model import ArtifactValidationError
 from kiro_crew.dashboard import page_summaries
+
+
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+
+def _NO_AUDIT(_summary: Any, _on: bool) -> None:
+    """The security log, which these tests do not look at."""
+
 
 #: The real model step, before ``wired`` stubs it.
 _REAL_SUMMARIZE = page_summaries._summarize
@@ -150,7 +157,7 @@ def test_no_call_is_sent_before_the_owner_turns_a_summary_on(wired, monkeypatch)
     wired["latest"]["ci"] = {"data": {"state": "green"}}
     assert _tick() == 0 and wired["calls"] == [] and _booked() == []
     assert "records" not in wired
-    page_summaries.turn_on("ada-bot", page_summaries.definition_digest(SUMMARY))
+    page_summaries.turn_on("ada-bot", page_summaries.definition_digest(SUMMARY), audit=_NO_AUDIT)
     assert _tick() == 1 and len(wired["calls"]) == 1
     # A new prompt is another summary: off until it is turned on in its turn.
     shorter = {**SUMMARY, "prompt": "Say it shorter."}
@@ -158,7 +165,7 @@ def test_no_call_is_sent_before_the_owner_turns_a_summary_on(wired, monkeypatch)
     wired["latest"]["ci"] = {"data": {"state": "red"}}
     # No call for it; the earlier definition's answer is cleared, not left as its own.
     assert _tick() == 1 and len(wired["calls"]) == 1 and wired["records"][-1] == ""
-    page_summaries.turn_on("ada-bot", page_summaries.definition_digest(shorter))
+    page_summaries.turn_on("ada-bot", page_summaries.definition_digest(shorter), audit=_NO_AUDIT)
     assert _tick() == 1 and len(wired["calls"]) == 2
     # Only the page in force's definitions are kept.
     assert page_summaries.turned_on("ada-bot") == {page_summaries.definition_digest(shorter)}
@@ -1109,7 +1116,7 @@ def test_a_yes_to_a_definition_the_page_no_longer_holds_turns_nothing_on(
     shorter = {**SUMMARY, "prompt": "Say it shorter."}
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [shorter])
     shown = page_summaries.definition_digest(SUMMARY)
-    assert page_summaries.turn_on("ada-bot", shown) is None
+    assert page_summaries.turn_on("ada-bot", shown, audit=_NO_AUDIT) is None
     assert page_summaries.turned_on("ada-bot") == frozenset()
 
 
@@ -1195,11 +1202,11 @@ def test_a_turned_on_list_that_cannot_be_read_is_left_alone_by_a_toggle(
     monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: path)
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [SUMMARY])
     digest = page_summaries.definition_digest(SUMMARY)
-    assert page_summaries.turn_on("ada-bot", digest) is not None  # missing: empty
+    assert page_summaries.turn_on("ada-bot", digest, audit=_NO_AUDIT) is not None  # missing: empty
     for bad in ("{not json", '{"a": 1}'):
         path.write_text(bad, encoding="utf-8")
         with pytest.raises(page_summaries.TurnedOnUnreadable):
-            page_summaries.turn_on("ada-bot", digest, on=False)
+            page_summaries.turn_on("ada-bot", digest, on=False, audit=_NO_AUDIT)
         assert path.read_text(encoding="utf-8") == bad
 
 
@@ -1209,8 +1216,8 @@ def test_a_summary_is_turned_on_and_off_by_its_definition_alone(monkeypatch, tmp
     monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: tmp_path / "on.json")
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [SUMMARY])
     digest = page_summaries.definition_digest(SUMMARY)
-    assert page_summaries.turn_on("ada-bot", digest) == SUMMARY
-    assert page_summaries.turn_on("ada-bot", digest, on=False) == SUMMARY
+    assert page_summaries.turn_on("ada-bot", digest, audit=_NO_AUDIT) == SUMMARY
+    assert page_summaries.turn_on("ada-bot", digest, on=False, audit=_NO_AUDIT) == SUMMARY
     assert page_summaries.turned_on("ada-bot") == frozenset()
 
 
@@ -1247,10 +1254,10 @@ def test_a_turn_off_while_a_prompt_waits_for_the_send_stops_it(wired, monkeypatc
     monkeypatch.setattr(crew_pause, "root_paused", lambda _slot: False)
     digest = page_summaries.definition_digest(SUMMARY)
     page_summaries._send_gate("s1", "ada-bot", digest)
-    page_summaries.turn_on("ada-bot", digest, on=False)
+    page_summaries.turn_on("ada-bot", digest, on=False, audit=_NO_AUDIT)
     with pytest.raises(page_summaries._NotSent, match="turned the summary off"):
         page_summaries._send_gate("s1", "ada-bot", digest)
-    page_summaries.turn_on("ada-bot", digest)
+    page_summaries.turn_on("ada-bot", digest, audit=_NO_AUDIT)
     page_summaries._send_gate("s1", "ada-bot", digest)
 
 

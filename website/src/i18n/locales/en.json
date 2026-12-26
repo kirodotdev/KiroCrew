@@ -7101,14 +7101,15 @@
         "off_failed_updated": "{{source}} refresh was switched off after it failed · updated {{ago}}",
         "not_recording": "Refreshes are paused: Crew isn't recording page data right now.",
         "bot_paused": "Refreshes are paused while this Bot is paused.",
-        "summary_off": "Summary {{source}} is off",
-        "summary_off_teammate": "Summary {{source}} is off · the Crew's owner turns it on",
+        "summary_off": "“{{source}}” summary is off",
+        "summary_off_teammate": "“{{source}}” summary is off · the Crew's owner turns it on",
         "summary_turn_on": "Turn on",
-        "summary_on": "Summary {{source}} is on",
+        "summary_on": "“{{source}}” summary is on",
         "summary_turn_off": "Turn off",
         "summary_definition": "Reads {{sources}}: “{{prompt}}”",
-        "summary_refused": "Summary {{source}} is blocked by the security policy.",
-        "summary_turn_on_explain": "Writes a short text about {{sources}} when they change. Uses model credits, at most {{calls}} times a day. You can turn it off again."
+        "summary_refused": "“{{source}}” summary is blocked by the security policy and not running",
+        "summary_cost": "Uses model credits: up to {{calls}} calls a day.",
+        "summary_turn_on_tip": "Writes a short text about {{sources}} when they change."
       }
     },
     "migrationPage": {

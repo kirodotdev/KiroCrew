@@ -1002,7 +1002,9 @@ def test_the_state_read_lists_each_summary_with_its_definition_and_whether_it_is
         }
     ]
     assert body["summary_calls_a_day"] == 576
-    page_summaries.turn_on("ada-bot", page_summaries.definition_digest(_ON_SUMMARY))
+    page_summaries.turn_on(
+        "ada-bot", page_summaries.definition_digest(_ON_SUMMARY), audit=lambda *_a: None
+    )
     assert [s["on"] for s in _read({"state": SimpleNamespace(crons=_Crons())})[1]["summaries"]] == [
         True
     ]
@@ -1087,3 +1089,71 @@ def test_a_toggle_queues_a_summary_pass_at_once(monkeypatch, tmp_path) -> None:
     assert queued == [("ada-bot", "ada", "slot-ada")] * 2
     assert _summary_on(app, {"digest": "0" * 32})[0] == 409
     assert len(queued) == 2  # nothing changed: nothing queued
+
+
+class _Sel:
+    """The security log: a critical write that fails raises, as the real one does."""
+
+    def __init__(self, fails: bool, path: Any) -> None:
+        self.fails, self.path, self.rows = fails, path, []
+
+    def log_api_access(self, **row: Any) -> None:
+        on_file = self.path.read_text(encoding="utf-8") if self.path.exists() else ""
+        self.rows.append({**row, "list_at_write": on_file})
+        if self.fails and row.get("critical"):
+            raise OSError("the security log cannot be written")
+
+
+def _toggle_world(monkeypatch, tmp_path, fails: bool) -> tuple[dict[str, Any], str, Any, "_Sel"]:
+    from kiro_crew import sel as sel_module
+    from kiro_crew.dashboard import page_summaries
+    from kiro_crew.dashboard.handlers import source_providers
+
+    _wire(monkeypatch)
+    monkeypatch.setattr(route, "require_owner_dashboard_request", _REAL_OWNER_GATE)
+    monkeypatch.setattr(source_providers, "is_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(source_providers, "stale_owner_session_response", lambda _r: None)
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
+    path = tmp_path / "on.json"
+    monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: path)
+    monkeypatch.setattr(page_summaries, "_REVOKED", set())
+    monkeypatch.setattr(page_summaries, "schedule", lambda *_a: None)
+    log = _Sel(fails, path)
+    monkeypatch.setattr(sel_module, "sel", lambda: log)
+    return (
+        {"state": SimpleNamespace(crons=_Crons())},
+        page_summaries.definition_digest(_ON_SUMMARY),
+        path,
+        log,
+    )
+
+
+def test_a_turn_on_is_written_to_the_security_log_before_it_is_saved(monkeypatch, tmp_path) -> None:
+    app, digest, path, log = _toggle_world(monkeypatch, tmp_path, fails=False)
+    assert _summary_on(app, {"digest": digest})[0] == 200
+    assert [r["critical"] for r in log.rows] == [True]
+    assert digest not in log.rows[0]["list_at_write"]  # logged first, then saved
+    assert digest in path.read_text(encoding="utf-8")
+
+
+def test_a_turn_on_the_security_log_cannot_take_is_refused(monkeypatch, tmp_path) -> None:
+    from kiro_crew.dashboard import page_summaries
+
+    app, digest, path, _log = _toggle_world(monkeypatch, tmp_path, fails=True)
+    status, body = _summary_on(app, {"digest": digest})
+    assert (status, body["code"]) == (500, "summary_not_audited")
+    assert "security log" in body["error"]
+    assert page_summaries.turned_on("ada-bot") == frozenset()
+
+
+def test_a_turn_off_goes_through_when_the_security_log_cannot_take_it(
+    monkeypatch, tmp_path
+) -> None:
+    from kiro_crew.dashboard import page_summaries
+
+    app, digest, path, log = _toggle_world(monkeypatch, tmp_path, fails=False)
+    assert _summary_on(app, {"digest": digest})[0] == 200
+    log.fails = True
+    assert _summary_on(app, {"digest": digest, "on": False}) == (200, {"ok": True})
+    assert page_summaries.turned_on("ada-bot") == frozenset()

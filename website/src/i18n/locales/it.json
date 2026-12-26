@@ -22158,14 +22158,15 @@
         "off_failed_updated": "L’aggiornamento di {{source}} è stato disattivato dopo un errore · aggiornato {{ago}}",
         "not_recording": "Gli aggiornamenti sono in pausa: Crew non sta registrando i dati della pagina.",
         "bot_paused": "Gli aggiornamenti sono in pausa finché questo Bot è in pausa.",
-        "summary_off": "Il riepilogo {{source}} è disattivato",
-        "summary_off_teammate": "Il riepilogo {{source}} è disattivato · lo attiva il proprietario della Crew",
+        "summary_off": "Il riepilogo «{{source}}» è disattivato",
+        "summary_off_teammate": "Il riepilogo «{{source}}» è disattivato · lo attiva il proprietario della Crew",
         "summary_turn_on": "Attiva",
-        "summary_on": "Il riepilogo {{source}} è attivo",
+        "summary_on": "Il riepilogo «{{source}}» è attivo",
         "summary_turn_off": "Disattiva",
         "summary_definition": "Legge {{sources}}: «{{prompt}}»",
-        "summary_refused": "Il riepilogo {{source}} è bloccato dalla policy di sicurezza.",
-        "summary_turn_on_explain": "Scrive un breve testo su {{sources}} quando cambiano. Usa crediti del modello, al massimo {{calls}} volte al giorno. Puoi disattivarlo di nuovo."
+        "summary_refused": "Il riepilogo «{{source}}» è bloccato dalla policy di sicurezza e non viene eseguito",
+        "summary_cost": "Usa crediti del modello: fino a {{calls}} chiamate al giorno.",
+        "summary_turn_on_tip": "Scrive un breve testo su {{sources}} quando cambiano."
       }
     },
     "tasksCapacityCard": {

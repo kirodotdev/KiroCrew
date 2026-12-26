@@ -29,6 +29,7 @@ import json
 import logging
 import threading
 import time
+from collections.abc import Callable
 from typing import Any, Final
 
 logger = logging.getLogger(__name__)
@@ -144,6 +145,10 @@ class TurnedOnUnreadable(RuntimeError):
     """The turned-on list exists and cannot be read: a toggle leaves it as it is."""
 
 
+class TurnOnNotAudited(RuntimeError):
+    """The security log did not take a turn-on: nothing was turned on."""
+
+
 def _turned_on_strict(slug: str) -> frozenset[str]:
     """The turned-on list for the locked update: only a missing file is empty, so a
     toggle never writes over a list it could not read. Raises
@@ -177,11 +182,23 @@ def _yes_locked(slug: str) -> contextlib.AbstractContextManager[None]:
     return book_locked(_yes_path(slug), _YES_LOCK)
 
 
-def turn_on(slug: str, digest: str, *, on: bool = True) -> dict[str, Any] | None:
+def turn_on(
+    slug: str,
+    digest: str,
+    *,
+    on: bool = True,
+    audit: Callable[[dict[str, Any], bool], None],
+) -> dict[str, Any] | None:
     """Record the owner's yes to the summary the page in force defines as *digest* (or,
     with *on* false, take it back); the summary, or ``None``. Blocking. The digest alone
     names it: the name the bar shows is scrubbed for display. Raises
     :class:`TurnedOnUnreadable` and writes nothing when the list cannot be read.
+
+    *audit* (required: no grant is written without one) writes the security-log
+    record, under the same locks: for a turn-on BEFORE
+    the yes is saved, and one it cannot write raises :class:`TurnOnNotAudited` with
+    nothing saved, since the yes is a standing grant to spend credits; for a turn-off
+    after, and its failure is logged, never in the way of taking a grant back.
 
     Under the page's write lock, the one apply holds, so the definition checked is the
     one recorded: a prompt changed after the owner looked is not turned on by that yes.
@@ -199,18 +216,33 @@ def turn_on(slug: str, digest: str, *, on: bool = True) -> dict[str, Any] | None
         current = {definition_digest(s) for s in applied}
         saved = _turned_on_strict(slug)
         kept = saved | {digest} if on else saved - {digest}
-        if not on:
-            # Before the off is saved and answered: a prompt waiting for the send
-            # permit meanwhile is refused at the gate.
-            _REVOKED.add((slug, digest))
+        if on:
+            try:
+                audit(summary, True)
+            except Exception as exc:
+                raise TurnOnNotAudited(str(exc)) from exc
+        # Every yes this write takes away, an explicit off or one of a definition the
+        # page no longer holds, is stopped at the send gate before it is saved, so a
+        # prompt of it waiting for the send permit is not sent.
+        dropped = {(slug, d) for d in saved - (kept & current)} | (
+            set() if on else {(slug, digest)}
+        )
+        added = dropped - _REVOKED
+        _REVOKED.update(dropped)
         try:
             atomic_write(_yes_path(slug), json.dumps(sorted(kept & current)) + "\n")
         except BaseException:
-            if not on:  # not saved: the summary stays as the list says, on
-                _REVOKED.discard((slug, digest))
+            _REVOKED.difference_update(added)  # not saved: as it was before
             raise
         if on:
             _REVOKED.discard((slug, digest))
+        else:
+            try:
+                audit(summary, False)
+            except Exception:
+                logger.warning(
+                    "page summaries: a turn-off for %s was not audited", slug, exc_info=True
+                )
         return summary
 
 
@@ -724,8 +756,9 @@ def _still_wanted(
 ) -> None:
     """Raise :class:`_NotSent` unless *summary* may go to the model right now: the Crew
     Dashboard is on and the crew log records, the Bot is not paused (its pause is held
-    on *pause_key*, its DM binding's slot), the page in force has this definition, and
-    no source has a newer record than the prompt's *digest*. Blocking; the pause table
+    on *pause_key*, its DM binding's slot), the page in force has this definition, its
+    owner's yes stands and today's policy allows it, and no source has a newer record
+    than the prompt's *digest*. Blocking; the pause table
     must be loaded (:func:`_confirm_still_wanted` loads it)."""
     from kiro_crew import crew_pause
 
@@ -735,8 +768,8 @@ def _still_wanted(
         raise _NotSent("the Bot is paused")
     if slug and summary not in applied_summaries(slug):
         raise _NotSent("the page in force has another definition")
-    if slug and definition_digest(summary) not in turned_on(slug):
-        raise _NotSent("the owner has not turned this summary on")
+    if slug and not _effectively_on(slug, summary):
+        raise _NotSent("the owner has not turned this summary on, or today's policy refuses it")
     if digest:
         found = _inputs_of(summary, latest_records(slot))
         if found is None or found[1] != digest:
@@ -980,6 +1013,8 @@ def forget(slug: str) -> None:
         logger.warning("page summaries: %s's book rows could not be dropped", slug, exc_info=True)
     try:
         with _yes_locked(slug):
+            # Its yeses go with it: a prompt of one still waiting is not sent.
+            _REVOKED.update((slug, d) for d in turned_on(slug))
             _yes_path(slug).unlink(missing_ok=True)
     except Exception:
         logger.warning(

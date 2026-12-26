@@ -311,6 +311,28 @@ def _summaries(slug: str) -> list[dict[str, Any]]:
     ]
 
 
+def _summary_audit(request: web.Request, slug: str) -> Any:
+    """The security-log write for a toggle, run by ``turn_on`` under its locks, off the
+    loop: as the owner's, with the definition it is to. Critical, so a write that
+    fails raises; ``turn_on`` refuses a turn-on on it and lets a turn-off through."""
+    caller = str(request.get("user") or "unknown")
+
+    def audit(summary: dict[str, Any], on: bool) -> None:
+        from kiro_crew.sel import sel as _sel
+
+        digest = page_summaries.definition_digest(summary)
+        _sel().log_api_access(
+            caller=caller,
+            operation="members.dashboard_summary_on",
+            outcome="allowed",
+            source="dashboard",
+            resources=f"{slug}:{_scrub(str(summary['name']))}:{digest}:{'on' if on else 'off'}",
+            critical=True,
+        )
+
+    return audit
+
+
 async def api_member_dashboard_summary_on(request: web.Request) -> web.Response:
     """POST /api/members/{slug}/dashboard/summaries/on?member=<name> -- the owner's yes
     to one summary, ``{"digest"}``, or its withdrawal with ``"on": false``: the
@@ -355,7 +377,18 @@ async def api_member_dashboard_summary_on(request: web.Request) -> web.Response:
     from kiro_crew.dashboard_templates import instance as instance_store
 
     try:
-        summary = await asyncio.to_thread(page_summaries.turn_on, slug, digest, on=on)
+        summary = await asyncio.to_thread(
+            page_summaries.turn_on, slug, digest, on=on, audit=_summary_audit(request, slug)
+        )
+    except page_summaries.TurnOnNotAudited:
+        # A standing grant to spend credits is never given without its record.
+        return web.json_response(
+            {
+                "error": "the security log could not record this turn-on; nothing was turned on",
+                "code": "summary_not_audited",
+            },
+            status=500,
+        )
     except page_summaries.TurnedOnUnreadable:
         # Left as it is for a person to repair: a toggle over it would drop every
         # other summary's yes.
@@ -380,19 +413,6 @@ async def api_member_dashboard_summary_on(request: web.Request) -> web.Response:
             },
             status=409,
         )
-    # A standing permission to spend credits: audited as the owner's, with what it is to.
-    try:
-        from kiro_crew.sel import sel as _sel
-
-        _sel().log_api_access(
-            caller=str(request.get("user") or "unknown"),
-            operation="members.dashboard_summary_on",
-            outcome="allowed",
-            source="dashboard",
-            resources=f"{slug}:{_scrub(str(summary['name']))}:{digest}:{'on' if on else 'off'}",
-        )
-    except Exception:  # pragma: no cover - audit must never change the outcome
-        logger.debug("SEL audit for a summary turn-on failed", exc_info=True)
     # A pass at once: Turn off blanks the shown answer and Turn on runs, without waiting
     # for a Heartbeat or a refresh record.
     slot = await asyncio.to_thread(_dashboard_slot, _member, slug)

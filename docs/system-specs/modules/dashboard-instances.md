@@ -360,23 +360,28 @@ dot. Only the page in force's definitions are kept, and deleting the Bot drops t
 (`forget`). A list that cannot be read turns none on, and a toggle over it answers 500
 `summary_list_unreadable` and leaves it as it is (`_turned_on_strict`: only a missing
 file is empty), so one toggle never drops the other summaries' yes. Before the yes none
-of the summary's sources is read, noted or sent (`_run_once` filters, `_still_wanted`
-checks again before the send), and a turn-off is seen by the send gate too
+of the summary's sources is read, noted or sent (`_run_once` filters, and
+`_still_wanted` checks again once the session is had, for the owner's yes and today's
+policy both, `_effectively_on`), and a turn-off is seen by the send gate too
 (`_REVOKED`, set before the off is saved), so a prompt waiting for the send permit is
-not sent after it. That gate stays in memory: the transport calls it on the event loop
+not sent after it; so is every yes a toggle drops with a definition the page no longer
+holds, and every yes of a deleted Bot (`forget`). A failed save puts it back as it was. That gate stays in memory: the transport calls it on the event loop
 under its write lock, where no file is read. The bar's state read lists each summary
 (`summaries`): whether it is on, whether today's policy refuses it (`refused`: it does
-not run, its row reads "blocked by the security policy", and the owner keeps only the
-turn-off of a saved yes), and the sources (by the labels the age line shows) and prompt
+not run, its row reads "blocked by the security policy and not running", and the owner
+keeps only the turn-off of a saved yes), and the sources (by the labels the age line shows) and prompt
 the yes is to, scrubbed, which its row shows so the owner sees what they turn on;
-beside it `summary_calls_a_day` (576). An off summary's owner row says what turning it
-on does and what it costs, with that number, and ends in **Turn on**; an on one's ends
-in **Turn off** (`POST /api/members/{slug}/dashboard/summaries/on`, `{"digest"}`, with
+beside it `summary_calls_a_day` (576). The owner's row of a summary that is off or on
+says what it costs, with that number; an off one's **Turn on** has a tip saying what it
+writes, and an on one ends in **Turn off** (`POST /api/members/{slug}/dashboard/summaries/on`, `{"digest"}`, with
 `"on": false` to turn it off: the digest alone names the definition, since the name
 the bar shows is scrubbed; checked and saved under the page's write lock, 409
 `summary_changed` when the page holds no such definition, 503 `summary_busy` while an
 apply holds the lock; the host owner's alone as the press is: an agent and a Shared
-Crew teammate are refused, and each turn-on and turn-off is audited; a toggle that
+Crew teammate are refused. Each toggle is written to the security log under the same
+locks, off the loop (`turn_on`'s `audit`, critical): a turn-on only once its record is
+written, else 500 `summary_not_audited` with nothing saved, since the yes is a standing
+grant to spend credits; a turn-off always, its record after, logged if it fails; a toggle that
 saved queues a summary pass at once, so a turn-off blanks the field without waiting for
 a Heartbeat or a refresh record), and a teammate sees each row on or off with no button.
 

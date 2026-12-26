@@ -17,6 +17,11 @@ from test_dashboard_page_summaries import SUMMARY, _booked, _tick, wired  # noqa
 from kiro_crew.artifact_store import dashboard_summaries
 from kiro_crew.dashboard import page_summaries
 
+
+def _NO_AUDIT(_summary: Any, _on: bool) -> None:
+    """The security log, which these tests do not look at."""
+
+
 SLUG = "ada-bot"
 DIGEST = page_summaries.definition_digest(SUMMARY)
 
@@ -45,7 +50,7 @@ def _refused(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_off_then_turn_on_writes_an_answer_on_the_next_tick(wired) -> None:  # noqa: F811
     _off(wired)
     assert _tick() == 0 and "records" not in wired
-    assert page_summaries.turn_on(SLUG, DIGEST) is not None
+    assert page_summaries.turn_on(SLUG, DIGEST, audit=_NO_AUDIT) is not None
     assert _tick() == 1 and wired["records"] == ["CI is green."]
 
 
@@ -105,7 +110,7 @@ def test_refused_then_turn_on_saves_the_yes_and_runs_nothing(
 ) -> None:
     _off(wired)
     _refused(monkeypatch)
-    assert page_summaries.turn_on(SLUG, DIGEST) is not None
+    assert page_summaries.turn_on(SLUG, DIGEST, audit=_NO_AUDIT) is not None
     assert page_summaries.turned_on(SLUG) == {DIGEST}
     assert _tick() == 0 and wired["calls"] == [] and "records" not in wired
 
@@ -115,10 +120,10 @@ def test_refused_then_turn_off_takes_the_yes_back_and_blanks_the_answer(
 ) -> None:
     assert _tick() == 1
     wired["yes"] = "file"
-    page_summaries.turn_on(SLUG, DIGEST)
+    page_summaries.turn_on(SLUG, DIGEST, audit=_NO_AUDIT)
     _refused(monkeypatch)
     assert _tick() == 1 and wired["records"][-1] == ""  # refused is off: blanked
-    assert page_summaries.turn_on(SLUG, DIGEST, on=False) is not None
+    assert page_summaries.turn_on(SLUG, DIGEST, on=False, audit=_NO_AUDIT) is not None
     assert page_summaries.turned_on(SLUG) == frozenset()
 
 
@@ -178,7 +183,7 @@ def test_a_reused_name_turned_on_replaces_the_old_answer(wired, monkeypatch) -> 
     shorter = {**SUMMARY, "prompt": "Say it shorter."}
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [shorter])
     wired["yes"] = "file"
-    assert page_summaries.turn_on(SLUG, page_summaries.definition_digest(shorter)) is not None
+    assert page_summaries.turn_on(SLUG, page_summaries.definition_digest(shorter), audit=_NO_AUDIT)
     assert _tick() == 1 and len(wired["calls"]) == 2
     assert wired["records"][-1] == "CI is green."  # written for the new definition
 
@@ -187,7 +192,7 @@ def test_refused_with_a_saved_yes_runs_once_the_policy_allows_it(  # noqa: F811
     wired, monkeypatch  # noqa: F811
 ) -> None:
     _off(wired)
-    page_summaries.turn_on(SLUG, DIGEST)
+    page_summaries.turn_on(SLUG, DIGEST, audit=_NO_AUDIT)
     _refused(monkeypatch)
     assert _tick() == 0 and wired["calls"] == []
     monkeypatch.setattr(dashboard_summaries, "refused_by_policy", lambda _s: False)
@@ -224,3 +229,56 @@ def test_a_mark_is_never_pruned_from_the_book(wired) -> None:  # noqa: F811
         wired["clock"].advance(1)
         page_summaries._mark(SLUG, f"other_{i}", "h", wired["clock"].time())
     assert page_summaries._read_book()[SLUG][SUMMARY["name"]].get("shown") is True
+
+
+def test_a_policy_change_while_the_session_is_had_stops_the_send(  # noqa: F811
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    """The check once the session is had asks for both the owner's yes and today's
+    policy, so a prompt refused meanwhile is not sent."""
+    page_summaries._still_wanted(SLUG, SUMMARY, "slot-1")
+    _refused(monkeypatch)  # the policy changes while the session is had
+    with pytest.raises(page_summaries._NotSent, match="policy"):
+        page_summaries._still_wanted(SLUG, SUMMARY, "slot-1")
+
+
+def test_a_turn_on_needs_its_audit() -> None:
+    with pytest.raises(TypeError):
+        page_summaries.turn_on(SLUG, DIGEST)  # type: ignore[call-arg]
+
+
+def test_a_failed_second_turn_off_keeps_the_first_ones_stop(
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    from kiro_crew import atomic_write as atomic_write_module
+
+    page_summaries.turn_on(SLUG, DIGEST, on=False, audit=_NO_AUDIT)
+    assert (SLUG, DIGEST) in page_summaries._REVOKED
+
+    def broken(*_a: Any, **_k: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(atomic_write_module, "atomic_write", broken)
+    with pytest.raises(OSError):
+        page_summaries.turn_on(SLUG, DIGEST, on=False, audit=_NO_AUDIT)
+    assert (SLUG, DIGEST) in page_summaries._REVOKED
+
+
+def test_a_yes_dropped_with_an_old_definition_stops_its_queued_prompt(  # noqa: F811
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    """A toggle keeps only the page in force's definitions: one it drops is a
+    withdrawn yes, so a prompt of it still waiting is not sent."""
+    wired["yes"] = "file"
+    page_summaries.turn_on(SLUG, DIGEST, audit=_NO_AUDIT)
+    shorter = {**SUMMARY, "prompt": "Say it shorter."}
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [shorter])
+    page_summaries.turn_on(SLUG, page_summaries.definition_digest(shorter), audit=_NO_AUDIT)
+    assert (SLUG, DIGEST) in page_summaries._REVOKED
+
+
+def test_deleting_a_bot_stops_its_queued_prompts(wired) -> None:  # noqa: F811
+    wired["yes"] = "file"
+    page_summaries.turn_on(SLUG, DIGEST, audit=_NO_AUDIT)
+    page_summaries.forget(SLUG)
+    assert (SLUG, DIGEST) in page_summaries._REVOKED

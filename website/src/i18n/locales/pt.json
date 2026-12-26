@@ -22158,14 +22158,15 @@
         "off_failed_updated": "A atualização de {{source}} foi desativada depois de falhar · atualizado {{ago}}",
         "not_recording": "As atualizações estão em pausa: a Crew não está registrando os dados da página agora.",
         "bot_paused": "As atualizações ficam em pausa enquanto este Bot estiver pausado.",
-        "summary_off": "O resumo {{source}} está desativado",
-        "summary_off_teammate": "O resumo {{source}} está desativado · o dono da Crew o ativa",
+        "summary_off": "O resumo “{{source}}” está desativado",
+        "summary_off_teammate": "O resumo “{{source}}” está desativado · o dono da Crew o ativa",
         "summary_turn_on": "Ativar",
-        "summary_on": "O resumo {{source}} está ativado",
+        "summary_on": "O resumo “{{source}}” está ativado",
         "summary_turn_off": "Desativar",
         "summary_definition": "Lê {{sources}}: “{{prompt}}”",
-        "summary_refused": "O resumo {{source}} está bloqueado pela política de segurança.",
-        "summary_turn_on_explain": "Escreve um texto curto sobre {{sources}} quando mudam. Usa créditos do modelo, no máximo {{calls}} vezes por dia. Você pode desativá-lo novamente."
+        "summary_refused": "O resumo “{{source}}” está bloqueado pela política de segurança e não está em execução",
+        "summary_cost": "Usa créditos do modelo: até {{calls}} chamadas por dia.",
+        "summary_turn_on_tip": "Escreve um texto curto sobre {{sources}} quando eles mudam."
       }
     },
     "tasksCapacityCard": {
