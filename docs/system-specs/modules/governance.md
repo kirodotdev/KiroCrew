@@ -2478,7 +2478,7 @@ disposition:
   Preview turns it on or off, each Bot's posting asks `capabilities.messaging`,
   and a `channels` policy that would have held it, or has an entry matching
   `bot-messaging`, only logs a warning at start ([channel-host](channel-host.md), decision
-  [2026-12-25](../../decisions/2026-12-25-bot-messaging-is-a-feature-not-a-channel.md)).
+  [2026-12-26](../../decisions/2026-12-26-bot-messaging-is-a-feature-not-a-channel.md)).
   This deliberately DIVERGES from
   app-activation and `mcp_core._vet_channel_governance` (both fail open) because a
   transport is an externally-reachable network surface — deny-by-default on any
