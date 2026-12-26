@@ -160,6 +160,7 @@ const NOTICE_FAMILIES = {
   terminal_output_not_queued_secret: { role: 'notice', card: 'notice', tone: 'warn' },
   terminal_output_not_read: { role: 'notice', card: 'notice', tone: 'warn' },
   terminal_output_waiting: { role: 'notice', card: 'notice', tone: 'info' },
+  webhook_message_waiting: { role: 'notice', card: 'notice', tone: 'warn' },
   program_wake_failed: { role: 'error', card: 'error' },
 } as const satisfies Record<string, Family>
 
@@ -282,6 +283,7 @@ const COPY_KEY = {
   terminal_output_not_queued_secret: 'pages.chat.gatewayNotice.terminal_output_not_queued_secret',
   terminal_output_not_read: 'pages.chat.gatewayNotice.terminal_output_not_read',
   terminal_output_waiting: 'pages.chat.gatewayNotice.terminal_output_waiting',
+  webhook_message_waiting: 'pages.chat.gatewayNotice.webhook_message_waiting',
   program_wake_failed: 'pages.chat.gatewayNotice.program_wake_failed',
 } as const satisfies Record<GatewayNoticeToken, string>
 
@@ -719,6 +721,10 @@ const LEGACY: readonly Legacy[] = [
   {
     re: /^The agent gets this command's output with your next message\.$/u,
     token: 'terminal_output_waiting',
+  },
+  {
+    re: /^A webhook message is waiting because the webhook settings can't be read\. It runs when they can be read again\.$/u,
+    token: 'webhook_message_waiting',
   },
   {
     re: /^This bot failed your program's request \(ref: (?<ref>[^)]*)\) and won't retry\. Check what it already did, then have your program send it again\.$/u,

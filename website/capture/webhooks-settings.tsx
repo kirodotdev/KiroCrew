@@ -87,7 +87,7 @@ const view = {
 
 const field = (name: string, over = {}) => ({ name, label: name, required: false, help: '', choices: [], ...over })
 const EVENTS = field('events', { choices: ['pull_requests', 'comments', 'failed_checks'] })
-const quiet = { baseline: true, failures: 0, error_code: '', error: '', last_checked_at: NOW - 60, last_woke_at: null }
+const quiet = { baseline: true, partial: false, failures: 0, error_code: '', error: '', last_checked_at: NOW - 60, last_woke_at: null }
 const watch = (over: Partial<WatchEntry>, state: Partial<WatchEntry['state']> = {}): WatchEntry => ({
   id: 'wat_a', label: '', source: 'github', params: {}, target: { kind: 'chat', id: 'chat-2', label: 'Release work' },
   instruction: '', interval_seconds: 300, enabled: true, paused_reason: '', created_at: NOW - 3 * DAY, ...over,
@@ -100,11 +100,14 @@ const WATCHES = [
     instruction: 'Look into the ticket and suggest a fix',
   }, { last_checked_at: NOW - 400, last_woke_at: NOW - 2 * 3600 }),
   watch({
+    id: 'wat_e', label: 'Busy project', enabled: false, paused_reason: 'owner',
+  }, { partial: true }),
+  watch({
     id: 'wat_c', label: 'Merge requests', source: 'gitlab', target: { kind: 'bot', id: 'ada', label: 'crew-1a2b', display_name: 'Ada' },
   }, { failures: 1, error_code: 'rate_limited', error: 'GitLab asked to wait before the next request' }),
   watch({
-    id: 'wat_d', label: 'Nightly report', source: 'command', interval_seconds: 3600, enabled: false, paused_reason: 'invalid',
-  }, { failures: 6, error_code: 'invalid', error: 'the command ended with exit code 2', last_checked_at: NOW - 5 * 3600 }),
+    id: 'wat_d', label: 'Nightly report', source: 'command', interval_seconds: 3600, enabled: false, paused_reason: 'unavailable',
+  }, { failures: 6, error_code: 'unavailable', error: 'the command ended with code 2', last_checked_at: NOW - 5 * 3600 }),
 ]
 const watchesView: WatchesView = {
   watches: scene.startsWith('watches') ? WATCHES : [],
@@ -134,7 +137,7 @@ const watchesView: WatchesView = {
   servers: ['jira'], switch_enabled: switchOn, max_watches: 50, default_interval_seconds: 300, max_interval_seconds: DAY,
 }
 const FOUND = {
-  ok: true, count: 3, new: 0, baseline: false,
+  ok: true, count: 3, new: 0, baseline: false, partial: false,
   items: [
     { id: 'pr:42', title: 'Pull request 42: Fix the login page', status: 'open', url: 'https://github.com/example/app/pull/42' },
     { id: 'pr:41', title: 'Pull request 41: Update the readme', status: 'merged', url: 'https://github.com/example/app/pull/41' },

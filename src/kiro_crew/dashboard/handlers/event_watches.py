@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
@@ -143,13 +142,17 @@ async def api_watches(request: web.Request) -> web.Response:
             except webhooks.WebhookStoreUnreadable:
                 # Only this row: the others still need their switches.
                 saved = engine.WatchState(failures=1, error_code="invalid", error=_DAMAGED)
+            stopped = row.get("paused_reason") not in ("", None, store.PAUSED_BY_OWNER)
             health = {
                 "baseline": saved.baseline,
+                "partial": saved.partial,
                 "failures": saved.failures,
                 "error_code": saved.error_code,
                 "error": saved.error,
+                # A quiet check is not on disk, so after a restart only a watch that
+                # stopped itself has a time: the failure that stopped it was saved.
                 "last_checked_at": watches.checked.get(row["id"])
-                or watches.store.saved_at(row["id"]),
+                or (saved.checked_at if stopped else None),
                 "last_woke_at": saved.last_woke_at,
             }
             rows.append({**row, "state": health})
@@ -271,6 +274,7 @@ async def api_watch_test(request: web.Request) -> web.Response:
             "count": len(found.items),
             "new": len(found.fresh),
             "baseline": found.baseline,
+            "partial": found.partial,
             "items": [_item_row(item) for item in shown],
         }
     )
@@ -350,13 +354,13 @@ async def api_watch_tools(request: web.Request) -> web.Response:
     from kiro_crew.event_watch.mcp_source import read_only_tools
     from kiro_crew.event_watch.sources import WatchError
 
-    asked_at = time.time()
+    tokens = webhooks.token_store()
+    off_at = await asyncio.to_thread(tokens.switched_off_at)
 
     def _ask() -> tuple[list[dict[str, str]], bool]:
         # On the worker: it may have waited for one while the owner turned webhooks off.
-        tokens = webhooks.token_store()
-        if not tokens.is_switch_on() or tokens.switched_off_at() >= asked_at:
-            raise WatchError("auth", "Webhooks are turned off, so nothing is checked")
+        if not tokens.is_switch_on() or tokens.switched_off_at() != off_at:
+            raise WatchError("webhooks_off", "Webhooks are turned off, so nothing is checked")
         return read_only_tools(server)
 
     server = request.query.get("server", "").strip()

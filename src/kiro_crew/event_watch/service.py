@@ -6,8 +6,9 @@ or resumes a watch. Due times live in memory; a restart spreads the first polls 
 
 A watch's memory (:class:`.engine.WatchState`) is saved after its message was taken, never
 before, so news is not lost when the target cannot take it. A busy chat queues the message
-in memory only, so the state keeps it until a later check finds the queue has let it go. A
-gateway that stops before that says it once more after the restart.
+in memory only, so the state keeps each one under its queue entry's id until that entry
+runs or is removed. What is left after a restart is sent again, also for a watch that
+paused itself meanwhile.
 """
 
 from __future__ import annotations
@@ -39,6 +40,9 @@ START_SPREAD_SECONDS = 30.0
 POLL_TIMEOUT_SECONDS = 150.0
 #: How long to wait before reading a store that could not be read again.
 STORE_RETRY_SECONDS = 60.0
+#: How often the queues are looked at for messages that ran or were removed. A gateway
+#: killed within it repeats such a message after the restart.
+SETTLE_SECONDS = 5.0
 
 
 class _Limit(WatchItem):
@@ -56,6 +60,8 @@ class Preview:
     baseline: bool
     #: Says that the list is longer than what is checked; not one of *items*.
     limit: WatchItem | None = None
+    #: The first poll cannot record all there is.
+    partial: bool = False
 
 
 async def switch_on() -> bool:
@@ -66,7 +72,7 @@ async def switch_on() -> bool:
 async def require_switch() -> None:
     """Refuse a check the owner asks for while nothing may be polled."""
     if not await switch_on():
-        raise WatchError("auth", "Webhooks are turned off, so nothing is checked")
+        raise WatchError("webhooks_off", "Webhooks are turned off, so nothing is checked")
 
 
 async def _poll(source_kind: str, params: dict[str, str], saved: engine.WatchState) -> PollResult:
@@ -99,8 +105,9 @@ class WatchService:
         self.store = store or WatchStore()
         #: When each watch's last check was done and saved, whatever came of it.
         self.checked: dict[str, float] = {}
-        #: The watches whose queued news this process put in a queue.
-        self._queued_here: set[str] = set()
+        #: The queue entries this process made, each with its watch, until they are seen gone.
+        self._queued: dict[str, str] = {}
+        self._settling: asyncio.Task[None] | None = None
         self._due: dict[str, float] = {}
         self._running: dict[str, asyncio.Task[None]] = {}
         self._task: asyncio.Task[None] | None = None
@@ -134,10 +141,13 @@ class WatchService:
             from kiro_crew.dashboard.server import await_crewmate_prune_settled
 
             await await_crewmate_prune_settled(self.state, before="event watches")
-        starting = bool(delay)
+        starting = left = bool(delay)
         while True:
             self._changed.clear()
             try:
+                if left:
+                    await self._send_left()
+                    left = False
                 rows = await asyncio.to_thread(self._enabled)
             except (webhooks.WebhookStoreUnreadable, OSError):
                 logger.warning("event watches: the store could not be read", exc_info=True)
@@ -202,37 +212,38 @@ class WatchService:
         """Poll *row* once and act on it. Seconds until it is due again."""
         watch_id, interval = row["id"], int(row["interval_seconds"])
         # Before the poll: turning webhooks or the watch off since then ends it.
-        admitted_at = time.time()
+        off_at = await asyncio.to_thread(webhooks.token_store().switched_off_at)
         if not await switch_on():
             return float(interval)
         loaded = await asyncio.to_thread(self.store.load_state, watch_id)
         failed: tuple[str, str] | None = None
         async with self._slots:
             # Read again: a command must not start once the owner stopped it.
-            if await asyncio.to_thread(self._still_on, row, admitted_at) is None:
+            if await asyncio.to_thread(self._still_on, row, off_at) is None:
                 return float(interval)
             try:
                 result = await _poll(row["source"], row["params"], loaded)
             except WatchError as exc:
                 failed = exc.code, str(exc)
-        current = await asyncio.to_thread(self._still_on, row, admitted_at)
+        current = await asyncio.to_thread(self._still_on, row, off_at)
         if current is None:
             return float(interval)
-        off_at = await asyncio.to_thread(webhooks.token_store().switched_off_at)
-        saved, fresh = self._carried(watch_id, loaded, off_at), []
+        saved, fresh = self._carried(loaded, off_at), []
         if failed is None:
+            if not saved.baseline:
+                saved = replace(saved, partial=result.partial)
             fresh = engine.new_items(result.items, saved.seen) if saved.baseline else []
             seen = engine.remember(result.items, saved.seen)
             saved = replace(saved, baseline=True, cursor=result.cursor, seen=seen)
         news = await asyncio.to_thread(engine.news_rows, saved.pending, fresh)
-        if news:
-            # What was found before is sent even when this poll failed.
-            saved, refused = await self._send(current, saved, news, admitted_at)
-            failed = failed or refused
+        # What was found before is sent even when this poll failed.
+        saved, refused = await self._send(current, saved, news)
+        failed = failed or refused
         if failed is not None:
             return await self._failed(row, saved, *failed)
         after = replace(saved, failures=0, error_code="", error="")
         if sorted(after.seen) != sorted(loaded.seen) or replace(after, seen=loaded.seen) != loaded:
+            after = replace(after, checked_at=time.time())
             if not await asyncio.to_thread(self.store.save_state, row, after):
                 self.forget(watch_id)
                 return float(interval)
@@ -242,95 +253,158 @@ class WatchService:
     def forget(self, watch_id: str) -> None:
         """Drop what this process knows of a watch that was deleted or starts over."""
         self.checked.pop(watch_id, None)
-        self._queued_here.discard(watch_id)
+        self._queued = {key: owner for key, owner in self._queued.items() if owner != watch_id}
 
-    def _carried(self, watch_id: str, saved: engine.WatchState, off_at: float) -> engine.WatchState:
-        """*saved* with the news it still has to send in ``pending``.
+    def _carried(self, saved: engine.WatchState, off_at: float) -> engine.WatchState:
+        """*saved* without what must not be sent any more: all it held when webhooks were
+        turned off since, else the messages whose queue entry ran or was removed."""
+        if saved.off_at != off_at:
+            return replace(saved, pending=[], pending_more=0, waiting=[], off_at=off_at)
+        gone = self._gone()
+        return replace(saved, waiting=[m for m in saved.waiting if m["entry"] not in gone])
 
-        News from before webhooks were last turned off goes. News in a queue stays there
-        while the queue has it; a queue of an earlier gateway is gone, so its news is sent
-        again.
-        """
-        from kiro_crew.dashboard.webhook_queue import is_waiting
+    def _gone(self) -> set[str]:
+        """The entries this process queued that no queue has any more."""
+        from kiro_crew.dashboard.webhook_queue import all_waiting_ids
 
-        if saved.pending and saved.pending_at <= off_at:
-            saved = replace(saved, pending=[], pending_more=0, pending_at=0.0)
-        if not saved.queued or (
-            saved.queued_at > off_at
-            and watch_id in self._queued_here
-            and is_waiting(self.state, watch_id)
-        ):
-            return saved
-        if saved.queued_at > off_at and watch_id not in self._queued_here:
-            rows = engine.merge_rows(saved.queued, saved.pending)
-            rows, more = engine.bounded(rows, saved.queued_more + saved.pending_more)
-            at = max(saved.queued_at, saved.pending_at)
-            saved = replace(saved, pending=rows, pending_more=more, pending_at=at)
-        self._queued_here.discard(watch_id)
-        return replace(saved, queued=[], queued_more=0, queued_at=0.0)
+        return set(self._queued) - all_waiting_ids(self.state)
 
     async def _send(
-        self,
-        row: dict[str, Any],
-        saved: engine.WatchState,
-        news: list[dict[str, str]],
-        admitted_at: float,
+        self, row: dict[str, Any], saved: engine.WatchState, news: list[dict[str, str]]
     ) -> tuple[engine.WatchState, tuple[str, str] | None]:
-        """Send *news*; the state with what became of it, and why it was not taken."""
-        from kiro_crew.dashboard import webhook_delivery
+        """Send what an earlier gateway's queue still had, each message again as it was,
+        then *news*. The state with what became of them, and why one was not taken."""
+        source = watch_source(row["source"])
+        label = source.label if source is not None else row["source"]
+        waiting: list[dict[str, Any]] = []
+        refused = ""
+        for message in saved.waiting:
+            if message["entry"] not in self._queued and not refused:
+                delivery = await self._wake(row, message, saved.off_at)
+                refused = delivery.refused
+                if not refused:
+                    saved = replace(saved, last_woke_at=time.time())
+                    if not delivery.queue_id:
+                        continue
+                    message = {**message, "entry": delivery.queue_id}
+            waiting.append(message)
+        if news and not refused:
+            message = {
+                "text": engine.compose_message(label, news, saved.pending_more),
+                "items": len(news) + saved.pending_more,
+            }
+            delivery = await self._wake(row, message, saved.off_at)
+            refused = delivery.refused
+            if not refused:
+                news = []
+                saved = replace(saved, pending_more=0, last_woke_at=time.time())
+                if delivery.queue_id:
+                    waiting.append({**message, "entry": delivery.queue_id})
+        # What was found is kept, not found again: it may be gone by the next poll.
+        held, more = engine.bounded(news, saved.pending_more)
+        saved = replace(saved, waiting=waiting, pending=held, pending_more=more)
+        return saved, _refusal(refused) if refused else None
 
-        delivery = await self._wake(row, news, admitted_at, saved.pending_more)
-        if delivery.refused:
-            # What was found is kept, not found again: it may be gone by the next poll.
-            held, more = engine.bounded(news, saved.pending_more)
-            kept = replace(saved, pending=held, pending_more=more, pending_at=admitted_at)
-            return kept, _refusal(delivery.refused)
-        sent = replace(saved, pending=[], pending_more=0, pending_at=0.0, last_woke_at=time.time())
-        if delivery.status == webhook_delivery.QUEUED:
-            self._queued_here.add(row["id"])
-            rows = engine.merge_rows(saved.queued, news)
-            rows, more = engine.bounded(rows, saved.queued_more + saved.pending_more)
-            sent = replace(sent, queued=rows, queued_more=more, queued_at=admitted_at)
-        return sent, None
+    async def _send_left(self) -> None:
+        """After a start: send what an earlier gateway's queues still had for the watches
+        that paused themselves since. A watch that is on does so at its first check."""
+        if not await switch_on():
+            return
+        off_at = await asyncio.to_thread(webhooks.token_store().switched_off_at)
+        rows = await asyncio.to_thread(self.store.watches)
+        for row in rows:
+            if row.get("enabled") is True or row.get("paused_reason") == PAUSED_BY_OWNER:
+                continue
+            # So :meth:`_settle` leaves the file alone until what was sent is in it.
+            self._running[row["id"]] = asyncio.current_task()  # type: ignore[assignment]
+            try:
+                saved = await asyncio.to_thread(self.store.load_state, row["id"])
+                if saved.waiting and saved.off_at == off_at:
+                    sent, _ = await self._send(row, saved, [])
+                    await self._change(row, waiting=sent.waiting, last_woke_at=sent.last_woke_at)
+            except Exception:
+                logger.warning("event watch %s: its messages wait", row["id"], exc_info=True)
+            finally:
+                self._running.pop(row["id"], None)
 
-    def _still_on(self, row: dict[str, Any], since: float) -> dict[str, Any] | None:
+    async def _change(self, row: dict[str, Any], **changes: Any) -> None:
+        await asyncio.to_thread(
+            self.store.change_state, row, lambda saved: replace(saved, **changes)
+        )
+
+    async def _settle(self) -> None:
+        """Strike each queued message off its watch's file soon after it ran or was removed,
+        so a restart does not send it again."""
+        from kiro_crew.session import process_shutdown_requested
+
+        while self._queued:
+            await asyncio.sleep(SETTLE_SECONDS)
+            if process_shutdown_requested(getattr(self.state, "sessions", None)):
+                return  # its queues empty without a turn
+            for watch_id in sorted({self._queued[entry] for entry in self._gone()}):
+                if watch_id in self._running:
+                    continue  # its check does this
+                # No check may start on what this is about to change.
+                self._running[watch_id] = asyncio.current_task()  # type: ignore[assignment]
+                try:
+                    await self._strike(watch_id)
+                except (webhooks.WebhookStoreUnreadable, OSError):
+                    logger.warning("event watch %s: not settled", watch_id, exc_info=True)
+                finally:
+                    self._running.pop(watch_id, None)
+                    self._changed.set()
+
+    async def _strike(self, watch_id: str) -> None:
+        gone = self._gone()
+
+        def struck(saved: engine.WatchState) -> engine.WatchState:
+            return replace(saved, waiting=[m for m in saved.waiting if m["entry"] not in gone])
+
+        row = await asyncio.to_thread(self.store.get, watch_id)
+        if row is not None:
+            await asyncio.to_thread(self.store.change_state, row, struck)
+        for entry in [key for key in gone if self._queued.get(key) == watch_id]:
+            del self._queued[entry]
+
+    def _still_on(self, row: dict[str, Any], off_at: float) -> dict[str, Any] | None:
         """*row* as it is stored now, None when the owner stopped it while its poll ran.
 
         Turning the watch or webhooks off leaves a time stamp, so being on again by now
-        does not hide it. Reads files: off the loop.
+        does not hide it. *off_at* is that of webhooks as the poll began. Reads files: off
+        the loop.
         """
         tokens = webhooks.token_store()
-        if not tokens.is_switch_on() or tokens.switched_off_at() >= since:
+        if not tokens.is_switch_on() or tokens.switched_off_at() != off_at:
             return None
         current = self.store.get(row["id"])
         if current is None or current.get("enabled") is not True:
             return None
         return current if current.get("cut_at") == row.get("cut_at") else None
 
-    async def _wake(
-        self, row: dict[str, Any], news: list[dict[str, str]], admitted_at: float, more: int = 0
-    ) -> Delivery:
-        """Send the one message for *news*."""
+    async def _wake(self, row: dict[str, Any], message: dict[str, Any], off_at: float) -> Delivery:
+        """Send one *message*, a row of ``WatchState.waiting``."""
         from kiro_crew.dashboard import webhook_delivery
 
-        source = watch_source(row["source"])
-        label = source.label if source is not None else row["source"]
         delivery = await webhook_delivery.deliver_message(
             self.state,
             row["target"],
             label=row["label"],
-            text=engine.compose_message(label, news, more),
+            text=message["text"],
             instruction=str(row.get("instruction") or ""),
             connection=row["id"],
-            admitted_at=admitted_at,
+            cut_mark=webhooks.cut_mark(off_at, row.get("cut_at")),
             created_by=WATCH_CREATOR,
         )
         _audit(
             "watches.wake",
             "denied" if delivery.refused else "success",
-            f"watch:{row['id']}:items={len(news) + more}",
+            f"watch:{row['id']}:items={message['items']}",
             delivery.refused,
         )
+        if delivery.queue_id:
+            self._queued[delivery.queue_id] = row["id"]
+            if self._settling is None or self._settling.done():
+                self._settling = self._spawn(self._settle(), "event-watch-settle")
         return delivery
 
     async def _failed(
@@ -341,7 +415,9 @@ class WatchService:
         # Counted per code: a rate limit in between does not add up to a lost sign-in.
         failures = saved.failures + 1 if saved.error_code == code else 1
         why = redact(why)[: engine.TEXT_MAX]
-        after = replace(saved, failures=failures, error_code=code, error=why)
+        after = replace(
+            saved, failures=failures, error_code=code, error=why, checked_at=time.time()
+        )
         if not await asyncio.to_thread(self.store.save_state, row, after):
             self.forget(row["id"])
             return float(row["interval_seconds"])
@@ -382,9 +458,7 @@ class WatchService:
             await asyncio.to_thread(self.store.forget, watch_id)
             self.forget(watch_id)
             return
-        saved = await asyncio.to_thread(self.store.load_state, watch_id)
-        cleared = replace(saved, failures=0, error_code="", error="")
-        await asyncio.to_thread(self.store.save_state, row, cleared)
+        await self._change(row, failures=0, error_code="", error="")
 
     async def preview(self, source: str, params: dict[str, str], watch_id: str = "") -> Preview:
         """What a poll finds now. Wakes nobody and saves nothing."""
@@ -399,7 +473,8 @@ class WatchService:
         items = tuple(item for item in result.items if not isinstance(item, _Limit))
         limit = next((item for item in result.items if isinstance(item, _Limit)), None)
         fresh = engine.new_items(items, saved.seen) if saved.baseline else []
-        return Preview(items, tuple(fresh), saved.baseline, limit)
+        partial = saved.partial if saved.baseline else result.partial
+        return Preview(items, tuple(fresh), saved.baseline, limit, partial)
 
 
 def _refusal(refused: str) -> tuple[str, str]:

@@ -10504,7 +10504,8 @@
         "resource_wake_budget_paused": "{{server}} のリソース購読 {{subscription}} は {{day}}（UTC）の起動上限 {{limit}} 回に達したため、次の UTC 日まで一時停止しています。その間の更新は、停止明けに 1 回の起動にまとめられます。",
         "terminal_output_not_queued_full": "エージェントに必要なら、コマンドの出力をメッセージに貼り付けてください。",
         "terminal_output_not_queued_secret": "エージェントに必要なら、出力をご自身で貼り付けてください。パスワードや鍵のように見えました。",
-        "program_wake_failed": "このボットはプログラムからのリクエスト（ref: {{ref}}）に失敗し、再試行しません。ボットがすでに行った内容を確認してから、プログラムにもう一度送信させてください。"
+        "program_wake_failed": "このボットはプログラムからのリクエスト（ref: {{ref}}）に失敗し、再試行しません。ボットがすでに行った内容を確認してから、プログラムにもう一度送信させてください。",
+        "webhook_message_waiting": "Webhook の設定を読み取れないため、Webhook メッセージが待機しています。再び読み取れるようになると実行されます。"
       },
       "turnBlock": {
         "earlier_step_other": "以前の {{count}} ステップ",
@@ -19688,7 +19689,8 @@
         "error_bot_gone": "その Bot を開けませんでした。別の Bot を選んでください。",
         "error_agent_gone": "そのエージェントはインストールされていません。別のエージェントを選んでください。",
         "error_expired": "この接続は期限切れです。新しく作ってください。",
-        "error_removed": "この接続は削除されています。"
+        "error_removed": "この接続は削除されています。",
+        "still_needed": "未入力: {{name}}"
       },
       "connectionsPanel": {
         "sign_ins_title": "MCP サインイン",
@@ -19772,15 +19774,19 @@
         "last_check_failed": "前回の確認に失敗しました",
         "paused_needs_access": "サインインまたは許可が必要です",
         "paused_target_gone": "送り先のチャット、Bot、またはエージェントがありません",
-        "paused_kept_failing": "確認に失敗し続けました",
+        "paused_by_hand": "手動で一時停止中",
+        "paused_after_failures": "失敗が続いたため一時停止中",
+        "failed_not_found": "確認する対象が見つかりません",
+        "failed_invalid": "設定が正しく動作しません",
+        "failed_rate_limited": "サービスから頻度を下げるよう求められました",
         "delete": "削除",
         "delete_confirm": "「{{name}}」を削除しますか？",
         "could_not_read": "監視を読み込めませんでした。ゲートウェイが動いているか確認してください",
         "could_not_create": "監視を作成できませんでした",
         "test_failed": "テストに失敗しました",
-        "already_there": "すでにあるもの（エージェントは起こしません）: {{total}}",
-        "there_now": "現在見つかった件数: {{total}}",
-        "new_since": "前回の確認以降の新着: {{total}}",
+        "already_there": "すでにあるもの: {{total}}",
+        "new_items": "新着: {{total}}",
+        "partial": "古いオープン中のリクエストの一部は追跡していません。それらの最初の変更ではエージェントは起きません。",
         "what": "監視する対象",
         "wake": "起こす相手",
         "to": "起こす相手: {{name}}",

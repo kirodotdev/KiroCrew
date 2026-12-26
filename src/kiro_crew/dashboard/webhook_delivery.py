@@ -67,6 +67,8 @@ class Delivery:
     status: str = ""
     refused: str = ""
     session_key: str = ""
+    #: The queue entry of a message that waits.
+    queue_id: str = ""
 
 
 #: A slot, or None and why there is none.
@@ -266,18 +268,18 @@ async def deliver_admitted(
     message: Admitted,
     *,
     connection: str = "",
-    admitted_at: float = 0.0,
+    cut_mark: str = "",
     delivery_id: str = "",
     admit: Callable[[], bool] | None = None,
 ) -> Delivery:
     """Put an admitted *message* into its chat: a turn now, or queued behind one.
 
-    *connection* is the connection's id and *admitted_at* when the call came in, before
-    its token was checked. *delivery_id* is the id the webhook inbox keeps the message
+    *connection* is the connection's id and *cut_mark* its ``webhooks.cut_mark``, read
+    before the call's token was checked. *delivery_id* is the id the webhook inbox keeps the message
     under (``webhook_inbox``), or ``""``; its queue entry and row carry it. *admit*,
     when given, is asked right before the message joins the queue; False takes nothing.
     """
-    from kiro_crew.dashboard import session_deliver
+    from kiro_crew.dashboard import session_deliver, webhook_queue
     from kiro_crew.dashboard.chat_utils import effective_session_key
 
     slot = message.slot
@@ -288,7 +290,7 @@ async def deliver_admitted(
         session_deliver.webhook(
             message.label,
             connection=connection,
-            admitted_at=admitted_at,
+            cut_mark=cut_mark,
             untrusted=message.untrusted,
             delivery_id=delivery_id,
             admit=admit,
@@ -299,7 +301,10 @@ async def deliver_admitted(
     if outcome == session_deliver.DELIVERED_TURN:
         return Delivery(status=STARTED, session_key=session_key)
     if outcome == session_deliver.DELIVERED_QUEUED:
-        return Delivery(status=QUEUED, session_key=session_key)
+        # A sender has one message on its way at a time, so the newest entry is this one.
+        waiting = webhook_queue.waiting_ids(slot, connection)
+        queue_id = waiting[-1] if waiting else ""
+        return Delivery(status=QUEUED, session_key=session_key, queue_id=queue_id)
     if outcome == session_deliver.QUEUE_FULL:
         return Delivery(refused=QUEUE_FULL, session_key=session_key)
     gone = slot.is_closing or state.get_slot(slot.key) is not slot
@@ -314,17 +319,17 @@ async def deliver_message(
     text: str,
     instruction: str = "",
     connection: str = "",
-    admitted_at: float = 0.0,
+    cut_mark: str = "",
     created_by: str = "",
 ) -> Delivery:
     """Put *text* into *target* as a webhook message from the connection called *label*.
 
     *connection* is its id and *created_by* who made it, both from the stored entry.
-    *admitted_at* is when the call came in, before its token was checked.
+    *cut_mark* is that entry's ``webhooks.cut_mark``, read before the call's token was checked.
     """
     admitted = await admit_message(
         state, target, label=label, text=text, instruction=instruction, created_by=created_by
     )
     if isinstance(admitted, Delivery):
         return admitted
-    return await deliver_admitted(state, admitted, connection=connection, admitted_at=admitted_at)
+    return await deliver_admitted(state, admitted, connection=connection, cut_mark=cut_mark)

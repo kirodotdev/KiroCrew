@@ -70,7 +70,7 @@ function watch(over: Partial<WatchEntry> = {}, state: Partial<WatchEntry['state'
     paused_reason: '',
     created_at: 1,
     state: {
-      baseline: true, failures: 0, error_code: '', error: '', last_checked_at: null, last_woke_at: null, ...state,
+      baseline: true, partial: false, failures: 0, error_code: '', error: '', last_checked_at: null, last_woke_at: null, ...state,
     },
     ...over,
   }
@@ -99,7 +99,7 @@ beforeEach(() => { vi.resetAllMocks() })
 
 describe('WatchesSection', () => {
   it('shows a watch, whom it wakes and how it is doing', async () => {
-    mount(view([watch()]))
+    mount(view([watch({}, { baseline: false })]))
     const row = await screen.findByTestId('watch-wat_1')
     expect(row).toHaveTextContent('Release notes')
     expect(row).toHaveTextContent('Wakes Release')
@@ -108,11 +108,36 @@ describe('WatchesSection', () => {
     expect(within(row).queryByTestId('watch-trouble')).toBeNull()
   })
 
+  it('does not call a watch unchecked when only the time is not known', async () => {
+    mount(view([watch()]))
+    expect(await screen.findByTestId('watch-wat_1')).not.toHaveTextContent('Not checked yet')
+  })
+
+  it('says what is wrong in the reader\'s language above the gateway\'s words', async () => {
+    mount(view([watch({}, { failures: 1, error_code: 'not_found', error: 'no such repository' })]))
+    const trouble = within(await screen.findByTestId('watch-wat_1')).getByTestId('watch-trouble')
+    expect(trouble).toHaveTextContent('What it checks was not found')
+    expect(trouble).toHaveTextContent('no such repository')
+  })
+
+  it('says that a watch was paused by hand', async () => {
+    mount(view([watch({ enabled: false, paused_reason: 'owner' })]))
+    const row = await screen.findByTestId('watch-wat_1')
+    expect(within(row).getByText('Paused by hand')).toBeInTheDocument()
+    expect(within(row).queryByTestId('watch-trouble')).toBeNull()
+  })
+
+  it('says when the first check could not record everything', async () => {
+    mount(view([watch({}, { partial: true })]))
+    expect(await screen.findByText(/Some older open requests are not tracked/)).toBeInTheDocument()
+  })
+
   it('says why a watch paused itself, and resumes it', async () => {
     mount(view([watch({ enabled: false, paused_reason: 'auth' }, { error_code: 'auth', error: 'gh auth login' })]))
     const row = await screen.findByTestId('watch-wat_1')
     expect(within(row).getByTestId('watch-trouble')).toHaveTextContent('It needs your sign-in or permission')
     expect(row).toHaveTextContent('gh auth login')
+    expect(within(row).getByText('Paused after failures')).toBeInTheDocument()
     expect(within(row).getByRole('button', { name: /ask the agent/i })).toBeInTheDocument()
     vi.mocked(api.updateWatch).mockResolvedValue({ ok: true, watch: watch() })
     fireEvent.click(within(row).getByRole('switch', { name: 'Release notes' }))
@@ -121,13 +146,14 @@ describe('WatchesSection', () => {
 
   it('tests a watch and shows what is there without waking anyone', async () => {
     vi.mocked(api.testWatch).mockResolvedValue({
-      ok: true, count: 2, new: 1, baseline: true, items: [{ id: 'a', title: 'File changed: /n.txt', status: '', url: '' }],
+      ok: true, count: 3, new: 1, baseline: true, partial: true, items: [{ id: 'a', title: 'File changed: /n.txt', status: '', url: '' }],
     })
     mount(view([watch()]))
     fireEvent.click(within(await screen.findByTestId('watch-wat_1')).getByRole('button', { name: 'Test' }))
     const found = await screen.findByTestId('watch-test-result')
-    expect(found).toHaveTextContent('Found now: 2')
-    expect(found).toHaveTextContent('New since the last check: 1')
+    expect(found).toHaveTextContent('Already there: 2')
+    expect(found).toHaveTextContent('New: 1')
+    expect(found).toHaveTextContent('Some older open requests are not tracked')
     expect(found).toHaveTextContent('File changed: /n.txt')
     expect(api.testWatch).toHaveBeenCalledWith({ id: 'wat_1' })
   })
@@ -138,7 +164,17 @@ describe('WatchesSection', () => {
     const row = await screen.findByTestId('watch-wat_1')
     fireEvent.click(within(row).getByRole('button', { name: 'Test' }))
     expect(await within(row).findByText(/sign in first/)).toBeInTheDocument()
+    expect(within(row).getByText(/It needs your sign-in or permission/)).toBeInTheDocument()
     expect(within(row).getByRole('button', { name: /ask the agent/i })).toBeInTheDocument()
+  })
+
+  it('does not call a failed test the last check', async () => {
+    vi.mocked(api.testWatch).mockResolvedValue({ ok: false, code: 'unavailable', error: 'the command ended with code 2' })
+    mount(view([watch()]))
+    const row = await screen.findByTestId('watch-wat_1')
+    fireEvent.click(within(row).getByRole('button', { name: 'Test' }))
+    expect(await within(row).findByText(/The test failed/)).toBeInTheDocument()
+    expect(within(row).queryByText(/The last check failed/)).toBeNull()
   })
 
   it('deletes only after a yes', async () => {
@@ -167,9 +203,13 @@ describe('WatchesSection', () => {
     mount(view())
     fireEvent.click(await screen.findByRole('button', { name: 'New watch' }))
     const create = screen.getByRole('button', { name: 'Create' })
+    const needed = screen.getByTestId('still-needed')
     expect(create).toBeDisabled()
+    expect(needed).toHaveTextContent('Still needed: File')
     fireEvent.change(screen.getByRole('textbox', { name: 'File' }), { target: { value: '/n.txt' } })
+    expect(needed).toHaveTextContent('Pick a chat')
     await pick('Pick a chat', 'Release')
+    expect(needed).toBeEmptyDOMElement()
     fireEvent.click(create)
     await waitFor(() => expect(api.createWatch).toHaveBeenCalledWith({
       label: '',
@@ -203,19 +243,21 @@ describe('WatchesSection', () => {
     mount(view())
     fireEvent.click(await screen.findByRole('button', { name: 'New watch' }))
     fireEvent.click(screen.getByRole('radio', { name: 'MCP server' }))
+    expect(screen.getByTestId('still-needed')).toHaveTextContent('Still needed: Server')
     await pick('Server', 'my-jira')
+    expect(screen.getByTestId('still-needed')).toHaveTextContent('Still needed: Service')
     expect(screen.queryByRole('textbox', { name: 'Path to the ID' })).toBeNull()
     await pick('Service', 'Jira issues')
     await waitFor(() => expect(api.watchTools).toHaveBeenCalledWith('my-jira'))
     expect(screen.queryByRole('textbox', { name: 'Path to the ID' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'More options' }))
     expect(screen.getByRole('textbox', { name: 'Path to the ID' })).toHaveValue('key')
-    vi.mocked(api.testWatch).mockResolvedValue({ ok: true, count: 3, new: 0, baseline: false, items: [] })
+    vi.mocked(api.testWatch).mockResolvedValue({ ok: true, count: 3, new: 0, baseline: false, partial: false, items: [] })
     fireEvent.click(screen.getByRole('button', { name: 'Test' }))
     await waitFor(() => expect(api.testWatch).toHaveBeenCalledWith({
       source: 'mcp_tool', params: { server: 'my-jira', tool: 'jira_search', id: 'key' },
     }))
-    expect(await screen.findByText('Already there, will not wake the agent: 3')).toBeInTheDocument()
+    expect(await screen.findByText('Already there: 3')).toBeInTheDocument()
   })
 
   it('asks for the paths of a server no ready-made settings fit', async () => {

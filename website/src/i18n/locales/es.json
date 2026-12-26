@@ -10976,7 +10976,8 @@
         "resource_wake_budget_paused": "La suscripción al recurso {{subscription}} en {{server}} alcanzó sus {{limit}} activaciones del {{day}} (UTC) y queda en pausa hasta el siguiente día UTC. Las actualizaciones de mientras tanto se agrupan en una sola activación después de la pausa.",
         "terminal_output_not_queued_full": "Pega la salida del comando en tu mensaje si el agente la necesita.",
         "terminal_output_not_queued_secret": "Pega tú mismo la salida si el agente la necesita. Parecía una contraseña o una clave.",
-        "program_wake_failed": "Este bot no pudo completar la solicitud de tu programa (ref: {{ref}}) y no volverá a intentarlo. Revisa lo que ya hizo y haz que tu programa la envíe de nuevo."
+        "program_wake_failed": "Este bot no pudo completar la solicitud de tu programa (ref: {{ref}}) y no volverá a intentarlo. Revisa lo que ya hizo y haz que tu programa la envíe de nuevo.",
+        "webhook_message_waiting": "Un mensaje de webhook está en espera porque no se puede leer la configuración de webhooks. Se ejecutará cuando se pueda leer de nuevo."
       },
       "turnBlock": {
         "earlier_step_many": "{{count}} pasos anteriores",
@@ -20616,7 +20617,8 @@
         "error_bot_gone": "No se pudo abrir ese Bot. Elige otro Bot.",
         "error_agent_gone": "Ese agente no está instalado. Elige otro agente.",
         "error_expired": "Esta conexión ha caducado. Crea una nueva.",
-        "error_removed": "Esta conexión se eliminó."
+        "error_removed": "Esta conexión se eliminó.",
+        "still_needed": "Falta: {{name}}"
       },
       "connectionsPanel": {
         "sign_ins_title": "Inicios de sesión de MCP",
@@ -20700,15 +20702,19 @@
         "last_check_failed": "La última revisión falló",
         "paused_needs_access": "Necesita tu inicio de sesión o tu permiso",
         "paused_target_gone": "Su chat, Bot o agente ya no existe",
-        "paused_kept_failing": "Sus revisiones fallaban una y otra vez",
+        "paused_by_hand": "Pausada a mano",
+        "paused_after_failures": "Pausada tras fallos",
+        "failed_not_found": "No se encontró lo que revisa",
+        "failed_invalid": "Su configuración no funciona",
+        "failed_rate_limited": "El servicio pidió ir más despacio",
         "delete": "Eliminar",
         "delete_confirm": "¿Eliminar “{{name}}”?",
         "could_not_read": "No se pudieron leer tus vigilancias. Comprueba que el gateway esté en marcha",
         "could_not_create": "No se pudo crear la vigilancia",
         "test_failed": "La prueba falló",
-        "already_there": "Ya estaban ahí, no despiertan al agente: {{total}}",
-        "there_now": "Encontrados ahora: {{total}}",
-        "new_since": "Nuevos desde la última revisión: {{total}}",
+        "already_there": "Ya estaban ahí: {{total}}",
+        "new_items": "Nuevos: {{total}}",
+        "partial": "Algunas solicitudes abiertas más antiguas no se siguen. El primer cambio en una de ellas no despertará al agente.",
         "what": "Qué vigilar",
         "wake": "A quién despertar",
         "to": "Despierta a {{name}}",

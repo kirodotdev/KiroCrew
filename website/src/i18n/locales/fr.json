@@ -10976,7 +10976,8 @@
         "resource_wake_budget_paused": "L’abonnement à la ressource {{subscription}} sur {{server}} a atteint ses {{limit}} réveils pour le {{day}} (UTC) et reste en pause jusqu’au jour UTC suivant. Les mises à jour d’ici là sont regroupées en un seul réveil après la pause.",
         "terminal_output_not_queued_full": "Colle la sortie de la commande dans ton message si l'agent en a besoin.",
         "terminal_output_not_queued_secret": "Colle toi-même la sortie si l'agent en a besoin. Elle ressemblait à un mot de passe ou une clé.",
-        "program_wake_failed": "Ce bot a échoué sur la demande de ton programme (ref : {{ref}}) et ne réessaiera pas. Vérifie ce qu'il a déjà fait, puis demande à ton programme de la renvoyer."
+        "program_wake_failed": "Ce bot a échoué sur la demande de ton programme (ref : {{ref}}) et ne réessaiera pas. Vérifie ce qu'il a déjà fait, puis demande à ton programme de la renvoyer.",
+        "webhook_message_waiting": "Un message de webhook attend, car les réglages des webhooks sont illisibles. Il sera exécuté dès qu'ils seront de nouveau lisibles."
       },
       "turnBlock": {
         "earlier_step_many": "{{count}} étapes précédentes",
@@ -20616,7 +20617,8 @@
         "error_bot_gone": "Ce Bot n'a pas pu être ouvert. Choisis un autre Bot.",
         "error_agent_gone": "Cet agent n'est pas installé. Choisis un autre agent.",
         "error_expired": "Cette connexion a expiré. Crées-en une autre.",
-        "error_removed": "Cette connexion a été supprimée."
+        "error_removed": "Cette connexion a été supprimée.",
+        "still_needed": "Il manque : {{name}}"
       },
       "connectionsPanel": {
         "sign_ins_title": "Connexions MCP",
@@ -20700,15 +20702,19 @@
         "last_check_failed": "La dernière vérification a échoué",
         "paused_needs_access": "Elle a besoin de ta connexion ou de ton autorisation",
         "paused_target_gone": "Son chat, son Bot ou son agent n'existe plus",
-        "paused_kept_failing": "Ses vérifications échouaient sans cesse",
+        "paused_by_hand": "Mise en pause à la main",
+        "paused_after_failures": "Mise en pause après des échecs",
+        "failed_not_found": "Ce qu'elle vérifie est introuvable",
+        "failed_invalid": "Ses réglages ne fonctionnent pas",
+        "failed_rate_limited": "Le service demande de ralentir",
         "delete": "Supprimer",
         "delete_confirm": "Supprimer « {{name}} » ?",
         "could_not_read": "Impossible de lire tes surveillances. Vérifie que la passerelle fonctionne",
         "could_not_create": "Impossible de créer la surveillance",
         "test_failed": "Le test a échoué",
-        "already_there": "Déjà présents, ne réveillent pas l'agent : {{total}}",
-        "there_now": "Trouvés maintenant : {{total}}",
-        "new_since": "Nouveaux depuis la dernière vérification : {{total}}",
+        "already_there": "Déjà présents : {{total}}",
+        "new_items": "Nouveaux : {{total}}",
+        "partial": "Certaines anciennes demandes ouvertes ne sont pas suivies. Le premier changement de l'une d'elles ne réveillera pas l'agent.",
         "what": "Quoi surveiller",
         "wake": "Qui réveiller",
         "to": "Réveille {{name}}",

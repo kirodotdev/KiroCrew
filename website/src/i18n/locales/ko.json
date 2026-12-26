@@ -10504,7 +10504,8 @@
         "resource_wake_budget_paused": "{{server}}의 리소스 구독 {{subscription}}이(가) {{day}}(UTC) 깨우기 한도 {{limit}}회에 도달해 다음 UTC 날짜까지 일시 중지되었습니다. 그동안의 업데이트는 일시 중지가 끝난 뒤 한 번의 깨우기로 합쳐집니다.",
         "terminal_output_not_queued_full": "에이전트에게 필요하면 명령 출력을 메시지에 붙여 넣으세요.",
         "terminal_output_not_queued_secret": "에이전트에게 필요하면 출력을 직접 붙여 넣으세요. 비밀번호나 키처럼 보였습니다.",
-        "program_wake_failed": "이 봇이 프로그램의 요청(ref: {{ref}})을 처리하지 못했으며 다시 시도하지 않습니다. 이미 수행한 작업을 확인한 다음 프로그램에서 요청을 다시 보내세요."
+        "program_wake_failed": "이 봇이 프로그램의 요청(ref: {{ref}})을 처리하지 못했으며 다시 시도하지 않습니다. 이미 수행한 작업을 확인한 다음 프로그램에서 요청을 다시 보내세요.",
+        "webhook_message_waiting": "Webhook 설정을 읽을 수 없어 Webhook 메시지가 대기 중입니다. 설정을 다시 읽을 수 있으면 실행됩니다."
       },
       "turnBlock": {
         "earlier_step_other": "이전 단계 {{count}}개",
@@ -19688,7 +19689,8 @@
         "error_bot_gone": "그 Bot을 열 수 없습니다. 다른 Bot을 선택하세요.",
         "error_agent_gone": "그 에이전트는 설치되어 있지 않습니다. 다른 에이전트를 선택하세요.",
         "error_expired": "이 연결은 만료되었습니다. 새로 만드세요.",
-        "error_removed": "이 연결은 삭제되었습니다."
+        "error_removed": "이 연결은 삭제되었습니다.",
+        "still_needed": "아직 필요함: {{name}}"
       },
       "connectionsPanel": {
         "sign_ins_title": "MCP 로그인",
@@ -19772,15 +19774,19 @@
         "last_check_failed": "마지막 확인에 실패했습니다",
         "paused_needs_access": "로그인 또는 권한이 필요합니다",
         "paused_target_gone": "대상 채팅, Bot 또는 에이전트가 없습니다",
-        "paused_kept_failing": "확인이 계속 실패했습니다",
+        "paused_by_hand": "직접 일시중지함",
+        "paused_after_failures": "실패로 일시중지됨",
+        "failed_not_found": "확인할 대상을 찾을 수 없습니다",
+        "failed_invalid": "설정이 작동하지 않습니다",
+        "failed_rate_limited": "서비스가 요청 속도를 줄이라고 했습니다",
         "delete": "삭제",
         "delete_confirm": "‘{{name}}’을(를) 삭제하시겠습니까?",
         "could_not_read": "감시를 읽을 수 없습니다. 게이트웨이가 실행 중인지 확인하세요",
         "could_not_create": "감시를 만들 수 없습니다",
         "test_failed": "테스트에 실패했습니다",
-        "already_there": "이미 있던 항목, 에이전트를 깨우지 않음: {{total}}",
-        "there_now": "현재 찾은 항목: {{total}}",
-        "new_since": "마지막 확인 이후 새 항목: {{total}}",
+        "already_there": "이미 있던 항목: {{total}}",
+        "new_items": "새 항목: {{total}}",
+        "partial": "오래된 열린 요청 중 일부는 추적하지 않습니다. 그 요청의 첫 변경은 에이전트를 깨우지 않습니다.",
         "what": "감시할 대상",
         "wake": "깨울 대상",
         "to": "깨울 대상: {{name}}",
